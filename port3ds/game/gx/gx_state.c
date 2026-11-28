@@ -167,33 +167,36 @@ static GXColor u2c(u32 v) { return (GXColor){(u8)(v >> 24), (u8)(v >> 16), (u8)(
 static u32 c2u(GXColor c) { return (u32)c.r << 24 | (u32)c.g << 16 | (u32)c.b << 8 | c.a; }
 
 /* ---- gxfifo: FIFO-cheap setters (docs/PORT_3DS_GX_NATIVE.md, revised plan step 2) ----
- * A hot setter (FIFO_PUB) is one test of gx_rec_fast.fifo, a tail call of X_fast when it is negative, and then the
- * old setter body (X_body, inlined as before gxfifo, so LTO keeps its constant-argument clones) whose record test
- * (RECF/REC0F) reads the same word in place of gx_rec_fast.w (gx_internal.h). The word is `w` when `w` is not 0, so
- * the record path (gxthread, C3) is the code it was before gxfifo plus one branch:
- *   < 0 (gxfifo=1, `w` 0, gxdirty on, no gxstatededup): X_fast (out of line: GCC does not shrink-wrap the big
- *        setters, so inlined it would run after their register saves).
- *   > 0 (1, 2: gxthread records, a display list, an open primitive): the record test as before. 3 (gxfifo=2, `w` 0)
- *        is tested after `== 1`, so the record path does not see it: X_ver.
- *   0:   gxfifo=0 with `w` 0: the old body applies the call (DD_APPLY, the stores).
+ * A hot setter (FIFO_PUB) loads gx_rec_fast.fifo once. The word is `w` when `w` is not 0 (gx_internal.h):
+ *   > 0 (1, 2: gxthread records, a display list, an open primitive; 3: gxfifo=2): the old setter body (X_body,
+ *        inlined, so LTO keeps its constant-argument clones), whose record test (RECF/REC0F) reads the same word in
+ *        place of `w`. The record path (gxthread, C3) is the code it was before gxfifo: one load, `ble` in place of
+ *        `beq`, the translator test, `== 1`, gx_rec_call inlined (docs/PORT_3DS_GX_PERF.md, "gxfifo: the cold-path
+ *        cost", has the instruction counts). 3 is tested after `== 1`, so the record path does not see it: X_ver.
+ *   < 0 (gxfifo=1, `w` 0, gxdirty on, no gxstatededup): a tail call of X_fast.
+ *   0:   (gxfifo=0, or gxdirty off / gxstatededup, with `w` 0): a tail call of X_apply, the old body with only its
+ *        apply part (`w` 0: nothing records, no primitive open, no display list; X_body(2)).
  *   X_fast:  the GameCube's "a few FIFO stores": the arguments packed as the bytes GxState holds them, one or two
  *            word compares with GxState itself (ARMv6 loads unaligned words), return when equal; else the stores,
  *            the version and the class dirty bit. GxState is the packed shadow: no second copy, so the readers
  *            (getters, build_dirty/build_one, the CPU path, the verify modes) read what they read before.
- *   X_old:   X_body without the fast branch (it reads `w`), out of line: only X_ver calls it.
+ *   X_old:   X_body(0): the full old body reading `w`, out of line: only X_ver calls it.
  * The vertex description, formats, arrays and the matrix loads compare too (the old bodies bump their versions on
  * every call): a version changes only when a byte changed.
  * gxfifo=2 (X_ver): runs X_fast, keeps its result, puts the state back, runs X_old, and compares the bytes of the
  * setter's state and, when the fast body found a change, the versions and dirty bits (`gxfifo verify` lines). The
  * state left is X_old's, so the run is the gxfifo=0 run.
- * Why not a dispatch in front of the old body (the first build): the dispatch (push, the word, two tests, pop, a
- * tail call) is 10 more instructions on every call of the record path and of gxfifo=0, and `noclone` on the old
- * bodies dropped LTO's constant-argument clones (GXSetVtxDesc 5, GXSetTevOrder 3, GXSetNumChans 2, ...): C3 +0.7..1.0
- * ms, gxfifo=0 +1.0..1.2 ms (docs/PORT_3DS_GX_PERF.md, "gxfifo: the cold-path cost"). */
+ * Why not a dispatch in front of an out-of-line old body (the first build, 56f59f76): the dispatch is 4-7 more
+ * instructions (two taken branches) on every call of the record path and of gxfifo=0, and `noclone` on the old
+ * bodies dropped LTO's constant-argument clones (GXSetVtxDesc 6 to 1, GXSetTevOrder 4, GXSetArray 5, ...): C3
+ * +0.7..1.0 ms, gxfifo=0 +1.0..1.2 ms. Why the fast and apply bodies are out of line: GCC shrink-wraps only the
+ * one-byte setters (their test runs before the push); in the others the push comes first, and an inlined fast body
+ * moved the record path's registers (GXSetChanAmbColor 20 to 26 instructions). */
 int gx_opt_fifo;
 #define FIFO_COLD __attribute__((noinline, noclone, section(".text.unlikely.gxfifo")))
 #define FIFO_BODY inline __attribute__((always_inline))
 #define FIFO_FAST __attribute__((noinline))
+#define FIFO_APPLY __attribute__((noinline))
 #define FB(x) ((u32)(x) & 0xFFu)
 static inline u32 ld32(const void* p) {
     u32 v;
@@ -219,34 +222,45 @@ static inline void fifo_touch_xf(u32 cls) {
     }
 }
 #define FIFO_W() ((intptr_t)gx_rec_fast.fifo)
-/* the hot setter: the fast body first, then the old body with the record test on the same word (one load) */
+/* the hot setter: one load; <= 0 tail-calls X_fast (< 0) or X_apply (0), > 0 runs the old body with its record
+ * test on the same word (the record path first, as before gxfifo) */
 #define FIFO_PUB(name, A)               \
     do {                                \
-        if (FIFO_W() < 0) {             \
-            name##_fast A;              \
+        const intptr_t fp_ = FIFO_W();  \
+        if (fp_ <= 0) {                 \
+            if (fp_ < 0) {              \
+                name##_fast A;          \
+            } else {                    \
+                name##_apply A;         \
+            }                           \
             return;                     \
         }                               \
         name##_body FIFO_ARGS1 A;       \
     } while (0)
 #define FIFO_ARGS1(...) (1, ##__VA_ARGS__)
-/* GX_CLOSE_PRIMITIVE on the setter's word (2 = `w` 2) */
+/* GX_CLOSE_PRIMITIVE on the setter's word (2 = `w` 2); hot 2 (X_apply, `w` 0): nothing open */
 #define GX_CLOSE_PRIMITIVE_F(hot)                                       \
     do {                                                                \
-        if (!(hot)) {                                                   \
+        if ((hot) == 2) {                                               \
+        } else if (!(hot)) {                                            \
             GX_CLOSE_PRIMITIVE();                                       \
         } else if (FIFO_W() == 2 && gx_prim_is_open()) {                \
-            gx_end_open_primitive(__builtin_return_address(0));        \
+            gx_end_open_primitive(__builtin_return_address(0));         \
         }                                                               \
     } while (0)
-/* REC with the fast branch (hot 1; hot 0: REC). A: the fast and verify bodies' arguments. */
+/* REC on the setter's word (hot 1; hot 0: REC on `w`; hot 2: `w` 0, only DD_APPLY). A: the verify body's arguments. */
 #define RECF(hot, name, A, id, ...)                                            \
     do {                                                                       \
+        if ((hot) == 2) {                                                      \
+            DD_APPLY(id, __VA_ARGS__);                                         \
+            break;                                                             \
+        }                                                                      \
         if (!(hot)) {                                                          \
             REC(id, __VA_ARGS__);                                              \
             break;                                                             \
         }                                                                      \
         const intptr_t rf_ = FIFO_W();                                         \
-        if (rf_ > 0 && !gx_on_translator()) {                                  \
+        if (rf_ > 0 && __builtin_expect(!gx_on_translator(), 1)) {             \
             if (__builtin_expect(rf_ == 1, 1)) {                               \
                 const u32 w_[] = {__VA_ARGS__};                                \
                 gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0]));         \
@@ -272,33 +286,39 @@ static inline void fifo_touch_xf(u32 cls) {
     } while (0)
 #define REC0F(hot, name, A, id)                      \
     do {                                             \
+        if ((hot) == 2) {                            \
+            if (gx_opt_statededup) {                 \
+                gx_dd_apply_same(REC_##id, NULL, 0); \
+            }                                        \
+            break;                                   \
+        }                                            \
         if (!(hot)) {                                \
             REC0(id);                                \
             break;                                   \
         }                                            \
         const intptr_t rf_ = FIFO_W();               \
-        if (rf_ > 0 && !gx_on_translator()) {        \
-            if (__builtin_expect(rf_ == 1, 1)) {     \
-                gx_rec_call(REC_##id, NULL, 0);      \
-                return;                              \
-            }                                        \
-            if (rf_ == 3) {                          \
-                name##_ver A;                        \
-                return;                              \
-            }                                        \
-            GX_CLOSE_PRIMITIVE();                    \
-            if (gx_dl_recording()) {                 \
-                rec(REC_##id, NULL, 0);              \
-                return;                              \
-            }                                        \
-            if (gx_rec_on()) {                       \
-                gx_rec_call(REC_##id, NULL, 0);      \
-                return;                              \
-            }                                        \
-        }                                            \
-        if (gx_opt_statededup) {                     \
-            gx_dd_apply_same(REC_##id, NULL, 0);     \
-        }                                            \
+        if (rf_ > 0 && __builtin_expect(!gx_on_translator(), 1)) { \
+            if (__builtin_expect(rf_ == 1, 1)) {                   \
+                gx_rec_call(REC_##id, NULL, 0);                    \
+                return;                                            \
+            }                                                      \
+            if (rf_ == 3) {                                        \
+                name##_ver A;                                      \
+                return;                                            \
+            }                                                      \
+            GX_CLOSE_PRIMITIVE();                                  \
+            if (gx_dl_recording()) {                               \
+                rec(REC_##id, NULL, 0);                            \
+                return;                                            \
+            }                                                      \
+            if (gx_rec_on()) {                                     \
+                gx_rec_call(REC_##id, NULL, 0);                    \
+                return;                                            \
+            }                                                      \
+        }                                                          \
+        if (gx_opt_statededup) {                                   \
+            gx_dd_apply_same(REC_##id, NULL, 0);                   \
+        }                                                          \
     } while (0)
 
 /* gxfifo=2 */
@@ -375,10 +395,10 @@ static FIFO_COLD void fv_end(const char* name) {
 #define FIFO_VER(name, P, A, ...)        \
     static FIFO_COLD void name##_ver P { \
         fv_begin(__VA_ARGS__);           \
-        name##_fast A;                       \
-        fv_mid();                            \
-        name##_old A;                        \
-        fv_end(#name);                       \
+        name##_fast A;                   \
+        fv_mid();                        \
+        name##_old A;                    \
+        fv_end(#name);                   \
     }
 
 void gx_fifo_log(u32 frames) {
@@ -435,6 +455,7 @@ static FIFO_BODY void vtx_desc_body(const int hot, GXAttr attr, GXAttrType type)
     gx_vtx_version++;
 }
 static FIFO_COLD void vtx_desc_old(GXAttr attr, GXAttrType type) { vtx_desc_body(0, attr, type); }
+static FIFO_APPLY void vtx_desc_apply(GXAttr attr, GXAttrType type) { vtx_desc_body(2, attr, type); }
 static FIFO_FAST void vtx_desc_fast(GXAttr attr, GXAttrType type) {
     const u32 a = (u32)attr, t = FB(type);
     if (a >= GX_VA_MAX_ATTR) {
@@ -507,6 +528,7 @@ static FIFO_BODY void clear_vtx_desc_body(const int hot) {
     gx_vtx_version++;
 }
 static FIFO_COLD void clear_vtx_desc_old(void) { clear_vtx_desc_body(0); }
+static FIFO_APPLY void clear_vtx_desc_apply(void) { clear_vtx_desc_body(2); }
 /* the cleared description: GX_NONE (0) everywhere but GX_VA_POS (9) = GX_DIRECT (1) */
 _Static_assert(offsetof(GxState, vtx_desc) == 0 && GX_VA_MAX_ATTR == 26 && GX_VA_POS == 9 && GX_NONE == 0 &&
                    GX_DIRECT == 1,
@@ -535,6 +557,9 @@ static FIFO_BODY void vtx_attr_fmt_body(const int hot, GXVtxFmt vtxfmt, GXAttr a
 }
 static FIFO_COLD void vtx_attr_fmt_old(GXVtxFmt vtxfmt, GXAttr attr, GXCompCnt cnt, GXCompType type, u8 frac) {
     vtx_attr_fmt_body(0, vtxfmt, attr, cnt, type, frac);
+}
+static FIFO_APPLY void vtx_attr_fmt_apply(GXVtxFmt vtxfmt, GXAttr attr, GXCompCnt cnt, GXCompType type, u8 frac) {
+    vtx_attr_fmt_body(2, vtxfmt, attr, cnt, type, frac);
 }
 static FIFO_FAST void vtx_attr_fmt_fast(GXVtxFmt vtxfmt, GXAttr attr, GXCompCnt cnt, GXCompType type, u8 frac) {
     u32 a = (u32)attr, c = FB(cnt);
@@ -590,6 +615,9 @@ static FIFO_BODY void set_array_body(const int hot, GXAttr attr, void* base_ptr,
 static FIFO_COLD void set_array_old(GXAttr attr, void* base_ptr, u8 stride) {
     set_array_body(0, attr, base_ptr, stride);
 }
+static FIFO_APPLY void set_array_apply(GXAttr attr, void* base_ptr, u8 stride) {
+    set_array_body(2, attr, base_ptr, stride);
+}
 static FIFO_FAST void set_array_fast(GXAttr attr, void* base_ptr, u8 stride) {
     u32 a = (u32)attr == GX_VA_NBT ? (u32)GX_VA_NRM : (u32)attr;
     if (a >= GX_VA_MAX_ATTR || (gx.array_base[a] == base_ptr && gx.array_stride[a] == stride)) {
@@ -632,6 +660,7 @@ static FIFO_BODY void load_pos_mtx_body(const int hot, const f32 mtx[3][4], u32 
     }
 }
 static FIFO_COLD void load_pos_mtx_old(const f32 mtx[3][4], u32 id) { load_pos_mtx_body(0, mtx, id); }
+static FIFO_APPLY void load_pos_mtx_apply(const f32 mtx[3][4], u32 id) { load_pos_mtx_body(2, mtx, id); }
 /* the bits of n words (a float compare would call -0 and 0 equal) */
 static inline int words_equal(const void* a, const void* b, u32 n) {
     u32 d = 0;
@@ -671,6 +700,7 @@ static FIFO_BODY void load_nrm_mtx_body(const int hot, const f32 mtx[3][4], u32 
     }
 }
 static FIFO_COLD void load_nrm_mtx_old(const f32 mtx[3][4], u32 id) { load_nrm_mtx_body(0, mtx, id); }
+static FIFO_APPLY void load_nrm_mtx_apply(const f32 mtx[3][4], u32 id) { load_nrm_mtx_body(2, mtx, id); }
 static FIFO_FAST void load_nrm_mtx_fast(const f32 mtx[3][4], u32 id) {
     const u32 i = id / 3;
     if (i >= GX_POS_MTX_COUNT ||
@@ -724,6 +754,9 @@ static FIFO_BODY void load_tex_mtx_body(const int hot, const f32 mtx[][4], u32 i
 }
 static FIFO_COLD void load_tex_mtx_old(const f32 mtx[][4], u32 id, GXTexMtxType type) {
     load_tex_mtx_body(0, mtx, id, type);
+}
+static FIFO_APPLY void load_tex_mtx_apply(const f32 mtx[][4], u32 id, GXTexMtxType type) {
+    load_tex_mtx_body(2, mtx, id, type);
 }
 /* the matrix id's storage (and its 3x4 flag for a texture matrix), or NULL */
 static inline f32 (*tex_mtx_dst(u32 id, u8** is3x4))[4] {
@@ -786,6 +819,7 @@ static FIFO_BODY void set_current_mtx_body(const int hot, u32 id) {
     gx_xf_version++;
 }
 static FIFO_COLD void set_current_mtx_old(u32 id) { set_current_mtx_body(0, id); }
+static FIFO_APPLY void set_current_mtx_apply(u32 id) { set_current_mtx_body(2, id); }
 static FIFO_FAST void set_current_mtx_fast(u32 id) {
     const u32 i = id / 3;
     if (gx.cur_pnmtx == i) {
@@ -928,6 +962,10 @@ static FIFO_COLD void tex_coord_gen_old(GXTexCoordID dst_coord, GXTexGenType fun
                                         GXBool normalize, u32 pt_texmtx) { tex_coord_gen_body(0, dst_coord, func,
                                                                                               src_param, mtx,
                                                                                               normalize, pt_texmtx); }
+static FIFO_APPLY void tex_coord_gen_apply(GXTexCoordID dst_coord, GXTexGenType func, GXTexGenSrc src_param, u32 mtx,
+                                        GXBool normalize, u32 pt_texmtx) { tex_coord_gen_body(2, dst_coord, func,
+                                                                                              src_param, mtx,
+                                                                                              normalize, pt_texmtx); }
 _Static_assert(offsetof(GxState, texgen[0].src) == offsetof(GxState, texgen[0].func) + 1 &&
                    offsetof(GxState, texgen[0].normalize) == offsetof(GxState, texgen[0].func) + 2,
                "gxfifo: texgen bytes");
@@ -963,22 +1001,23 @@ void GXSetTexCoordGen2(GXTexCoordID dst_coord, GXTexGenType func, GXTexGenSrc sr
 
 /* the one-byte setters: compare, store, the class bit */
 #define FIFO_BYTE_SETTER(pub, name, rec_id, T, field, cls)                    \
-    static FIFO_FAST void name##_fast(T v) {                                    \
-        if (gx.field == FB(v)) {                                             \
-            return;                                                          \
-        }                                                                    \
-        gx.field = (u8)v;                                                    \
-        fifo_touch(cls);                                                     \
-    }                                                                        \
-    static void name##_ver(T v);                                             \
-    static FIFO_BODY void name##_body(const int hot, T v) {                  \
-        RECF(hot, name, (v), rec_id, v);                                     \
-        SAME(gx.field == (u8)v);                                             \
-        gx.field = (u8)v;                                                    \
-        touch(cls);                                                          \
-    }                                                                        \
-    static FIFO_COLD void name##_old(T v) { name##_body(0, v); }             \
-    FIFO_VER(name, (T v), (v), &gx.field, sizeof(gx.field), NULL, 0)        \
+    static FIFO_FAST void name##_fast(T v) {                                  \
+        if (gx.field == FB(v)) {                                              \
+            return;                                                           \
+        }                                                                     \
+        gx.field = (u8)v;                                                     \
+        fifo_touch(cls);                                                      \
+    }                                                                         \
+    static void name##_ver(T v);                                              \
+    static FIFO_BODY void name##_body(const int hot, T v) {                   \
+        RECF(hot, name, (v), rec_id, v);                                      \
+        SAME(gx.field == (u8)v);                                              \
+        gx.field = (u8)v;                                                     \
+        touch(cls);                                                           \
+    }                                                                         \
+    static FIFO_COLD void name##_old(T v) { name##_body(0, v); }              \
+    static FIFO_APPLY void name##_apply(T v) { name##_body(2, v); }           \
+    FIFO_VER(name, (T v), (v), &gx.field, sizeof(gx.field), NULL, 0)          \
     void pub(T v) { FIFO_PUB(name, (v)); }
 
 FIFO_BYTE_SETTER(GXSetNumTexGens, num_texgens, SetNumTexGens, u8, num_texgens, GXD_CHAN)
@@ -1033,6 +1072,14 @@ static FIFO_BODY void chan_ctrl_body(const int hot, GXChannelID chan, GXBool ena
 }
 static FIFO_COLD void chan_ctrl_old(GXChannelID chan, GXBool enable, GXColorSrc amb_src, GXColorSrc mat_src,
                                     u32 light_mask, GXDiffuseFn diff_fn, GXAttnFn attn_fn) { chan_ctrl_body(0, chan,
+                                                                                                            enable,
+                                                                                                            amb_src,
+                                                                                                            mat_src,
+                                                                                                            light_mask,
+                                                                                                            diff_fn,
+                                                                                                            attn_fn); }
+static FIFO_APPLY void chan_ctrl_apply(GXChannelID chan, GXBool enable, GXColorSrc amb_src, GXColorSrc mat_src,
+                                    u32 light_mask, GXDiffuseFn diff_fn, GXAttnFn attn_fn) { chan_ctrl_body(2, chan,
                                                                                                             enable,
                                                                                                             amb_src,
                                                                                                             mat_src,
@@ -1105,6 +1152,7 @@ static FIFO_BODY void chan_amb_body(const int hot, GXChannelID chan, GXColor amb
     touch(GXD_CHAN);
 }
 static FIFO_COLD void chan_amb_old(GXChannelID chan, GXColor amb_color) { chan_amb_body(0, chan, amb_color); }
+static FIFO_APPLY void chan_amb_apply(GXChannelID chan, GXColor amb_color) { chan_amb_body(2, chan, amb_color); }
 /* the material and ambient colours: the two colours after the call, compared as two words */
 static inline void chan_color_fast(GXColor* dst, GXChannelID chan, GXColor c) {
     GXColor t[2] = {dst[0], dst[1]};
@@ -1135,6 +1183,7 @@ static FIFO_BODY void chan_mat_body(const int hot, GXChannelID chan, GXColor mat
     touch(GXD_CHAN);
 }
 static FIFO_COLD void chan_mat_old(GXChannelID chan, GXColor mat_color) { chan_mat_body(0, chan, mat_color); }
+static FIFO_APPLY void chan_mat_apply(GXChannelID chan, GXColor mat_color) { chan_mat_body(2, chan, mat_color); }
 static FIFO_FAST void chan_mat_fast(GXChannelID chan, GXColor c) { chan_color_fast(gx.mat, chan, c); }
 FIFO_VER(chan_mat, (GXChannelID chan, GXColor c), (chan, c), gx.mat, sizeof(gx.mat), NULL, 0)
 void GXSetChanMatColor(GXChannelID chan, GXColor mat_color) {
@@ -1325,6 +1374,9 @@ static FIFO_BODY void tev_order_body(const int hot, GXTevStageID stage, GXTexCoo
 static FIFO_COLD void tev_order_old(GXTevStageID stage, GXTexCoordID coord, GXTexMapID map, GXChannelID color) {
     tev_order_body(0, stage, coord, map, color);
 }
+static FIFO_APPLY void tev_order_apply(GXTevStageID stage, GXTexCoordID coord, GXTexMapID map, GXChannelID color) {
+    tev_order_body(2, stage, coord, map, color);
+}
 /* GX_TEXMAP_NULL is 0xFF: the old map8 is the low byte in both cases */
 _Static_assert(GX_TEXMAP_NULL == 0xFF, "gxfifo: TEV order map byte");
 static FIFO_FAST void tev_order_fast(GXTevStageID stage, GXTexCoordID coord, GXTexMapID map, GXChannelID color) {
@@ -1358,6 +1410,10 @@ static FIFO_COLD void tev_color_in_old(GXTevStageID stage, GXTevColorArg a, GXTe
                                        GXTevColorArg d) {
     tev_color_in_body(0, stage, a, b, c, d);
 }
+static FIFO_APPLY void tev_color_in_apply(GXTevStageID stage, GXTevColorArg a, GXTevColorArg b, GXTevColorArg c,
+                                       GXTevColorArg d) {
+    tev_color_in_body(2, stage, a, b, c, d);
+}
 static FIFO_FAST void tev_color_in_fast(GXTevStageID stage, GXTevColorArg a, GXTevColorArg b, GXTevColorArg c,
                                         GXTevColorArg d) {
     TEV_FAST(stage, c_in, 4, pk4(a, b, c, d), 0);
@@ -1389,6 +1445,10 @@ static FIFO_BODY void tev_alpha_in_body(const int hot, GXTevStageID stage, GXTev
 static FIFO_COLD void tev_alpha_in_old(GXTevStageID stage, GXTevAlphaArg a, GXTevAlphaArg b, GXTevAlphaArg c,
                                        GXTevAlphaArg d) {
     tev_alpha_in_body(0, stage, a, b, c, d);
+}
+static FIFO_APPLY void tev_alpha_in_apply(GXTevStageID stage, GXTevAlphaArg a, GXTevAlphaArg b, GXTevAlphaArg c,
+                                       GXTevAlphaArg d) {
+    tev_alpha_in_body(2, stage, a, b, c, d);
 }
 static FIFO_FAST void tev_alpha_in_fast(GXTevStageID stage, GXTevAlphaArg a, GXTevAlphaArg b, GXTevAlphaArg c,
                                         GXTevAlphaArg d) {
@@ -1422,6 +1482,9 @@ static FIFO_BODY void tev_color_op_body(const int hot, GXTevStageID stage, GXTev
 }
 static FIFO_COLD void tev_color_op_old(GXTevStageID stage, GXTevOp op, GXTevBias bias, GXTevScale scale, GXBool clamp,
                                        GXTevRegID out_reg) { tev_color_op_body(0, stage, op, bias, scale, clamp,
+                                                                               out_reg); }
+static FIFO_APPLY void tev_color_op_apply(GXTevStageID stage, GXTevOp op, GXTevBias bias, GXTevScale scale, GXBool clamp,
+                                       GXTevRegID out_reg) { tev_color_op_body(2, stage, op, bias, scale, clamp,
                                                                                out_reg); }
 static FIFO_FAST void tev_color_op_fast(GXTevStageID stage, GXTevOp op, GXTevBias bias, GXTevScale scale, GXBool clamp,
                                         GXTevRegID out_reg) {
@@ -1457,6 +1520,9 @@ static FIFO_BODY void tev_alpha_op_body(const int hot, GXTevStageID stage, GXTev
 }
 static FIFO_COLD void tev_alpha_op_old(GXTevStageID stage, GXTevOp op, GXTevBias bias, GXTevScale scale, GXBool clamp,
                                        GXTevRegID out_reg) { tev_alpha_op_body(0, stage, op, bias, scale, clamp,
+                                                                               out_reg); }
+static FIFO_APPLY void tev_alpha_op_apply(GXTevStageID stage, GXTevOp op, GXTevBias bias, GXTevScale scale, GXBool clamp,
+                                       GXTevRegID out_reg) { tev_alpha_op_body(2, stage, op, bias, scale, clamp,
                                                                                out_reg); }
 static FIFO_FAST void tev_alpha_op_fast(GXTevStageID stage, GXTevOp op, GXTevBias bias, GXTevScale scale, GXBool clamp,
                                         GXTevRegID out_reg) {
@@ -1514,6 +1580,7 @@ static FIFO_BODY void tev_color_body(const int hot, GXTevRegID id, GXColor color
     }
 }
 static FIFO_COLD void tev_color_old(GXTevRegID id, GXColor color) { tev_color_body(0, id, color); }
+static FIFO_APPLY void tev_color_apply(GXTevRegID id, GXColor color) { tev_color_body(2, id, color); }
 static FIFO_FAST void tev_color_fast(GXTevRegID id, GXColor color) {
     if ((u32)id >= 4) {
         return;
@@ -1555,6 +1622,7 @@ static FIFO_BODY void tev_kcolor_body(const int hot, GXTevKColorID id, GXColor c
     }
 }
 static FIFO_COLD void tev_kcolor_old(GXTevKColorID id, GXColor color) { tev_kcolor_body(0, id, color); }
+static FIFO_APPLY void tev_kcolor_apply(GXTevKColorID id, GXColor color) { tev_kcolor_body(2, id, color); }
 static FIFO_FAST void tev_kcolor_fast(GXTevKColorID id, GXColor color) {
     if ((u32)id >= 4 || ld32(&gx.tev_kcolor[id]) == ld32(&color)) {
         return;
@@ -1579,6 +1647,7 @@ static FIFO_BODY void tev_ksel_body(const int hot, GXTevStageID stage, GXTevKCol
     }
 }
 static FIFO_COLD void tev_ksel_old(GXTevStageID stage, GXTevKColorSel sel) { tev_ksel_body(0, stage, sel); }
+static FIFO_APPLY void tev_ksel_apply(GXTevStageID stage, GXTevKColorSel sel) { tev_ksel_body(2, stage, sel); }
 static FIFO_FAST void tev_ksel_fast(GXTevStageID stage, GXTevKColorSel sel) { TEV_FAST(stage, kc_sel, 1, FB(sel), 0); }
 FIFO_VER(tev_ksel, (GXTevStageID stage, GXTevKColorSel sel), (stage, sel), TEV_VER_REGION(stage))
 void GXSetTevKColorSel(GXTevStageID stage, GXTevKColorSel sel) {
@@ -1596,6 +1665,7 @@ static FIFO_BODY void tev_kasel_body(const int hot, GXTevStageID stage, GXTevKAl
     }
 }
 static FIFO_COLD void tev_kasel_old(GXTevStageID stage, GXTevKAlphaSel sel) { tev_kasel_body(0, stage, sel); }
+static FIFO_APPLY void tev_kasel_apply(GXTevStageID stage, GXTevKAlphaSel sel) { tev_kasel_body(2, stage, sel); }
 static FIFO_FAST void tev_kasel_fast(GXTevStageID stage, GXTevKAlphaSel sel) { TEV_FAST(stage, ka_sel, 1, FB(sel), 0); }
 FIFO_VER(tev_kasel, (GXTevStageID stage, GXTevKAlphaSel sel), (stage, sel), TEV_VER_REGION(stage))
 void GXSetTevKAlphaSel(GXTevStageID stage, GXTevKAlphaSel sel) {
@@ -1615,6 +1685,9 @@ static FIFO_BODY void tev_swap_body(const int hot, GXTevStageID stage, GXTevSwap
 }
 static FIFO_COLD void tev_swap_old(GXTevStageID stage, GXTevSwapSel ras_sel, GXTevSwapSel tex_sel) {
     tev_swap_body(0, stage, ras_sel, tex_sel);
+}
+static FIFO_APPLY void tev_swap_apply(GXTevStageID stage, GXTevSwapSel ras_sel, GXTevSwapSel tex_sel) {
+    tev_swap_body(2, stage, ras_sel, tex_sel);
 }
 static FIFO_FAST void tev_swap_fast(GXTevStageID stage, GXTevSwapSel ras_sel, GXTevSwapSel tex_sel) {
     TEV_FAST(stage, ras_swap, 2, FB(ras_sel) | FB(tex_sel) << 8, 0);
@@ -1647,6 +1720,11 @@ static FIFO_COLD void tev_swap_table_old(GXTevSwapSel table, GXTevColorChan red,
                                                                                                           red, green,
                                                                                                           blue,
                                                                                                           alpha); }
+static FIFO_APPLY void tev_swap_table_apply(GXTevSwapSel table, GXTevColorChan red, GXTevColorChan green,
+                                         GXTevColorChan blue, GXTevColorChan alpha) { tev_swap_table_body(2, table,
+                                                                                                          red, green,
+                                                                                                          blue,
+                                                                                                          alpha); }
 static FIFO_FAST void tev_swap_table_fast(GXTevSwapSel table, GXTevColorChan red, GXTevColorChan green,
                                           GXTevColorChan blue, GXTevColorChan alpha) {
     const u32 v = pk4(red, green, blue, alpha);
@@ -1676,6 +1754,7 @@ static FIFO_BODY void tev_direct_body(const int hot, GXTevStageID tev_stage) {
     }
 }
 static FIFO_COLD void tev_direct_old(GXTevStageID tev_stage) { tev_direct_body(0, tev_stage); }
+static FIFO_APPLY void tev_direct_apply(GXTevStageID tev_stage) { tev_direct_body(2, tev_stage); }
 static FIFO_FAST void tev_direct_fast(GXTevStageID tev_stage) { TEV_FAST(tev_stage, ind_enabled, 1, 0, 0); }
 FIFO_VER(tev_direct, (GXTevStageID tev_stage), (tev_stage), TEV_VER_REGION(tev_stage))
 void GXSetTevDirect(GXTevStageID tev_stage) {
@@ -1777,6 +1856,9 @@ static FIFO_BODY void alpha_compare_body(const int hot, GXCompare comp0, u8 ref0
 static FIFO_COLD void alpha_compare_old(GXCompare comp0, u8 ref0, GXAlphaOp op, GXCompare comp1, u8 ref1) {
     alpha_compare_body(0, comp0, ref0, op, comp1, ref1);
 }
+static FIFO_APPLY void alpha_compare_apply(GXCompare comp0, u8 ref0, GXAlphaOp op, GXCompare comp1, u8 ref1) {
+    alpha_compare_body(2, comp0, ref0, op, comp1, ref1);
+}
 _Static_assert(offsetof(GxState, alpha_ref1) == offsetof(GxState, alpha_comp0) + 4 &&
                    offsetof(GxState, blend_logic) == offsetof(GxState, blend_type) + 3 &&
                    offsetof(GxState, z_update) == offsetof(GxState, z_enable) + 2,
@@ -1809,6 +1891,10 @@ static FIFO_COLD void blend_mode_old(GXBlendMode type, GXBlendFactor src_factor,
                                      GXLogicOp op) {
     blend_mode_body(0, type, src_factor, dst_factor, op);
 }
+static FIFO_APPLY void blend_mode_apply(GXBlendMode type, GXBlendFactor src_factor, GXBlendFactor dst_factor,
+                                     GXLogicOp op) {
+    blend_mode_body(2, type, src_factor, dst_factor, op);
+}
 static FIFO_FAST void blend_mode_fast(GXBlendMode type, GXBlendFactor src_factor, GXBlendFactor dst_factor,
                                       GXLogicOp op) {
     pix_put(&gx.blend_type, 4, pk4(type, src_factor, dst_factor, op), 0, GXD_PIX);
@@ -1831,6 +1917,9 @@ static FIFO_BODY void z_mode_body(const int hot, GXBool compare_enable, GXCompar
 }
 static FIFO_COLD void z_mode_old(GXBool compare_enable, GXCompare func, GXBool update_enable) {
     z_mode_body(0, compare_enable, func, update_enable);
+}
+static FIFO_APPLY void z_mode_apply(GXBool compare_enable, GXCompare func, GXBool update_enable) {
+    z_mode_body(2, compare_enable, func, update_enable);
 }
 static FIFO_FAST void z_mode_fast(GXBool compare_enable, GXCompare func, GXBool update_enable) {
     pix_put(&gx.z_enable, 3, pk4(compare_enable, func, update_enable, 0), 0, GXD_PIX);
@@ -1923,7 +2012,9 @@ static inline int tex_obj_ok(const GxTexObj* t) {
 static FIFO_FAST void load_tex_obj_fast(GXTexObj* obj, GXTexMapID id, void* ra);
 static void load_tex_obj_ver(GXTexObj* obj, GXTexMapID id, void* ra);
 static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID id, void* ra) {
-    if (!hot) {
+    if (hot == 2) {
+        /* the word 0: `w` 0 (nothing records, no primitive open, no display list) */
+    } else if (!hot) {
         GX_CLOSE_PRIMITIVE();
     } else {
         /* the setter's word in place of GX_CLOSE_PRIMITIVE's `w` (RECF's encoding) */
@@ -1938,7 +2029,7 @@ static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID
             }
         }
     }
-    if (gx_dl_recording()) {
+    if (hot != 2 && gx_dl_recording()) {
         u32 words[1 + sizeof(GxTexObj) / 4];
         words[0] = (u32)id;
         memcpy(words + 1, obj, sizeof(GxTexObj));
@@ -1951,7 +2042,7 @@ static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID
         if (!gx_tls_translator && !tex_obj_ok(t)) {
             tex_obj_warn(obj, ra);
         }
-        if (gx_rec_on()) {
+        if (hot != 2 && gx_rec_on()) {
             u32 words[1 + sizeof(GxTexObj) / 4];
             words[0] = (u32)id;
             memcpy(words + 1, obj, sizeof(GxTexObj));
@@ -1973,6 +2064,7 @@ static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID
     }
 }
 static FIFO_COLD void load_tex_obj_old(GXTexObj* obj, GXTexMapID id, void* ra) { load_tex_obj_body(0, obj, id, ra); }
+static FIFO_APPLY void load_tex_obj_apply(GXTexObj* obj, GXTexMapID id, void* ra) { load_tex_obj_body(2, obj, id, ra); }
 _Static_assert(sizeof(GxTexObj) % 4 == 0, "gxfifo: texture object words");
 static FIFO_FAST void load_tex_obj_fast(GXTexObj* obj, GXTexMapID id, void* ra) {
     if ((u32)id >= GX_MAX_TEXMAP) {

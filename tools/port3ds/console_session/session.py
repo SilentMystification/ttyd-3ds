@@ -4,6 +4,7 @@
     session.py plan   [--only A,B,C]                       print the steps; touches nothing
     session.py run    --ip 192.168.8.221 --owner-go ...    run the manifest (the owner gates this: see below)
     session.py run    --ip 127.0.0.1 --port 5060 --sv-port 5061 --dry azahar    the dry run against Azahar + azsv.py
+    session.py commands [--only ...]                       dry-run: print every devupdate command the run would send; sends nothing
     session.py export-loop OUT.json                        the static run steps as a plain `devupdate.py loop` manifest
     session.py prep                                        the PC builds the session needs (commands only; --build runs them)
 
@@ -525,6 +526,43 @@ class Session:
         return 1 if counts["FAIL"] else 0
 
 
+def print_commands(s, out=print):
+    """The dry-run mode: every devupdate.py command line `run` would send, in order, without contacting anything.
+    Retry attempts (switch words dropped by retry_drop), the recovery call and the bisect's first run are listed too."""
+    steps = s.plan()
+    out(f"# {len(steps)} steps; address {s.args.ip}; nothing is sent by this command")
+    out(f"devupdate.py {' '.join(s.net)} supervisor --sv-port {s.args.sv_port} ping    # precheck (exit 2 if silent)")
+    for st in steps:
+        out(f"\n## {st['id']}  [{st.get('phase', '')}] {st.get('title', '')}")
+        g = st.get("gate")
+        if g:
+            out(f"# gate (checked from earlier results): {json.dumps(g)}")
+        t = st.get("type", "run")
+        if t == "cmd":
+            argv = [expand(a, s.vars) for a in st["argv"]]
+            sub = f" --sv-port {s.args.sv_port}" if argv[0] in ("supervisor", "loop") else ""
+            out(f"devupdate.py {' '.join(s.net)} {argv[0]}{sub} {' '.join(argv[1:])}")
+            continue
+        if t == "bisect":
+            out(f"# automatic search; every run is a loop entry on base switches: {expand(st['base'], s.vars)}")
+            out(f"#   C1 full record; suspects {st.get('suspects')} via gpudrawskip=N (no hang => suspect, confirm with cut N/N+1);")
+            out(f"#   else binary search on gpudrawcut=K over 0..{st.get('draws', 586)}; hang = /{st['hang_regex']}/, 'no more resets' or [CRASH];")
+            out("#   then confirm with gpudrawskip=<draw>; after a hang: supervisor terminate --gpureset 2")
+            e, _, _ = s.entry_for({**st, "switches": expand(st["base"], s.vars), "id": "C.01_C1_repro"}, 1)
+            out(f"# run 1 entry: {json.dumps(e)}")
+            continue
+        n_try = int(st.get("retries", s.defaults.get("retries", 1))) + 1
+        for n in range(1, n_try + 1):
+            e, _, _ = s.entry_for(st, n)
+            keep = {k: e[k] for k in ("name", "cia", "switches", "until", "timeout_s") if e.get(k)}
+            out(f"# attempt {n}: {json.dumps(keep)}")
+            out(f"devupdate.py {' '.join(s.net)} loop --sv-port {s.args.sv_port} <entry-json> --run r --out <dir>")
+            if n < n_try:
+                out(f"#   on failure: devupdate.py {' '.join(s.net)} supervisor --sv-port {s.args.sv_port} terminate --gpureset 2")
+    out("\n# silent supervisor: wait --sv-wait s, `supervisor reboot` once, then exit 2 with a --resume state")
+    return 0
+
+
 def export_loop(args):
     s = Session(args)
     entries = []
@@ -559,7 +597,7 @@ def prep(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["plan", "run", "export-loop", "prep"])
+    ap.add_argument("cmd", choices=["plan", "commands", "run", "export-loop", "prep"])
     ap.add_argument("output", nargs="?", help="export-loop: the manifest file to write")
     ap.add_argument("--manifest", default=str(HERE / "manifest.json"))
     ap.add_argument("--ip", default=os.environ.get("N3DS_IP", "127.0.0.1"))
@@ -592,6 +630,8 @@ def main():
     if args.cmd == "export-loop":
         return export_loop(args)
     s = Session(args)
+    if args.cmd == "commands":
+        return print_commands(s)
     if args.cmd == "plan":
         for st in s.plan():
             print(f"{st['id']:<24} {st.get('phase', ''):<2} {st.get('type', 'run'):<7} "

@@ -56,10 +56,10 @@ def parse_probe(text):
     for line in text.splitlines():
         if not line.strip() or line.startswith("case "):
             continue
-        m = re.match(r"^(\S+)\s+(\S+)\s+(\d+)\s+(.*?)\s+(OK|WRONG|HANG|FAULT|ERR|SKIP|-)\s+(\d+)\s{2}(.*)$", line)
+        m = re.match(r"^(\S+)\s+(\S+)\s+(\d+)\s+(.*?)\s+(OK|WRONG|HANG|FAULT|ERR|SKIP|-)\s+(\d+)(?:\s{2}(.*))?\s*$", line)
         if m:
             out[m.group(1)] = dict(group=m.group(2), danger=int(m.group(3)), expected=m.group(4).strip(), result=m.group(5),
-                                   ms=int(m.group(6)), note=m.group(7).strip())
+                                   ms=int(m.group(6)), note=(m.group(7) or "").strip())
     return out
 
 

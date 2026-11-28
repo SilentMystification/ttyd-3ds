@@ -48,8 +48,8 @@
       "H4l": {"until": "gxthread \\d frame 61:", "timeout_s": 150},
       "H3": {"switches": "crashtest=segv crashwait=60 livelog", "timeout_s": 90},
       "H4b": {"switches": "fastboot map=gor_01 story=30 gpuhangtest=60 livelog", "timeout_s": 40, "watch": 12},
-      "R1": {"switches": "fastboot map=gor_01 story=30 {C3} bench=61,121 livelog", "until": "bench 61-121:", "timeout_s": 150},
-      "R2": {"switches": "fastboot map=gor_01 story=30 {C3} retail=1 {KEEP} bench=61,121 devupdate", "until": "bench 61-121:", "timeout_s": 150},
+      "R1": {"switches": "fastboot map=gor_01 story=30 {C3} bench=61,121 livelog", "until": "bench 61-121:", "expect": ["bench 61-121:"], "timeout_s": 150},
+      "R2": {"switches": "fastboot map=gor_01 story=30 {C3} retail=1 {KEEP} bench=61,121 devupdate", "until": "bench 61-121:", "expect": ["bench 61-121:"], "timeout_s": 150},
       "Z1": {"timeout_s": 150}, "E1b": {"timeout_s": 150}
     },
     "baseline": {"A4": {"scenes": ["gor_01"], "configs": ["D"]}, "D1": {"scenes": ["gor_01"], "configs": ["D", "C3", "K"]}},

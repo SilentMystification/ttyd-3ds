@@ -10,8 +10,8 @@ Design and as-built notes: `docs/PORT_3DS_NATIVE_RENDER.md`, section "`nmap` sta
 | `f425f466` | `gx_ret`: game-agnostic retained-object API (`port3ds/include/port3ds/gx_ret.h`), state deltas (`gx_ret_delta.h`), arena, mesh batch draw, verify, log; host test `tools/port3ds/gx_ret_test/` |
 | `cd264217` | GX hooks: `gx_pipe_state_list` (state calls of a list, no cache), `gx_dlcache_open_tok` / `gx_dlcache_run_lists` (a batch drawn without its list calls), `nmap` log line in the gxthreadstats block |
 | `19b342fc` | map glue in `src/driver/mapdrv.c` (all `TARGET_PORT`): stage 1 (display-list parts), stage 2 (lit / non-DL parts: `mapSetMaterial` split into `mapSetLight` + `mapSetMaterialL`), build on first draw, free hooks |
-| `(fix)` | stage 2: an object that gains a per-frame flag after the build stays on GX |
-| `(docs)` | this file, the as-built section |
+| `ddf49195` | stage 2: an object that gains a per-frame flag after the build stays on GX |
+| `3c7a2850` + final | this file, the as-built section |
 
 ## Done
 

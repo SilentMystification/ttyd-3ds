@@ -60,6 +60,31 @@ GX instructions per frame in gor_01 (est.): map ~3.5 M -> 0.16 M; characters ~1.
 | 5 | `nspr` | fonts, icons, windows |
 | 6 | CALL mode, QTM | after the console probes |
 
+## Step 0: `gxown` census (built 2026-11-28, not yet measured)
+
+Switch `gxown=N` (measuring, default 0; `port3ds/game/gx/gx_own.c`, `port3ds/include/port3ds/gxown.h`). Needs `gxthread=0` (off otherwise, with a warning), so run it on layout K: `gxone=1 gxchunk=1 gximmfl=1 gxthread=0`; every GX call's CPU then runs inside the game's call.
+
+- **Owner**: the dispDraw callback running (`src/driver/dispdrv.c`, TARGET_PORT: `gx_own_enter`/`gx_own_leave` around `entry->callback`; a 256-slot table keyed by the callback address, slot = hash of the address, stable for one ELF); outside a callback, the GX call's return address (64-slot table). Row kinds in the log: `c` callback slot, `r` return address outside dispDraw, `g` between a callback's end and the next GX call (dispDraw's per-entry blend set-up lands in `r` rows of `dispDraw`), `o` a full table.
+- **Counted per owner** (raw sums over the N frames): `calls` (callback invocations), `set` (setter calls), `chg` (state version steps after them = changed state), `tex` (GXLoadTexObj/GXLoadTlut), `mtx` (pos/nrm/tex matrix loads), `list` (GXCallDisplayList) split `lgeo` (holds primitives) / `lstate` (state only) / `fused` (gxsdl took its state run), `prim`/`vtx`/`slot` (immediate primitives, vertices, pipe slots), `lprim`/`lvtx` (primitives decoded inside lists; a gxdlcache hit decodes none), `copy` (GXCopyTex/GXCopyDisp), `get` (getters), `bbox`, `fence` (draw sync, GXDrawDone, GXPixModeSync, GXPeekARGB), `dsh`/`dcpu` (draws emitted on the shader / CPU path), `flw` (frame-list words), and per callback slot its CPU ticks (two `plat_ticks` around the callback, nothing else timed; they include the callback's game code).
+- **Hooks**: the setters' mode word (`gx_rec_fast.w` gets bit `GX_REC_FAST_OWN`, so the REC macros leave their `w == 0` fast case for the full test, which calls the cold `gx_own_set`); GXLoadTexObj/GXLoadTlut; `gx_call_list` entry/exit (setters and primitives inside a list are the list's, not counted again); GXEnd (with `gx_begin_caller`'s return address, so primitives the game never closed count too); GXCopyTex/GXCopyDisp; the getters' `gx_rec_getter`; bbox and fence calls. Draws, frame-list words and version steps are monotonic counters sampled at each hook: the difference goes to the previous hook's owner. Off: one load and a not-taken branch per hook, the setters' fast path unchanged; the TTYD_RETAIL build compiles the hooks out.
+- **Output**: `[GXOWN] fields ...` once, then every N frames `[GXOWN] win <frame> frames <N> ticks <T>` and one `[GXOWN] row <frame> <slot> <kind> <addr> <ticks> <counts...>` per non-empty owner.
+- `gxownmode=2` (verify): a `[GXOWN] check` line per window: sampled draws of all rows against `gx_stat_draws`' own difference, enter/leave balance, primitives open across a callback boundary, hooks ignored inside lists; `ok` or `BAD`.
+- `gxownskip=S` (ablation, default -1): the callback in slot S is not called. GX ms of an owner = core-0 busy of run A minus run B at the same vblank count. Run B loses that owner's image and whatever else its callback does, so it is a measurement run only.
+- Report: `tools/port3ds/gxown_report.py --log build/azahar-last/game_log.txt --elf build/3ds/game/ttyd.elf --from 1141 --gx-ms <scene's GX ms> [--md out.md]` (addr2line on the ELF of the build that ran; without line info it finds the function's file in src/). Groups by file into map; characters by caller (npc, mario, party, mobj, item, battle unit, anim direct); effects by file; shadows; window; fonts; icons; battle UI; fades/bg/env; camera; dispdrv; other. Flags rows and subsystems above 3% of the GX time (`--gx-ms`, else the sum of callback ms) or 1,000 events per frame (setters + lists + primitives + copies + getters + bbox + fences). `--ablate-a A.log --ablate-b B.log --from 1141` prints A - B from the `gxthread` busy lines. `--selftest` checks the parser and grouping.
+
+Measurement runs (release CIA, `tools/port3ds/build.sh`; one Azahar run each; `L` = `gxone=1 gxchunk=1 gximmfl=1 gxthread=0 gxown=60 gxthreadstats=60`):
+
+| Scene | Switches |
+|---|---|
+| gor_01 | `map=gor_01 story=30 L` |
+| pik_00 | `map=pik_00 story=30 L` |
+| usu_00 | `map=usu_00 story=30 L` |
+| battle | `map=gon_02 story=30 battle=1 btlauto=perfect L` |
+| pause menu | `map=gor_01 story=30 padscript=wait*700,start*3 L` |
+| effects battle | the battle row, windows during `btlauto=perfect`'s attacks (frames 1141-1501) |
+
+Each: `run_azahar.py --build build/3ds/game/ttyd.cia --frames 1501 --switches "<scene> L"`, then `gxown_report.py --log build/azahar-last/game_log.txt --elf build/3ds/game/ttyd.elf --from 1141 --gx-ms <ms> --md build/gxown/<scene>.md` (copy `game_log.txt` away first). One gor_01 run with `gxownmode=2` (every check line `ok`). Ablation for each flagged callback slot S: the same run with `gxownskip=S` against the run without, `--ablate-a/--ablate-b`. Cost check: gor_01 K without `gxown` against the base build (core-0 busy equal within noise; the switch is off).
+
 ## Reuse
 
 Reused: gxone intern tables and `pica_enc.c` encoders, the chunk store and frame-list writer, `oh_state_one`, the stream builder and layout blocks, `gx.v.pica`, `vsh_const` row maths, the light block, `pica_model`/`gxfldig`/gxchunk=2 verify, gxsdlx's delta builder, gximmfl (effects), the texture tier, `texdt`, `plat_job`, memplace placements, mapdispjob's outcome table.

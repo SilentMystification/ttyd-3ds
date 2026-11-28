@@ -11,7 +11,7 @@ Base: `wip/consoleloop` (WIP commit d5e956c1). No console or emulator was contac
 
 ## Verification
 - `python3 -I tools/port3ds/console_session/test_console_session.py`: 27 tests OK.
-- `dryrun.py fake` (host only, about 5 min): first run all checks ok except R1/R2 (dry `expect` not shortened); fixed. Rerun result: see end of this file.
+- `dryrun.py fake` (host only, about 5 min): first run all checks ok except R1/R2 (dry `expect` not shortened); fixed. Rerun: dryrun fake PASS (every check ok, 31 steps PASS, the drill step X1 fails by design, all five patches pass `git apply --check`).
 
 ## Remaining manual points
 Pictures (B2 reset, updater screen, one HOME title), frozen console (hold POWER, start game, `run --resume`), H5 reboot and H6 uninstall (`--with-destructive`/menu), retail `latest.log` freshness, deterministic CIA needs two PC builds, and all decisions (PROBE_RULES edits, defaults). Not provable without hardware: supervisor sysmodule, real GPU hang/reset, QTM, timing.

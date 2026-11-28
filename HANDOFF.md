@@ -1,5 +1,9 @@
 # HANDOFF: wip/nanim (native character renderer, switch `nanim`)
 
+**Not pushed:** git push and the GitHub API both return 403 (the Claude GitHub App has no write access to the
+repository). Commits exist only in this session's container; patch at the session scratchpad (`nanim.patch`,
+`nanim.bundle`).
+
 Branch `wip/nanim` from `wip/port3ds` (e7566d12). Code only: no disc, no emulator in this environment. Design and
 as-built notes: `docs/PORT_3DS_NATIVE_RENDER.md`, section "Step 3 as built: `nanim`".
 
@@ -21,7 +25,9 @@ as-built notes: `docs/PORT_3DS_NATIVE_RENDER.md`, section "Step 3 as built: `nan
 
 - `tools/port3ds/build.sh --dev --no-cia`: builds, no new warnings (the devkitARM base image tagged as the build
   image: the Dockerfile's CIA-tool stage cannot download through this sandbox's proxy; compile is the same
-  toolchain). Release LTO `--no-cia`: see the last commit message / section below.
+  toolchain). Release LTO `--no-cia`: builds; no warning in a changed file; image-end check passed. LTO sizes
+  (`nm -S`): `nanimDraw` out of line 0x18f0 (nobj_draw / gx_draw_indexed_fl inlined into it), `nanimTuples` 0x414,
+  `renderProc.part.0` 0x1a90 (not compared against a baseline LTO build).
 - `src/` edits all inside `#ifdef TARGET_PORT`; animdrv.c has no `__LINE__`/assert users, so the GameCube object
   should be unchanged. **GameCube matching build: pending** (needs the disc).
 - No divide/modulo by variables on the per-frame path (masks; the only divides are in the log line, per N frames),

@@ -1407,6 +1407,46 @@ static void run_commands(Reader* r, int from_list) {
     }
 }
 
+/* nmap (gx_ret.c): a display list's state calls replayed as run_commands replays them from a list, without the
+ * display-list cache; 0 at a primitive or an unknown command (nothing drawn, the bake is refused). */
+int gx_pipe_state_list(const void* list, u32 nbytes) {
+    Reader r = {NULL, (const u8*)list, (const u8*)list + nbytes};
+    while (r.p < r.end) {
+        u32 op = rd_u8(&r);
+        if (op == 0x00 || op == 0x48 || op == 0x44) {
+            continue;
+        }
+        if (op >= GXDL_OP_PORT && op != GXDL_OP_RAW_PRIM) {
+            r.p--;
+            gx_dl_replay_port_op(&r.p, r.end);
+            continue;
+        }
+        switch (op) {
+        case 0x08:
+            rd_u8(&r);
+            rd_u32(&r);
+            break;
+        case 0x10: {
+            u32 count = (rd_u32(&r) >> 16) + 1;
+            for (u32 i = 0; i < count; i++) {
+                rd_u32(&r);
+            }
+            break;
+        }
+        case 0x20:
+        case 0x28:
+        case 0x30:
+        case 0x38:
+        case 0x61:
+            rd_u32(&r);
+            break;
+        default:
+            return 0; /* a primitive (0x80..0xBF, raw) or an unknown command */
+        }
+    }
+    return 1;
+}
+
 static void run_pending_raw(void) {
     if (__builtin_expect(gx_rec_fast.w == 1, 1) && !gx_on_translator()) {
         /* the game thread records with no primitive open and no display list (gx_internal.h): the tests below

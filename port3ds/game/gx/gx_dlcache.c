@@ -1582,6 +1582,61 @@ int gx_dlcache_call(const GxState* st, const void* list, u32 nbytes) {
     return r != CALL_MISS;
 }
 
+/* ---- nmap (gx_ret.c): a mesh's batch drawn without its list calls ---- */
+
+int gx_dlcache_batches_on(void) { return gx_dlcache_enabled() > 0 && s_bat_on != 0; }
+
+static int bat_is_lists(const Batch* b, const void* const* lists, const u32* sizes, u32 n) {
+    if (b->n != n) {
+        return 0;
+    }
+    const BatMember* m = b_members(b);
+    for (u32 i = 0; i < n; i++) {
+        if (m[i].list != lists[i] || m[i].nbytes != sizes[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+u32 gx_dlcache_open_tok(const void* const* lists, const u32* sizes, u32 n) {
+    const Batch* b = s_act;
+    if (b == NULL || s_act_pos != n || !bat_is_lists(b, lists, sizes, n)) {
+        return 0;
+    }
+    return BIDX(b);
+}
+
+/* What the n GXCallDisplayList calls do when the first opens batch `tok` and the others continue it, with the close
+ * the next call or flush would make done at once (nothing between them records words: the draws keep their place). */
+int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u32 n) {
+    if (tok == 0 || tok > BAT_SLOTS || !s_bat_on || gx_bbox_active) {
+        return 0;
+    }
+    Batch* b = B(tok);
+    if (!b->live || !bat_is_lists(b, lists, sizes, n)) {
+        return 0;
+    }
+    if (s_act != NULL) {
+        bat_close();
+    }
+    form_end();
+    gx_batch_pending = 0;
+    if (!bat_open(b)) {
+        return 0;
+    }
+    if (s_bat_on == 2) {
+        for (u32 k = 0; k < n; k++) {
+            bat_verify_member(&gx, b, k, lists[k], sizes[k]);
+        }
+    }
+    s_act_pos = n;
+    s_st.calls += n;
+    bat_close();
+    gx_batch_pending = 0;
+    return 1;
+}
+
 /* ---- Capture (gx_pipe.c draw_from_reader) ---- */
 
 GxVertex* gx_dlc_cap_reserve(u8 fmt, u32 n) {

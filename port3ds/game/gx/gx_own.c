@@ -304,6 +304,9 @@ static void log_window(void) {
 }
 
 __attribute__((noinline, cold)) void gx_own_frame(void) {
+    if (s_c == NULL) {
+        return; /* off (and always in the TTYD_RETAIL build) */
+    }
     flush();
     s_prev = ROW_GLUE;
     s_frame_no++;

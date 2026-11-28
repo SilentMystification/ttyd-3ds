@@ -2708,6 +2708,63 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     return GXI_SHADER;
 }
 
+/* Retained objects (switch nanim, gx_nobj.c): a baked mesh as one gximmfl draw. gx_draw_imm_fl's flow with the
+ * mesh's n unique vertices (pipe slots sl, read through the same conversion plan from the arrays the game set) and
+ * its own triangle list `idx` (nidx, into those vertices) in place of a primitive's fan expansion. The route is the
+ * same gx_vsh_route call with `ident` (once for the whole mesh: the first call of a group decides its path for the
+ * frame, so the GX path's later calls per primitive agree). *why gets the eligibility bits when the draw stays on
+ * the GX path. GXI_SHADER: drawn; GXI_NONE: nothing to draw; GXI_OLD / GXI_CPU: the caller draws through GX. */
+int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident, u32* why_out) {
+    *why_out = 0;
+    if (!gx_vsh_on || gx_vsh_noted || gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
+        s_dump) {
+        *why_out = gx_bbox_active ? GXV_R_BBOX : GXV_R_IMM;
+        return GXI_OLD;
+    }
+    gx_batch_flush();
+    ensure_state();
+    if (empty_target()) {
+        return GXI_NONE;
+    }
+    vsh_state();
+    u32 vwhy;
+    void* plan = gx_imm_plan(fmt, &vwhy);
+    u32 why = gx_vsh_imm_on ? s_vsh_reasons | vwhy : GXV_R_IMM;
+    if (why == 0 && !gx_vsh_imm_room(n)) {
+        why = GXV_R_POOL;
+    }
+    if (!gx_vsh_route(gx.cur_pnmtx, why, ident, 0xFFFFFFFFu, n, 1)) {
+        *why_out = why ? why : GXV_R_IMM; /* 0 bits: the group's path is the CPU this frame */
+        return GXI_CPU;
+    }
+    if (gx.cull == GX_CULL_ALL) {
+        return GXI_NONE;
+    }
+    u8 attr_slot[8];
+    u8* dst = gx_vsh_imm_dst();
+    gx_imm_convert_plan(plan, sl, n, dst, attr_slot);
+    u32 first, layout;
+    const void* base = gx_vsh_imm_commit(n, &first, &layout);
+    u32 scales = 0;
+    for (int u = 0; u < 3; u++) {
+        u8 a = s_vsh_unit_attr[u];
+        u32 slot = a < 8 ? attr_slot[a] : 0xFF;
+        scales |= (slot < 3 ? PLAT_VSH_UNIT(slot, 0) : PLAT_VSH_UNIT(3, 0)) << (8 + 8 * u);
+    }
+    u16* ix = plat_gpu_imm_begin(&s_vsh_const, s_vsh_const_id, s_vsh_lit ? &s_vsh_light : NULL, s_vsh_light_id,
+                                 layout, nidx);
+    if (ix != NULL) {
+        const u16 f = (u16)first;
+        for (u32 i = 0; i < nidx; i++) {
+            ix[i] = (u16)(idx[i] + f);
+        }
+        plat_gpu_imm_end(base, layout, scales, vsh_cull(), nidx);
+    }
+    gx_vsh_count_shader(n, nidx);
+    gx_stat_draws++;
+    return GXI_SHADER;
+}
+
 
 int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 nbytes0, u32* hint0, void** group,
                         u32* cull) {

@@ -1281,6 +1281,21 @@ void GXEnd(void) {
     port_gx_wg_ptr = s_pipe;
 }
 
+/* Retained objects (gx_nobj.c): the pipe made ready for a native draw as GXBegin makes it (an open primitive closed,
+ * pending raw writes run). 0: the draw must go through GXBegin (no gximmfl, a display list recording or caching, the
+ * record ring on). */
+int gx_pipe_native_begin(const void* ident) {
+    if (s_in_begin) {
+        gx_end_open_primitive(ident);
+    }
+    if (!gx_opt_immdirect || !gx_opt_immfl || gx_dl_recording() || gx_rec_on() || gx_dlc_capturing) {
+        return 0;
+    }
+    run_pending_raw();
+    gx_begin_caller = (void*)ident;
+    return 1;
+}
+
 /* Translator side of a recorded GXBegin/GXEnd: the pipe writes as words (each
  * write's low 32 bits, which is what the readers take from a slot). */
 static PPCWGPipe* s_tr_slots; /* PIPE_SLOTS, heap */

@@ -1,0 +1,154 @@
+/* Retained objects (port3ds/nobj.h; docs/PORT_3DS_NATIVE_RENDER.md): the draw, the verify and the counters.
+ * Game thread only (gximmfl implies gxthread=0). */
+#include <stdlib.h>
+#include <string.h>
+
+#include "gx_internal.h"
+#include "gx_nobj_bake.h"
+#include "plat/plat.h"
+
+/* A mesh's tuples widened to pipe slots for the conversion plan (heap, on first use; NOBJ_MAX_BAKE_VERTS x
+ * NOBJ_MAX_SLOTS slots, 192 KB). The u16 view of a slot is its low bytes. */
+static PPCWGPipe* s_exp;
+
+static const PPCWGPipe* widen(const uint16_t* t, u32 n, PPCWGPipe* out) {
+    for (u32 i = 0; i < n; i++) {
+        out[i].u32 = t[i]; /* the plan reads the u16 (or u8) view */
+    }
+    return out;
+}
+
+static struct {
+    u32 draws, verts, src_verts, idx; /* native draws, their unique vertices, the vertices GX would send, indices */
+    u32 none;                         /* nothing to draw (empty target, cull all) */
+    u32 fb[NOBJ_F_COUNT];             /* fallbacks by reason (draws) */
+    u32 v_checks, v_bad, v_skipped;   /* verify */
+} s_ns;
+
+int nobj_available(void) { return gx_opt_immfl != 0 && gx_opt_immdirect != 0; }
+
+void nobj_note_fallback(int reason) {
+    if ((unsigned)reason < NOBJ_F_COUNT) {
+        s_ns.fb[reason]++;
+    }
+}
+
+int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
+    if (!gx_pipe_native_begin(ident)) {
+        s_ns.fb[NOBJ_F_PIPE]++;
+        return 0;
+    }
+    if (s_exp == NULL) {
+        s_exp = malloc(NOBJ_MAX_BAKE_VERTS * NOBJ_MAX_SLOTS * sizeof(PPCWGPipe));
+        if (s_exp == NULL) {
+            s_ns.fb[NOBJ_F_BAKE]++;
+            return 0;
+        }
+    }
+    u32 why;
+    int k = gx_draw_indexed_fl(vtxfmt, widen(m->tuples, m->nverts * m->slots, s_exp), m->nverts, m->idx, m->nidx, ident, &why);
+    if (k == GXI_SHADER) {
+        s_ns.draws++;
+        s_ns.verts += m->nverts;
+        s_ns.src_verts += m->src_verts;
+        s_ns.idx += m->nidx;
+        return 1;
+    }
+    if (k == GXI_NONE) {
+        s_ns.none++;
+        return 1;
+    }
+    s_ns.fb[k == GXI_OLD ? NOBJ_F_OLD : NOBJ_F_CPU]++;
+    return 0;
+}
+
+/* verify buffers (heap, on first use, grown to the largest set seen): converted vertices of both sides, the
+ * reference's slots and triangles */
+static u8 *s_va, *s_vb;
+static PPCWGPipe* s_vsl;
+static u16* s_vix;
+static u32 s_vcap; /* sent vertices s_vb, s_vsl and s_vix hold */
+
+static int verify_room(u32 total, u32 stride) {
+    if (s_exp == NULL) {
+        s_exp = malloc(NOBJ_MAX_BAKE_VERTS * NOBJ_MAX_SLOTS * sizeof(PPCWGPipe));
+    }
+    if (s_va == NULL) {
+        s_va = malloc(NOBJ_MAX_BAKE_VERTS * stride);
+    }
+    if (total > s_vcap) {
+        u32 cap = s_vcap ? s_vcap : 1024u;
+        while (cap < total) {
+            cap <<= 1;
+        }
+        free(s_vb), free(s_vsl), free(s_vix);
+        s_vb = malloc(cap * stride);
+        s_vsl = malloc(cap * NOBJ_MAX_SLOTS * sizeof(PPCWGPipe));
+        s_vix = malloc(cap * 6u * sizeof(u16)); /* at most 2 triangles per sent vertex (quads) */
+        s_vcap = s_vb != NULL && s_vsl != NULL && s_vix != NULL ? cap : 0u;
+    }
+    return s_exp != NULL && s_va != NULL && s_vcap >= total;
+}
+
+uint32_t nobj_verify(const NobjMesh* m, uint8_t vtxfmt, const uint16_t* tuples, const uint16_t* counts,
+                     uint32_t nprims) {
+    int32_t off[6];
+    const u32 stride = gx_vsh_imm_layout(off);
+    u32 total = 0;
+    for (u32 p = 0; p < nprims; p++) {
+        total += counts[p];
+    }
+    if (total > NOBJ_MAX_SENT || !verify_room(total, stride)) {
+        s_ns.v_skipped++;
+        return 0;
+    }
+    s_ns.v_checks++;
+    u32 bad = 0;
+    u32 vwhy;
+    void* plan = gx_imm_plan(vtxfmt, &vwhy);
+    u8 slot_a[8], slot_b[8];
+    gx_imm_convert_plan(plan, widen(m->tuples, m->nverts * m->slots, s_exp), m->nverts, s_va, slot_a);
+    gx_imm_convert_plan(plan, widen(tuples, total * m->slots, s_vsl), total, s_vb, slot_b);
+    u32 nref = nobj_ref_tris(m->prim, counts, nprims, s_vix);
+    if (nref != m->nidx || memcmp(slot_a, slot_b, 8) != 0) {
+        bad = 1;
+    } else {
+        for (u32 i = 0; i < nref; i++) {
+            if (memcmp(s_va + (u32)m->idx[i] * stride, s_vb + (u32)s_vix[i] * stride, stride) != 0) {
+                bad++;
+            }
+        }
+    }
+    if (bad != 0 && s_ns.v_bad++ < 8) {
+        PLOG_W("nobj verify: frame %lu, mesh %p (%lu vertices, %lu indices; GX %lu vertices, %lu indices): %lu "
+               "triangle vertices differ",
+               (unsigned long)gx_perf_frame_no(), (const void*)m, (unsigned long)m->nverts, (unsigned long)m->nidx,
+               (unsigned long)total, (unsigned long)nref, (unsigned long)bad);
+    }
+    return bad;
+}
+
+void gx_nobj_log(u32 frames) {
+    u32 any = s_ns.draws | s_ns.none | s_ns.v_checks | s_ns.v_skipped;
+    for (int i = 0; i < NOBJ_F_COUNT; i++) {
+        any |= s_ns.fb[i];
+    }
+    if (any == 0 || frames == 0) {
+        return;
+    }
+    const u32 f = frames;
+    PLOG_I("nobj frame %lu: per frame %lu native draws (%lu vertices for %lu GX vertices, %lu indices), %lu empty; "
+           "fallback draws paper %lu gxfunc %lu drawshape %lu offscreen %lu bake %lu pipe %lu old %lu cpu %lu "
+           "verify %lu; verify checks %lu differ %lu skipped %lu (totals)",
+           (unsigned long)gx_perf_frame_no(), (unsigned long)(s_ns.draws / f), (unsigned long)(s_ns.verts / f),
+           (unsigned long)(s_ns.src_verts / f), (unsigned long)(s_ns.idx / f), (unsigned long)(s_ns.none / f),
+           (unsigned long)(s_ns.fb[NOBJ_F_PAPER] / f), (unsigned long)(s_ns.fb[NOBJ_F_GXFUNC] / f),
+           (unsigned long)(s_ns.fb[NOBJ_F_DRAWSHAPE] / f), (unsigned long)(s_ns.fb[NOBJ_F_OFFSCREEN] / f),
+           (unsigned long)(s_ns.fb[NOBJ_F_BAKE] / f), (unsigned long)(s_ns.fb[NOBJ_F_PIPE] / f),
+           (unsigned long)(s_ns.fb[NOBJ_F_OLD] / f), (unsigned long)(s_ns.fb[NOBJ_F_CPU] / f),
+           (unsigned long)(s_ns.fb[NOBJ_F_VERIFY] / f), (unsigned long)s_ns.v_checks, (unsigned long)s_ns.v_bad,
+           (unsigned long)s_ns.v_skipped);
+    u32 vc = s_ns.v_checks, vb = s_ns.v_bad, vs = s_ns.v_skipped;
+    memset(&s_ns, 0, sizeof(s_ns));
+    s_ns.v_checks = vc, s_ns.v_bad = vb, s_ns.v_skipped = vs;
+}

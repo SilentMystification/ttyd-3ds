@@ -5,6 +5,8 @@
 #include "port_addr.h"
 #include "port_formats.h"
 #include "port3ds/gamepar.h"
+#include "plat/plat.h"
+#include <stdlib.h>
 #endif
 #include "driver/animdrv.h"
 #include <dolphin/os/OSFastCast.h>
@@ -5662,6 +5664,226 @@ static void materialProc(s32 shapeId, s32 xluStage) {
 static inline AnimationPoseData* rpCurData(void) {
     return wp->curPoseData;
 }
+
+#ifdef TARGET_PORT
+/* Switch nanim (docs/PORT_3DS_NATIVE_RENDER.md, step 3; default 0): renderProc's GXBegin fan loops replaced by one
+ * retained-object draw per shape draw (port3ds/nobj.h). The material code, the matrices and the vertex description
+ * and arrays stay the game's GX calls; what goes is the per-vertex index writes and their per-fan conversion.
+ *   1: native. Each shape draw's topology is baked on its first draw from the file's index tables (unique
+ *      (pos, nrm, clr0, tex...) tuples, the fans as one triangle list) and kept until the file is released; every
+ *      frame the unique vertices are converted from the current arrays (the morphed positions and normals; colours
+ *      and texture coordinates as the file has them, never written after load) and drawn with one index list.
+ *   2: verify. Both draws are decoded to ordered triangle lists of converted vertices and compared (the `nobj
+ *      verify` warnings, the nobj line of gxthreadstats); the GX path draws the picture.
+ * Fallbacks (counted, drawn through GX): paper and paper-turn poses, poses with a GX callback, animPoseDrawShape,
+ * the offscreen and shadow cameras, sets the bake refuses, and the front end's own refusals (no gximmfl, bounding box
+ * armed, not shader-eligible). */
+#include "port3ds/nobj.h"
+
+typedef struct {
+    const FileEntry* handle; /* the file the meshes are for (with size and shape count) */
+    u32 size;
+    s32 shapes;
+    s32 ndraws;
+    NobjMesh** mesh; /* per entry of data->draws: NULL not tried yet */
+    u8* refused;     /* per entry: the bake refused it */
+} NanimFile;
+
+static s32 s_nanim = -1;     /* the switch, read on first use (0 also when the native path is not available) */
+static NanimFile* s_nanim_f; /* per wp->files slot */
+static s32 s_nanim_fn;
+static s32 s_nanim_block;           /* animPoseDrawShape is running */
+static u16* s_nanim_t;              /* tuple and count scratch (bake, verify) */
+static u16* s_nanim_c;
+static u32 s_nanim_tcap, s_nanim_ccap;
+static const u8 s_nanim_ident = 0; /* the route's name for every native draw */
+
+static void nanimFreeFile(NanimFile* f) {
+    if (f->mesh != NULL) {
+        for (s32 i = 0; i < f->ndraws; i++) {
+            nobj_free_mesh(f->mesh[i]);
+        }
+    }
+    free(f->mesh);
+    free(f->refused);
+    memset(f, 0, sizeof(*f));
+}
+
+/* The released file slot's meshes (animPoseFileRelease). */
+static void nanimRelease(s32 fileId) {
+    if (s_nanim_f != NULL && fileId >= 0 && fileId < s_nanim_fn) {
+        nanimFreeFile(&s_nanim_f[fileId]);
+    }
+}
+
+/* The file slot's mesh table for data, made (or made again for another file) now; NULL when out of memory. */
+static NanimFile* nanimFile(s32 fileId, const AnimationPoseData* data) {
+    if (s_nanim_f == NULL || s_nanim_fn != wp->totalFiles) {
+        for (s32 i = 0; s_nanim_f != NULL && i < s_nanim_fn; i++) {
+            nanimFreeFile(&s_nanim_f[i]);
+        }
+        free(s_nanim_f);
+        s_nanim_fn = wp->totalFiles;
+        s_nanim_f = calloc((u32)s_nanim_fn, sizeof(NanimFile));
+        if (s_nanim_f == NULL) {
+            s_nanim_fn = 0;
+            return NULL;
+        }
+    }
+    if (fileId < 0 || fileId >= s_nanim_fn) {
+        return NULL;
+    }
+    NanimFile* f = &s_nanim_f[fileId];
+    const FileEntry* h = wp->files[fileId].handle;
+    if (f->mesh != NULL && f->handle == h && f->size == data->size && f->shapes == data->shapeCount) {
+        return f;
+    }
+    nanimFreeFile(f);
+    s32 nd = 0;
+    for (s32 s = 0; s < data->shapeCount; s++) {
+        s32 e = data->shapes[s].shapeDrawStart + data->shapes[s].shapeDrawCount;
+        nd = e > nd ? e : nd;
+    }
+    f->mesh = calloc((u32)(nd > 0 ? nd : 1), sizeof(NobjMesh*));
+    f->refused = calloc((u32)(nd > 0 ? nd : 1), 1);
+    if (f->mesh == NULL || f->refused == NULL) {
+        nanimFreeFile(f);
+        return NULL;
+    }
+    f->handle = h;
+    f->size = data->size;
+    f->shapes = data->shapeCount;
+    f->ndraws = nd;
+    return f;
+}
+
+/* The GX path's index writes of shape draw `draw` in send order (pos, nrm, clr0, then TEX0.. as renderProc sends
+ * them: TEX0 is texArrayIds[texCount - 1]), and its fan sizes, into the scratch. 0 when out of memory. */
+static u32 nanimTuples(const AnimationPoseData* data, const AnimPoseShapeDraw* draw, u32* slots_out) {
+    const s32 tc = draw->texCount;
+    const u32 slots = 3u + (u32)tc;
+    const s8* texIds = (const s8*)draw->texArrayIds;
+    const AnimDrawCallEntry* dc = &data->drawCalls[draw->firstDrawCall];
+    const u32 ncalls = (u32)draw->drawCallCount;
+    u32 total = 0;
+    for (u32 c = 0; c < ncalls; c++) {
+        total += (u16)dc[c].count;
+    }
+    *slots_out = slots;
+    if (total * slots > s_nanim_tcap || ncalls > s_nanim_ccap) {
+        free(s_nanim_t);
+        free(s_nanim_c);
+        s_nanim_tcap = total * slots + 1024u;
+        s_nanim_ccap = ncalls + 64u;
+        s_nanim_t = malloc(s_nanim_tcap * sizeof(u16));
+        s_nanim_c = malloc(s_nanim_ccap * sizeof(u16));
+        if (s_nanim_t == NULL || s_nanim_c == NULL) {
+            free(s_nanim_t);
+            free(s_nanim_c);
+            s_nanim_t = s_nanim_c = NULL;
+            s_nanim_tcap = s_nanim_ccap = 0;
+            return 0;
+        }
+    }
+    const u32* tix[8];
+    for (s32 k = 0; k < tc; k++) {
+        s32 ti = texIds[tc - k - 1];
+        tix[k] = data->texIndex[ti] + draw->firstIdTex[ti];
+    }
+    const u32* pix = data->posIndex + draw->firstIdPos;
+    const u32* nix = data->nrmIndex + draw->firstIdNrm;
+    const u32* cix = data->clr0Index + draw->firstIdClr0;
+    u16* t = s_nanim_t;
+    for (u32 c = 0; c < ncalls; c++) {
+        const u32 first = (u32)dc[c].first;
+        const u32 n = (u16)dc[c].count;
+        s_nanim_c[c] = (u16)n;
+        for (u32 v = first; v < first + n; v++) {
+            /* the low 16 bits of each 32-bit entry, as the GX calls take them (ANIM_IDX16, the u16 argument) */
+            *t++ = (u16)pix[v];
+            *t++ = (u16)nix[v];
+            *t++ = (u16)cix[v];
+            for (s32 k = 0; k < tc; k++) {
+                *t++ = (u16)tix[k][v];
+            }
+        }
+    }
+    return ncalls;
+}
+
+/* renderProc, after the vertex description and arrays of shape draw `draw` are set: 1 when it was drawn natively
+ * (the caller skips its GX loops), 0 when the caller draws it through GX. */
+/* noinline: renderProc calls it twice; LTO would otherwise copy it into renderProc's loop twice */
+static __attribute__((noinline)) BOOL nanimDraw(const AnimationPoseData* data, const AnimPoseShapeDraw* draw) {
+    if (s_nanim < 0) {
+        s_nanim = plat_switch_int("nanim", 0);
+        if (s_nanim < 0 || s_nanim > 2) {
+            s_nanim = 0;
+        }
+        if (s_nanim != 0 && !nobj_available()) {
+            PLOG_W("nanim=%d: needs gximmfl (gxone=1, gxchunk); off", (int)s_nanim);
+            s_nanim = 0;
+        }
+        if (s_nanim != 0) {
+            PLOG_I("nanim=%d: characters drawn as retained objects%s", (int)s_nanim,
+                   s_nanim == 2 ? " (verify: compared, drawn through GX)" : "");
+        }
+    }
+    if (s_nanim == 0 || draw->drawCallCount <= 0) {
+        return FALSE;
+    }
+    AnimationPose* pose = wp->curPose;
+    if (pose->typeFlags != 0 || (pose->flags & (ANIM_POSE_FLAG_PERA | ANIM_POSE_FLAG_TEX_OVERLAY)) ||
+        data != animPoseGetBaseData(pose)) {
+        nobj_note_fallback(NOBJ_F_PAPER);
+        return FALSE;
+    }
+    if (pose->gxCallback != NULL) {
+        nobj_note_fallback(NOBJ_F_GXFUNC);
+        return FALSE;
+    }
+    if (s_nanim_block != 0) {
+        nobj_note_fallback(NOBJ_F_DRAWSHAPE);
+        return FALSE;
+    }
+    {
+        CameraEntry* cur = camGetCurPtr();
+        if (cur == camGetPtr(CAMERA_OFFSCREEN) || cur == camGetPtr(CAMERA_OFFSCREEN2) || cur == camGetPtr(CAMERA_SHADOW)) {
+            nobj_note_fallback(NOBJ_F_OFFSCREEN);
+            return FALSE;
+        }
+    }
+    NanimFile* f = nanimFile(pose->fileId, data);
+    s32 di = (s32)(draw - data->draws);
+    if (f == NULL || di < 0 || di >= f->ndraws || f->refused[di]) {
+        nobj_note_fallback(NOBJ_F_BAKE);
+        return FALSE;
+    }
+    NobjMesh* m = f->mesh[di];
+    if (m == NULL) {
+        u32 slots, why = NOBJ_W_MEM;
+        u32 ncalls = nanimTuples(data, draw, &slots);
+        m = ncalls != 0 ? nobj_bake_mesh(GX_TRIANGLEFAN, s_nanim_t, slots, s_nanim_c, ncalls, &why) : NULL;
+        if (m == NULL) {
+            f->refused[di] = 1;
+            PLOG_D("nanim: %s draw %ld not baked (%lu)", data->fileName, (long)di, (unsigned long)why);
+            nobj_note_fallback(NOBJ_F_BAKE);
+            return FALSE;
+        }
+        f->mesh[di] = m;
+    }
+    if (s_nanim == 2) {
+        u32 slots;
+        u32 ncalls = nanimTuples(data, draw, &slots);
+        if (ncalls != 0) {
+            nobj_verify(m, GX_VTXFMT0, s_nanim_t, s_nanim_c, ncalls);
+        }
+        nobj_note_fallback(NOBJ_F_VERIFY);
+        return FALSE;
+    }
+    return nobj_draw(m, GX_VTXFMT0, &s_nanim_ident);
+}
+#endif
 /**
  * Draws shape shapeId of the current pose: points GX at the pose's evaluated vertex positions and normals
  * and the file's colours and texture coordinates, then sends its polygons.
@@ -5864,6 +6086,11 @@ static void renderProc(s32 shapeId, s32 unused) {
                     GXSetVtxDesc(GX_VA_TEX0, GX_INDEX16);
                     GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
                     GXSetArray(GX_VA_TEX0, texVtxIndices[texIds[0]], sizeof(f32) * 2);
+#ifdef TARGET_PORT
+                    if (nanimDraw(data, draw)) {
+                        continue;
+                    }
+#endif
                     for (j = 0; j < drawCallCount; j++, drawCall++) {
                         u16 *posIndexPtr, *nrmIndexPtr, *clr0IndexPtr, *texIndexPtr;
                         firstDrawId = drawCall->first;
@@ -5891,6 +6118,11 @@ static void renderProc(s32 shapeId, s32 unused) {
                         GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0 + jj, GX_TEX_ST, GX_F32, 0);
                         GXSetArray(GX_VA_TEX0 + jj, texVtxIndices[texIds[tc2 - jj - 1]], sizeof(f32) * 2);
                     }
+#ifdef TARGET_PORT
+                    if (nanimDraw(data, draw)) {
+                        continue;
+                    }
+#endif
                     for (jj = 0; jj < drawCallCount; jj++, drawCall++) {
                         s32 fd2;
                         u16 cnt2;
@@ -6387,6 +6619,9 @@ inline void animPoseFileRelease(s32 fileId) {
     file->references--;
     if (file->references <= 0) {
         file->active = 0;
+#ifdef TARGET_PORT
+        nanimRelease(fileId);
+#endif
         tex = &wp->textures[file->textureId];
         tex->references--;
         if (tex->references <= 0) {
@@ -7075,7 +7310,13 @@ void animPoseDrawShape(s32 poseId, s32 shapeId) {
     if (pose->lastFrameZero == -1) {
         animPoseMainSub(pose);
     }
+#ifdef TARGET_PORT
+    s_nanim_block++;
+#endif
     renderProc(shapeId, pose->keyframeIdx);
+#ifdef TARGET_PORT
+    s_nanim_block--;
+#endif
 
     wp->curPose = curPose;
     wp->curAnimData = curAnimData;

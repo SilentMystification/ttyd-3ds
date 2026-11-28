@@ -1398,7 +1398,67 @@ The old bodies still inline the record path (C3 runs them); taking it out of lin
 | battle | 21.5 | 21.8 | **20.8** | 23.1 | **21.9** | 15.1 / 21.0 | 15.4 / 21.5 | 15.6 / 21.1 |
 
 - `gxfifo=1` against `gxfifo=0` of the same build: C1 -3.0, -3.1, -2.1, -1.0 ms; K -2.8, -2.9, -2.2, -1.2 ms; C3 0 (the record path, as designed). Against the base build: C1 -1.8, -1.9, -1.3, -0.7 ms.
-- **Open: `gxfifo=0` costs +1.0..+1.2 ms (C1) and +0.7..+1.0 ms (C3 game) against the base build**, reproduced in a second pair of runs (base 29.5/35.9 twice, this build 30.6-30.7/37.1-37.3). A second layout (old body inline after the test, LTO clones kept, 437 KB of setters) gave the same numbers (C1 30.6/37.3, C3 23.1/27.9) and a worse pik_00 with `gxfifo=1` (34.6), so it was dropped: the cost is not the out-of-line call. Cause not found; the dispatch alone is 4-7 instructions on about 20 K calls (est. 0.4-0.6 ms at Azahar's 4.5 ns an instruction).
+- **Open: `gxfifo=0` costs +1.0..+1.2 ms (C1) and +0.7..+1.0 ms (C3 game) against the base build**, reproduced in a second pair of runs (base 29.5/35.9 twice, this build 30.6-30.7/37.1-37.3). A second layout (old body inline after the test, LTO clones kept, 437 KB of setters) gave the same numbers (C1 30.6/37.3, C3 23.1/27.9) and a worse pik_00 with `gxfifo=1` (34.6), so it was dropped: the cost is not the out-of-line call. Cause not found; the dispatch alone is 4-7 instructions on about 20 K calls (est. 0.4-0.6 ms at Azahar's 4.5 ns an instruction). Disassembly and the new layout: "gxfifo: the cold-path cost" below.
+
+### gxfifo: the cold-path cost (2026-11-28, wip/gxfifo3, code only)
+
+Release-LTO ELFs built in Docker (devkitARM image, `--no-cia`, no ccache): base `6850a415`, first gxfifo `56f59f76`, the WIP layout `da0a7b69`, new `cd5f1096`. Counts from `objdump -d` by `tools/port3ds/gxfifo_paths/` (`table.py dis-base dis-56f59f76 dis-new`; `fastpre.py dis-new`). A path count runs from the setter's entry with the word fixed (record path: `w`/word 1, not on the translator) to the end of the record test (`cmp word, #1; bne`), where the inlined `gx_rec_call` starts; `t` = a taken branch. One count per LTO clone (`.constprop.N`), the plain symbol first.
+
+Findings in `56f59f76` against base (cause of the C3 and `gxfifo=0` cost, from the disassembly; not timed):
+- **LTO's constant-argument clones were gone.** Base has 87 hot-setter symbols (GXSetVtxDesc 6, GXSetArray 5, GXSetTevOrder 4, GXSetBlendMode 4, GXSetNumTevStages 4, GXSetTexCoordGen2 4, ...); `56f59f76` has 36 (`noinline, noclone` on the public setter and on `X_old`). The clones fold the constant arguments into the inlined `gx_rec_call` (stores of immediates in place of packing).
+- **The record path ran through a dispatch first:** `ldr, ldr, cmp, bne` (taken), `cmp #2, beq, b X_old` (taken), then `X_old` with its own prologue and the `w` test: 23-33 instructions with 2-4 taken branches against base's 15-26 with 0-2 (table). `gxfifo=0` (C1) takes the same dispatch into `X_old`.
+- `gx_rec_call`/`dd_same` were still inlined into every `X_old` (the inlining trap did not fire); the old bodies' register saves match base. `.text.unlikely` placement and literal-pool distance have no effect on the instruction count; they were not separated from the above.
+
+The WIP layout (`da0a7b69`: `fifo < 0` test first, then the old body inline on the same word) brought the clones back (82 symbols) but kept one more branch on the record path (`blt` before the push; GXSetNumChans.constprop.0 16 against base 15).
+
+New layout (`cd5f1096`): one load of `gx_rec_fast.fifo`; `> 0` (the record cases) runs the old body inline with its record test on the same word, `ble` in place of base's `beq`, and `__builtin_expect` on the translator test keeps the record path falling through as in base; `< 0` tail-calls `X_fast`; `0` tail-calls `X_apply` (the old body's apply part only, `w` is 0 there). 77 hot-setter symbols.
+
+| setter | base: clones, record path | 56f59f76: record path | new: clones, record path | new: fast-path prefix (entry to X_fast; P push) |
+|---|---|---|---|---|
+| GXClearVtxDesc | 1: 18tt | 25tttt | 1: 18 | 10P |
+| GXLoadNrmMtxImm | 1: 17 | 24tt | 1: 18 | 11P |
+| GXLoadPosMtxImm | 2: 17,16t | 24tt | 2: 17,16 | 10P 7 |
+| GXLoadTexMtxImm | 3: 26tt,19tt,20tt | 33tttt | 3: 26,19,19 | 10P 11P 11P |
+| GXSetAlphaCompare | 3: 19,16,15 | 10t (pop) | 3: 20,15,18 | 12P 27P!? 25P!? |
+| GXSetAlphaUpdate | 2: 16,15 | 23tt | 1: 16 | 6 |
+| GXSetArray | 5: 21tt,20tt,20tt,20tt,20tt | 28tttt | 4: 22,20,20,19 | 10P 13P 13P 13P |
+| GXSetBlendMode | 4: 18,18,17,15 | 25tt | 3: 19,17,16 | 10P 9 10 |
+| GXSetChanAmbColor | 1: 20 | 11t (pop) | 1: 22 | 11P |
+| GXSetChanCtrl | 2: 22,20 | 11t (pop) | 2: 23,20 | 15P 92P!? |
+| GXSetChanMatColor | 2: 20,18 | 11t (pop) | 2: 22,18 | 11P 13P |
+| GXSetColorUpdate | 2: 16,15 | 23tt | 1: 16 | 6 |
+| GXSetCullMode | 2: 16,15 | 23tt | 2: 16,14 | 6 7 |
+| GXSetCurrentMtx | 2: 19tt,18tt | 26tttt | 2: 19,18 | 10P 7 |
+| GXSetNumChans | 3: 16,15,15 | 23tt | 3: 16,14,14 | 6 7 7 |
+| GXSetNumIndStages | 1: 16 | 23tt | 1: 16 | 6 |
+| GXSetNumTevStages | 4: 16,15,15,15 | 23tt | 2: 16,14 | 6 7 |
+| GXSetNumTexGens | 3: 16,15,15 | 23tt | 3: 16,14,14 | 6 7 7 |
+| GXSetTevAlphaIn | 2: 19,18 | 9t (pop) | 2: 20,19 | 11P 31P!? |
+| GXSetTevAlphaOp | 2: 20,18 | 11t (pop) | 2: 21,19 | 13P 36P!? |
+| GXSetTevColor | 3: 23,22,22 | 11t (pop) | 3: 23,22,21 | 12P 13P 13P |
+| GXSetTevColorIn | 1: 19 | 9t (pop) | 1: 20 | 11P |
+| GXSetTevColorOp | 3: 20,18,17 | 11t (pop) | 3: 21,19,17 | 13P 37P!? 31P!? |
+| GXSetTevDirect | 1: 16 | 23tt | 1: 16 | 6 |
+| GXSetTevKAlphaSel | 1: 17 | 24tt | 1: 17 | 11P |
+| GXSetTevKColor | 1: 17 | 27tt (stop) | 1: 18 | 11P |
+| GXSetTevKColorSel | 1: 17 | 24tt | 1: 17 | 11P |
+| GXSetTevOrder | 4: 18,18,17,18 | 25tt | 4: 19,18,16,18 | 10P 14P 9 11P |
+| GXSetTevSwapMode | 2: 18,17 | 25tt | 2: 18,17 | 10P 13P |
+| GXSetTevSwapModeTable | 1: 19 | 9t (pop) | 1: 20 | 11P |
+| GXSetTexCoordGen2 | 4: 20,18,18,18 | 11t (pop) | 4: 22,17,17,18 | 14P 36P!? 40P!? 38P!? |
+| GXSetVtxAttrFmt | 3: 22tt,21tt,21tt | 10t (pop) | 2: 22,21 | 12P 25P!? |
+| GXSetVtxDesc | 6: 20tt,19tt,19tt,19tt,19tt,19tt | 27tttt | 4: 19,19,19,19 | 10P 12P 12P 12P |
+| GXSetZCompLoc | 2: 16,15 | 23tt | 2: 16,14 | 6 7 |
+| GXSetZMode | 3: 18,16,17 | 25tt | 3: 18,17,15 | 10P 8 9 |
+| GXLoadTexObj | 4: 12t,11t,11t,10 | 22ttt (stop) | 3: 17tt,12t,12t | 7 8 8 |
+
+`(pop)` in the `56f59f76` column: the walk stops at the dispatch's `pop` before `b X_old` (setters that push first), so the count is a lower bound without `X_old`'s own test.
+
+Fast-path prefix: instructions from the entry to the jump into `X_fast`. `P` = a push on the way: GCC moves the prologue below the test only for the one-byte setters. `!?` = a setter with 5+ arguments that calls `X_fast` with `bl` because of the stack argument, so the walker stops there. `56f59f76` reached its fast body after 4 instructions (`ldr, ldr, cmp, bne`), with no push for most setters. Variants tried and dropped: the fast body inlined after the test (`always_inline`: GXSetChanAmbColor's record path 20 to 26, GXSetChanMatColor 20 to 26; fast prefix not shorter); the word loaded through an address hidden from CSE (`asm`) so that the push could move below it (GCC still pushed first, 1 more instruction everywhere).
+
+Summary: the record path (C3 game thread, and `gxfifo=0` with a display list or a primitive open) is base's code within -1..+2 instructions per setter and clone, with no extra taken branch (base's GXSetVtxDesc, GXSetArray, GXSetCurrentMtx, GXLoadTexMtxImm had 2 taken branches; new has 0). Costs moved elsewhere: `gxfifo=1`'s prefix is 6-15 instructions against 4 (push/pop on most setters), and `gxfifo=0` with nothing recorded (C1) runs a tail call into `X_apply` (no inline apply, about +5-8 instructions against base). With `gxfifo=1` the default, that path only runs with `gxdirty=0` or `gxstatededup=1`.
+
+Not measured (no emulator in this session). Runs for later: `gxfifo=2` verify on the 4 scenes plus `map_sweep.py --area tik --story 30 --switches "gxfifo=2"`; `determ_ab.py` C1/C3/K `gxfifo` 0 against 1; `gw_diff` gor_01 `gxfifo` 0 against 1; `gx_perf_ab` base `6850a415` against `cd5f1096` in C1 (`gxfifo=0` and `1`) and C3. Expected: C3 equal to base; C1 `gxfifo=1` at most about 0.3-0.5 ms above `56f59f76`'s `gxfifo=1` (about 20 K calls, 2-11 more instructions each); C1 `gxfifo=0` still above base. Not explained by the disassembly: the earlier note that a layout with the old body inline and the clones kept gave the same +1 ms. If `gx_perf_ab` still shows C3 above base with this build, the instruction count is not the cause, and the next candidates are the image size (+134 KB of setter text; `X_old` copies) and the in-file callers that now inline setters (GXSetTevOp.constprop.0 0.8 to 4.3 KB, GXSetTevColorOp inlined).
 
 ## Heap margin (2026-11-27)
 

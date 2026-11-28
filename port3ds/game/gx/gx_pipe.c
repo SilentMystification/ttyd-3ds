@@ -1322,6 +1322,7 @@ void gx_pipe_cur_list(const void** list, u32* nbytes) {
 
 static const PPCWGPipe* s_slots_end; /* the end of the slots a pipe-mode run_commands reads */
 
+static int s_state_only, s_state_prim; /* gx_pipe_state_list: refuse primitives / one was found */
 static void run_commands(Reader* r, int from_list) {
     for (;;) {
         if (r->slot == NULL && r->p >= r->end) {
@@ -1335,6 +1336,10 @@ static void run_commands(Reader* r, int from_list) {
             continue; /* NOP, invalidate vertex cache */
         }
         if (op >= 0x80 && op < 0xC0) {
+            if (__builtin_expect(s_state_only, 0)) {
+                s_state_prim = 1;
+                return;
+            }
             u32 n = rd_u16(r);
             if (gx_dl_recording() && !from_list) {
                 put_u8(op);
@@ -1349,6 +1354,10 @@ static void run_commands(Reader* r, int from_list) {
             continue;
         }
         if (op == GXDL_OP_RAW_PRIM && r->slot == NULL) {
+            if (__builtin_expect(s_state_only, 0)) {
+                s_state_prim = 1;
+                return;
+            }
             u32 pf = rd_u8(r);
             u32 n = rd_u16(r);
             u32 count = rd_u32(r);
@@ -1407,44 +1416,15 @@ static void run_commands(Reader* r, int from_list) {
     }
 }
 
-/* nmap (gx_ret.c): a display list's state calls replayed as run_commands replays them from a list, without the
- * display-list cache; 0 at a primitive or an unknown command (nothing drawn, the bake is refused). */
+/* nmap (gx_ret.c): a display list's state calls replayed by run_commands itself (one replay path, so its inlining
+ * is unchanged), with primitives refused: 0 when the list holds one (nothing drawn, the bake is refused). */
 int gx_pipe_state_list(const void* list, u32 nbytes) {
     Reader r = {NULL, (const u8*)list, (const u8*)list + nbytes};
-    while (r.p < r.end) {
-        u32 op = rd_u8(&r);
-        if (op == 0x00 || op == 0x48 || op == 0x44) {
-            continue;
-        }
-        if (op >= GXDL_OP_PORT && op != GXDL_OP_RAW_PRIM) {
-            r.p--;
-            gx_dl_replay_port_op(&r.p, r.end);
-            continue;
-        }
-        switch (op) {
-        case 0x08:
-            rd_u8(&r);
-            rd_u32(&r);
-            break;
-        case 0x10: {
-            u32 count = (rd_u32(&r) >> 16) + 1;
-            for (u32 i = 0; i < count; i++) {
-                rd_u32(&r);
-            }
-            break;
-        }
-        case 0x20:
-        case 0x28:
-        case 0x30:
-        case 0x38:
-        case 0x61:
-            rd_u32(&r);
-            break;
-        default:
-            return 0; /* a primitive (0x80..0xBF, raw) or an unknown command */
-        }
-    }
-    return 1;
+    s_state_only = 1;
+    s_state_prim = 0;
+    run_commands(&r, 1);
+    s_state_only = 0;
+    return !s_state_prim;
 }
 
 static void run_pending_raw(void) {

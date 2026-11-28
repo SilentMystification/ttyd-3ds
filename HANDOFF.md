@@ -33,14 +33,17 @@ Design and as-built notes: `docs/PORT_3DS_NATIVE_RENDER.md`, section "`nmap` sta
 ## Compile status
 
 - 3DS dev build (`tools/port3ds/build.sh --dev --no-cia`, devkitARM container): **clean**, no warnings in changed files.
-- 3DS release (LTO) `--no-cia`: see "Release build" below.
+- 3DS release (LTO) `--no-cia`: **clean** (image-size check passed); hot sizes below.
 - Host test `tools/port3ds/gx_ret_test/build.sh && build/gx_ret_test/gx_ret_test`: **all checks passed** (delta on 2000 random states equals the calls; byte masks; version never in the delta; dependent calls refused; empty and out-of-room cases).
 - GameCube matching build: **pending** (needs the disc). Evidence it is unaffected: every `src/` change is inside `#ifdef TARGET_PORT`; the file with all `TARGET_PORT` blocks stripped is byte-identical to the base (`include/` untouched).
 - Note for this environment: the build image's `docker build` cannot fetch makerom / ccache through the agent proxy; the dev/release `--no-cia` builds were made with the pinned devkitARM base image (proxy CA added locally, nothing committed) and `TTYD_CCACHE=0`.
 
 ## Release build
 
-RELEASE_PLACEHOLDER
+`tools/port3ds/build.sh --no-cia` (LTO) of this branch and of the base `e7566d12` (a worktree), `arm-none-eabi-nm -S` compared:
+
+- First attempt showed the LTO inlining trap: `gx_dl_replay_port_op` (inlined into `run_commands` as its only caller) became a call once `gx_pipe_state_list` called it too, and `mapSetPolygonVtxDesc` / `mapSetLight` left the map draw path. Fixed: `gx_pipe_state_list` goes through `run_commands` itself (a `s_state_only` flag refuses primitives in its two primitive branches, +60 B), and the two map functions are `always_inline` under `TARGET_PORT`.
+- After the fix: no `GXSet*`/`GXLoad*` change except `GXSetArray.constprop.2` -40 and `GXInit` +8; `_mapDispMapObj` 1932 -> 2004 (+72: the `gx_ret_on` test and call); `bat_open` +40, `bat_close` +44, `form_end` +84, `call_slow` +32, `run_commands` +60, `plat_gpu_chunk_draw` +96 (untouched file: LTO partition noise, as the other `plat_gpu_*` +-4..32 lines); `mapSetMaterial` 3648 -> 488 (wrapper) + `mapSetMaterialL` 3244; `gx_call_list` 20416 -> 18020: the cold `gx_dlcache` `init()` (11 `plat_switch_int`, `memalign`, `plat_heap_note` calls) is no longer inlined into it because `gx_dlcache_enabled` has a second caller (`gx_dlcache_batches_on`); the hot body is the same calls. New: `nmapDrawParts` 5928 (noinline), `gx_ret_apply` 1052, `gx_ret_bake_state` 1136, `gx_ret_init` 628, the bake functions.
 
 ## Runs for measurement (exact)
 
@@ -66,4 +69,5 @@ Console: nothing new to probe (COPY mode only, same chunk path as gxchunk). Not 
 - Stage 2 key: assumes `mapSetMaterialL` reads nothing per frame beyond the key, the material, the map file and the excluded flags/modes. `nmap=2` (run 1, 7) is the check; usu_00 is the scene that exercises it.
 - A batch learned once and reused relies on `bat_open`'s checks (same as a GX-path succ-guess open). A batch whose slot was recycled for other lists fails the member compare and relearns.
 - Arena budget 1 MB default: large maps may hit it (counted as `bake room`, GX fallback).
-- LTO: `nmapDrawParts` is `noinline` so `_mapDispMapObj` with nmap=0 only gains one load + branch; sizes in "Release build".
+- LTO: `nmapDrawParts` is `noinline` so `_mapDispMapObj` with nmap=0 only gains one load + branch (+72 B); sizes in "Release build". Timing run 10 with nmap=0 against the base is the check that nothing regressed.
+- Push: `git push` and the GitHub API both returned 403 in the cloud session (no write access for this integration); the branch exists locally only unless re-pushed.

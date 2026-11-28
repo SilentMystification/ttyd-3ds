@@ -36,6 +36,11 @@ static void nmapFreeAll(void);
 #include "gxsub.h"
 #include <math.h>
 #include "driver/hitdrv.h"
+#ifdef TARGET_PORT
+// nmap calls these too: kept inline in the map draw path as with one caller (the LTO inlining trap)
+static inline __attribute__((always_inline)) void mapSetPolygonVtxDesc(MapObject* obj, MapFileMesh* mesh);
+static inline __attribute__((always_inline)) s32 mapSetLight(MapObject* obj, LightEntry** lights);
+#endif
 /** Single-precision sine for this file, routed through the double sin() of math.h. */
 #ifdef TARGET_PORT
 #define sinf mapdrv_sinf // the C library declares its own sinf

@@ -1175,6 +1175,9 @@ static u32 s_list_kind; /* what the running list held: 1 primitives, 2 port opco
 
 static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
     u32 done = 0;
+    if (__builtin_expect(gx_own_on, 0) && s_in_list) {
+        gx_own_lprim(n); /* switch gxown */
+    }
     if (gx_perf_on > 0) {
         if (s_in_list) {
             gx_perf.dl_verts += n;
@@ -1234,6 +1237,9 @@ void GXEnd(void) {
     s_in_begin = 0;
     gx_prim_open = 0;
     gx_rec_fast_update();
+    if (__builtin_expect(gx_own_on, 0)) {
+        gx_own_prim(s_begin_ra, s_nverts, (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe)); /* switch gxown */
+    }
     Reader r = {s_pipe, NULL, NULL};
     if (gx_dl_recording()) {
         /* The GameCube records the written bytes and decodes them with the
@@ -1488,6 +1494,10 @@ void GXCallDisplayList(void* list, u32 nbytes) {
 
 void gx_call_list(const void* list, u32 nbytes, const void* caller) {
     Reader r = {NULL, (const u8*)list, (const u8*)list + nbytes};
+    u32 own_fused = 0;
+    if (__builtin_expect(gx_own_on, 0)) {
+        gx_own_ev(GOE_LIST, caller); /* switch gxown */
+    }
     s_list_caller = (void*)caller;
     s_list_start = (const u8*)list;
     s_list_bytes = nbytes;
@@ -1504,6 +1514,7 @@ void gx_call_list(const void* list, u32 nbytes, const void* caller) {
             u32 done = gx_sdl_run((const u8*)list, nbytes, gx_sdl_hint);
             if (done != 0) {
                 s_list_kind |= 2;
+                own_fused = 1;
                 r.p += done;
             }
         }
@@ -1512,6 +1523,9 @@ void gx_call_list(const void* list, u32 nbytes, const void* caller) {
     }
     s_in_list = 0;
     s_list_caller = NULL;
+    if (__builtin_expect(gx_own_on, 0)) {
+        gx_own_list_end(s_list_kind, own_fused);
+    }
     if (gx_perf_on > 0) {
         gx_perf.t_dl += plat_ticks() - t0;
         gx_perf.dl_calls++;

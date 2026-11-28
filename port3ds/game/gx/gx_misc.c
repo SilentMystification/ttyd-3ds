@@ -135,6 +135,7 @@ void GXReadXfRasMetric(u32* xf_wait_in, u32* xf_wait_out, u32* ras_busy, u32* cl
 /* ---- Synchronisation ---- */
 
 void GXSetDrawSync(u16 token) {
+    GX_OWN_EV(GOE_FENCE); /* switch gxown */
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
@@ -152,6 +153,7 @@ void GXSetDrawSync(u16 token) {
  * is once it has translated them: the read is a fence (the game waits on the
  * token before it reuses memory the GPU may read, as smartGarbage does). */
 u16 GXReadDrawSync(void) {
+    GX_OWN_EV(GOE_FENCE); /* switch gxown */
     if (gx_rec_on()) {
         gx_rec_fence(GXF_SYNC);
         return gx_game.draw_sync_token;
@@ -161,6 +163,7 @@ u16 GXReadDrawSync(void) {
 }
 
 void GXDrawDone(void) {
+    GX_OWN_EV(GOE_FENCE); /* switch gxown */
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
@@ -179,6 +182,7 @@ void GXDrawDone(void) {
 }
 
 void GXPixModeSync(void) {
+    GX_OWN_EV(GOE_FENCE); /* switch gxown */
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
@@ -188,6 +192,7 @@ void GXPixModeSync(void) {
 /* ---- Bounding box ---- */
 
 void GXClearBoundingBox(void) {
+    GX_OWN_EV(GOE_BBOX); /* switch gxown */
     GX_CLOSE_PRIMITIVE();
     if (gx_rec_on()) {
         gx_rec_call(REC_ClearBoundingBox, NULL, 0);
@@ -197,6 +202,7 @@ void GXClearBoundingBox(void) {
 }
 
 void GXReadBoundingBox(u16* left, u16* top, u16* right, u16* bottom) {
+    GX_OWN_EV(GOE_BBOX); /* switch gxown */
     GX_CLOSE_PRIMITIVE();
     if (gx_rec_on()) {
         gx_rec_fence(GXF_READBACK); /* the box is the translator's, complete once it caught up */
@@ -212,6 +218,7 @@ void GXReadBoundingBox(u16* left, u16* top, u16* right, u16* bottom) {
 /* ---- Pixel peek ---- */
 
 void GXPeekARGB(u16 x, u16 y, u32* color) {
+    GX_OWN_EV(GOE_FENCE); /* switch gxown */
     GX_CLOSE_PRIMITIVE();
     gx_pipe_reset();
     if (gx_rec_on()) {
@@ -338,6 +345,7 @@ static u32 clear_rgba(void) {
 }
 
 void GXCopyTex(void* dest, GXBool clear) {
+    GX_OWN_EV(GOE_COPY); /* switch gxown */
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
@@ -386,6 +394,7 @@ static s32 frame_clear_override(void) {
 
 /* Ends the frame: the EFB goes to the screen. */
 void GXCopyDisp(void* dest, GXBool clear) {
+    GX_OWN_EV(GOE_COPY); /* switch gxown */
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
@@ -394,10 +403,16 @@ void GXCopyDisp(void* dest, GXBool clear) {
         gx_rec_frame();
         const u32 w[3] = {(u32)dest, clear, (u32)__builtin_return_address(0)};
         gx_rec_call(REC_CopyDisp, w, 3);
+        if (__builtin_expect(gx_own_on, 0)) {
+            gx_own_frame();
+        }
         return;
     }
     gx_rec_frame();
     gx_copy_disp(dest, clear, __builtin_return_address(0));
+    if (__builtin_expect(gx_own_on, 0)) {
+        gx_own_frame(); /* switch gxown: the frame's counts */
+    }
 }
 
 void gx_copy_disp(void* dest, GXBool clear, const void* caller) {

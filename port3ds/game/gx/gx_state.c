@@ -73,6 +73,9 @@ static void rec(u32 id, const u32* words, u32 n) {
                 gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0])); \
                 return;                                                \
             }                                                          \
+            if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {          \
+                gx_own_set(REC_##id, __builtin_return_address(0));     \
+            }                                                          \
             GX_CLOSE_PRIMITIVE();                                      \
             if (gx_dl_recording()) {                                   \
                 const u32 w_[] = {__VA_ARGS__};                        \
@@ -94,6 +97,9 @@ static void rec(u32 id, const u32* words, u32 n) {
             if (__builtin_expect(rw_ == 1, 1)) {    \
                 gx_rec_call(REC_##id, NULL, 0);     \
                 return;                             \
+            }                                       \
+            if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {\
+                gx_own_set(REC_##id, __builtin_return_address(0)); \
             }                                       \
             GX_CLOSE_PRIMITIVE();                   \
             if (gx_dl_recording()) {                \
@@ -117,6 +123,9 @@ static void rec(u32 id, const u32* words, u32 n) {
                 const u32 w_[] = {__VA_ARGS__};                        \
                 gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0])); \
                 return;                                                \
+            }                                                          \
+            if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {          \
+                gx_own_set(REC_##id, __builtin_return_address(0));     \
             }                                                          \
             GX_CLOSE_PRIMITIVE();                                      \
             if (gx_rec_on()) {                                         \
@@ -1085,6 +1094,9 @@ void GXSetLineWidth(u8 width, GXTexOffset texOffsets) {
 /* ---- Textures (objects live in gx_tex.c; loading a map is state) ---- */
 
 void GXLoadTexObj(GXTexObj* obj, GXTexMapID id) {
+    if (__builtin_expect(gx_own_on, 0)) {
+        gx_own_set(REC_LoadTexObj, __builtin_return_address(0)); /* gxown (no REC macro here) */
+    }
     GX_CLOSE_PRIMITIVE();
     if (gx_dl_recording()) {
         u32 words[1 + sizeof(GxTexObj) / 4];
@@ -1134,6 +1146,9 @@ void GXLoadTexObj(GXTexObj* obj, GXTexMapID id) {
 }
 
 void GXLoadTlut(GXTlutObj* tlut_obj, u32 tlut_name) {
+    if (__builtin_expect(gx_own_on, 0)) {
+        gx_own_set(REC_LoadTlut, __builtin_return_address(0)); /* gxown (no REC macro here) */
+    }
     GX_CLOSE_PRIMITIVE();
     if (gx_dl_recording() || gx_rec_on()) {
         u32 words[1 + sizeof(GxTlutObj) / 4];

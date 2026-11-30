@@ -43,15 +43,21 @@ int plat_log_level(void);
  * appended to latest.log by the SD worker. */
 void plat_log_always(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
-/* ---- Retail mode (plat/switches.c; docs/PORT_3DS_TESTING.md "Retail mode") ----
- * All debugging off: no log, no stats, counters, verify modes, dumps or test hooks, no update server or
- * supervisor heartbeat (unless the devupdate switch or setting asks), the HUD at most fps. Decided at boot:
- * switch retail=1/retail=0, else the Select menu setting, else off; always on in a TTYD_RETAIL build. */
+/* ---- Debug mode (plat/switches.c; docs/PORT_3DS_TESTING.md "Debug mode") ----
+ * One master setting for every debug and background facility. Debug mode off ("retail mode", the same thing):
+ * no log, no stats, counters, verify modes, dumps or test hooks, no update server, supervisor heartbeat,
+ * watchdog or guard thread, the HUD at most fps; only the crash handler stays (no cost until a fault). Decided
+ * at boot: switch debug=0/1 (retail=1 is debug=0), else the Options "Debug mode" setting (auto = on in a
+ * development build, off in a tagged release); always off in a TTYD_RETAIL build.
+ * plat_retail() is true when Debug mode is off. */
 extern int plat_retail_on;
 static inline int plat_retail(void) { return PLAT_RETAIL_BUILD || plat_retail_on; }
-int plat_retail_booted(void);  /* the mode this launch booted in */
-int plat_retail_setting(void); /* the stored setting: what the next launch does */
-void plat_retail_set(int on);  /* the Select menu; see switches.c for what changes at once */
+static inline int plat_debug(void) { return !plat_retail(); }
+int plat_retail_booted(void); /* 1: this launch booted with Debug mode off */
+int plat_debug_wanted(void);  /* what the next launch does (a debug=/retail= switch, else the setting) */
+int plat_debug_forced(void);  /* 1: a debug=/retail= switch decides, the setting does not */
+void plat_debug_set(int on);  /* the menus: stores Debug mode on/off; see switches.c for what changes at once */
+void plat_debug_option_changed(void); /* plat/options.c: the "debugmode" option changed */
 
 /* ---- Debug switches (plat/switches.c) ----
  * Words from sdmc:/3ds/ttyd/debug3ds.txt and the 3dslink arguments, for
@@ -121,9 +127,12 @@ void plat_quit(int relaunch) __attribute__((noreturn));
  * (59.83 Hz), standing in for the GameCube's retrace interrupt. */
 void plat_vblank_start(void (*handler)(void));
 uint32_t plat_vblank_count(void);
+/* Blocks (kernel address arbiter, no poll) until the vblank thread has counted past `count` (a value of
+ * plat_vblank_count). Returns at once when it already has. Before plat_vblank_start: one gspWaitForVBlank. */
+void plat_vblank_wait_past(uint32_t count);
 
-/* ---- Select menu (plat/menu.c) ---- */
-/* The menu's "Return to title" holds the GameCube reset button until the
+/* ---- Options menu, Settings tab (plat/menu.c) ---- */
+/* "Reboot Game" holds the GameCube reset button until the
  * game has seen it (OSGetResetButtonState). */
 int plat_reset_requested(void);
 
@@ -155,7 +164,8 @@ const char* plat_build_string(void); /* "#<commits> <hash>" */
  *
  * Tiers: QTM (2 MiB application part of the New 3DS extra RAM), LINEAR
  * (linear heap: CPU, GPU and DSP reach it), HEAP (ordinary cached FCRAM, CPU
- * only). VRAM is not a tier: the CPU cannot map it, it needs transfers.
+ * only), VRAM (switch gpuplace only: PLAT_PF_GPU_ONLY placements, the CPU
+ * cannot write it; it opens after the renderer's fixed targets).
  * Rules: a GPU_READ/GPU_WRITE placement is not put in QTM unless the switch
  * "qtmgpu" says the GPU check passed (unverified on hardware); a DSP
  * placement is never put in QTM. The switch
@@ -166,6 +176,7 @@ enum {
     PLAT_TIER_QTM = 0,
     PLAT_TIER_LINEAR,
     PLAT_TIER_HEAP,
+    PLAT_TIER_VRAM,
     PLAT_TIER_COUNT,
     PLAT_TIER_NONE = 0xFF /* ends a tier list */
 };
@@ -173,7 +184,8 @@ enum {
     PLAT_PF_CPU_SHARED = 1, /* several cores touch it every frame */
     PLAT_PF_GPU_READ = 2,
     PLAT_PF_GPU_WRITE = 4,
-    PLAT_PF_DSP = 8
+    PLAT_PF_DSP = 8,
+    PLAT_PF_GPU_ONLY = 16 /* the CPU never touches it (GPU writes, transfers): may live in VRAM */
 };
 /* PLAT_PREFS(PLAT_TIER_QTM, PLAT_TIER_HEAP): an ordered tier list, best first. */
 #define PLAT_PREFS(...) ((const uint8_t[]){__VA_ARGS__, PLAT_TIER_NONE})
@@ -182,6 +194,13 @@ enum {
 int plat_place_register(const char* name, size_t bytes, size_t align, const uint8_t* prefs, unsigned flags);
 void plat_place_priority(int handle, int priority); /* before packing; lower packs first */
 void plat_place_set_manifest(void (*fn)(void));     /* called by plat_memplace_init before packing */
+/* Budgets a placement at boot for an owner that registers it later: the later plat_place_register of the same name
+ * (bytes not larger) gets this handle and its tier. Up-front budgeting: a late, large registration cannot take a tier
+ * from the placements ranked before it. */
+int plat_place_reserve(const char* name, size_t bytes, size_t align, const uint8_t* prefs, unsigned flags);
+int plat_place_policy(void);          /* switch gpuplace: the measured tier policy is on */
+void plat_place_release(int handle);  /* a VRAM placement gives its memory back (nothing on the GPU reads it any more) */
+int plat_place_retry(int handle);     /* a released or unplaced VRAM placement tries VRAM again: 1 placed */
 void* plat_place_alloc(int handle, size_t size, size_t align);
 /* Compatibility ids: the platform's own placements, registered at init in
  * this order, so an id is also its handle. */

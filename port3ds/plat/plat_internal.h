@@ -54,6 +54,7 @@ int plat_devupdate_enabled(void);
 int plat_devupdate_wanted(void);     /* the option as set (or its default): what the next launch does */
 void plat_devupdate_address(char* out, size_t n); /* "ip:port" while the server runs, else "" */
 void plat_relaunch(void);            /* restart the title now with the current switches (does not return) */
+int plat_save_busy(void);            /* 1 while the card layer has a save write queued or running */
 void plat_devupdate_init(void);      /* starts the server when the switch is on */
 void plat_devupdate_stop(void);
 void plat_devupdate_frame(void);     /* game thread, each frame: pauses there during an update */
@@ -72,6 +73,11 @@ void plat_calib_mode_run(void) __attribute__((noreturn));
 /* menu.c: returns 1 while the Select menu is open (it consumed the input). */
 int plat_menu_input(uint32_t held, uint32_t down);
 void plat_qtm_usage(uint32_t* used, uint32_t* total); /* memplace.c: QTM RAM placed and available, bytes (0, 0 when not mapped) */
+void plat_gpu_place_manifest(void);         /* gpu.c: gpuplace reserves the renderer's late placements (memplace.c calls it) */
+void plat_memplace_vram_open(uint32_t budget); /* memplace.c: gpuplace opens the VRAM tier (gpu.c, after the fixed targets) */
+uint32_t plat_gpu_submit_seq(void);             /* gpu.c: the last record handed to the render thread */
+uint32_t plat_gpu_done_seq(void);               /* gpu.c: the last record done on the GPU (gpufence) */
+void plat_gpu_clean(const void* p, uint32_t bytes); /* gpu.c: CPU-written data the GPU reads, out of the CPU cache (switch gpustore) */
 uint32_t plat_gpu_vram_largest_kb(void);              /* gpu.c: the largest block vramAlloc can still give (probes; not every frame) */
 void plat_tex_epoch_bump(void);      /* gpu.c (gxone): a texture object's data or size changed; any thread */
 void plat_pause_grey(void);          /* pause look: the top screen's last frame, greyed and darker (both eyes); the game's next frame replaces it */
@@ -81,8 +87,10 @@ void plat_pause_begin(void);        /* a menu pauses the game thread: hold the w
 void plat_pause_end(void);           /* ...and undo it, counting the time for plat_paused_ticks */
 void plat_pause_add_ticks(uint64_t ticks);
 void plat_pause_dump(int tick);      /* test aid: the frozen top screen as shots/pNNNNN.ppm */
-void plat_updater_screen(int on);    /* the updater screen (devupdate) replaces the bottom screen (on) or the previous screen returns (off) */
-void plat_updater_draw(const char* title, const char* build, const char* line, int percent); /* title row, build line, one status line, progress bar; the log below keeps scrolling */
+void plat_updater_screen(int on);    /* the updater screen (devupdate) takes the whole bottom screen (on: cleared, the log and HUD go to their buffers only) or the previous screen returns (off) */
+/* rows lines of 40 characters (+NUL each) with a colour kind per row (DevUpdateLineKind), drawn by the CPU (fbtext).
+ * recovery: after a crash, no console lock, no screen-up check (the crash screen owns the bottom). */
+void plat_updater_lines(const char* lines, const uint8_t* kinds, int rows, int recovery);
 void plat_console_menu_mode(int on); /* on: a menu covers the whole screen and the log goes to a buffer only; off: HUD and log are repainted from the buffers. Caller holds the console lock */
 void plat_console_log(const char* s, size_t n); /* the console writer's text, under the console lock: buffered, and shown unless a menu covers the screen */
 void plat_menu_shot_tick(void);      /* switch shotbottom=N: bottom screen to shots/bNNNNN.ppm */

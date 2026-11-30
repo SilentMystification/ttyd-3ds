@@ -336,7 +336,7 @@ if(TTYD_GX_O3)
     set_source_files_properties(${_gx_sources} TARGET_DIRECTORY ttyd_port_game PROPERTIES COMPILE_OPTIONS "-O3")
 endif()
 
-#   TTYD_RETAIL: the retail build (build.sh --retail; docs/PORT_3DS_TESTING.md, "Retail mode"): the port's logging
+#   TTYD_RETAIL: the retail build (build.sh --retail; docs/PORT_3DS_TESTING.md, "Debug mode"): the port's logging
 #                (PLOG_*, OSReport, tst_log), the gxstats/gxphase/texframe timers and the PMU hooks compile out, and
 #                retail mode is always on. Only the port's two halves get the define: the decomp sources build as before.
 option(TTYD_RETAIL "Retail build: logging and instrumentation compiled out" OFF)
@@ -364,7 +364,7 @@ add_executable(ttyd
 add_dependencies(ttyd ttyd_rels)
 # --no-enum-size-warning: the two enum ABIs are mixed on purpose (see above).
 # --wrap=svcBreak: the crash library turns every svcBreak (libctru and citro3d panics too) into a crash report
-target_link_options(ttyd PRIVATE -Wl,--gc-sections -Wl,--wrap=svcBreak -Wl,--wrap=fmod -Wl,--wrap=threadCreate -Wl,--wrap=fopen -Wl,--wrap=open -Wl,--wrap=opendir -Wl,--wrap=remove -Wl,--wrap=rename -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=fsync -Wl,--wrap=stat -Wl,--wrap=C3D_TexInitWithParams -Wl,--wrap=C3D_TexBind -Wl,--wrap=C3D_TexDelete -Wl,--wrap=C3D_FrameEnd -Wl,--no-enum-size-warning
+target_link_options(ttyd PRIVATE -Wl,--gc-sections -Wl,--wrap=svcBreak -Wl,--wrap=fmod -Wl,--wrap=threadCreate -Wl,--wrap=fopen -Wl,--wrap=open -Wl,--wrap=opendir -Wl,--wrap=remove -Wl,--wrap=rename -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=fsync -Wl,--wrap=stat -Wl,--wrap=C3D_TexInitWithParams -Wl,--wrap=C3D_TexBind -Wl,--wrap=C3D_TexDelete -Wl,--wrap=C3D_FrameEnd -Wl,--wrap=gfxScreenSwapBuffers -Wl,--no-enum-size-warning
     -Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/ttyd.map)
 if(TTYD_LTO)
     target_link_options(ttyd PRIVATE -flto=auto -O2)

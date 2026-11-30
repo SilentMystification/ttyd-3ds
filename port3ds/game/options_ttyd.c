@@ -3,10 +3,11 @@
  * The platform stores the values (sdmc:/3ds/ttyd/options.txt); this file is the
  * game data: the labels, the defaults, and the button mapping.
  *
- * Pages: Controls (GameCube button remap, C-stick source), Display (3D, bottom
- * screen HUD, texture filter), Audio (master volume), Performance (quality: stored only),
- * Language (PAL builds only: stored only), Debug (debug mode: the developer Select
- * menu on, auto (development builds only) or off).
+ * Pages (the tabs between the platform's Settings and Debug tabs): Controls (GameCube button
+ * remap, C-stick source), Display (3D, bottom screen HUD, texture filter, quality), Sound
+ * (master volume), Performance (quality: stored only, and the HUD again). The PAL language
+ * (stored only) goes on the platform's Settings tab. Debug mode, the reboot and the exits
+ * are the platform's own rows (plat/menu.c).
  *
  * The settings that only other code reads (3D, quality, language) have their
  * getters in include/plat/options.h (opt_get_stereo3d and friends). */
@@ -31,26 +32,13 @@ static const char* const k_onoff_names[] = {"off", "on", NULL};
 static const char* const k_hud_names[] = {"off", "FPS only", "full", NULL};
 static const char* const k_texfilter_names[] = {"game", "linear", "mip", "nearest", NULL};
 static const char* const k_quality_names[] = {"auto", "high", "fast", NULL};
-static const char* const k_debug_names[] = {"auto", "on", "off", NULL}; /* PLAT_OPT_DEBUG_* order */
 #ifdef VERSION_G8MP01
 static const char* const k_lang_names[] = {"English", "Deutsch", "Francais", "Espanol", "Italiano", NULL};
 #endif
 
-static const char* const k_pages[] = {"Controls", "Display", "Audio", "Performance",
-#ifdef VERSION_G8MP01
-                                      "Language",
-#endif
-                                      "Debug", NULL};
-enum {
-    PAGE_CONTROLS,
-    PAGE_DISPLAY,
-    PAGE_AUDIO,
-    PAGE_PERF,
-#ifdef VERSION_G8MP01
-    PAGE_LANG,
-#endif
-    PAGE_DEBUG, /* the last page */
-};
+static const char* const k_pages[] = {"Controls", "Display", "Sound", "Performance", NULL};
+static const char* const k_tabs[] = {"Ctrl", "Display", "Sound", "Perf", NULL}; /* the tab bar's short titles */
+enum { PAGE_CONTROLS, PAGE_DISPLAY, PAGE_SOUND, PAGE_PERF };
 
 /* Pad button keys, in the order of the pad layer's GC button enum (pad.c). */
 static const char* const k_pad_keys[8] = {"pad_a", "pad_b", "pad_x", "pad_y", "pad_z", "pad_l", "pad_r", "pad_start"};
@@ -75,15 +63,16 @@ static const PlatOptItem k_items[] = {
 
     {PLAT_OPT_KEY_TEXFILTER, "Texture filter", PLAT_OPT_CHOICE, PAGE_DISPLAY, PLAT_OPT_TEXFILTER_GAME, 0, 0, 0,
      k_texfilter_names, NULL},
+    {PLAT_OPT_KEY_QUALITY, "Quality", PLAT_OPT_CHOICE, PAGE_DISPLAY, PLAT_OPT_QUALITY_AUTO, 0, 0, 0, k_quality_names, NULL},
 
-    {PLAT_OPT_KEY_VOLUME, "Master volume", PLAT_OPT_RANGE, PAGE_AUDIO, 100, 0, 100, 10, NULL, "%"},
+    {PLAT_OPT_KEY_VOLUME, "Master volume", PLAT_OPT_RANGE, PAGE_SOUND, 100, 0, 100, 10, NULL, "%"},
 
-    {PLAT_OPT_KEY_QUALITY, "Quality", PLAT_OPT_CHOICE, PAGE_PERF, PLAT_OPT_QUALITY_AUTO, 0, 0, 0, k_quality_names, NULL},
+    /* Quality and the HUD again (the same keys and values as on Display): they decide the frame rate too. */
+    {PLAT_OPT_KEY_QUALITY, "Quality mode", PLAT_OPT_CHOICE, PAGE_PERF, PLAT_OPT_QUALITY_AUTO, 0, 0, 0, k_quality_names, NULL},
+    {PLAT_OPT_KEY_HUD, "FPS / perf HUD", PLAT_OPT_CHOICE, PAGE_PERF, PLAT_OPT_HUD_FULL, 0, 0, 0, k_hud_names, NULL},
 #ifdef VERSION_G8MP01
-    {PLAT_OPT_KEY_LANGUAGE, "Game language", PLAT_OPT_CHOICE, PAGE_LANG, 0, 0, 0, 0, k_lang_names, NULL},
+    {PLAT_OPT_KEY_LANGUAGE, "Game language", PLAT_OPT_CHOICE, PLAT_OPT_PAGE_SETTINGS, 0, 0, 0, 0, k_lang_names, NULL},
 #endif
-
-    {PLAT_OPT_KEY_DEBUGMODE, "Debug mode", PLAT_OPT_CHOICE, PAGE_DEBUG, PLAT_OPT_DEBUG_AUTO, 0, 0, 0, k_debug_names, NULL},
 };
 
 static void on_change(const char* key, int32_t value) {
@@ -105,7 +94,7 @@ static void on_change(const char* key, int32_t value) {
      * language are read through their opt_get_* getters. */
 }
 
-static const PlatOptMenu k_menu = {k_pages, k_items, (int32_t)(sizeof(k_items) / sizeof(k_items[0])), on_change};
+static const PlatOptMenu k_menu = {k_pages, k_items, (int32_t)(sizeof(k_items) / sizeof(k_items[0])), on_change, k_tabs};
 
 /* PADInit calls this: registers the list, which also applies the stored values. */
 void port_options_init(void) { plat_options_register(&k_menu); }

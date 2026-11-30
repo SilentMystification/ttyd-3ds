@@ -1,17 +1,24 @@
-/* Player options menu: the generic list UI (see include/plat/options.h).
+/* Player options menu: the generic tabbed list UI (see include/plat/options.h).
+ *
+ * Tabs, left to right: the platform's Settings tab (plat/menu.c rows: Reboot Game, the exits, Debug mode, then
+ * any game item on PLAT_OPT_PAGE_SETTINGS), one tab per page of the game's list, and the platform's Debug tab
+ * (plat/menu.c rows, then game items on PLAT_OPT_PAGE_DEBUG), which is there only while Debug mode is on.
  *
  * Bottom console rows (1-based, 40 columns; the menu covers the whole screen
  * while it is open, and the HUD and log come back on close, see plat/menu.c):
- *   1        title, page number, [Close] button
- *   3-24     the page's items (scrolls when there are more than 22)
+ *   1        the tab bar, the current tab in [brackets]
+ *   2        the current tab's full title, the uptime ("up 1:23:45"), [Close] button
+ *   3-24     the tab's rows (scrolls when there are more than 22)
+ *   26-28    help for the selected row (platform rows)
+ *   29       status: the result of the last action, else a pending-restart note
  *   30       key help
- * Keys: L/R page, Up/Down move, Left/Right change a value, A changes it too
- * (or runs a reset), B or SELECT closes. Touch: tap an item to select and
- * change it, tap the title to turn the page, tap [Close] to close.
+ * Keys: L/R tab, Up/Down move, Left/Right change a value, A changes it too
+ * (or runs an action), B or SELECT closes. Touch: tap a tab, tap a row to
+ * select and change it (as A), tap [Close] to close.
  *
  * The menu runs as a loop inside the frame hook, so the game thread stands
  * still and game time does not advance; the loop keeps the system alive
- * (HOME, sleep) through plat_frame_poll and holds the watchdog.
+ * (HOME, sleep) through plat_frame_poll and holds the watchdog. Closed, it costs nothing.
  */
 #include <stdio.h>
 #include <string.h>
@@ -23,14 +30,24 @@
 
 #define FIRST_ROW 3
 #define VISIBLE 22
-#define MAX_PAGE_ITEMS 24
+#define HELP_ROW 26
+#define HELP_ROWS 3
+#define STATUS_ROW 29
+#define MAX_TAB_ROWS 32
+#define MAX_TABS 12
+
+typedef struct {
+    int sys; /* 1: a platform row (plat_sys_rows), 0: a game item */
+    int idx;
+} Entry;
 
 static int s_open;
-static int s_page, s_sel, s_scroll;
+static int s_tab, s_sel, s_scroll;
 static int s_redraw;
-static int s_idx[MAX_PAGE_ITEMS]; /* menu item indexes of the current page */
-static int s_idx_n;
-static char s_note[24];
+static Entry s_ent[MAX_TAB_ROWS]; /* the current tab's rows */
+static int s_ent_n;
+static char s_note[41];
+static int s_bar_x0[MAX_TABS], s_bar_x1[MAX_TABS]; /* tab bar columns (0-based, end exclusive) for touch */
 
 static int page_count(const PlatOptMenu* m) {
     int n = 0;
@@ -40,16 +57,62 @@ static int page_count(const PlatOptMenu* m) {
     return n;
 }
 
-static void build_page(const PlatOptMenu* m) {
-    s_idx_n = 0;
-    for (int i = 0; i < m->item_count && s_idx_n < MAX_PAGE_ITEMS; i++) {
-        if (m->items[i].page == s_page) {
-            s_idx[s_idx_n++] = i;
+static int tab_count(const PlatOptMenu* m) {
+    int n = page_count(m) + 2;
+    return n > MAX_TABS ? MAX_TABS : n;
+}
+static int debug_tab(const PlatOptMenu* m) { return tab_count(m) - 1; }
+static int tab_visible(const PlatOptMenu* m, int t) { return t != debug_tab(m) || plat_debug(); }
+
+/* The game page of a tab, or PLAT_OPT_PAGE_SETTINGS / _DEBUG for the platform's tabs. */
+static int tab_page(const PlatOptMenu* m, int t) {
+    return t == 0 ? PLAT_OPT_PAGE_SETTINGS : t == debug_tab(m) ? PLAT_OPT_PAGE_DEBUG : t - 1;
+}
+
+static const char* tab_title(const PlatOptMenu* m, int t) {
+    int p = tab_page(m, t);
+    return p == PLAT_OPT_PAGE_SETTINGS ? "Settings" : p == PLAT_OPT_PAGE_DEBUG ? "Debug" : m->pages[p];
+}
+
+static const char* tab_short(const PlatOptMenu* m, int t) {
+    int p = tab_page(m, t);
+    if (p >= 0 && m->tabs != NULL) {
+        return m->tabs[p];
+    }
+    return tab_title(m, t);
+}
+
+static void build_tab(const PlatOptMenu* m) {
+    s_ent_n = 0;
+    int page = tab_page(m, s_tab);
+    if (page < 0) {
+        int n = 0;
+        plat_sys_rows(page == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS : PLAT_SYS_DEBUG, &n);
+        for (int i = 0; i < n && s_ent_n < MAX_TAB_ROWS; i++) {
+            s_ent[s_ent_n++] = (Entry){1, i};
         }
     }
-    if (s_sel >= s_idx_n) {
-        s_sel = s_idx_n ? s_idx_n - 1 : 0;
+    for (int i = 0; i < m->item_count && s_ent_n < MAX_TAB_ROWS; i++) {
+        if (m->items[i].page == page) {
+            s_ent[s_ent_n++] = (Entry){0, i};
+        }
     }
+    if (s_sel >= s_ent_n) {
+        s_sel = s_ent_n ? s_ent_n - 1 : 0;
+    }
+}
+
+static void enter_tab(const PlatOptMenu* m, int t) {
+    s_tab = t;
+    s_sel = 0;
+    s_scroll = 0;
+    s_note[0] = '\0';
+    plat_sys_disarm();
+    int page = tab_page(m, t);
+    if (page < 0) {
+        plat_sys_tab_entered(page == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS : PLAT_SYS_DEBUG);
+    }
+    build_tab(m);
 }
 
 static int count_names(const PlatOptItem* it) {
@@ -60,7 +123,7 @@ static int count_names(const PlatOptItem* it) {
     return n;
 }
 
-void plat_options_menu_open(void) {
+static void open_at(int debug) {
     const PlatOptMenu* m = plat_options_menu();
     if (m == NULL) {
         PLOG_W("options: no option list registered");
@@ -68,10 +131,17 @@ void plat_options_menu_open(void) {
     }
     s_open = 1;
     s_redraw = 1;
-    s_note[0] = '\0';
-    build_page(m);
+    int t = debug ? debug_tab(m) : s_tab; /* else the tab of the last visit */
+    if (t < 0 || t >= tab_count(m) || !tab_visible(m, t)) {
+        t = 0;
+    }
+    enter_tab(m, t);
 }
 
+void plat_options_menu_open(void) { open_at(0); }
+void plat_options_menu_open_debug(void) { open_at(1); }
+void plat_options_menu_close(void) { s_open = 0; }
+void plat_options_menu_status(const char* text) { snprintf(s_note, sizeof(s_note), "%s", text); }
 int plat_options_menu_is_open(void) { return s_open; }
 void plat_options_menu_redraw(void) { s_redraw = 1; }
 
@@ -82,48 +152,142 @@ static void put(int row, const char* text) {
     }
 }
 
+/* Row 1: " Settings Ctrl Display ...", the current tab between '[' and ']' (the separators). */
+static void draw_tabs(const PlatOptMenu* m) {
+    char line[41];
+    memset(line, ' ', 40);
+    line[40] = '\0';
+    int x = 0, prev_cur = 0;
+    for (int t = 0; t < tab_count(m); t++) {
+        s_bar_x0[t] = s_bar_x1[t] = -1;
+        if (!tab_visible(m, t)) {
+            continue;
+        }
+        const char* name = tab_short(m, t);
+        int len = (int)strlen(name);
+        if (x + 1 + len > 40) {
+            break; /* no room (a game with more pages than fit): the tab is reached with L/R only */
+        }
+        line[x] = t == s_tab ? '[' : prev_cur ? ']' : ' ';
+        memcpy(line + x + 1, name, (size_t)len);
+        s_bar_x0[t] = x;
+        s_bar_x1[t] = x + 1 + len;
+        x += 1 + len;
+        prev_cur = t == s_tab;
+    }
+    if (prev_cur && x < 40) {
+        line[x] = ']';
+    }
+    put(1, line);
+}
+
+static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* line, int n) {
+    char val[24] = "";
+    const char* label;
+    if (e->sys) {
+        int cnt = 0;
+        const PlatSysRow* r = &plat_sys_rows(tab_page(m, s_tab) == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS
+                                                                                          : PLAT_SYS_DEBUG,
+                                             &cnt)[e->idx];
+        label = r->label;
+        if (r->value != NULL) {
+            r->value(val, (int)sizeof(val));
+        }
+    } else {
+        const PlatOptItem* it = &m->items[e->idx];
+        label = it->label;
+        if (it->kind == PLAT_OPT_CHOICE) {
+            snprintf(val, sizeof(val), "< %s >", it->names[plat_opt_get(it->key, it->def)]);
+        } else if (it->kind == PLAT_OPT_RANGE) {
+            snprintf(val, sizeof(val), "< %d%s >", plat_opt_get(it->key, it->def), it->suffix ? it->suffix : "");
+        }
+    }
+    snprintf(line, (size_t)n, "%c %-21.21s %-16.16s", selected ? '>' : ' ', label, val);
+}
+
+/* The help text in up to HELP_ROWS lines, broken at spaces. */
+static void draw_help(const char* text) {
+    const char* p = text != NULL ? text : "";
+    for (int r = 0; r < HELP_ROWS; r++) {
+        char line[41];
+        while (*p == ' ') {
+            p++;
+        }
+        int len = (int)strlen(p);
+        if (len > 40) {
+            len = 40;
+            while (len > 0 && p[len] != ' ') {
+                len--;
+            }
+            if (len == 0) {
+                len = 40;
+            }
+        }
+        memcpy(line, p, (size_t)len);
+        line[len] = '\0';
+        put(HELP_ROW + r, line);
+        p += len;
+    }
+}
+
 static void draw(const PlatOptMenu* m) {
     if (!plat_console_ready() || !plat_console_trylock()) {
         return; /* try again next loop */
     }
     s_redraw = 0;
     plat_console_menu_mode(1);
-    char line[48], buf[48];
-    int pages = page_count(m);
+    char line[48];
+    draw_tabs(m);
     memset(line, ' ', 40);
     line[40] = '\0';
-    snprintf(buf, sizeof(buf), " OPTIONS: %s (%d/%d)", m->pages[s_page], s_page + 1, pages);
+    char buf[48];
+    snprintf(buf, sizeof(buf), " %s", tab_title(m, s_tab));
     memcpy(line, buf, strlen(buf) < 30 ? strlen(buf) : 30);
+    plat_uptime_text(buf, (int)sizeof(buf));
+    size_t ul = strlen(buf) < 16 ? strlen(buf) : 16;
+    memcpy(line + 30 - ul, buf, ul); /* right-aligned before [ Close ] (tab titles are <= 12 characters) */
     memcpy(line + 31, "[ Close ]", 9);
-    put(1, line);
-    put(2, "");
+    put(2, line);
     for (int r = 0; r < VISIBLE; r++) {
         int k = s_scroll + r;
-        if (k >= s_idx_n) {
+        if (k >= s_ent_n) {
             put(FIRST_ROW + r, "");
             continue;
         }
-        const PlatOptItem* it = &m->items[s_idx[k]];
-        char val[24] = "";
-        if (it->kind == PLAT_OPT_CHOICE) {
-            int v = plat_opt_get(it->key, it->def);
-            snprintf(val, sizeof(val), "< %s >", it->names[v]);
-        } else if (it->kind == PLAT_OPT_RANGE) {
-            snprintf(val, sizeof(val), "< %d%s >", plat_opt_get(it->key, it->def), it->suffix ? it->suffix : "");
-        } else {
-            snprintf(val, sizeof(val), "%s", s_note);
-        }
-        snprintf(line, sizeof(line), "%c %-18.18s %-19.19s", k == s_sel ? '>' : ' ', it->label, val);
+        row_text(m, &s_ent[k], k == s_sel, line, (int)sizeof(line));
         put(FIRST_ROW + r, line);
     }
-    for (int r = FIRST_ROW + VISIBLE; r < 30; r++) {
-        put(r, "");
+    put(FIRST_ROW + VISIBLE, "");
+    const char* help = NULL;
+    if (s_sel < s_ent_n && s_ent[s_sel].sys) {
+        int cnt = 0;
+        help = plat_sys_rows(tab_page(m, s_tab) == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS : PLAT_SYS_DEBUG,
+                             &cnt)[s_ent[s_sel].idx]
+                   .help;
     }
-    put(30, "L/R page Up/Dn move </> change B close");
+    draw_help(help);
+    int page = tab_page(m, s_tab);
+    put(STATUS_ROW, s_note[0] != '\0' ? s_note
+                    : plat_sys_status(page == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS
+                                      : page == PLAT_OPT_PAGE_DEBUG  ? PLAT_SYS_DEBUG
+                                                                     : -1));
+    put(30, "L/R tab Up/Dn move </> A set B close");
     plat_console_unlock();
 }
 
-static void step_value(const PlatOptMenu* m, const PlatOptItem* it, int dir) {
+static void step_value(const PlatOptMenu* m, const Entry* e, int dir) {
+    if (e->sys) {
+        int cnt = 0;
+        const PlatSysRow* r = &plat_sys_rows(tab_page(m, s_tab) == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS
+                                                                                          : PLAT_SYS_DEBUG,
+                                             &cnt)[e->idx];
+        s_note[0] = '\0';
+        if (r->act != NULL) {
+            r->act(dir); /* may set the status line or close the menu */
+        }
+        return;
+    }
+    const PlatOptItem* it = &m->items[e->idx];
     if (it->kind == PLAT_OPT_RESET) {
         if (dir >= 0) {
             for (int i = 0; i < m->item_count; i++) {
@@ -132,7 +296,7 @@ static void step_value(const PlatOptMenu* m, const PlatOptItem* it, int dir) {
                     plat_opt_set(o->key, o->def);
                 }
             }
-            snprintf(s_note, sizeof(s_note), "done");
+            snprintf(s_note, sizeof(s_note), "%s: defaults restored", tab_title(m, s_tab));
         }
         return;
     }
@@ -154,11 +318,14 @@ static void step_value(const PlatOptMenu* m, const PlatOptItem* it, int dir) {
 }
 
 static void select_row(int row) {
-    if (row < 0 || row >= s_idx_n) {
+    if (row < 0 || row >= s_ent_n) {
         return;
     }
+    if (row != s_sel) {
+        plat_sys_disarm();
+        s_note[0] = '\0';
+    }
     s_sel = row;
-    s_note[0] = '\0';
     if (s_sel < s_scroll) {
         s_scroll = s_sel;
     }
@@ -167,13 +334,16 @@ static void select_row(int row) {
     }
 }
 
-static void turn_page(const PlatOptMenu* m, int dir) {
-    int n = page_count(m);
-    s_page = (s_page + n + dir) % n;
-    s_sel = 0;
-    s_scroll = 0;
-    s_note[0] = '\0';
-    build_page(m);
+/* The next visible tab in direction dir (the Debug tab is skipped while Debug mode is off). */
+static void turn_tab(const PlatOptMenu* m, int dir) {
+    int n = tab_count(m), t = s_tab;
+    for (int i = 0; i < n; i++) {
+        t = (t + n + dir) % n;
+        if (tab_visible(m, t)) {
+            break;
+        }
+    }
+    enter_tab(m, t);
 }
 
 /* One frame of menu input. down: PLAT_KEY_* pressed this frame (with repeats). */
@@ -183,27 +353,27 @@ static void handle(const PlatOptMenu* m, uint32_t down) {
         return;
     }
     if (down & PLAT_KEY_L) {
-        turn_page(m, -1);
+        turn_tab(m, -1);
     }
     if (down & PLAT_KEY_R) {
-        turn_page(m, 1);
+        turn_tab(m, 1);
     }
     if (down & PLAT_KEY_DUP) {
-        select_row(s_sel > 0 ? s_sel - 1 : s_idx_n - 1);
+        select_row(s_sel > 0 ? s_sel - 1 : s_ent_n - 1);
     }
     if (down & PLAT_KEY_DDOWN) {
-        select_row(s_sel + 1 < s_idx_n ? s_sel + 1 : 0);
+        select_row(s_sel + 1 < s_ent_n ? s_sel + 1 : 0);
     }
-    if (s_idx_n > 0) {
-        const PlatOptItem* it = &m->items[s_idx[s_sel]];
+    if (s_ent_n > 0) {
+        Entry e = s_ent[s_sel];
         if (down & PLAT_KEY_DLEFT) {
-            step_value(m, it, -1);
+            step_value(m, &e, -1);
         }
         if (down & PLAT_KEY_DRIGHT) {
-            step_value(m, it, 1);
+            step_value(m, &e, 1);
         }
         if (down & PLAT_KEY_A) {
-            step_value(m, it, 0);
+            step_value(m, &e, 0);
         }
     }
     s_redraw = 1;
@@ -213,18 +383,25 @@ static void handle_touch(const PlatOptMenu* m) {
     touchPosition tp;
     hidTouchRead(&tp);
     int row = tp.py / 8 + 1; /* console row, 1-based */
-    if (row <= 2) { /* the title row */
-        if (tp.px >= 240) {
+    int col = tp.px / 8;     /* 0-based */
+    if (row == 1) {
+        for (int t = 0; t < tab_count(m); t++) {
+            if (s_bar_x0[t] >= 0 && col >= s_bar_x0[t] && col <= s_bar_x1[t]) {
+                enter_tab(m, t);
+                s_redraw = 1;
+                break;
+            }
+        }
+    } else if (row == 2) {
+        if (col >= 30) {
             s_open = 0;
-        } else {
-            turn_page(m, 1);
-            s_redraw = 1;
         }
     } else if (row >= FIRST_ROW && row < FIRST_ROW + VISIBLE) {
         int k = s_scroll + (row - FIRST_ROW);
-        if (k < s_idx_n) {
+        if (k < s_ent_n) {
             select_row(k);
-            step_value(m, &m->items[s_idx[k]], 0);
+            Entry e = s_ent[k];
+            step_value(m, &e, 0);
             s_redraw = 1;
         }
     }
@@ -236,13 +413,21 @@ void plat_options_menu_run(void) {
         s_open = 0;
         return;
     }
-    PLOG_I("options: menu open (game paused)");
+    PLOG_I("options: menu open (game paused), tab %s", tab_title(m, s_tab));
     plat_set_phase("options menu");
     plat_pause_begin();
     uint32_t prev = plat_input_modal_poll(); /* the opening key may still be down */
     int rep[4] = {0, 0, 0, 0};
     static const uint32_t rep_keys[4] = {PLAT_KEY_DUP, PLAT_KEY_DDOWN, PLAT_KEY_DLEFT, PLAT_KEY_DRIGHT};
+    int polls = 0;
     while (s_open) {
+        if (!tab_visible(m, s_tab)) {
+            enter_tab(m, 0); /* Debug mode went off */
+            s_redraw = 1;
+        }
+        if (++polls % 60 == 0) {
+            s_redraw = 1; /* once a second: the uptime, and the platform tabs' live states (server address, supervisor) */
+        }
         if (s_redraw) {
             draw(m);
         }
@@ -272,6 +457,7 @@ void plat_options_menu_run(void) {
         }
         plat_options_tick();
     }
+    plat_sys_disarm();
     plat_options_save();
     plat_input_menu_closed();
     plat_pause_end();

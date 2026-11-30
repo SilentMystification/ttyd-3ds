@@ -31,7 +31,15 @@
  * the GPU reads them (linear FCRAM or VRAM).
  *
  * Default off: whether the GPU reads VRAM faster than FCRAM under load is a
- * console measurement. Azahar shows only that the picture is unchanged. */
+ * console measurement. Azahar shows only that the picture is unchanged.
+ *
+ * With gpuplace=1 (memplace.c) the tier's VRAM is one memplace placement
+ * ("vram textures", VRAM tier, PLAT_PF_GPU_ONLY) instead of a block per
+ * bank: the VRAM tier's budget is what the renderer's fixed targets leave
+ * less vramtexreserve. Pressure gives it back (plat_place_release) and a
+ * later frame places it again (plat_place_retry). Freed VRAM (evictions,
+ * deletes) is reused only once the GPU fence says every record submitted
+ * before the change is done, not after a fixed number of frames. */
 #include <3ds.h>
 #include <citro3d.h>
 #include <stdio.h>
@@ -73,6 +81,7 @@ typedef struct {
 typedef struct {
     u8 arena;
     u32 off, size, frame;
+    u32 seq; /* gpuplace: the last record submitted when it was freed (the GPU fence frees it) */
 } VtZombie;
 
 bool __real_C3D_TexInitWithParams(C3D_Tex* tex, C3D_TexCube* cube, C3D_TexInitParams p);
@@ -95,6 +104,8 @@ static volatile int s_pressure;
 static u32 s_pause_until;
 static u32 s_reserve, s_cap, s_rate, s_budget;
 static u32 s_stats_every;
+static int s_policy;        /* gpuplace */
+static int s_place = -1;    /* gpuplace: the "vram textures" placement */
 /* census, summed over the interval */
 static struct {
     u32 frames;
@@ -102,7 +113,7 @@ static struct {
     u64 bytes_lin, bytes_vram;      /* their bytes */
     u64 fmt_lin[VT_FORMATS], fmt_vram[VT_FORMATS];
     u32 binds, binds_other;
-    u32 promoted, evicted, pressure;
+    u32 promoted, evicted, pressure, nofit;
     u64 promoted_bytes;
     float cmdbuf; /* sum of citro3d's command buffer usage (fraction of its active half) */
 } s_st;
@@ -126,6 +137,7 @@ static void vt_init(void) {
     s_cap <<= 10;
     s_rate = (u32)plat_switch_int("vramtexrate", 256) << 10;
     s_budget = (u32)plat_switch_int("vramtexkb", 6144) << 10;
+    s_policy = plat_place_policy();
     int mode = on ? 2 : s_stats_every != 0 ? 1 : 0;
     if (mode != 0) {
         s_ent = calloc(VT_SLOTS, sizeof(VtEnt));
@@ -199,6 +211,7 @@ static int vt_zombie(const VtEnt* e) {
     z->off = (u32)((u8*)e->vram - s_arena[e->arena].base);
     z->size = e->bytes;
     z->frame = s_frame;
+    z->seq = plat_gpu_submit_seq();
     return 1;
 }
 
@@ -281,8 +294,43 @@ static u32 vt_arena_used(u32 a) {
     return used;
 }
 
+/* gpuplace: the tier's one block is the memplace placement. */
+static void vt_make_arena_placed(void) {
+    if (s_arena[0].base == NULL) {
+        if (s_place < 0) {
+            u32 free_now = vramSpaceFree();
+            u32 left = free_now > s_reserve ? free_now - s_reserve : 0;
+            if (left > s_budget) {
+                left = s_budget;
+            }
+            left &= ~0xFFFFu;
+            if (left >= 0x20000u) {
+                s_place = plat_place_register("vram textures", left, VT_ALIGN, PLAT_PREFS(PLAT_TIER_VRAM),
+                                              PLAT_PF_GPU_ONLY | PLAT_PF_GPU_READ);
+            }
+        } else {
+            plat_place_retry(s_place);
+        }
+        void* base = NULL;
+        size_t bytes = 0;
+        if (s_place >= 0) {
+            plat_place_info(s_place, NULL, &base, &bytes, NULL);
+        }
+        s_arena[0].base = base;
+        s_arena[0].size = base != NULL ? (u32)bytes : 0;
+    }
+    s_arena[0].release = 0;
+    s_arenas_made = 1;
+    PLOG_I("vramtex: tier block %lu KB (memplace), %lu KB VRAM left for targets", (unsigned long)(s_arena[0].size >> 10),
+           (unsigned long)(vramSpaceFree() >> 10));
+}
+
 /* One block per VRAM bank, as large as the reserve and the budget allow. */
 static void vt_make_arenas(void) {
+    if (s_policy) {
+        vt_make_arena_placed();
+        return;
+    }
     static const vramAllocPos k_bank[VT_ARENAS] = {VRAM_ALLOC_B, VRAM_ALLOC_A};
     u32 free_now = vramSpaceFree();
     u32 left = free_now > s_reserve ? free_now - s_reserve : 0;
@@ -312,8 +360,10 @@ static void vt_make_arenas(void) {
 
 static void vt_zombies_reap(void) {
     u32 n = 0;
+    u32 done = s_policy ? plat_gpu_done_seq() : 0;
     for (u32 i = 0; i < s_zombies; i++) {
-        if (s_frame - s_zombie[i].frame < VT_FREE_DELAY) {
+        int busy = s_policy ? (s32)(done - s_zombie[i].seq) < 0 : s_frame - s_zombie[i].frame < VT_FREE_DELAY;
+        if (busy) {
             s_zombie[n++] = s_zombie[i];
         }
     }
@@ -327,7 +377,11 @@ static void vt_zombies_reap(void) {
             busy |= s_zombie[i].arena == a;
         }
         if (!busy) {
-            vramFree(s_arena[a].base);
+            if (s_policy) {
+                plat_place_release(s_place);
+            } else {
+                vramFree(s_arena[a].base);
+            }
             memset(&s_arena[a], 0, sizeof(s_arena[a]));
             s_arenas_made = 0;
         }
@@ -353,14 +407,14 @@ static void vt_stats_line(void) {
     }
     PLOG_I("vramstats: frame %lu: per frame %lu textures bound from linear (%lu KB), %lu from VRAM (%lu KB), %lu binds "
            "(+%lu of targets); live %lu textures %lu KB, %lu of them in VRAM (%lu KB of %lu KB); "
-           "promoted %lu (%lu KB), evicted %lu, target pressure %lu; VRAM free %lu KB",
+           "promoted %lu (%lu KB), evicted %lu, target pressure %lu, no room %lu; VRAM free %lu KB",
            (unsigned long)s_frame, (unsigned long)(s_st.tex_lin / f), (unsigned long)(s_st.bytes_lin / f >> 10),
            (unsigned long)(s_st.tex_vram / f), (unsigned long)(s_st.bytes_vram / f >> 10), (unsigned long)(s_st.binds / f),
            (unsigned long)(s_st.binds_other / f), (unsigned long)live, (unsigned long)(live_bytes >> 10),
            (unsigned long)live_vram, (unsigned long)(live_vram_bytes >> 10),
            (unsigned long)((s_arena[0].size + s_arena[1].size) >> 10), (unsigned long)s_st.promoted,
            (unsigned long)(s_st.promoted_bytes >> 10), (unsigned long)s_st.evicted, (unsigned long)s_st.pressure,
-           (unsigned long)(vramSpaceFree() >> 10));
+           (unsigned long)s_st.nofit, (unsigned long)(vramSpaceFree() >> 10));
     char line[320];
     int n = 0;
     for (int k = 0; k < VT_FORMATS && n < (int)sizeof(line) - 48; k++) {
@@ -513,6 +567,7 @@ static void vt_frame(void) {
             u8 arena = 0;
             void* v = vt_alloc(e->bytes, &arena);
             if (v == NULL) {
+                s_st.nofit++;
                 /* make room from textures that went cold; their VRAM is free VT_FREE_DELAY frames from now */
                 for (u32 i = 0; i < VT_SLOTS; i++) {
                     if (s_ent[i].tex != NULL && s_ent[i].vram != NULL && done - s_ent[i].last_frame >= VT_COLD) {

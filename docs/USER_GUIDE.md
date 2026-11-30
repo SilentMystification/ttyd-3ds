@@ -71,36 +71,51 @@ The game sees one GameCube controller. The 3DS maps to it like this:
 ### Options menu
 
 Press **SELECT**, or touch the HUD lines at the top of the bottom screen (the first line shows an **[Options]** label on the right when it has room).
+While **Debug mode** is on, **ZL + SELECT** opens the menu at the Debug tab.
 The game pauses while the menu is open and receives no input. The top screen shows the last frame, greyed and darker, and all sound is muted
 (it fades out over a few milliseconds); both come back when you close the menu.
 
 While the menu is open it covers the whole bottom screen (the status lines and the log are hidden). The log keeps collecting in the
 background; when you close the menu the status lines and the last 28 log lines are painted back exactly as they would have been.
 
-- **L / R** change the page. **Up / Down** move. **Left / Right** or **A** change a value. **B** or **SELECT** closes it.
-- With the touch screen, tap a line to change it, tap the title line (top row) to go to the next page, tap **[ Close ]** (top right) to close.
-- Changes apply at once and are saved when you close the menu.
+The top row is the tab bar: **Settings | Ctrl (Controls) | Display | Sound | Perf (Performance) | Debug**, the current tab between
+**[ ]** brackets. The Debug tab is there only while Debug mode is on. The second row shows the full name of the tab and **[ Close ]**.
+The three rows above the bottom show help for the selected row (Settings and Debug tabs), the next row the result of the last action or
+a note such as **Debug mode applies after Reboot Game**.
 
-| Page | Option | Values |
+- **L / R** change the tab. **Up / Down** move. **Left / Right** or **A** change a value or run an action. **B** or **SELECT** closes it.
+- With the touch screen, tap a tab to open it, tap a line to change it (as **A**), tap **[ Close ]** to close.
+- Changes apply at once and are saved when you close the menu.
+- **Reboot Game** and the two exits need **A** twice (the row shows `A again`); any other key or move cancels.
+
+| Tab | Row | Values |
 | --- | --- | --- |
+| Settings | Reboot Game | The GameCube reset button: the game runs its own reset (the screen goes black, the sound stops, a save in progress finishes), then the port starts the game again from the start. A CIA starts again at once; a 3dsx returns to the Homebrew Launcher, which may start it again. As on the GameCube, the game ignores the reset at a few moments in battle. The row shows `needed` when a changed setting applies only at the next start |
+| Settings | Exit to Home Screen | Saves the options, waits for a save in progress, and closes the game as the HOME Menu's **Close** does. A 3dsx can only return to the Homebrew Launcher that started it (the row shows `via hbmenu`) |
+| Settings | Exit to Homebrew Menu | 3dsx: closes the game; the Homebrew Launcher comes back. CIA: closes the game and starts the Homebrew Launcher title (`hblauncher_loader`, title ID 000400000D921E00) when it is installed; otherwise the row shows `not available` |
+| Settings | Debug mode | auto (default), on or off. One switch for every developer function: the Debug tab, the log (`latest.log`), the update server, the supervisor link, the crash watchdog and the test switches in `debug3ds.txt`. Off: none of them runs or uses memory (crashes still show the crash screen and write `crash.txt`). auto: on in a development build (`-dev` in the version), off in a release. Turning it off stops the log and hides the Debug tab at once; the threads stop at the next start. Turning it on in a game that started with it off applies at the next start: the status row then says **Debug mode applies after Reboot Game**. A `debug=` switch in `debug3ds.txt` wins over this row. This row is always there, so Debug mode can always be turned back on |
+| Settings | Game language | PAL version only: English, Deutsch, Francais, Espanol, Italiano. Stored only for now |
 | Controls | GC A, B, X, Y, Z, L, R, Start | the 3DS button that presses it: A, B, X, Y, L, R, ZL, ZR, START or none. Several GameCube buttons may share one 3DS button |
 | Controls | C-stick is | C-stick nub (default), or D-pad. With the D-pad as the C-stick the D-pad no longer sends GameCube D-pad presses, and the C-stick nub does nothing |
-| Controls | Reset to defaults | puts the page back to A, B, X, Y, ZR = Z, L, R, START and the C-stick nub |
+| Controls | Reset to defaults | puts the tab back to A, B, X, Y, ZR = Z, L, R, START and the C-stick nub |
 | Display | 3D effect | off or on (default on). Stereoscopic 3D is not in the port yet; the setting is stored for when it is |
-| Display | Bottom screen HUD | off, FPS only (first line only), or full (default). Only the five HUD lines change; the separators, the log and the build row stay |
+| Display | Bottom screen HUD | off, FPS only (first line, and the time since the game started, "up 1:23:45", on the second), or full (default; Debug mode only, else FPS only; the uptime is then at the end of the fifth line). The menu shows the uptime on its second row too. Only the five HUD lines change; the separators, the log and the build row stay |
 | Display | Texture filter | game (default), linear, mip or nearest. game: the filtering the game itself asks for. linear: smooth (bilinear) textures everywhere. mip: smooth textures plus smaller pre-shrunk copies (mipmaps) of each texture, which calms the shimmer of distant floors and walls on the small top screen; uses about a third more texture memory and makes a texture's first appearance a little slower. nearest: sharp blocky texels, for comparison. Screen effects, text-sized strips and lookup textures always keep the game's own filtering |
-| Audio | Master volume | 0 to 100 percent in steps of 10 (default 100) |
-| Performance | Quality | auto (default), high or fast. Stored only; later speed features will read it |
-| Language | Game language | PAL version only: English, Deutsch, Francais, Espanol, Italiano. Stored only for now |
-| Debug | Debug mode | auto (default), on or off. Turns the developer Select menu (ZL + SELECT) on. auto: on in a development build (`-dev` in the version), off in a release build. off: never, even in a development build. Switch `devmenu` still opens it |
+| Display | Quality | auto (default), high or fast. Stored only; later speed features will read it |
+| Sound | Master volume | 0 to 100 percent in steps of 10 (default 100) |
+| Performance | Quality mode | the same setting as Display / Quality |
+| Performance | FPS / perf HUD | the same setting as Display / Bottom screen HUD |
+| Debug | Log level | error, warn, info or debug: what the log keeps |
+| Debug | HUD full stats | on: the HUD's full view (frame times, heap, VRAM, QTM); off: FPS only. The same setting as Bottom screen HUD |
+| Debug | Dev server | on or off: the update server for unattended access from a PC (`libs/ctr-devkit/devupdate/devupdate.py`, TCP port 5050). Kept in `options.txt` at once, so a HOME Menu start of the CIA has it too. While it runs the status row shows the console's IP address and port; a change applies after **Reboot Game** |
+| Debug | Luma module | the ctr-devkit supervisor: not installed, installed or running. **A** installs it from `sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia` (put there with `devupdate.py files put`), or removes it; the status row shows the result. The boot switch `svinstall` does the same install without anyone at the console |
+| Debug | Warp to / Warp now | choose a map, then go there. Warping can break the story. Do not use it in a save you care about |
+| Debug | Relaunch now | restarts the game at once with the current switches (as `devupdate.py restart`), so a changed option or the update server takes effect |
 
 - The options are kept in **`sdmc:/3ds/ttyd/options.txt`**, a small text file, not in your save. Delete it to go back to the defaults.
-  If it is damaged the port ignores it, writes a line to the log and uses the defaults.
-- The Select menu of earlier builds was a developer menu. It is now only for developers (**ZL + SELECT**, opened by the switch `devmenu` or by **Debug mode** in the Options menu, see above; a HOME Menu start of a release build needs Debug mode set to on):
-  log level, warping to any map, return to title, exit, **Update server** (on or off, kept in `options.txt`; while it runs the row shows the
-  console's IP address and port, for `libs/ctr-devkit/devupdate/devupdate.py`) and **Relaunch** (restarts the game at once with the current
-  switches, so a changed option or the update server takes effect). Warping can break the story. Do not use it in a save you care about.
-  Release builds start with the update server off; development builds start with it on.
+  If it is damaged the port ignores it, writes a line to the log and uses the defaults. Files from earlier builds read unchanged.
+- The developer Select menu of earlier builds (ZL + SELECT) is now the Debug tab; its Return to title is **Reboot Game**, its Exit is
+  **Exit to Home Screen**, its Update server is **Dev server**.
 
 ## Saves
 

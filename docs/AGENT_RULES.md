@@ -35,3 +35,11 @@ Every agent brief points here. These rules are owner decisions; they override an
 ## Reports
 
 - Short and factual: commits, measured numbers, what was not done. Raw data first; no speculation presented as fact.
+
+## Switch lifecycle (owner rule, 2026-11-30; mandatory)
+
+Every switch added for an A/B test is temporary. Lifecycle: add -> Azahar sanity check (it runs, picture identical, rough magnitude only) -> A/B test on the console (the console decides; Azahar never settles a switch) -> decide -> remove the switch.
+The winning path stays as plain code with no switch; the losing path and its code are deleted, including its `=2` verify mode.
+If a switch is added, it must be removed. Record each switch in `docs/PORT_3DS_SWITCHES.md` (switch, added, A/B status, decision,
+removal commit). Exceptions: user-facing options in the options menu, and debug-mode tools (logs, probes, stats) that run only under
+the Debug-mode master switch.

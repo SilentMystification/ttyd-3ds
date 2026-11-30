@@ -33,7 +33,7 @@ void port_thread_dispatch_if_idle(void);
 /* Number of times the cooperative scheduler switched threads (HUD). */
 unsigned port_thread_switch_count(void);
 
-/* pad.c: the Select menu's "Return to title" acts as the reset button. */
+/* pad.c: the Options menu's "Reboot Game" acts as the reset button. */
 BOOL port_reset_button_state(void);
 
 #endif

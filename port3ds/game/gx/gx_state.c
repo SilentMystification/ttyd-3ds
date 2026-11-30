@@ -75,7 +75,7 @@ static void rec(u32 id, const u32* words, u32 n) {
                 return;                                                \
             }                                                          \
             if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {          \
-                gx_own_set(REC_##id, __builtin_return_address(0));     \
+                GX_OWN_SET_W(id, __VA_ARGS__);   \
             }                                                          \
             GX_CLOSE_PRIMITIVE();                                      \
             if (gx_dl_recording()) {                                   \
@@ -100,7 +100,7 @@ static void rec(u32 id, const u32* words, u32 n) {
                 return;                             \
             }                                       \
             if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {\
-                gx_own_set(REC_##id, __builtin_return_address(0)); \
+                GX_OWN_SET_0(id);   \
             }                                       \
             GX_CLOSE_PRIMITIVE();                   \
             if (gx_dl_recording()) {                \
@@ -126,7 +126,7 @@ static void rec(u32 id, const u32* words, u32 n) {
                 return;                                                \
             }                                                          \
             if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {          \
-                gx_own_set(REC_##id, __builtin_return_address(0));     \
+                GX_OWN_SET_W(id, __VA_ARGS__);   \
             }                                                          \
             GX_CLOSE_PRIMITIVE();                                      \
             if (gx_rec_on()) {                                         \
@@ -280,7 +280,7 @@ static inline void fifo_touch_xf(u32 cls) {
                 return;                                                        \
             }                                                                  \
             if (__builtin_expect(rf_ & GX_REC_FAST_OWN, 0)) {                  \
-                gx_own_set(REC_##id, __builtin_return_address(0));             \
+                GX_OWN_SET_W(id, __VA_ARGS__);   \
             }                                                                  \
             GX_CLOSE_PRIMITIVE();                                              \
             if (gx_dl_recording()) {                                           \
@@ -319,7 +319,7 @@ static inline void fifo_touch_xf(u32 cls) {
                 return;                                            \
             }                                                      \
             if (__builtin_expect(rf_ & GX_REC_FAST_OWN, 0)) {      \
-                gx_own_set(REC_##id, __builtin_return_address(0)); \
+                GX_OWN_SET_0(id);   \
             }                                                      \
             GX_CLOSE_PRIMITIVE();                                  \
             if (gx_dl_recording()) {                               \
@@ -2022,7 +2022,10 @@ static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID
     /* gxown (no REC macro here). gxown on puts GX_REC_FAST_OWN in `w`, so the word is > 0 and GXLoadTexObj takes
      * this body with hot 1 (never X_fast or X_apply) */
     if (hot != 2 && __builtin_expect(gx_own_on, 0)) {
-        gx_own_set(REC_LoadTexObj, ra);
+        u32 ow_[1 + sizeof(GxTexObj) / 4];
+        ow_[0] = (u32)id;
+        memcpy(ow_ + 1, obj, sizeof(GxTexObj));
+        gx_own_set(REC_LoadTexObj, ra, ow_, sizeof(ow_) / 4);
     }
     if (hot == 2) {
         /* the word 0: `w` 0 (nothing records, no primitive open, no display list) */
@@ -2103,7 +2106,10 @@ void GXLoadTexObj(GXTexObj* obj, GXTexMapID id) {
 
 void GXLoadTlut(GXTlutObj* tlut_obj, u32 tlut_name) {
     if (__builtin_expect(gx_own_on, 0)) {
-        gx_own_set(REC_LoadTlut, __builtin_return_address(0)); /* gxown (no REC macro here) */
+        u32 ow_[1 + sizeof(GxTlutObj) / 4];
+        ow_[0] = tlut_name;
+        memcpy(ow_ + 1, tlut_obj, sizeof(GxTlutObj));
+        gx_own_set(REC_LoadTlut, __builtin_return_address(0), ow_, sizeof(ow_) / 4); /* gxown (no REC macro here) */
     }
     GX_CLOSE_PRIMITIVE();
     if (gx_dl_recording() || gx_rec_on()) {

@@ -70,4 +70,3 @@ Console: nothing new to probe (COPY mode only, same chunk path as gxchunk). Not 
 - A batch learned once and reused relies on `bat_open`'s checks (same as a GX-path succ-guess open). A batch whose slot was recycled for other lists fails the member compare and relearns.
 - Arena budget 1 MB default: large maps may hit it (counted as `bake room`, GX fallback).
 - LTO: `nmapDrawParts` is `noinline` so `_mapDispMapObj` with nmap=0 only gains one load + branch (+72 B); sizes in "Release build". Timing run 10 with nmap=0 against the base is the check that nothing regressed.
-- Push: `git push` and the GitHub API both returned 403 in the cloud session (no write access for this integration); the branch exists locally only unless re-pushed.

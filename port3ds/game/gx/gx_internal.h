@@ -208,6 +208,30 @@ typedef struct {
 } GxState;
 
 extern GxState gx;
+/* Core split S4 (switch gxsplit, gx_split.c; docs/PORT_3DS_CORESPLIT.md): the GX state the words side reads (PICA
+ * state build, uniform rows, route, immediate conversion, texture lookups). &gx, except while gx_split.c decodes an
+ * event: then the words side's own copy gx_split_w, filled only from the event ring. */
+extern GxState* gx_wp;
+#define GXW (*gx_wp)
+extern GxState gx_split_w;
+/* The versions the words side reads (from the events while one decodes; else the setters' own counters). */
+extern int gx_split_dec;
+extern u32 gx_split_w_xfv;
+extern u64 gx_split_w_vdv;
+#define GXW_XFV (__builtin_expect(gx_split_dec, 0) ? gx_split_w_xfv : gx_xf_version)
+/* gxsplit: the 48-byte slots of GxState from pos_mtx (pos, nrm, tex, its 3x4 flags, pttex: 48 slots) written since the
+ * last state event; the event compares only those (gx_split.c). A writer that cannot say which sets all. */
+extern u64 gx_xf_rows;
+static inline void gx_xf_mark(const void* p, u32 n) {
+    const u32 a = (u32)((const u8*)p - (const u8*)gx.pos_mtx) / 48u, b = (u32)((const u8*)p + n - 1 - (const u8*)gx.pos_mtx) / 48u;
+    gx_xf_rows |= (~0ull >> (63u - b)) & (~0ull << a);
+}
+/* gxsplit: the 16-byte chunks of GxState from tex_map (maps, valid flags, TLUTs) written since the last state event. */
+extern u32 gx_tex_marks;
+static inline void gx_tex_mark(const void* p, u32 n) {
+    const u32 a = (u32)((const u8*)p - (const u8*)gx.tex_map) / 16u, b = (u32)((const u8*)p + n - 1 - (const u8*)gx.tex_map) / 16u;
+    gx_tex_marks |= (~0u >> (31u - b)) & (~0u << a);
+}
 extern u32 gx_vtx_version; /* gx_state.c: the vertex state same_state compares changed */
 /* Bumped by every write to a state's vertex description or attribute formats: [0] for `gx`, [1] for the game
  * thread's shadow `gx_game`. gx_rec.c keeps the hash of that state per format while its counter stands still.
@@ -225,6 +249,14 @@ extern u64 gx_vdesc_ver[2];
 extern int gx_opt_dirty;
 extern int gx_nmapfast; /* switch nmapfast (gx_ret.c): the native map parts' shortcuts */
 extern u32 gx_dirty;
+/* gxsplit: the setters set gx_dirty (game side); the words side reads and clears GXWD. Off: GXWD is gx_dirty. On:
+ * GXWD is the words side's own word; outside an event's decode it first takes the bits gx_dirty holds (a draw the
+ * ring does not carry yet, gx_split.c notes them for the next event's state), so the two words together are the one
+ * word of the run without the split. */
+extern int gx_split_mode;
+u32* gx_split_wd_slow(void);
+static inline u32* gx_wdp(void) { return __builtin_expect(gx_split_mode == 0, 1) ? &gx_dirty : gx_split_wd_slow(); }
+#define GXWD (*gx_wdp())
 /* Switch gxone (GX native step 2, docs/PORT_3DS_GX_NATIVE.md): 1 the dirty classes are interned by their GX bytes at
  * the draw boundary and the back end gets their ids (plat_gpu_set_state_one); 2 as 1 plus the back end's and
  * gx_opt_dirty 2's checks. Implies gxonehop=1 and gxthread=0. */
@@ -816,6 +848,16 @@ extern GxSplitCnt gx_sc;
 void gx_split_init(void);
 void gx_splitcnt_log(u32 frames);
 void gx_split_note_dirty(u32 d); /* counters: the dirty classes d (GXD_* bits) */
+/* gxsplit (gx_split.c): the event ring. Game side: gx_split_imm in place of gx_draw_imm_fl (same answer), the copy
+ * events after GXCopyTex's and GXCopyDisp's game-side parts. Words side: gx_copy_tex_w, gx_copy_disp_w (gx_misc.c). */
+void gx_split_ring_init(void);
+int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n);
+void gx_split_copy_tex(void* dest, GXBool clear);
+void gx_split_copy_disp(GXBool clear, const void* caller);
+void gx_split_log(u32 frames);
+int gx_draw_imm_old(void); /* gx_draw_imm_fl's GXI_OLD test (the game side's flags) */
+void gx_copy_tex_w(void* dest, GXBool clear);
+void gx_copy_disp_w(GXBool clear, const void* caller);
 u32 gx_imm_plan_slots(void* plan); /* pipe slots per vertex of a plan gx_imm_plan gave */
 void gx_nobj_log(u32 frames);          /* the gxthreadstats nobj line */
 /* Sprite runs (switch nspr, gx_nspr.c; the run itself in gx_pipe.c, the rule in gx_nspr_run.h): 0 off, 1 consecutive

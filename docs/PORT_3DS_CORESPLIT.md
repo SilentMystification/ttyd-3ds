@@ -427,3 +427,70 @@ Hit rate = hits / animPoseMain calls inside an open window (new counter `calls`)
 
 No gain on B in Azahar; busy rises 0.1 to 1.5 ms. The job worker load is not logged. The hit rate caps the saving (about a third of the 7.7 ms poseeval bound,
 less the backup, restore and settle costs). Result: animprejob verifies (0 mismatches) but does not pay on B in Azahar; keep PENDING-CONSOLE or drop it.
+
+## S4 result (2026-12-01): the event ring, inline (`gxsplit=2`)
+
+Branch `cs_s4` (base `port3ds` 1f40ddb3). New `port3ds/game/gx/gx_split.c`; hooks in `gx_pipe.c` (`imm_direct`), `gx_misc.c`
+(`GXCopyTex`, `gx_copy_disp`), `gx_draw.c` (`gx_opts_init`, `gx_draw_imm_old`), `gx_state.c` (matrix and texture slot
+marks), `gx_ret.c` (marks after an nmap delta), `gx_rec.c` (stats line). Switch `gxsplit` (TEMPORARY): 0 off, 2 inline,
+3 inline plus a state check. Needs gxthread=0.
+
+**Boundary.** The words side reads the GX state through `GXW` (`*gx_wp`) and its dirty word through `GXWD`
+(`gx_draw.c`, `gx_tev.c`, `gx_tex.c`, `gx_vsh.c`, the words-side reads of `gx_ret.c`, `gx_imm_plan`/`gx_imm_convert_plan`).
+`gx_wp` is `&gx` except while an event decodes: then `&gx_split_w`, a GxState filled only from state events. The setters
+set `gx_dirty` (game side); the words side owns its own word. A draw that does not go through the ring yet (lists,
+batches, nmap, nanim, CPU path) takes the game side's bits when it first reads `GXWD`, and the next state event carries
+those classes, so the two words together act as the one word of the run without the split. `gx.bbox` stays on `gx`
+(game side, read back by `GXReadBoundingBox`; bbox draws take the direct route).
+
+**Ring format.** 256 KB heap (S1: one whole frame est. 85-224 KB), u32 words, 8-byte aligned events, header `kind << 24
+| length in words`.
+- `EV_STATE`: dirty bits for the words side, xf / vtx / vdesc versions, then runs (first 16-byte chunk << 16 | count) of
+  GxState bytes that differ from the game side's mirror of `gx_split_w`. Compared only where something can have changed:
+  TEV and CHAN on their dirty bits, PIX on PIX/SCI, the transform rest on CLIP/SCI/TEXROW/CHAN or an xf version change,
+  vertex description and formats on the vdesc version, arrays on the vtx version, matrices only in the 48-byte slots the
+  matrix setters marked (`gx_xf_rows`), texture maps and TLUTs only in the 16-byte chunks `GXLoadTexObj`/`GXLoadTlut`
+  marked (`gx_tex_marks`; an nmap delta marks all), always the tail (copies, EFB size, version).
+- `EV_IMM`: prim | fmt, vertex count, caller, slot count, the pipe slots (8 bytes each, copied).
+- `EV_COPYTEX`: destination, clear. `EV_COPYDISP`: clear, caller.
+- Full ring: drained (decoded) and restarted at 0; an event over half the ring takes the direct route (0 seen). Nothing
+  is dropped. Inline, every event is decoded right after it is written, so direct draws always run with an empty ring
+  (program order kept).
+
+**Converted:** immediate primitives on the gximmfl path (the precheck `gx_draw_imm_old` and the open batch's flush stay on
+the game side; route, PICA state, uniform rows, conversion and frame list on the words side); GXCopyTex (copy target,
+copy, clear; the game side bumps the version); GXCopyDisp (frame end, texture frame end, frame begin, frame clear).
+**Left for S5:** display lists and batches (`gx_draw_vsh`, `gx_draw_batch_begin`, dlcache), nmap, nanim
+(`gx_draw_indexed_fl`), the CPU path (`gx_draw_vertices`), and the `GXI_CPU`/`GXI_OLD` answers (inline the game side gets
+them at once; S6 needs the CPU path as an event). Immediate draws with indexed attributes still read the game's arrays at
+decode (legal inline; S5's span snapshot for S6).
+
+**Gates (Azahar, dev build of the final code, B = gxone gxchunk gximmfl nmap nanim nspr gxfifo nmapfast npcmemo hitfast gxsubmit):**
+- determ B against B + gxsplit=2, shots 780-785: gor_01 6/6, pik_00 6/6, battle 6/6 identical (36k / 22k / 10-12k
+  colours). The `pause` scene does not reach its shots in determ_ab (both configs time out at 200 s); its copy is
+  covered by the gxsplit=3 run.
+- Register files (`pica_model`): B with `gxchunk=2 gximmfl=2` + gxsplit=2, to frame 900: gxchunk verify draws 29782 /
+  29356 / 13734 differ 0 (gor_01 / pik_00 / battle); gximmfl front-end checks 58741 / 38153 / 59656, route differ 0,
+  index differ 0.
+- `gxsplit=3` (state of every draw event against `gx`): 0 mismatches in gor_01 (72511 checks), pik_00 (44273), battle
+  (63304), pause (84110, incl. a GXCopyTex event), usu_00.
+
+**Ring traffic per frame** (dev build, window ending 901): gor_01 440 events (220 state, 219 immediate, 1 copy), 68.8 KB
+(state 34.6, immediate 34.2); pik_00 170 events, 26.9 KB; battle 91, 13.7 KB; pause 529, 121.7 KB (immediate 92.4).
+Words compared by the state events: gor_01 41 K (206 K before the matrix/texture marks), pik_00 22.5 K, battle 15.2 K.
+
+**PERF** (LTO non-retail, `gx_perf_ab --repeat 2 --from 841 --to 960`, `gxthreadstats=60` only), core-0 busy ms:
+
+| Scene | B | B + gxsplit=2 | delta |
+|---|---|---|---|
+| gor_01 | 30.8 | 33.3 | +2.5 |
+| pik_00 | 31.6 | 33.1 | +1.5 |
+| battle | 13.2 | 13.9 | +0.7 |
+| walk | 32.9 | 35.8 | +2.9 |
+
+About 11 us per immediate draw event in gor_01: the state diff (41 K words), the slot copy, the plan lookup and batch
+check on the game side and the decode bookkeeping. The first build cost +6.4 ms in gor_01 (the whole matrix range
+compared at every matrix change, plus tick timers that are SVCs in Azahar); the slot marks and dropping the timers took
+it to +2.5. This is the event cost that S6 keeps on core 0 for the immediate draws (est. at S1: 1-2 ms for the whole
+frame); more of it can go with per-class marks for TEV/CHAN, a smaller slot (4 bytes, not 8), and no plan lookup on the
+game side (the slot count from the pipe write pointer).

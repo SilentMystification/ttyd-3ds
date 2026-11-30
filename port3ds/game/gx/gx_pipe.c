@@ -604,7 +604,7 @@ static inline __attribute__((always_inline)) ImmPlan* imm_plan_get(const GxState
     ImmPlan* pl = NULL;
     /* every write to the vertex description or formats of gx or gx_game bumps its gx_vdesc_ver: a plan that matched
      * the state at this version still does, without the compare of its 104 bytes (2 us a primitive in Azahar) */
-    const u64 ver = g == &gx_game ? gx_vdesc_ver[1] : g == &gx ? gx_vdesc_ver[0] : 0;
+    const u64 ver = g == &gx_game ? gx_vdesc_ver[1] : g == &gx ? gx_vdesc_ver[0] : g == &gx_split_w ? gx_split_w_vdv : 0;
     for (u32 i = 0; ver != 0 && i < IMM_PLANS; i++) {
         ImmPlan* e = &s_plans[t_][i];
         if (e->ok_ver == ver && e->g == g && e->fmt == fmt) {
@@ -796,14 +796,15 @@ u32 gx_imm_plan_slots(void* plan) { return ((ImmPlan*)plan)->vs; }
 
 void* gx_imm_plan(u8 fmt, u32* vwhy) {
     imm_layout_c();
-    ImmPlan* pl = imm_plan_get(&gx, fmt, 0);
+    /* gxsplit: an event's decode reads the words side's copy, with the other plan set (gxthread is 0) */
+    ImmPlan* pl = gx_wp == &gx ? imm_plan_get(&gx, fmt, 0) : imm_plan_get(gx_wp, fmt, 1);
     *vwhy = pl->vwhy;
     return pl;
 }
 
 /* gximmfl: the primitive through a plan gx_imm_plan gave (gx unchanged since), as gx_imm_convert writes it. */
 void gx_imm_convert_plan(void* plan, const PPCWGPipe* sl, u32 n, u8* out, u8 attr_slot[8]) {
-    imm_run(plan, &gx, sl, n, out, attr_slot);
+    imm_run(plan, gx_wp, sl, n, out, attr_slot);
 }
 
 /* Whether the game thread can write a recorded primitive to its chunks (gx_rec.c): what the ring holds must
@@ -853,7 +854,7 @@ static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
     int k;
     if (gx_opt_immfl) {
         /* gximmfl: routed, converted and written into the frame list in one pass (GXI_SHADER: drawn) */
-        k = gx_draw_imm_fl(prim, fmt, sl, n);
+        k = gx_split_mode != 0 ? gx_split_imm(prim, fmt, sl, n) : gx_draw_imm_fl(prim, fmt, sl, n);
         if (k == GXI_SHADER) {
             s_id.shader++;
             return 1;

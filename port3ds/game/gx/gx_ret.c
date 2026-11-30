@@ -313,11 +313,15 @@ void gx_ret_apply(const GxRetState* s) {
     if (gxrd_apply((u32*)&gx, s->d, s->nw)) {
         gx.version++;
         gx_dirty |= s->dirty;
+        if (s->dirty & GXD_TEX) {
+            gx_tex_marks = ~0u; /* gxsplit: the delta's texture words are not tracked by chunk */
+        }
         if (s->fx & FX_VTX) {
             gx_vtx_version++;
         }
         if (s->fx & FX_XF) {
             gx_xf_version++;
+            gx_xf_rows = ~0ull; /* gxsplit: the delta's matrix words are not tracked by slot */
         }
         if (s->fx & FX_VDESC) {
             gx_vdesc_ver[0]++;
@@ -373,7 +377,7 @@ u32 gx_ret_ctx(void) {
     if (__builtin_expect(gx_split_dbg & 1, 0)) {
         return 0; /* ablate=gxwords: no class interning */
     }
-    if (__builtin_expect(s_ctx_ok && (gx_dirty & GXD_STATE) == 0 && s_ctx_bs == gx_build_serial, 1)) {
+    if (__builtin_expect(s_ctx_ok && (GXWD & GXD_STATE) == 0 && s_ctx_bs == gx_build_serial, 1)) {
         s_cs.kept++;
         return s_ctx_id;
     }
@@ -394,7 +398,7 @@ void gx_ret_classes(GxRetCls* cls, u32 ctx) {
             gx_sc.cls_calls++;
         }
         if (gx_split_dbg & 1) { /* the dirty bits are read and cleared, no class goes to the back end */
-            gx_dirty &= ~GXD_STATE;
+            GXWD &= ~GXD_STATE;
             s_after_bs = gx_build_serial;
             return;
         }
@@ -404,7 +408,7 @@ void gx_ret_classes(GxRetCls* cls, u32 ctx) {
     memcpy(&kc, &gx.tev_kcolor[0], 4);
     if (s_cls_ok) {
         GxClsRec* r = gxrc_find(sl, ctx, kc, gx_cls_epoch);
-        u32 d_ = gx_dirty & GXD_STATE;
+        u32 d_ = GXWD & GXD_STATE;
         if (r != NULL && gx_cls_install(r)) {
             if (__builtin_expect(gx_split_dbg & 2, 0)) {
                 gx_split_note_dirty(d_); /* a record put in force: the dirty classes the build would have read */
@@ -429,7 +433,7 @@ void gx_ret_ctx_after(const GxRetState* a, const GxRetState* b) {
     if ((a != NULL && a->ctx) || (b != NULL && b->ctx)) {
         s_ctx_ok = 0; /* the item wrote a context word: looked up again at the next item */
         s_cs.after_touch++;
-    } else if (gx_build_serial == s_after_bs && (gx_dirty & GXD_STATE) == 0) {
+    } else if (gx_build_serial == s_after_bs && (GXWD & GXD_STATE) == 0) {
         s_ctx_bs = gx_build_serial; /* the item's own build changed no GX state: the context id stands */
         s_cs.after_kept++;
     }

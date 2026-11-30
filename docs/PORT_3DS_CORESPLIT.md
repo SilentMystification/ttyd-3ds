@@ -1,0 +1,256 @@
+# Core split: core-0 work under the frame budget (design, 2026-12-01)
+
+Design document. No production code. Sources: docs/PORT_3DS_60FPS_PATH.md (clean sections "LTO ablation bounds",
+"Azahar LTO, best config", "Game logic census", "Map cost under nmap", "NPC setter census", "Mario and partner hot
+spots"), docs/PORT_3DS_GAMEPAR.md, docs/PORT_3DS_GX_NATIVE.md (option B), docs/PORT_3DS_NATIVE_RENDER.md,
+docs/PORT_3DS_MULTICORE.md (section A: the R2 record path as built and measured), docs/PORT_3DS_SWITCHES.md, the code
+(`src/main.c`, `src/driver/camdrv.c`, `src/driver/dispdrv.c`, the draw callbacks, `port3ds/game/gx/gx_rec.c`,
+`port3ds/plat/gpu.c`, `port3ds/game/gx/gx_vsh.c`, `port3ds/plat/job.c`). No new measurement was made: every missing
+number is marked "est." with its basis, and step S1 below measures the one that decides the most.
+
+All ms are Azahar ms (LTO build, clean: `gxthreadstats=60` only) unless marked "console". Azahar has no cache model
+and does not model core speeds; the console decides every switch.
+
+## 0. Hardware and budget
+
+- New 3DS: 4 ARM11 MPCore at 804 MHz, 2 MB L2. Core 0 and core 2: the application's, whole. Core 1: the system's
+  services; the application gets up to 80 % through `APT_SetAppCpuTimeLimit` (`port3ds/plat/boot.c`, switch
+  `cpulimit`, default 80), and every share taken slows GSP flushes, file access and DSP (Star3D: 57.3 ms hub frame at
+  0 %, 74.0 ms at 80 %). Core 3: the system's, not available (PORT_3DS_MULTICORE.md "Budget"). So: two full cores plus
+  light, latency-tolerant work on core 1.
+- Today on core 2: the render thread (0x2E; with `gxsubmit` it only submits), job worker 0 (0x30; texasync,
+  animprejob, batches). Core 1: vblank (0x20), disc I/O, audio, log writer, sdio, job worker 1 with `jobw1=1`.
+- Game frame = one top vblank, 16.72 ms. Console speed against Azahar: game thread est. 1.0-1.3x slower
+  (60FPS_PATH section 1, finding 3). So the per-core budget in Azahar units is about 12.8 ms (ratio 1.3) to 16 ms
+  (ratio 1.0, 0.7 ms margin). This doc uses 12 ms as the caller's target and shows where 16 ms would already pass.
+
+## 1. Where core 0 spends the frame (best config B)
+
+B = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1`.
+
+| Scene | busy B | draw callbacks (`cball` bound, N) | map | npc | shadows | other callbacks | logic + glue (callbacks off) |
+|---|---|---|---|---|---|---|---|
+| gor_01 | 30.5 | 26.0 | 9.4 | 8.1 | 4.3 | 4.2 | 6.4 |
+| pik_00 | 31.4 | 24.1 | 14.0 | 1.8 | 1.9 | 6.4 (mobj 3.0) | 7.7 |
+| battle | 13.0 | 11.0 | 5.1 | - | 1.0 | 4.9 (units 3.4) | 2.4 |
+| walking gor_01 | 32.6 | est. 26 | | | | | est. 6.6 + rays |
+
+(Owner columns are the N ablation bounds; B is 1-2 ms below N, mostly in map and rays.)
+
+**The arithmetic that frames every option.** Two application cores at 12 ms each hold 24 ms. B needs 30.5 / 31.4 /
+32.6 ms in the field scenes, before any hand-off cost. **No split of today's work reaches 12 ms on both cores in the
+field.** A split must be paired with cuts of about 7-10 ms of total work (field scenes), or the console must show a
+ratio near 1.0 (then 2 x 16 ms = 32 ms, just enough with perfect balance). Battle (13.0) passes with any split.
+
+**The main loop order matters.** `src/main.c`: `DEMOBeforeRender(); marioStDisp(); marioStMain(); DEMODoneRender();`.
+`marioStDisp` -> `camDraw` draws the display list that the previous `marioStMain` built (`dispEntry` calls are in the
+`*Main` functions; `camDraw` ends with `dispReInit`). So frame N draws the state of logic N-1, then runs logic N; the
+GameCube's GPU executes the FIFO while the CPU runs logic N, and the frame's draw sync (`__NoHangDoneRender` after
+`marioStMain`) waits for it. **Work done "beside logic N" is not a frame late**: it is where the GameCube's GPU did it.
+
+## 2. What the draw callbacks read and write
+
+Read set: the callbacks read game memory directly, not through a snapshot. Write set (game state written during
+`camDraw`, read later by logic):
+
+| Owner | Callback(s) | Reads (game state) | Writes game state | GX readbacks |
+|---|---|---|---|---|
+| map | `mapDispMapObj`, `mapDispMapGrp` (+ `_off`) | map objects: world matrices (`mapReCalcMatrix` in `mapDisp`, logic), flags, material and mesh data (map file, static), light objects (`mapSetLight`), fog, scroll and retrace-colour state (`NM_DYN_FLAGS` parts) | none found except draw-private statics (TEV mode 9 queen scroll static) | none |
+| npc | `npcDisp`, `npcDisp_xlu`, `npcDisp_blur`, `npcDisp_offscreen*` (`src/driver/npcdrv.c` 385-570) | NpcEntry (position, rotation, scale, history, colour, flags), camera (`mtx_setup` billboard, Luigi flip), pose | **`animPoseMain`** (pose time, frame, loop count, outputs; read by `animPoseGetLoopTimes`, `animPoseGetPeraEnd`, event scripts), `animPoseSetAnim` (Luigi swap), `animPoseSetMaterialEvtColor/FlagOn`, offscreen bbox via `offscreenAddBoundingBox` | `sysWaitDrawSync` + `GXReadBoundingBox` (offscreen variants) |
+| mario | `marioDisp`, `marioDispBlur` (`src/mario/mario.c` 2490) | MarioWork, pose | `animPoseSetLocalTimeRate` (shallow water) | none |
+| party | `partyDisp` (`src/party.c` 3490) | PartyEntry, pose | as mario (pose setters) | none |
+| mobj | `mobjDisp`, `mobjDispXLU`, `mobjDisp_OffscreenXLU` (`src/driver/mobjdrv.c` 378-458) | entry position/rotation/scale, paper texture | `animSetPaperTex*` (driver globals, reset after), offscreen bbox | bbox (offscreen) |
+| shadows | `shadowDisp` (`src/driver/shadowdrv.c` 958) | shadow entries, camera, collision | **shadow placement**: `entry->mtx`, `SHADOW_FLAG_PLACED` (one down ray each, `hitCheckVecFilter`), `ShadowConfig` pos/up/target (follow mode), proj/depth shadow work | `sysWaitDrawSync` (offscreen paths) |
+| camera | `camDraw` itself (`src/driver/camdrv.c` 365) | cameras | `camEvalNearFar` writes `camera->near/far`, projection; `dispReInit`, `currentCamNo`, `currentWorkPtr` | none |
+| window, msg, fade, effects, battle units | `statusWinDisp`, msgdrv, fadedrv, `eff_*`, `btlUnitPartsDisp` | their work areas | `animPoseMain` in msgdrv (2258), fadedrv (890-1056), many `eff_*` disp functions; battle units evaluate in `btlDispMain` (logic) | `GXPeekARGB` (`eff_splash`, `eff_funemizu`), bbox (`win_log`, `sac_scissor`, `seq_e3`) |
+
+Consequences:
+1. Any option that runs callback *game code* off core 0 beside logic N must hoist every write above to core 0 in
+   draw order, and give the moved code a snapshot of everything it reads that logic N changes. The read set is open
+   (every callback reads its owner's work area, the camera, poses, effect work). There is no small snapshot.
+2. The GX call stream itself is that snapshot: GX calls take values (matrices, colours, vertices through the pipe)
+   or pointers the GameCube game must keep stable until its draw sync (lists, arrays, textures), because the GC GPU
+   reads them late too. R2 proved this in Azahar (PORT_3DS_MULTICORE.md, "late-read audit": determ every pixel
+   identical, gw_diff 160/160) with one exception: `animdrv`'s shared skinning scratch is rewritten within the frame,
+   so indexed `GXBegin` spans need a copy (Goombella's pose differed without it).
+3. Readbacks are rare: in every R2-measured scene the only fence was the frame's own draw sync (1.00 per frame; 0
+   readback, release and full fences).
+
+## 3. Options
+
+"Removed" = core-0 ms that leave core 0 (Azahar, from the ablation bounds). Latency is relative to today (and to the
+GameCube).
+
+### (a) Draw callbacks on core 2 beside logic N, with a snapshot
+
+`camDraw` (all callbacks, their game code and GX) on core 2 while core 0 runs `marioStMain` N. State writers of
+section 2 hoisted to a core-0 pre-pass in draw order; double-buffered `pDispWork`/`pSortWork` (logic N fills the next
+list while core 2 draws this one).
+
+| Item | Value |
+|---|---|
+| Core 0 removed | gor_01 about -22, pik_00 -21, battle -9 (draw bound minus hoisted pose evaluation and shadow placement, est. 2-4 ms); core 0 left est. 8.5 / 10.5 / 4 |
+| Core 2 load | est. 22-24 / 20-22 / 9-10: **over 16.7 in both field scenes**: 30 fps unless core-2 work also drops by 6-8 ms |
+| Latency | +0 (draw N already precedes logic N) |
+| Identity risk | Very high. The read set is open; the write set includes pose time and loop counts that event scripts read, shadow placement, offscreen boxes from GX readbacks, camera near/far. Any missed read or write changes game state. |
+| Memory | snapshot of everything the callbacks read: unbounded (pose outputs alone: battle 1.4 MB per frame under the old path) |
+| Complexity | very high; every owner and every effect needs a split |
+| Reuses | animprejob's settle-on-access (poses only), dispEntry double buffer (new) |
+| Verdict | **Reject.** Keep its safe part: early pose evaluation on a worker with settle and verify (`animprejob`, built). |
+
+### (b) Split per owner in the same frame (map on core 2, the rest on core 0), join before present
+
+Map callbacks write no game state (section 2), so they could run on core 2 while core 0 runs the other callbacks.
+But the GX layer is one state machine (`gx`, dirty bits, versions, `gx_rec_fast`, dlcache, batches, vsh route, frame
+list writer are globals), and map entries interleave with npc and mobj entries in `dispSort` order (opaque near to
+far, translucent far to near). Two writers need two GX contexts, a full-state prologue per segment switch and a
+stitched frame list in sort order.
+
+| Item | Value |
+|---|---|
+| Core 0 removed | join before `marioStMain`: gor_01 -9.4 (core 0 21.1), pik_00 -10.1 (map 14.0 > other draws 10.1: core 0 waits 3.9; 21.3), battle -5.1 (7.9). Join before present (map inputs snapshotted so map overlaps logic N too): pik_00 17.4 |
+| Core 2 load | 9.4 / 14.0 / 5.1 |
+| Latency | +0 |
+| Identity risk | game state low (map writes none); picture medium-high (segment prologues, GX state continuity across stitched segments, `GXGet*` after a map entry on core 0) |
+| Memory | second GX context (tens of KB), segment table, map-matrix snapshot (about 300 x 48 B) |
+| Complexity | very high: a context pointer or TLS through the whole GX layer |
+| Reuses | nmap deltas (a map part's state effect is known), gxone class ids, gxcall/chunks for the stitch |
+| Verdict | **Reject.** Less gain than (e) for more risk; the core-0 floor (other draws + logic) stays at 17-21 ms. |
+
+### (c) The existing R2 record path (`gxthread=2`, with or without `gxpipeline=1`)
+
+Game thread records every GX call by value into a 4 MB ring; a translator on core 2 replays the calls through the
+same GX functions; fences at the draw sync, `GXDrawDone`, bbox, `GXPeekARGB`, `GXInit`, memory release, full ring.
+
+| Item | Value |
+|---|---|
+| Core 0 removed | C3 measured (2026-11-27/28, old D layout): core 0 22.5 / 28.1 / 15.6 with translator 13.2 / 15.5 / 13.4 and render 7.4 / 7.5 / 3.8; frame 33.5 (30 fps). Per-call record + replay cost 0.4 us each way (25 K calls per frame): recording alone 11.1 ms in gor_01 (gxnull: setters 5.5, list record 4.5, list entry 1.1) |
+| Core 2 load | 93 % of core 2 in gor_01 (translator + render) |
+| Latency | +1 frame with `gxpipeline=1`; +0 without |
+| Identity risk | proven in Azahar (determ every pixel, gw_diff 160/160, map_sweep verify 0 mismatches) |
+| Memory | 4 MB ring (+ array snapshots, 1.4 MB per frame in a battle) |
+| Complexity | built, but **incompatible with every native path**: `gxone`/`gxchunk`/`gximmfl`/`nmap`/`nanim`/`nspr`/`gxown` all force `gxthread=0`, and `npcmemo`/`nmapfast`/`gxsubmit` sit on them. R2 cannot run B. |
+| Why it hung | Two candidates, both fixable. (1) Allocator race: `plat_gpu_stream_alloc`, `plat_gpu_stream_free` and `stream_reap` (`port3ds/plat/gpu.c` 857-1053) change `s_stream_pending`/`s_stream_npending` with no lock, and `gx_vsh.c`'s segment pool (`seg_alloc`, `seg_trim`, "same thread as seg_alloc") assumes one thread; under gxthread=2 they are reached from the translator and from the game thread (fences, the split's direct part, `excl` regions), so a block can be freed twice or freed while a record still reads it: a GPU fault. Fix: one owner thread for the back end (assert it) or a `LightLock` around the allocator and the pool (rare calls, negligible cost). (2) The vertex-stride pitfall: all 5 console hang dumps, D included, had a stride different from the attribute sum; `vstride` (default on since 2026-12-01) fixes it. So the hang is not evidence that threaded command building hangs the PICA. |
+| Verdict | **Delete R2** (owner question 1). Even with both fixes it cannot run the native layout, and its per-call record keeps core 0 above 12 ms. Keep its lessons and its fence points (section 4). |
+
+### (d) Game-logic parallelism (PORT_3DS_GAMEPAR.md)
+
+| Item | Value |
+|---|---|
+| Core 0 removed | upper bound = logic + glue 6.4 / 7.7 / 2.4 (all of it). Measured so far: `mapnameidx` -0.25 to -0.4; `mapdispjob` about 0 net. Not measured: `sortjob`, `mapmtxjob`, `animprejob`. Est. -0.5 to -3 ms in the field (animprejob is the largest: npc pose evaluation inside `npcDisp`; est. 1-2 ms in gor_01 = callback ticks 8.9 minus setter gaps 7.2) |
+| Core 2 load | the same ms, on job worker 0 (or worker 1 on core 1 for batches) |
+| Latency | +0 |
+| Identity risk | low-medium; every step has a `=2` verify (mapdispjob, sortjob, mapmtxjob, animprejob) |
+| Memory | small (backups per pose, outcome tables) |
+| Complexity | built; needs the measurement runs of GAMEPAR "Measurement runs" on layout B |
+| Verdict | **Do it, after (e)**: it is the core-0 tail. Alone it cannot reach 12 ms (the draw is 24 ms). |
+
+### (e) Recommended: "gxsplit": GX state on core 0, GX words on core 2 (GX_NATIVE option B, built on B)
+
+The cut is inside the GX layer, below all game code:
+- **Core 0 keeps all game code in the GameCube order** (logic, every callback, `dispSort`) and the **GX state
+  machine**: setters (`gxfifo` bodies: compare, store into `GxState`, dirty bit), getters, the state effect of display
+  lists (applied as a cached net delta per list: gx_lobj game side, the `gxsdlx` idea), nmap's part deltas
+  (`gx_ret_apply`), npcmemo's skips. `GxState` on core 0 is exact at every call, so getters and npcmemo need no
+  shadow and no fence.
+- At each **draw boundary** (where `build_one`/`ensure_state` runs today) core 0 writes one event into a ring: the
+  raw `GxState` bytes of the dirty classes, then the draw: list address/size (read late on core 2, legal per the
+  late-read audit), immediate pipe words (copied), an nmap part reference plus its per-frame rows, a nanim shape
+  reference plus the **raw gathered unique vertices** (the copy is the snapshot of the shared skinning scratch;
+  conversion stays on core 2), copies, clears, `GXCopyDisp`.
+- **Core 2 (one thread, "gxback", priority 0x2F)** owns everything that makes words: class interning (`build_one`
+  tables), `oh_state_one`, uniform rows, `gx_vsh` route and hysteresis, immediate conversion, chunk store and
+  `plat_gpu_chunk_draw`, nmap's mesh path (`gx_ret_draw_mesh` after the delta), `nobj_draw`, texture tier lookups and
+  uploads, the frame list, and `plat_gpu_frame_end`/gxsubmit at the `GXCopyDisp` event.
+- **Fences** at R2's points (`GXReadDrawSync` incl. the frame's own in `__NoHangDoneRender`, `GXDrawDone`,
+  `GXReadBoundingBox`, `GXPeekARGB`, `GXInit`, a memory release reported while events are pending, a full ring). The
+  frame fence is where the GameCube waits for its GPU, so core 2 runs beside the rest of `camDraw` and all of
+  `marioStMain`.
+
+| Item | Value |
+|---|---|
+| Core 0 removed | est. gor_01 -12 to -15 (core 0 left 15-19), pik_00 -12 to -15 (16-19), battle -5 to -6 (7-8), walking 17-21. Basis: map words = 71 % of the map owner (mapcost: mesh path 5.05 + GX-part draws about 1.3 of 9.8 ms; per-object matrices, texmtx, deltas stay); other owners about 50 % (setters and game code stay; boundary, route, conversion, packets go); cross-check: R2-era core 0 minus its record cost = 11.4 / 11.9 ms of game code. Event writing costs core 0 est. +1 to +2 |
+| Core 2 load | est. 14-16 / 14-16 / 7-8, plus ring decode est. +1; render thread and job worker 0 share core 2 |
+| Latency | +0 (non-pipelined: words of frame N finish by frame N's draw sync, as on the GameCube). Optional pipelined mode: +1 frame, then core 2 gets a whole frame (owner question 2) |
+| Identity risk | Game state: identical by construction (no game code moves or reorders; every readback fences as the GameCube waits for its GPU). Picture: the same back-end code on the same inputs in the same order; gates are the register-file compare (`pica_model`, as gxchunk=2) and determ shots. Known hazard: late reads of memory the game rewrites within the frame (the skinning scratch) - covered by the nanim gather copy and R2's span snapshot for other indexed `GXBegin` draws |
+| Memory | event ring est. 256-512 KB (QTM row 5 of GX_NATIVE 4b, heap fallback) instead of R2's 4 MB; snapshot bytes per frame est. 30-60 KB field (unique vertices only), measure battle |
+| Complexity | high, but the back end is reused unchanged; new code is the event writer/reader, the list-delta cache on core 0, the thread and fences |
+| Reuses | the whole K/B back end (gxone, gxchunk, gximmfl, nmap mesh path, nanim draw, nspr, gxsubmit), R2's fence points and late-read audit, gx_lobj's game-side table, nmap's delta model, `pica_model`/gxchunk=2 verify, `plat_event`, the ring hand-off pattern of `gx_rec.c` (sequentially consistent indices, signal only a sleeping thread) |
+
+**Why (e) and not (a) or (b):** it moves only port code (what the GameCube's GPU and command processor did), so game
+state cannot change; it gives both cores one owner each for every mutable structure (no context split); and it turns
+the remaining work into two independent streams: game work on core 0 (shrunk by gamepar) and word work on core 2
+(shrunk by the native back-end steps of GX_NATIVE and NATIVE_RENDER).
+
+### Summary
+
+| Option | Core 0 left (gor_01 / pik_00 / battle) | Core 2 | Latency | Game-state risk | Picture risk | Complexity | Verdict |
+|---|---|---|---|---|---|---|---|
+| today B | 30.5 / 31.4 / 13.0 | render + jobs | 0 | - | - | - | - |
+| (a) callbacks on core 2 | 8.5 / 10.5 / 4 | 22-24 (over) | 0 | very high | medium | very high | reject |
+| (b) map owner on core 2 | 21.1 / 17.4-21.3 / 7.9 | 9.4 / 14.0 / 5.1 | 0 | low | medium-high | very high | reject |
+| (c) R2 as built | (old layout) 22.5 / 28.1 / 15.6 | 20.6 / 23.0 / 17.2 | 0 or +1 | proven | proven | cannot run B | delete |
+| (d) gamepar | -0.5 to -3 | same ms | 0 | low-medium | none | built | after (e) |
+| (e) gxsplit | 15-19 / 16-19 / 7-8 | 14-16 / 14-16 / 7-8 | 0 | none by construction | low (gated) | high | **build** |
+| (e) + (d) + core-2 cuts | **12-16 / 13-16 / 6-7** | **10-13 / 10-13 / 6-7** | 0 | | | | target |
+
+## 4. Recommended path
+
+Order: measure the movable share (S1), clear R2 (S2), build gxsplit inline first so the boundary is proven without
+threads (S3-S5), then the thread (S6), then the two tails (S7, S8). Every step: one Sonnet agent, its own branch from
+`port3ds`, `docs/AGENT_RULES.md`, one switch per A/B recorded in `docs/PORT_3DS_SWITCHES.md`.
+
+Common checks (named in the steps):
+- **DET**: `tools/port3ds/determ_ab.py --a "<B>" --b "<B> <switch>" --scenes gor_01,pik_00,battle,usu_00` (shots
+  780-785, byte-identical); `--stride` prologue scene once.
+- **GW**: `gw_diff.py` 1600-frame gor_01 padscript (PORT_3DS_TEST_INFRA.md), all records equal.
+- **PERF**: LTO build (`tools/port3ds/build.sh --no-cia`), `gx_perf_ab.py --repeat 2 --from 841 --to 960` with
+  `gxthreadstats=60` **only** (no `gametime`, `mapcost`, `gxown`, `c3dcensus`), scenes gor_01, pik_00, battle, walk.
+- **ABL**: `ablate=` bounds on the same build (60FPS_PATH "LTO ablation bounds" method).
+- **GC**: `python3 configure.py --version G8ME01 && ninja` 100 % after any `src/` change.
+- Azahar at most 1 instance per agent; Azahar decides nothing about speed.
+
+| Step | Work | Files, functions | Switch | Checks | Expected |
+|---|---|---|---|---|---|
+| S1 | **Measure the movable share** (the missing number). New `ablate` names (Debug tool, no lifecycle): `gxwords` = the words side returns early while the state side runs (skip in `build_one`/`ensure_state` callers after the dirty bits are read and cleared, `gx_draw_imm_fl` after the pipe is read, `gx_ret_draw_mesh` after `gx_ret_apply`, `nobj_draw` after the vertex reads, `bat_close` chunk draw); `poseeval` = `animPoseMain` inside the `camDraw` window only. Plus a Debug counter line (`gxsplitcnt=1`): draw boundaries, dirty-class bytes, list calls, immediate pipe bytes, nanim unique vertices per frame. | `port3ds/game/ablate.c`, `port3ds/include/port3ds/gamepar.h`, `gx_draw.c`, `gx_pipe.c`, `gx_ret.c`, `gx_nobj.c`, `gx_dlcache.c`, `src/driver/animdrv.c` (`TARGET_PORT`) | `ablate=gxwords`, `ablate=poseeval`, `gxsplitcnt=1` | PERF of B against B+each ablation; counters in a separate run; GC | gxwords delta = core-0 ms gxsplit removes (est. 12-15 field); ring size from the counters. **Stop and re-plan if gxwords < 8 ms in gor_01.** |
+| S2 | **Delete R2** (after owner question 1): batch R2 of the switch ledger (`gxthread`, `gxpipeline`, `gxthreadsplit*`, `gxthreaddedup`, `gxthreadrel`, `gxthreadkb`, `gxrecfuse*`, `gxreclgroup`, `gxnull`, `gxphase`): the ring, translator thread, `gx_game` shadow, REC record paths in the setters, `consume`, dedup, fuse, list groups, the 4 MB `gx ring` placement. **Keep** the fence call sites as a no-op API `gx_fence(GxFenceWhy)` (today `gx_rec_fence` in `gx_misc.c` 158/173/208 and the memstable hook) and the `gxthread %d frame` stats line name. | gx_rec.c, gx_internal.h, gx_state.c, gx_pipe.c, gx_dlcache.c, gx_misc.c, gx_perf.c, gx_own.c, gx_ret.c, gx_draw.c, memplace, hw_baseline.py (C3 hazard configs), runbook | removes 12 switches | R2 batch gate (dev + release build, DET of the default config against the build before: byte-identical, `map_sweep --area tik`); PERF N and B before/after (setters lose the record path: L1-I) | 4 MB heap back; est. -0.5 to -1.5 ms core 0 from setter text |
+| S3 | **Back-end ownership audit and asserts** (no behaviour change). Table in this doc: every function of the words side and every call into it from outside a draw (memstable hooks -> `gx_tex_mem_event` and dlcache invalidation, map unload frees, `GXBeginDisplayList` encoding, `GXCopyTex` target creation, `plat_gpu_shot`, vramtex promotion, texasync completion). Debug `gxowner=1`: words-side entry points record their thread at first call and log once on another thread. `LightLock` around `s_stream_pending` (`stream_reap`, `plat_gpu_stream_alloc/free`) as insurance. | gpu.c, gx_vsh.c, gx_tex.c, gx_dlcache.c, vramtex.c, new `port3ds/game/gx/gx_owner.h` | `gxowner=1` (Debug) | DET B vs B (lock only); `gxowner=1` runs in gor_01, pik_00, battle, `map_sweep --area tik`: 0 foreign-thread lines | the list of what S5/S6 must route through events or fences |
+| S4 | **Event ring, inline** (no thread): `gxsplit=2` = core 0 writes events and consumes each one at once through the words side. Format: header word (kind, length), dirty-class payloads (TEV, TEX, PIX, CHAN/TG, VTX, XF rows, CLIP), draw payloads for: shader list draws and batches, immediate draws (pipe words), clears, copies, `GXCopyDisp`. The words side reads only events (never `gx`). | new `port3ds/game/gx/gx_split.c`, `port3ds/include/port3ds/gx_split.h`; hooks in `gx_draw.c` (`build_one` call sites), `gx_pipe.c` (`GXEnd`), `gx_misc.c` (copies, `GXCopyDisp`) | `gxsplit` (0 off, 2 inline) | DET B vs B+`gxsplit=2`; `gxchunk=2` + `gximmfl=2` with `gxsplit=2`: differ 0; GW; GC n/a | proves the boundary; core 0 + about 1-2 ms (event cost, measured here) |
+| S5 | **Lists and native renderers through events.** (a) Display lists: core 0 applies a cached net state delta per list (gx_lobj game-side table keyed by address/size/trust generation; decode on miss on core 0; refused lists = primitives inside: geometry event only); geometry by address. (b) nmap: `gx_ret_apply` on core 0, part id + rows to core 2. (c) nanim: raw unique-vertex gather (pos, nrm) on core 0 into the event, conversion on core 2. (d) other indexed `GXBegin` draws: R2's span snapshot (copy each indexed attribute span at `GXEnd`). nspr stays at the GX layer (runs on the words side). | `gx_dlcache.c`, `gx_lobj.h`, `gx_ret.c`, `gx_nobj.c`, `gx_pipe.c`, `gx_split.c` | same `gxsplit=2` | DET; `nmap=2`, `nanim=2`, `nspr=2` with `gxsplit=2`: 0 differ; GW; `map_sweep --area tik` | full B frame through events, still single-threaded |
+| S6 | **The gxback thread on core 2**: `gxsplit=1`. Thread at 0x2F (render 0x2E stays above, job worker 0 0x30 below). Hand-off as `gx_rec.c` did: published write index, sleeping flag, `plat_event` only for a sleeping thread, `jobspin` spin. Fences at the S2 `gx_fence` points. Ring placement `gx split ring` in `plat/memplace.c` (heap default). Stats: append ` \| split busy %lu wait %lu events %lu kb %lu` to the END of the `gxthread %d frame` line (keep `gx_perf_ab.py` `LINE` matching) and parse it in `gx_perf_ab.py`/`hw_baseline.py`. Add hw_baseline config `SP` = B + `gxsplit=1`. | `gx_split.c`, `gx_misc.c`, `plat/memplace.c`, `gx_rec.c` (stats line), `tools/port3ds/gx_perf_ab.py`, `tools/port3ds/hw_baseline.py` | `gxsplit=1` | DET (4 scenes + prologue), GW, `stereo_ab.py`, `gxowner=1` 0 lines, `gxsplit=3` (thread + R2-style late-read verify: list hash at write and at read, write reports after the event) 0 mismatches; PERF: core 0 busy and split busy | core 0 est. 15-19 field; core 2 split busy est. 14-16 |
+| S7 | **Core-0 tail.** Re-run the game census on the split build (`gametime=1`, separate from PERF), then in order of size: `animprejob` (built; GAMEPAR measurement runs on B+gxsplit; `animprewin=1` in battle), `sortjob`, `mapmtxjob`, call-site memos for the setter runs left (npcmemo pattern for mario/party/mobj), `hitfast` follow-ups. One agent per item. | per GAMEPAR steps | existing switches | each item's `=2` verify 0 mismatches, DET, PERF | -1 to -4 ms core 0 (est.) |
+| S8 | **Core-2 tail.** Rank the words side with a gxback profile (Debug tick laps on the gxback thread, like `mapcost`), then the GX_NATIVE remainder by size: nmap per-part prebuilt words (class ids from nmap1b, no `ensure_state`; CALL mode `gxcall` after the console `cb_call` probe), lit GX-path map parts native (pik_00 3.6 ms), `gxrows`, `gxtexkey`, immediate conversion. | gx_ret.c, gx_dlcache.c, gpu.c, gx_draw.c | per GX_NATIVE | `pica_model` compares 0 differ, DET, PERF (split busy) | -3 to -6 ms core 2 (est.) |
+
+Not in the path: (a), (b), fixing R2, a second GX context.
+
+## 5. Console: what to measure first, and what is safe to build before
+
+Measure first (one session; the next-session manifest already holds most of it):
+1. **Console/Azahar ratio per map** (60FPS_PATH item 0.5): `hw_baseline.py --scenes gor_01,pik_00,battle,aaa_00
+   --configs D,B` with the `work`, `wait`, `gpu` columns. It sets the per-core target: 12 Azahar ms at ratio 1.3,
+   about 16 at 1.0. If B's console core 0 is already under 16.7 in a scene, gxsplit is not needed there.
+2. **GPU time per map** (`gpu` column, item 0.2/0.3). If G is over about 15 ms, the CPU split does not give 60 fps;
+   items 3, 6, 7 of 60FPS_PATH come first.
+3. **Core-to-core hand-off on the console**: `gamecnt=120 jobprobe=1` (wake round trip core 0 -> core 2, and core 1
+   with `jobw1=1`): decides spin against sleep in S6.
+4. **`g1` (gpucore=1) against D**: the cost of the render thread on core 1, for when core 2 is full.
+5. Do not run C3 (`gxthread=2`) again: hazard config, and R2 is proposed for deletion.
+
+Safe to build before the console (Azahar proves identity; nothing is kept as default without the console): S1, S2
+(after the owner's answer), S3, S4, S5, S6. S7 and S8 can start too, but their ranking should use the console
+profile of S6 (`SP` against B).
+
+The console decides: gxsplit on or off (`SP` against B: core 0 work, split busy, frames shown per 60 vblanks), and
+pipelined or not (only if split busy exceeds the frame on the console).
+
+## 6. Owner questions
+
+1. **Delete R2 (the `gxthread` record path, 12 switches, 4 MB ring)?** Recommendation: yes, now. It cannot run with
+   any native path (B needs `gxthread=0`); its per-call record keeps core 0 over the budget even when fixed; its hang
+   has two fixable causes (the unlocked stream allocator, the stride pitfall now fixed by `vstride`), so the hang is
+   not a reason to fear threading. The fence points and the late-read audit are kept as the base of gxsplit.
+2. **If the console shows core 2 over one frame with gxsplit, accept one frame more latency (words of frame N built
+   during frame N+1, as `gxpipeline=1` did)?** Game state is unchanged; the picture appears one vblank later.
+   Recommendation: build without it; ask again only with console numbers.
+3. **Console session for section 5 items 1-4** (most are in docs/CONSOLE_SESSION_NEXT.md already)? They set the
+   per-core target that every estimate here depends on.

@@ -1,0 +1,150 @@
+0
+#225 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total)
+#226 gxthread   dedup: 0 of 0 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#227 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#228 gxthread   statecache: TEV setups per frame: 0 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#229 gxdirty frame 481: per frame 31 builds (TEV 10 TEX 18 PIX 31 SCI 10 CHAN 9); verify 0+0 checks, 0+0 mismatches (total)
+#230 gxone frame 481: tev per frame 10 hits 0 misses, 163 entries of 512, 0 resets (total)
+#231 gxone frame 481: tevb per frame 4 hits 0 misses, 163 entries of 512, 0 resets (total)
+#232 gxone frame 481: tex per frame 24 hits 0 misses, 16 entries of 1024, 0 resets (total)
+#233 gxone frame 481: pix per frame 31 hits 0 misses, 13 entries of 512, 0 resets (total)
+#234 gximmdirect frame 481: per frame 31 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 0, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#235 gxdirect frame 480: per frame 0 draws, kept tev 0 tex 0 pix 0 lay 0, captured 0 0 0 0, c3d flushes 1, unif runs 0
+#236 gxdirect frame 480, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#237 gxdirect frame 480: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6238 bytes
+#238 gxonehop frame 540: per frame 30 draws (1 merged, 0 skipped), kept tev 0 tex 0 pix 0 lay 2, captures 0 refs 0, flushes 2, unif ops 1, marks 1, states 0, runs 2
+#239 gxonehop frame 540, in 60 frames: render runs 120 words 165710 captures 0 refs 0 marks used 0; verify records 0 mismatches 0 not compared 0 words 0
+#240 gxone frame 540: per frame blocks built tev 0 tex 0 pix 0, sent tev 4 tex 18 pix 9 (encoded at the draw 0), tex re-encoded 0, state changes 22; resets 0 0 0; verify checks 0 mismatches 0 missed 0 stale 0 not compared 0
+#241 gxchunk frame 540: per frame chunk uses 0 (draws 0, words 0), built 0, not yet 0, never 0, stale 0; store resets 0 (0 of 65536 words, 0 chunks)
+#242 gxchunk frame 540: lists submitted 2, citro3d splits 1, copied 0; verify draws 0 differ 0 one-sided 0 not compared 0 records over 0
+#243 gxthread 0 frame 541: game us: frame 16722 busy 10579 fences 0 idle 6143 | translator 0 (copydisp 0) render 17630 (core 2 105%) | rec 0 words 0 cmds 0 lists 0 prims per frame, 0 lists direct (split at 1024)
+#244 gxthread   render (last frame): 17630 us, 13243 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#245 gxthread   fences per frame (count, us): sync 0.00 0, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#246 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total)
+#247 gxthread   dedup: 0 of 0 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#248 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#249 gxthread   statecache: TEV setups per frame: 0 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#250 gxdirty frame 541: per frame 31 builds (TEV 9 TEX 18 PIX 31 SCI 10 CHAN 8); verify 0+0 checks, 0+0 mismatches (total)
+#251 gxone frame 541: tev per frame 9 hits 0 misses, 163 entries of 512, 0 resets (total)
+#252 gxone frame 541: tevb per frame 3 hits 0 misses, 163 entries of 512, 0 resets (total)
+#253 gxone frame 541: tex per frame 23 hits 0 misses, 16 entries of 1024, 0 resets (total)
+#254 gxone frame 541: pix per frame 31 hits 0 misses, 13 entries of 512, 0 resets (total)
+#255 gximmdirect frame 541: per frame 31 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 0, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#256 gxdirect frame 540: per frame 0 draws, kept tev 0 tex 0 pix 0 lay 0, captured 0 0 0 0, c3d flushes 1, unif runs 0
+#257 gxdirect frame 540, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#258 gxdirect frame 540: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6132 bytes
+#259 gxonehop frame 600: per frame 31 draws (1 merged, 0 skipped), kept tev 0 tex 0 pix 0 lay 2, captures 0 refs 0, flushes 2, unif ops 1, marks 1, states 0, runs 2
+#260 gxonehop frame 600, in 60 frames: render runs 120 words 177840 captures 0 refs 0 marks used 0; verify records 0 mismatches 0 not compared 0 words 0
+#261 gxone frame 600: per frame blocks built tev 0 tex 0 pix 0, sent tev 6 tex 20 pix 10 (encoded at the draw 0), tex re-encoded 0, state changes 23; resets 0 0 0; verify checks 0 mismatches 0 missed 0 stale 0 not compared 0
+#262 gxchunk frame 600: per frame chunk uses 0 (draws 0, words 0), built 0, not yet 0, never 0, stale 0; store resets 0 (0 of 65536 words, 0 chunks)
+#263 gxchunk frame 600: lists submitted 2, citro3d splits 1, copied 0; verify draws 0 differ 0 one-sided 0 not compared 0 records over 0
+#264 texfast: mode 1 frame 600: lookups 347 fast-hits 9569 mismatches 0
+#265 gxthread 0 frame 601: game us: frame 16720 busy 11592 fences 0 idle 5128 | translator 0 (copydisp 0) render 16165 (core 2 96%) | rec 0 words 0 cmds 0 lists 0 prims per frame, 0 lists direct (split at 1024)
+#266 gxthread   render (last frame): 16165 us, 12223 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#267 gxthread   fences per frame (count, us): sync 0.00 0, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#268 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total)
+#269 gxthread   dedup: 0 of 0 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#270 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#271 gxthread   statecache: TEV setups per frame: 0 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#272 gxdirty frame 601: per frame 32 builds (TEV 11 TEX 19 PIX 32 SCI 10 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#273 gxone frame 601: tev per frame 11 hits 0 misses, 163 entries of 512, 0 resets (total)
+#274 gxone frame 601: tevb per frame 5 hits 0 misses, 163 entries of 512, 0 resets (total)
+#275 gxone frame 601: tex per frame 25 hits 0 misses, 16 entries of 1024, 0 resets (total)
+#276 gxone frame 601: pix per frame 32 hits 0 misses, 13 entries of 512, 0 resets (total)
+#277 gximmdirect frame 601: per frame 32 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 0, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#278 gxdirect frame 600: per frame 0 draws, kept tev 0 tex 0 pix 0 lay 0, captured 0 0 0 0, c3d flushes 1, unif runs 0
+#279 gxdirect frame 600, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#280 gxdirect frame 600: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6286 bytes
+#281 frame: gap 1998 ms since the last frame poll (suspend? vblank 844)
+#282 gxonehop frame 660: per frame 31 draws (1 merged, 0 skipped), kept tev 0 tex 0 pix 0 lay 2, captures 0 refs 0, flushes 2, unif ops 1, marks 1, states 0, runs 2
+#283 gxonehop frame 660, in 60 frames: render runs 120 words 177892 captures 0 refs 0 marks used 0; verify records 0 mismatches 0 not compared 0 words 0
+#284 gxone frame 660: per frame blocks built tev 0 tex 0 pix 0, sent tev 6 tex 20 pix 10 (encoded at the draw 0), tex re-encoded 0, state changes 23; resets 0 0 0; verify checks 0 mismatches 0 missed 0 stale 0 not compared 0
+#285 gxchunk frame 660: per frame chunk uses 0 (draws 0, words 0), built 0, not yet 0, never 0, stale 0; store resets 0 (0 of 65536 words, 0 chunks)
+#286 gxchunk frame 660: lists submitted 2, citro3d splits 1, copied 0; verify draws 0 differ 0 one-sided 0 not compared 0 records over 0
+#287 gxthread 0 frame 661: game us: frame 49888 busy 43911 fences 0 idle 5977 | translator 0 (copydisp 0) render 16341 (core 2 32%) | rec 0 words 0 cmds 0 lists 0 prims per frame, 0 lists direct (split at 1024)
+#288 gxthread   render (last frame): 16341 us, 14131 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#289 gxthread   fences per frame (count, us): sync 0.00 0, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#290 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total)
+#291 gxthread   dedup: 0 of 0 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#292 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#293 gxthread   statecache: TEV setups per frame: 0 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#294 gxdirty frame 661: per frame 32 builds (TEV 11 TEX 19 PIX 32 SCI 10 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#295 gxone frame 661: tev per frame 11 hits 0 misses, 163 entries of 512, 0 resets (total)
+#296 gxone frame 661: tevb per frame 5 hits 0 misses, 163 entries of 512, 0 resets (total)
+#297 gxone frame 661: tex per frame 25 hits 0 misses, 16 entries of 1024, 0 resets (total)
+#298 gxone frame 661: pix per frame 32 hits 0 misses, 13 entries of 512, 0 resets (total)
+#299 gximmdirect frame 661: per frame 32 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 0, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#300 gxdirect frame 660: per frame 0 draws, kept tev 0 tex 0 pix 0 lay 0, captured 0 0 0 0, c3d flushes 1, unif runs 0
+#301 gxdirect frame 660, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#302 gxdirect frame 660: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6286 bytes
+#303 gxonehop frame 720: per frame 31 draws (1 merged, 0 skipped), kept tev 0 tex 0 pix 0 lay 2, captures 0 refs 0, flushes 2, unif ops 1, marks 1, states 0, runs 2
+#304 gxonehop frame 720, in 60 frames: render runs 120 words 177840 captures 0 refs 0 marks used 0; verify records 0 mismatches 0 not compared 0 words 0
+#305 gxone frame 720: per frame blocks built tev 0 tex 0 pix 0, sent tev 6 tex 20 pix 10 (encoded at the draw 0), tex re-encoded 0, state changes 23; resets 0 0 0; verify checks 0 mismatches 0 missed 0 stale 0 not compared 0
+#306 gxchunk frame 720: per frame chunk uses 0 (draws 0, words 0), built 0, not yet 0, never 0, stale 0; store resets 0 (0 of 65536 words, 0 chunks)
+#307 gxchunk frame 720: lists submitted 2, citro3d splits 1, copied 0; verify draws 0 differ 0 one-sided 0 not compared 0 records over 0
+#308 gxdirect frame 720: per frame 0 draws, kept tev 0 tex 0 pix 0 lay 0, captured 0 0 0 0, c3d flushes 1, unif runs 0
+#309 gxdirect frame 720, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#310 gxdirect frame 720: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6286 bytes
+#311 gxthread 0 frame 721: game us: frame 16723 busy 10379 fences 0 idle 6344 | translator 0 (copydisp 0) render 14895 (core 2 89%) | rec 0 words 0 cmds 0 lists 0 prims per frame, 0 lists direct (split at 1024)
+#312 gxthread   render (last frame): 14895 us, 14100 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#313 gxthread   fences per frame (count, us): sync 0.00 0, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#314 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total)
+#315 gxthread   dedup: 0 of 0 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#316 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#317 gxthread   statecache: TEV setups per frame: 0 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#318 gxdirty frame 721: per frame 32 builds (TEV 11 TEX 19 PIX 32 SCI 10 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#319 gxone frame 721: tev per frame 11 hits 0 misses, 163 entries of 512, 0 resets (total)
+#320 gxone frame 721: tevb per frame 5 hits 0 misses, 163 entries of 512, 0 resets (total)
+#321 gxone frame 721: tex per frame 25 hits 0 misses, 16 entries of 1024, 0 resets (total)
+#322 gxone frame 721: pix per frame 32 hits 0 misses, 13 entries of 512, 0 resets (total)
+#323 gximmdirect frame 721: per frame 32 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 0, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#324 gxonehop frame 780: per frame 31 draws (1 merged, 0 skipped), kept tev 0 tex 0 pix 0 lay 2, captures 0 refs 0, flushes 2, unif ops 1, marks 1, states 0, runs 2
+#325 gxonehop frame 780, in 60 frames: render runs 120 words 177892 captures 0 refs 0 marks used 0; verify records 0 mismatches 0 not compared 0 words 0
+#326 gxone frame 780: per frame blocks built tev 0 tex 0 pix 0, sent tev 6 tex 20 pix 10 (encoded at the draw 0), tex re-encoded 0, state changes 23; resets 0 0 0; verify checks 0 mismatches 0 missed 0 stale 0 not compared 0
+#327 gxchunk frame 780: per frame chunk uses 0 (draws 0, words 0), built 0, not yet 0, never 0, stale 0; store resets 0 (0 of 65536 words, 0 chunks)
+#328 gxchunk frame 780: lists submitted 2, citro3d splits 1, copied 0; verify draws 0 differ 0 one-sided 0 not compared 0 records over 0
+#329 gxthread 0 frame 781: game us: frame 17264 busy 11663 fences 0 idle 5601 | translator 0 (copydisp 0) render 15995 (core 2 92%) | rec 0 words 0 cmds 0 lists 0 prims per frame, 0 lists direct (split at 1024)
+#330 gxthread   render (last frame): 15995 us, 13204 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#331 gxthread   fences per frame (count, us): sync 0.00 0, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#332 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total)
+#333 gxthread   dedup: 0 of 0 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#334 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#335 gxthread   statecache: TEV setups per frame: 0 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#336 gxdirect frame 780: per frame 0 draws, kept tev 0 tex 0 pix 0 lay 0, captured 0 0 0 0, c3d flushes 1, unif runs 0
+#337 gxdirty frame 781: per frame 32 builds (TEV 11 TEX 19 PIX 32 SCI 10 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#338 gxdirect frame 780, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#339 gxone frame 781: tev per frame 11 hits 0 misses, 163 entries of 512, 0 resets (total)
+#340 gxdirect frame 780: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6286 bytes
+#341 gxone frame 781: tevb per frame 5 hits 0 misses, 163 entries of 512, 0 resets (total)
+#342 gxone frame 781: tex per frame 25 hits 0 misses, 16 entries of 1024, 0 resets (total)
+#343 gxone frame 781: pix per frame 32 hits 0 misses, 13 entries of 512, 0 resets (total)
+#344 gximmdirect frame 781: per frame 32 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 0, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#345 gxonehop frame 840: per frame 31 draws (1 merged, 0 skipped), kept tev 0 tex 0 pix 0 lay 2, captures 0 refs 0, flushes 2, unif ops 1, marks 1, states 0, runs 2
+#346 gxonehop frame 840, in 60 frames: render runs 120 words 177840 captures 0 refs 0 marks used 0; verify records 0 mismatches 0 not compared 0 words 0
+#347 gxone frame 840: per frame blocks built tev 0 tex 0 pix 0, sent tev 6 tex 20 pix 10 (encoded at the draw 0), tex re-encoded 0, state changes 23; resets 0 0 0; verify checks 0 mismatches 0 missed 0 stale 0 not compared 0
+#348 gxchunk frame 840: per frame chunk uses 0 (draws 0, words 0), built 0, not yet 0, never 0, stale 0; store resets 0 (0 of 65536 words, 0 chunks)
+#349 gxchunk frame 840: lists submitted 2, citro3d splits 1, copied 0; verify draws 0 differ 0 one-sided 0 not compared 0 records over 0
+#350 gxthread 0 frame 841: game us: frame 16730 busy 11185 fences 0 idle 5545 | translator 0 (copydisp 0) render 16267 (core 2 97%) | rec 0 words 0 cmds 0 lists 0 prims per frame, 0 lists direct (split at 1024)
+#351 gxthread   render (last frame): 16267 us, 14011 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#352 gxthread   fences per frame (count, us): sync 0.00 0, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#353 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total)
+#354 gxthread   dedup: 0 of 0 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#355 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#356 gxthread   statecache: TEV setups per frame: 0 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#357 gxdirty frame 841: per frame 32 builds (TEV 11 TEX 19 PIX 32 SCI 10 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#358 gxone frame 841: tev per frame 11 hits 0 misses, 163 entries of 512, 0 resets (total)
+#359 gxone frame 841: tevb per frame 5 hits 0 misses, 163 entries of 512, 0 resets (total)
+#360 gxone frame 841: tex per frame 25 hits 0 misses, 16 entries of 1024, 0 resets (total)
+#361 gxone frame 841: pix per frame 32 hits 0 misses, 13 entries of 512, 0 resets (total)
+#362 gximmdirect frame 841: per frame 32 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 0, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#363 gxdirect frame 840: per frame 0 draws, kept tev 0 tex 0 pix 0 lay 0, captured 0 0 0 0, c3d flushes 1, unif runs 0
+#364 gxdirect frame 840, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#365 gxdirect frame 840: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6286 bytes
+#366 gxonehop frame 900: per frame 30 draws (1 merged, 0 skipped), kept tev 0 tex 0 pix 0 lay 1, captures 0 refs 0, flushes 1, unif ops 1, marks 0, states 0, runs 1
+#367 gxonehop frame 900, in 60 frames: render runs 114 words 176594 captures 0 refs 0 marks used 0; verify records 0 mismatches 0 not compared 0 words 0
+#368 gxone frame 900: per frame blocks built tev 0 tex 0 pix 0, sent tev 5 tex 19 pix 9 (encoded at the draw 0), tex re-encoded 0, state changes 22; resets 0 0 0; verify checks 0 mismatches 0 missed 0 stale 0 not compared 0
+#369 gxchunk frame 900: per frame chunk uses 0 (draws 0, words 0), built 0, not yet 0, never 0, stale 0; store resets 0 (0 of 65536 words, 0 chunks)
+#370 gxchunk frame 900: lists submitted 1, citro3d splits 1, copied 0; verify draws 0 differ 0 one-sided 0 not compared 0 records over 0
+#371 texfast: mode 1 frame 900: lookups 647 fast-hits 14362 mismatches 0
+#372 gxthread 0 frame 901: game us: frame 18382 busy 12158 fences 0 idle 6224 | translator 0 (copydisp 0) render 15988 (core 2 86%) | rec 0 words 0 cmds 0 lists 0 prims per frame, 0 lists direct (split at 1024)
+#373 gxthread   render (last frame): 15988 us, 13156 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0

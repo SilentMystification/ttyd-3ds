@@ -1,0 +1,79 @@
+{
+ "gor_01/D": {
+  "rows": [
+   {
+    "end": 781,
+    "frame": 17.283,
+    "busy": 9.196,
+    "render": 5.012
+   },
+   {
+    "end": 841,
+    "frame": 16.716,
+    "busy": 8.61,
+    "render": 6.015
+   },
+   {
+    "end": 901,
+    "frame": 17.84,
+    "busy": 9.89,
+    "render": 4.4
+   }
+  ],
+  "note": ""
+ },
+ "gor_01/C3": {
+  "rows": null,
+  "note": "crash (see the log)"
+ },
+ "gor_01/K": {
+  "rows": [
+   {
+    "end": 781,
+    "frame": 17.264,
+    "busy": 11.663,
+    "render": 2.791
+   },
+   {
+    "end": 841,
+    "frame": 16.73,
+    "busy": 11.185,
+    "render": 2.256
+   },
+   {
+    "end": 901,
+    "frame": 18.382,
+    "busy": 12.158,
+    "render": 2.832
+   }
+  ],
+  "note": ""
+ },
+ "pik_00/D": {
+  "rows": [
+   {
+    "end": 781,
+    "frame": 16.723,
+    "busy": 8.773,
+    "render": 3.048
+   },
+   {
+    "end": 841,
+    "frame": 16.715,
+    "busy": 8.486,
+    "render": 2.311
+   },
+   {
+    "end": 901,
+    "frame": 18.116,
+    "busy": 9.814,
+    "render": 6.045
+   }
+  ],
+  "note": ""
+ },
+ "pik_00/C3": {
+  "rows": null,
+  "note": "crash (see the log)"
+ }
+}

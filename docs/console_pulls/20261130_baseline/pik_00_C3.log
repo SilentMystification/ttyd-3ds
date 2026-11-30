@@ -1,0 +1,162 @@
+ vtxdesc 136 calls, 31 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#142 gxreclgroup frame 301: 0 list calls in 0 commands per frame
+#143 gxdirty frame 301: per frame 31 builds (TEV 9 TEX 18 PIX 31 SCI 10 CHAN 8); verify 0+0 checks, 0+0 mismatches (total)
+#144 gximmdirect frame 301: per frame 31 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 31, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#145 gxdirect frame 300: per frame 30 draws, kept tev 4 tex 18 pix 9 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 40
+#146 gxdirect frame 300, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#147 gxdirect frame 300: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6135 bytes
+#148 gxthread 2 frame 361: game us: frame 16998 busy 1600 fences 437 idle 14961 | translator 9676 (copydisp 8371) render 18042 (core 2 163%) | rec 2135 words 372 cmds 0 lists 31 prims per frame, 0 lists direct (split at 1024)
+#149 gxthread   render (last frame): 18042 us, 12349 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#150 gxthread   fences per frame (count, us): sync 1.00 437, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#151 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total) | pipelined
+#152 gxthread   dedup: 961 of 1301 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#153 gxthread   hand-off: the translator slept 18 times, the game thread signalled it 18 times per frame
+#154 gxthread   pipeline: 1 of 60 frame ends waited for the frame before
+#155 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#156 gxthread   statecache: TEV setups per frame: 10 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#157 gxrecfuse frame 361: per frame vtxdesc 137 calls, 31 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#158 gxreclgroup frame 361: 0 list calls in 0 commands per frame
+#159 gxdirty frame 361: per frame 31 builds (TEV 10 TEX 18 PIX 31 SCI 10 CHAN 9); verify 0+0 checks, 0+0 mismatches (total)
+#160 gximmdirect frame 361: per frame 31 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 31, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#161 gxdirect frame 360: per frame 30 draws, kept tev 4 tex 18 pix 9 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 42
+#162 gxdirect frame 360, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 42 30 0 0 words
+#163 gxdirect frame 360: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6249 bytes
+#164 gxthread 2 frame 421: game us: frame 16719 busy 1581 fences 7 idle 15131 | translator 8349 (copydisp 7621) render 17659 (core 2 155%) | rec 2089 words 364 cmds 0 lists 31 prims per frame, 0 lists direct (split at 1024)
+#165 gxthread   render (last frame): 17659 us, 10774 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#166 gxthread   fences per frame (count, us): sync 1.00 7, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#167 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total) | pipelined
+#168 gxthread   dedup: 957 of 1291 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#169 gxthread   hand-off: the translator slept 20 times, the game thread signalled it 20 times per frame
+#170 gxthread   pipeline: 0 of 60 frame ends waited for the frame before
+#171 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#172 gxthread   statecache: TEV setups per frame: 9 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#173 gxrecfuse frame 421: per frame vtxdesc 135 calls, 31 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#174 gxreclgroup frame 421: 0 list calls in 0 commands per frame
+#175 gxdirty frame 421: per frame 31 builds (TEV 9 TEX 18 PIX 31 SCI 10 CHAN 8); verify 0+0 checks, 0+0 mismatches (total)
+#176 gximmdirect frame 421: per frame 31 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 31, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#177 gxdirect frame 420: per frame 30 draws, kept tev 4 tex 18 pix 9 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 40
+#178 gxdirect frame 420, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#179 gxdirect frame 420: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6121 bytes
+#180 gxthread 2 frame 481: game us: frame 16721 busy 1579 fences 6 idle 15136 | translator 8185 (copydisp 7280) render 17632 (core 2 154%) | rec 2137 words 372 cmds 0 lists 31 prims per frame, 0 lists direct (split at 1024)
+#181 gxthread   render (last frame): 17632 us, 11663 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#182 gxthread   fences per frame (count, us): sync 1.00 6, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#183 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total) | pipelined
+#184 gxthread   dedup: 963 of 1304 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#185 gxthread   hand-off: the translator slept 19 times, the game thread signalled it 19 times per frame
+#186 gxthread   pipeline: 0 of 60 frame ends waited for the frame before
+#187 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#188 gxthread   statecache: TEV setups per frame: 10 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#189 gxrecfuse frame 481: per frame vtxdesc 137 calls, 31 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#190 gxreclgroup frame 481: 0 list calls in 0 commands per frame
+#191 gxdirty frame 481: per frame 31 builds (TEV 10 TEX 18 PIX 31 SCI 10 CHAN 9); verify 0+0 checks, 0+0 mismatches (total)
+#192 gximmdirect frame 481: per frame 31 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 31, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#193 gxdirect frame 480: per frame 30 draws, kept tev 5 tex 19 pix 9 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 43
+#194 gxdirect frame 480, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 42 30 0 0 words
+#195 gxdirect frame 480: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6264 bytes
+#196 gxthread 2 frame 541: game us: frame 16738 busy 1629 fences 7 idle 15102 | translator 7884 (copydisp 7145) render 17655 (core 2 152%) | rec 2077 words 362 cmds 0 lists 31 prims per frame, 0 lists direct (split at 1024)
+#197 gxthread   render (last frame): 17655 us, 10239 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#198 gxthread   fences per frame (count, us): sync 1.00 7, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#199 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total) | pipelined
+#200 gxthread   dedup: 960 of 1291 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#201 gxthread   hand-off: the translator slept 20 times, the game thread signalled it 20 times per frame
+#202 gxthread   pipeline: 0 of 60 frame ends waited for the frame before
+#203 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#204 gxthread   statecache: TEV setups per frame: 9 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#205 gxrecfuse frame 541: per frame vtxdesc 135 calls, 31 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#206 gxreclgroup frame 541: 0 list calls in 0 commands per frame
+#207 gxdirty frame 541: per frame 31 builds (TEV 9 TEX 18 PIX 31 SCI 10 CHAN 8); verify 0+0 checks, 0+0 mismatches (total)
+#208 gximmdirect frame 541: per frame 31 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 31, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#209 gxdirect frame 540: per frame 30 draws, kept tev 4 tex 18 pix 9 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 39
+#210 gxdirect frame 540, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#211 gxdirect frame 540: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6106 bytes
+#212 texfast: mode 1 frame 600: lookups 344 fast-hits 9566 mismatches 0
+#213 gxthread 2 frame 601: game us: frame 16982 busy 1767 fences 6 idle 15209 | translator 8225 (copydisp 7440) render 16290 (core 2 144%) | rec 2158 words 376 cmds 0 lists 32 prims per frame, 0 lists direct (split at 1024)
+#214 gxthread   render (last frame): 16290 us, 12251 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#215 gxthread   fences per frame (count, us): sync 1.00 6, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#216 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total) | pipelined
+#217 gxthread   dedup: 966 of 1310 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#218 gxthread   hand-off: the translator slept 19 times, the game thread signalled it 19 times per frame
+#219 gxthread   pipeline: 0 of 60 frame ends waited for the frame before
+#220 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#221 gxthread   statecache: TEV setups per frame: 11 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#222 gxrecfuse frame 601: per frame vtxdesc 138 calls, 32 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#223 gxreclgroup frame 601: 0 list calls in 0 commands per frame
+#224 gxdirty frame 601: per frame 32 builds (TEV 11 TEX 19 PIX 32 SCI 10 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#225 gximmdirect frame 601: per frame 32 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 32, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#226 gxdirect frame 600: per frame 31 draws, kept tev 6 tex 20 pix 10 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 44
+#227 gxdirect frame 600, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#228 gxdirect frame 600: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6286 bytes
+#229 gxthread 2 frame 661: game us: frame 16717 busy 1615 fences 6 idle 15096 | translator 8066 (copydisp 7323) render 15955 (core 2 143%) | rec 2158 words 376 cmds 0 lists 32 prims per frame, 0 lists direct (split at 1024)
+#230 gxthread   render (last frame): 15955 us, 9081 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#231 gxthread   fences per frame (count, us): sync 1.00 6, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#232 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total) | pipelined
+#233 gxthread   dedup: 966 of 1310 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#234 gxthread   hand-off: the translator slept 19 times, the game thread signalled it 19 times per frame
+#235 gxthread   pipeline: 0 of 60 frame ends waited for the frame before
+#236 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#237 gxthread   statecache: TEV setups per frame: 11 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#238 gxrecfuse frame 661: per frame vtxdesc 138 calls, 32 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#239 gxreclgroup frame 661: 0 list calls in 0 commands per frame
+#240 gxdirty frame 661: per frame 32 builds (TEV 11 TEX 19 PIX 32 SCI 10 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#241 gximmdirect frame 661: per frame 32 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 32, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#242 gxdirect frame 660: per frame 31 draws, kept tev 6 tex 20 pix 10 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 44
+#243 gxdirect frame 660, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#244 gxdirect frame 660: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6286 bytes
+#245 gxthread 2 frame 721: game us: frame 17560 busy 2510 fences 6 idle 15044 | translator 8259 (copydisp 7492) render 16289 (core 2 139%) | rec 2158 words 376 cmds 0 lists 32 prims per frame, 0 lists direct (split at 1024)
+#246 gxthread   render (last frame): 16289 us, 9938 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#247 gxthread   fences per frame (count, us): sync 1.00 6, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#248 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total) | pipelined
+#249 gxthread   dedup: 966 of 1310 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#250 gxthread   hand-off: the translator slept 19 times, the game thread signalled it 19 times per frame
+#251 gxthread   pipeline: 0 of 60 frame ends waited for the frame before
+#252 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#253 gxthread   statecache: TEV setups per frame: 11 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#254 gxrecfuse frame 721: per frame vtxdesc 138 calls, 32 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#255 gxreclgroup frame 721: 0 list calls in 0 commands per frame
+#256 gxdirty frame 721: per frame 32 builds (TEV 11 TEX 19 PIX 32 SCI 10 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#257 gximmdirect frame 721: per frame 32 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 32, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#258 gxdirect frame 720: per frame 31 draws, kept tev 6 tex 20 pix 10 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 44
+#259 gxdirect frame 720, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 0 0 0 0 words
+#260 gxdirect frame 720: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6286 bytes
+#261 gxthread 2 frame 781: game us: frame 18112 busy 2798 fences 6 idle 15308 | translator 8428 (copydisp 7638) render 18024 (core 2 146%) | rec 2126 words 371 cmds 0 lists 31 prims per frame, 0 lists direct (split at 1024)
+#262 gxthread   render (last frame): 18024 us, 10590 of them in C3D_FrameBegin's vblank wait; 1 records (segments 0); syncs since boot 0
+#263 gxthread   fences per frame (count, us): sync 1.00 6, drawdone 0.00 0, readback 0.00 0, release 0.00 0, full 0.00 0, verify 0.00 0
+#264 gxthread   array snapshots: 0 bytes per frame, 0 spans too large (read live), 0 not used (total) | pipelined
+#265 gxthread   dedup: 960 of 1299 state calls per frame not recorded (unchanged); lists hashed as possible state-list copies: 0, 0 bytes per frame
+#266 gxthread   hand-off: the translator slept 19 times, the game thread signalled it 19 times per frame
+#267 gxthread   pipeline: 0 of 60 frame ends waited for the frame before
+#268 gxthread   statecache: 0 of 0 applied state calls per frame returned early (unchanged)
+#269 gxthread   statecache: TEV setups per frame: 10 reused, 0 compiled, 0 too long for the key; verify mismatches 0 (total)
+#270 gxrecfuse frame 781: per frame vtxdesc 137 calls, 31 flushes, 0 recorded | state lists 0 fused (0 calls, 0 recorded), 0 the old way (vtxdesc 0, more bytes 0, other calls 0), 0 decoded | verify 0+0 checks, 0+0 mismatches (total)
+#271 gxreclgroup frame 781: 0 list calls in 0 commands per frame
+#272 gxdirty frame 781: per frame 31 builds (TEV 10 TEX 18 PIX 31 SCI 9 CHAN 10); verify 0+0 checks, 0+0 mismatches (total)
+#273 gximmdirect frame 781: per frame 31 to the ring, 0 routed to the cpu, 0 the old way, 0 nothing to draw | recorded at GXEnd 31, the old way 0 | verify 0 checks, 0 mismatches, 0 vertex-state differences, 0 skipped for want of memory (total)
+#274 gxdirect frame 780: per frame 30 draws, kept tev 5 tex 19 pix 9 lay 1, captured 0 0 0 0, c3d flushes 1, unif runs 44
+#275 gxdirect frame 780, in 60 frames: verify checks 0 mismatches 0, uncached 0, degenerate viewport 0, largest 42 0 0 0 words
+#276 gxdirect frame 780: GSP data-cache flushes per frame 3 calls (1 stream ranges), 6231 bytes
+#277 warp: pik_00  (switch) at game frame 800
+#278 fastboot: off at frame 800 (sequence 1)
+#279 tst: first map change at frame 801
+#280 OSLink pik (data 72560, bss 24)
+#281 pik_00: chunk "curve_table" left as it is (no reader in the game)
+#282 heap until map change from -: peak arena 60020 KiB of 82720, at least 22700 KiB free; arena now 59536 KiB
+#283 map: - -> pik_00 (entrance -)
+#284 heap: gxcache entries 1920 KiB (arena 61460 KiB of 82720)
+#285 heap: gxcache indices 192 KiB (arena 61460 KiB of 82720)
+#286 heap: gxcache capture 864 KiB (arena 62328 KiB of 82720)
+#287 gxcache: on, budget 8192 KB, 16384 entries, trust 1
+#288 heap: gxbatch slots 328 KiB (arena 62660 KiB of 82720)
+#289 heap: gxbatch run 24 KiB (arena 62660 KiB of 82720)
+#290 heap: gxbatch run draws 28 KiB (arena 62660 KiB of 82720)
+#291 gxbatch: on, 2048 slots, 512 KB of indices in linear memory
+#292 heap: gxsdl entries 96 KiB (arena 62660 KiB of 82720)
+#293 heap: gxsdl calls 64 KiB (arena 62660 KiB of 82720)
+#294 gpu: fence wait for seq 840: done seq 839, busy 1, game frame 832, render phase 1 (rec 841)
+
+[CRASH] v1 watchdog: no frame for 10 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase game frame, map pik_00, frames 835, uptime 30567 ms, build #745 457015be
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 4549 KiB, QTM on
+[CRASH] gpu: render phase 1 rec 841 busy 1 done 839 game frame 832 last gpu call frame_end
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)

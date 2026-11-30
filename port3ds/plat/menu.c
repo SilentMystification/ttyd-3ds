@@ -640,11 +640,26 @@ void plat_hud_frame(const PlatHudStats* stats) {
         if (mode == PLAT_OPT_HUD_FULL) {
             size_t n = strlen(l[0]);
             snprintf(l[0] + n, sizeof(l[0]) - n, " drawn %4.1f", (double)drawn_fps);
+            PlatGpuPace pace;
+            plat_gpu_pace(&pace); /* Debug mode: images that reached the screen (plat/gpu.c "pace" line) */
+            if (pace.vblanks != 0) {
+                n = strlen(l[0]);
+                snprintf(l[0] + n, sizeof(l[0]) - n, " shown %4.1f",
+                         (double)((float)pace.shown * 59.83f / (float)pace.vblanks));
+            }
         }
     }
     if (mode == PLAT_OPT_HUD_FULL) {
         snprintf(l[1], sizeof(l[1]), "cpu %5.1fms gpu %5.1fms rnd %4.1fms", (double)s_stats.frame_us / 1000.0,
                  (double)s_stats.gpu_us / 1000.0, (double)s_stats.render_us / 1000.0);
+        {
+            PlatGpuPace pace;
+            plat_gpu_pace(&pace);
+            if (pace.vblanks != 0) { /* game frame end to the screen, ms */
+                size_t n = strlen(l[1]);
+                snprintf(l[1] + n, sizeof(l[1]) - n, " lat%3lu", (unsigned long)(pace.lat_avg_us / 1000u));
+            }
+        }
         static unsigned long heap_u, lin_u;
         static uint32_t s_heap_ms;
         if (!s_heap_ms || now - s_heap_ms >= 4000) {

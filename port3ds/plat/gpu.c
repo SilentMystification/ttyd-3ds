@@ -101,6 +101,7 @@ typedef struct {
     } dirty[32];
     u32 ndirty;
     u32 seq; /* submit number (gpufence) */
+    u64 t_end; /* present records: svcGetSystemTick at plat_gpu_frame_end (the game frame's end), for the pacing counters */
     u32 frame; /* game frame (s_frame_counter) at submit, for the gpudump files */
     /* gxonehop */
     u32* ow;                   /* the record's PICA words (CMD_OH_WORDS and CMD_OH_MARK point into it) */
@@ -1182,6 +1183,7 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     }
     rec_put(CMD_FRAME_END, 0);
     s_stats_frame.record_bytes = s_rec[s_cur].used;
+    s_rec[s_cur].t_end = svcGetSystemTick();
     submit(1);
     s_stats.draws = s_stats_frame.draws;
     s_stats.vertices = s_stats_frame.vertices;
@@ -5194,6 +5196,135 @@ static void gpudump_note(void) {
 static u64 s_begin_wait_acc; /* render thread: ticks in C3D_FrameBegin over this frame's records */
 static u32 s_begin_records;
 
+/* ---- Frame pacing (switch pacing, temporary A/B; docs/PORT_3DS_SWITCHES.md) ----
+ *
+ * The screen shows a new image at a top-screen vblank only when a swap (gfxScreenSwapBuffers, which citro3d
+ * calls when the GX queue of a present has finished) was requested before it. libctru double-buffers: the
+ * display transfer of a present writes the back buffer, which is the image on the screen until the last
+ * requested swap is latched. So the one wait the screen needs is: before the C3D_FrameEnd that queues the
+ * display transfer, the previous swap is latched (gspIsPresentPending is false).
+ *
+ * pacing=0 (old): C3D_FrameSync before the first record of each frame, i.e. before the replay starts. It waits
+ * for the next vblank of BOTH screens (citro3d counts VBlank0 and VBlank1), even when the screen is free, so
+ * the replay, the GPU work and the transfer of frame N all start after the vblank that follows the game's
+ * hand-over, and the image is shown one vblank later than it can be. The render thread is idle in that wait
+ * while the game thread waits in submit (wait_idle) for the replay that only starts after it.
+ * pacing=1: no wait before the replay; before the present's C3D_FrameEnd, wait for one top vblank only if the
+ * previous swap is still pending (the back buffer is still on the screen). The GPU starts at once, the swap
+ * comes at the vblank after the GPU finishes. Game logic timing is unchanged (the game thread still steps once
+ * per retrace in VIWaitForRetrace).
+ *
+ * Counters (Debug mode only, from the vblank thread): per 60 vblanks the swaps that reached the screen
+ * (shown), vblanks with no new image (repeats), swaps overwritten before a vblank (dropped), game frames, the
+ * time from the game frame's end (plat_gpu_frame_end) to the vblank that showed it, and the render thread's
+ * waits (GPU fence, vblank). */
+static int s_pacing;
+static struct {
+    u64 gpu_wait, vb_wait; /* render thread: ticks in C3D_FrameBegin's queue wait / in a vblank wait */
+    u32 vb_waits;          /* vblank waits taken (pacing=1: before a present) */
+} s_pace;
+static volatile u64 s_pace_src;   /* render thread: t_end of the present whose C3D_FrameEnd is the latest */
+static volatile u32 s_pace_swaps; /* top-screen swaps requested (citro3d's onQueueFinish, the pause screen) */
+static u64 s_pace_ring[16];       /* t_end of swap n at [n & 15] */
+
+void __real_gfxScreenSwapBuffers(gfxScreen_t scr, bool hasStereo);
+void __wrap_gfxScreenSwapBuffers(gfxScreen_t scr, bool hasStereo) {
+    if (scr == GFX_TOP) {
+        u32 n = s_pace_swaps;
+        s_pace_ring[n & 15] = s_pace_src;
+        __atomic_store_n(&s_pace_swaps, n + 1, __ATOMIC_RELEASE);
+    }
+    __real_gfxScreenSwapBuffers(scr, hasStereo);
+}
+
+static void pace_before_present(Record* r) {
+    s_pace_src = r->t_end;
+    if (!s_pacing || s_sync_all || !s_gpu_fence) {
+        return;
+    }
+    /* C3D_FrameBegin waited for the last queue, so its swap is requested already: pending means it is not on the
+     * screen yet, and the display transfer queued below would write the buffer being scanned out. The count is
+     * read first: a vblank between the two reads leaves pending false or the wait returns at once. */
+    u32 vb = plat_vblank_count();
+    if (gspIsPresentPending(GSP_SCREEN_TOP)) {
+        u64 t = svcGetSystemTick();
+        plat_vblank_wait_past(vb);
+        u64 d = svcGetSystemTick() - t;
+        s_pace.vb_wait += d;
+        s_pace.vb_waits++;
+        s_begin_wait_acc += d; /* the render line's "vblank wait" keeps meaning the time this thread waited */
+    }
+}
+
+static struct {
+    int init;
+    u32 shown_through; /* swaps on the screen so far */
+    u32 vblanks, shown, repeats, dropped, games0;
+    u64 lat_sum, lat_max;
+    u32 lat_n;
+} s_pv;
+static PlatGpuPace s_pace_pub; /* the last full window, for the HUD */
+
+void plat_gpu_pace(PlatGpuPace* out) { *out = s_pace_pub; }
+
+/* vblank thread, after each top vblank (Debug mode only) */
+void plat_gpu_pace_vblank(u64 now) {
+    u32 req1 = __atomic_load_n(&s_pace_swaps, __ATOMIC_ACQUIRE);
+    int pend = gspIsPresentPending(GSP_SCREEN_TOP);
+    u32 req2 = __atomic_load_n(&s_pace_swaps, __ATOMIC_ACQUIRE);
+    u32 through = pend ? req2 - 1 : req1;
+    if (!s_pv.init) {
+        s_pv.init = 1;
+        s_pv.shown_through = through;
+        s_pv.games0 = s_presents;
+        return;
+    }
+    u32 n = through - s_pv.shown_through;
+    if ((s32)n <= 0) {
+        s_pv.repeats++;
+    } else {
+        s_pv.shown++;
+        s_pv.dropped += n - 1;
+        u64 src = s_pace_ring[(through - 1) & 15];
+        if (src != 0 && now > src) {
+            u64 l = now - src;
+            s_pv.lat_sum += l;
+            s_pv.lat_n++;
+            if (l > s_pv.lat_max) {
+                s_pv.lat_max = l;
+            }
+        }
+        s_pv.shown_through = through;
+    }
+    if (++s_pv.vblanks < 60) {
+        return;
+    }
+    const u32 us = SYSCLOCK_ARM11 / 1000000u;
+    u32 games = s_presents - s_pv.games0;
+    u64 gw = s_pace.gpu_wait, vw = s_pace.vb_wait;
+    u32 vws = s_pace.vb_waits;
+    s_pace.gpu_wait = s_pace.vb_wait = 0; /* render thread's: racy, for the log only */
+    s_pace.vb_waits = 0;
+    u32 lat_avg = s_pv.lat_n ? (u32)(s_pv.lat_sum / s_pv.lat_n / us) : 0;
+    s_pace_pub.vblanks = s_pv.vblanks;
+    s_pace_pub.shown = s_pv.shown;
+    s_pace_pub.repeats = s_pv.repeats;
+    s_pace_pub.dropped = s_pv.dropped;
+    s_pace_pub.games = games;
+    s_pace_pub.lat_avg_us = lat_avg;
+    s_pace_pub.lat_max_us = (u32)(s_pv.lat_max / us);
+    PLOG_I("pace %d: 60 vblanks: shown %lu repeats %lu dropped %lu | game frames %lu | frame end to screen avg %lu "
+           "max %lu us | render waits per vblank: gpu %lu us, vblank %lu us (%lu waits)",
+           s_pacing, (unsigned long)s_pv.shown, (unsigned long)s_pv.repeats, (unsigned long)s_pv.dropped,
+           (unsigned long)games, (unsigned long)lat_avg, (unsigned long)(s_pv.lat_max / us),
+           (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws);
+    u32 keep = s_pv.shown_through;
+    memset(&s_pv, 0, sizeof(s_pv));
+    s_pv.init = 1;
+    s_pv.shown_through = keep;
+    s_pv.games0 = s_presents;
+}
+
 static void render_record(Record* r) {
     u64 t0 = svcGetSystemTick();
     s_rseq = r->seq;
@@ -5245,8 +5376,13 @@ static void render_record(Record* r) {
         }
         gpu_done_publish(r->seq - 1);
         dt_reap();
-        if (s_begin_records == 0 || s_sync_all) {
+        u64 tg = svcGetSystemTick();
+        s_pace.gpu_wait += tg - tw;
+        /* pacing=1: no vblank wait here; the present waits before its C3D_FrameEnd, only while the last swap
+         * is not on the screen yet (pace_before_present) */
+        if ((s_begin_records == 0 && !s_pacing) || s_sync_all) {
             C3D_FrameSync();
+            s_pace.vb_wait += svcGetSystemTick() - tg;
         }
     } else {
         C3D_FrameBegin(s_begin_records == 0 || s_sync_all ? C3D_FRAME_SYNCDRAW : 0);
@@ -5707,6 +5843,9 @@ eye_again:
     }
     RPHASE(7);
     gpudump_note();
+    if (r->present) {
+        pace_before_present(r);
+    }
     frame_end();
     RPHASE(0);
     if (r->present) {
@@ -6353,6 +6492,7 @@ void plat_gpu_init(void) {
     s_state_delta = plat_switch_int("gxstatedelta", 1) != 0;
     s_urow = plat_switch_int("gxurow", 1) != 0;
     s_sync_all = plat_switch_int("gpusyncall", 0) != 0;
+    s_pacing = plat_switch_int("pacing", 0); /* temporary A/B switch (docs/PORT_3DS_SWITCHES.md) */
     s_gpu_fence = plat_switch_int("gpufence", 1) != 0;
     s_direct = plat_switch_int("gxdirect", 1);
     s_onehop = plat_switch_int("gxonehop", 0);
@@ -6419,8 +6559,8 @@ void plat_gpu_init(void) {
     s_hang_recover = plat_switch_int("gpuhangrecover", 0) != 0; /* with gpuhangtest=N: the pretend hang ends at a GPU reset */
     s_hang_times = plat_switch_int("gpuhangtimes", 1);          /* how many records pretend to hang */
     LightEvent_Init(&s_fence_ev, RESET_STICKY);
-    PLOG_I("gpu: gpusyncall %d gpufence %d gxflushrender %d gxstatedelta %d gxurow %d gxsync %d", s_sync_all,
-           s_gpu_fence, s_flush_on_render, s_state_delta, s_urow, !s_threaded);
+    PLOG_I("gpu: gpusyncall %d gpufence %d pacing %d gxflushrender %d gxstatedelta %d gxurow %d gxsync %d", s_sync_all,
+           s_gpu_fence, s_pacing, s_flush_on_render, s_state_delta, s_urow, !s_threaded);
     /* Switch gpucore=N: the render thread's core (default 2 on the New 3DS, 1 on the old one). */
     int core = plat_switch_int("gpucore", plat_is_new3ds() ? 2 : 1);
     if (s_threaded) {

@@ -1,0 +1,640 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. The next console session (docs/CONSOLE_SESSION_NEXT.md): everything pending in docs/PORT_3DS_SWITCHES.md and docs/PORT_3DS_60FPS_PATH.md in one run, ordered by value and safety: H0 install; X1-X3 supervisor and terminate sanity; B0 baseline D; K1 PICA cost probe; PC pacing; GC gpuclean; HS GPU-hang A/B (vstride fix); GS and GP gxsubmit; PRO prologue (fog counter, copy targets); EB efbpack; VTB vramtable; NS nspr; SC and SA sincosfast; NM nmap; NP npcmemo; NF nmapfast; HF hitfast; BE best config; X4 crash screen; X5 supervisor reboot (last: it restarts the console). Every other step is gated on H0 (the dev CIA installed). Hang steps and the never-run native chain (HS, GS, GP, PRO, VTB, NM, NP, NF, HF, BE) have retries 0. Never C3 (gxthread=2 gxpipeline=1). Every baseline run ends at game frame 1201 (settle 1081, 3 windows) or its 300 s timeout; est_s is the estimated console seconds per run or step (plan prints the total). Linear-memory stats (the linstat lines) are in every Debug-mode log. Command: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/next.json --ip 192.168.8.221 --owner-go --with-destructive.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 10,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_scenes": {
+    "pause_hw": "map=gor_01 story=30 padscript=wait*900,start*3",
+    "gor_01w": "map=gor_01 story=30 padscript=wait*820,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
+    "pik_00w": "map=pik_00 story=30 padscript=wait*820,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
+  },
+  "extra_configs": {
+    "vstrideold": "vstrideold=1",
+    "vramtable": "vramtable=1",
+    "nspr": "nspr=1",
+    "sincos": "sincosfast=1",
+    "Knmap": "gxone=1 gxchunk=1 nmap=1",
+    "N": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1",
+    "Nmemo": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 npcmemo=1",
+    "KPS": "gxone=1 gxchunk=1 pacing=1 gxsubmit=1",
+    "Nfast": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1",
+    "Nhit": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 hitfast=1",
+    "best": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
+  },
+  "steps": [
+    {
+      "id": "H0",
+      "phase": "S",
+      "title": "install the dev CIA (Debug mode on)",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=H0"
+      ],
+      "retries": 2,
+      "est_s": 120
+    },
+    {
+      "id": "X1",
+      "phase": "X",
+      "title": "supervisor status while the game runs",
+      "type": "cmd",
+      "kind": "supervisor",
+      "side": "sv",
+      "argv": [
+        "supervisor",
+        "status"
+      ],
+      "expect_rc": 0,
+      "expect_out": "heartbeat=\\d+",
+      "est_s": 20,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "X2",
+      "phase": "X",
+      "title": "supervisor terminate (PM terminate, GPU reset): the end-of-process path with the pace hook running",
+      "type": "cmd",
+      "kind": "supervisor",
+      "side": "sv",
+      "argv": [
+        "supervisor",
+        "terminate"
+      ],
+      "expect_rc": 0,
+      "expect_out": "pm=0",
+      "est_s": 20,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "X3",
+      "phase": "X",
+      "title": "launch after terminate: the next game must reach a frame",
+      "kind": "supervisor",
+      "switches": "fastboot map=gor_01 story=30 gxthreadstats=60 livelog",
+      "until": "gxthread \\d frame 61:",
+      "timeout_s": 240,
+      "expect": [
+        "gxthread \\d frame 61:"
+      ],
+      "est_s": 90,
+      "manual": "by hand on a running game: HOME button then close; options menu Exit; options menu Reboot Game (docs/CONSOLE_SESSION_NEXT.md)",
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "B0",
+      "phase": "A",
+      "title": "baseline D (work/wait/gpu columns): gor_01, pik_00, battle, aaa_00",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle,aaa_00",
+      "configs": [
+        "D"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 1,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "K1",
+      "phase": "P",
+      "title": "PICA cost probe (gpuprobe=cost, writes gpuprobe_cost.txt)",
+      "kind": "probe",
+      "tag": false,
+      "switches": "gpuprobe=cost livelog",
+      "until": "GPUPROBE COST DONE",
+      "timeout_s": 240,
+      "expect": [
+        "GPUPROBE COST DONE"
+      ],
+      "retries": 1,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "the GPU did not finish a frame"
+      ],
+      "collect": [
+        "gpuprobe_cost.txt"
+      ],
+      "est_s": 150,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "PC",
+      "phase": "A",
+      "title": "pacing: D vs P vs KP in gor_01 and battle",
+      "type": "baseline",
+      "scenes": "gor_01,battle",
+      "configs": [
+        "D",
+        "P",
+        "KP"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 1,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "GC",
+      "phase": "A",
+      "title": "gpuclean: D vs gpustore vs gpuclean in gor_01 and battle",
+      "type": "baseline",
+      "scenes": "gor_01,battle",
+      "configs": [
+        "D",
+        "gpustore",
+        "gpuclean"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 1,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "HS",
+      "phase": "H",
+      "title": "GPU hang A/B: pik_00 five runs each of D and vstrideold=1 (stride fix), gpuhangloc=32 gpudump=820",
+      "type": "baseline",
+      "scenes": "pik_00",
+      "configs": [
+        "D",
+        "D#2",
+        "D#3",
+        "D#4",
+        "D#5",
+        "vstrideold",
+        "vstrideold#2",
+        "vstrideold#3",
+        "vstrideold#4",
+        "vstrideold#5"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 150,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "extra": "gpuhangloc=32 gpudump=820",
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "GS",
+      "phase": "A",
+      "title": "gxsubmit: K vs KS and I vs IS in gor_01, pik_00, battle (item 2.4; the pace lines must show dropped 0; never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle",
+      "configs": [
+        "K",
+        "KS",
+        "I",
+        "IS"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "GP",
+      "phase": "A",
+      "title": "gxsubmit with pacing=1: KPS in gor_01 and battle, read against KP of step PC (once; never run)",
+      "type": "baseline",
+      "scenes": "gor_01,battle",
+      "configs": [
+        "KPS"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "PRO",
+      "phase": "H",
+      "title": "prologue scene (aaa_00 new game), D, gxthreadstats=30 copystats=30: fog counter and copy targets to game frame 6061 (the 752-byte switch limit ends the script there)",
+      "kind": "prologue",
+      "switches": "fastboot map=aaa_00,prologue padscript=wait*1450,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97 gxthreadstats=30 copystats=30 vramstats=30 livelog",
+      "until": "gxthread \\d frame 6061:",
+      "timeout_s": 420,
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "est_s": 300,
+      "manual": "if you are at the console: world-map texture garble (page curl, game frames 3880-4120), fog flicker behind the logo (4300-5100) and the start of the ship scene (about 6400; the padscript cannot reach further, see docs/CONSOLE_SESSION_NEXT.md)",
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "EB",
+      "phase": "A",
+      "title": "efbpack: D vs E1 vs E2 vs VT vs EV2 in gor_01 and battle",
+      "type": "baseline",
+      "scenes": "gor_01,battle",
+      "configs": [
+        "D",
+        "E1",
+        "E2",
+        "VT",
+        "EV2"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 1,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "VTB",
+      "phase": "A",
+      "title": "vramtable: D vs E2 vs vramtable (vramstats texstats) in gor_01 and battle",
+      "type": "baseline",
+      "scenes": "gor_01,battle",
+      "configs": [
+        "D",
+        "E2",
+        "vramtable"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "extra": "vramstats=60 texstats=60",
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "NS",
+      "phase": "A",
+      "title": "nspr: D vs nspr=1 in the pause menu (pause_hw) and battle",
+      "type": "baseline",
+      "scenes": "pause_hw,battle",
+      "configs": [
+        "D",
+        "nspr"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 1,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "SC",
+      "phase": "G",
+      "title": "sincosfast microbench: calib rows sincosf_newlib_pair vs sincosf_port_pair (calibonly=sincosf calibpmu)",
+      "kind": "calib",
+      "tag": false,
+      "switches": "calib calibonly=sincosf calibpmu livelog",
+      "until": "CALIB DONE",
+      "timeout_s": 240,
+      "expect": [
+        "CALIB DONE"
+      ],
+      "retries": 1,
+      "collect": [
+        "calib.txt",
+        "calib_pmu.txt"
+      ],
+      "est_s": 150,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "SA",
+      "phase": "A",
+      "title": "sincosfast A/B: D vs sincosfast=1 in gor_01 and battle",
+      "type": "baseline",
+      "scenes": "gor_01,battle",
+      "configs": [
+        "D",
+        "sincos"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 1,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "NM",
+      "phase": "N",
+      "title": "nmap: K vs K+nmap=1 in gor_01 and pik_00 (never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00",
+      "configs": [
+        "K",
+        "Knmap"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "NP",
+      "phase": "N",
+      "title": "npcmemo: N vs N+npcmemo=1 in gor_01, pik_00, battle (N = native chain; never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle",
+      "configs": [
+        "N",
+        "Nmemo"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "NF",
+      "phase": "N",
+      "title": "nmapfast: N vs N+nmapfast=1 in gor_01 and pik_00 (never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00",
+      "configs": [
+        "N",
+        "Nfast"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "HF",
+      "phase": "N",
+      "title": "hitfast: N vs N+hitfast=1 with Mario walking (padscript from frame 820) in gor_01 and pik_00 (never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01w,pik_00w",
+      "configs": [
+        "N",
+        "Nhit"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "BE",
+      "phase": "N",
+      "title": "best: N vs B = N+nmapfast+npcmemo+hitfast+gxsubmit in gor_01, pik_00, battle (never run; the sum of the winners)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle",
+      "configs": [
+        "N",
+        "best"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "X4",
+      "phase": "X",
+      "title": "crash screen: the supervisor still answers (crashtest=segv crashwait=60)",
+      "kind": "supervisor",
+      "switches": "crashtest=segv crashwait=60 livelog",
+      "until": "\\[CRASH\\]",
+      "timeout_s": 180,
+      "expect": [
+        "\\[CRASH\\]"
+      ],
+      "expect_crash": true,
+      "est_s": 120,
+      "manual": "if you are at the console: press the exit key on the crash screen within 60 s; it must return to HOME",
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "X4p",
+      "phase": "X",
+      "title": "supervisor ping on the crash screen",
+      "type": "cmd",
+      "kind": "supervisor",
+      "side": "sv",
+      "argv": [
+        "supervisor",
+        "ping"
+      ],
+      "expect_rc": 0,
+      "expect_out": "pong supervisor",
+      "est_s": 10,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "X5",
+      "phase": "Z",
+      "title": "supervisor reboot (the console restarts; ping within 150 s)",
+      "type": "cmd",
+      "kind": "supervisor",
+      "side": "sv",
+      "argv": [
+        "supervisor",
+        "reboot"
+      ],
+      "expect_rc": 0,
+      "destructive": true,
+      "wait_sv_s": 150,
+      "est_s": 200,
+      "gate": {
+        "step_ok": "H0"
+      }
+    }
+  ]
+}

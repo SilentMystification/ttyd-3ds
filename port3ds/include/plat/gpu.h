@@ -339,6 +339,16 @@ void plat_gpu_vsh_light(const PlatGpuVshLight* l, uint32_t id);
  * `id` names its contents: the same nonzero id always means the same block,
  * so an unchanged id is skipped without comparing; 0 compares the bytes. */
 void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id);
+/* The same block when the caller knows which parts changed since block `from`, the one last sent in this record
+ * (plat_gpu_vsh_const_id): only the rows of the parts in `changed` (PLAT_VSH_R_*) are compared and scanned, the others hold
+ * the values the record already has. With `from` not the last block sent, 0, or a screen rotation change, it is
+ * plat_gpu_vsh_const. verify: the rows are also made in full and compared (counted, plat_gpu_vsh_const_verify). */
+enum { PLAT_VSH_R_CLIP = 1u, PLAT_VSH_R_TEX = 2u, PLAT_VSH_R_TGSRC = 4u, PLAT_VSH_R_CLR = 8u, PLAT_VSH_R_POST = 16u,
+       PLAT_VSH_R_ALL = 31u };
+void plat_gpu_set_fast(int on); /* the game's nmapfast switch: shortcuts that leave the words written as they were */
+uint32_t plat_gpu_vsh_const_id(void); /* the id of the block last sent in this record, 0 none */
+void plat_gpu_vsh_const_d(const PlatGpuVshConst* c, uint32_t id, uint32_t from, uint32_t changed, int verify);
+void plat_gpu_vsh_const_verify(uint32_t* checks, uint32_t* bad);
 /* Triangles of a stream: `nidx` u16 indices (copied) into the stream at `stream`.
  * cull: 0 none, 1 GX front faces, 2 GX back faces (GX's front is clockwise on screen). */
 void plat_gpu_vsh_draw(const void* stream, uint32_t layout, uint32_t scales, uint32_t cull, const uint16_t* idx,

@@ -1530,6 +1530,9 @@ f32 PSVECDistance(const Vec* a, const Vec* b);
 
 /** Stores Mario's current screen position in MarioWork. */
 static inline void marioMove_screenPos(void) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_SCREENPOS);
+#endif
     MarioWork* p = mp;
     f32 x1, y1, z1;
     marioGetScreenPos(p->position, &x1, &y1, &z1);
@@ -1607,6 +1610,9 @@ void marioMove(void) {
  * from the Japanese release on) and spikes.
  */
 static void marioMoveMain(void) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_MOVEMAIN);
+#endif
     MarioWork* wp = mp;
     PartyEntry* party;
     f32 vy;

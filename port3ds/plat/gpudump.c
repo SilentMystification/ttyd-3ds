@@ -37,6 +37,7 @@ typedef struct {
     int valid;
     u32 nacc;           /* the lists GX_ProcessCommandList was given since the C3D frame began (chunk runs, citro3d splits), in order */
     AccList acc[ACC_MAX];
+    int native; /* a native frame (gxsubmit): its lists are exactly acc, in queue order; the head is only the block buffer */
 } ListNote;
 
 static ListNote s_last;
@@ -229,6 +230,12 @@ static void flat_list(const u32* w, u32 n, u32 depth, FlatFn fn, void* ctx) {
 /* The lists of a record in order: citro3d's earlier lists and the chunk runs (acc), then the head list. */
 static u32 note_lists(const ListNote* n, AccList* out, u32 max) {
     u32 c = 0;
+    if (n->native && n->nacc != 0) {
+        for (; c < n->nacc && c < max; c++) {
+            out[c] = n->acc[c];
+        }
+        return c;
+    }
     const u32* hb = n->addr;
     const u32* he = n->addr + n->words;
     for (u32 i = 0; i < n->nacc && c < max; i++) {
@@ -399,6 +406,9 @@ Result __real_GX_TextureCopy(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32
 Result __real_GX_MemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32* buf1a, u32 buf1v, u32* buf1e,
                             u16 control1);
 
+/* switch gxsubmit=2 (gpu.c): sees every command list queued, in order (the old path's word stream for the compare) */
+void (*plat_gpudump_list_hook)(const u32* w, u32 bytes);
+
 /* The lists of the C3D frame so far (plat_gpudump_record takes them into its note and starts again). The head list
  * C3D_FrameEnd submits right after the record call is not kept: s_acc_drop is its address. */
 static AccList s_acc[ACC_MAX];
@@ -408,6 +418,9 @@ static const u32* s_acc_drop;
 Result __wrap_GX_ProcessCommandList(u32* buf0a, u32 buf0s, u8 flags) {
     u32 a[3] = {(u32)(uintptr_t)buf0a, buf0s, flags};
     gxr_put(GXK_LIST, a, 3);
+    if (plat_gpudump_list_hook != NULL) {
+        plat_gpudump_list_hook(buf0a, buf0s);
+    }
     const u32* drop = s_acc_drop;
     s_acc_drop = NULL;
     if (drop != buf0a) {
@@ -505,6 +518,11 @@ static void write_files(const char* tag, const ListNote* n, const char* extra) {
            (unsigned long)n->idx, (unsigned long)n->idx_bytes, stem);
 }
 
+void plat_gpudump_record_list(u32 seq, u32 frame, const u32* addr, u32 words, const void* verts, u32 vert_bytes,
+                              const void* idx, u32 idx_bytes);
+static void dump_note(u32 seq, u32 frame, const u32* addr, u32 words, const void* verts, u32 vert_bytes, const void* idx,
+                      u32 idx_bytes, int native);
+
 /* Render thread, right before C3D_FrameEnd of the record. */
 void plat_gpudump_record(u32 seq, u32 frame, const void* verts, u32 vert_bytes, const void* idx, u32 idx_bytes) {
     u32* addr = NULL;
@@ -514,12 +532,25 @@ void plat_gpudump_record(u32 seq, u32 frame, const void* verts, u32 vert_bytes, 
         off += (u32)(addr - plat_gpudump_frame_base); /* splits move the buffer start on; the lists are contiguous */
         addr = (u32*)plat_gpudump_frame_base;
     }
-    ListNote n = {seq, frame, s_last.valid && s_last.seq == seq ? s_last.part + 1 : 0, addr, off, (uintptr_t)verts,
-                  (uintptr_t)idx, vert_bytes, idx_bytes, addr != NULL, 0, {{0}}};
+    dump_note(seq, frame, addr, off, verts, vert_bytes, idx, idx_bytes, 0);
+}
+
+/* The same with the list given (switch gxsubmit: the native frame's own blocks, not citro3d's buffer). The frame's
+ * lists are the ones the port's queue was given since the last record (pieces, in queue order); addr/words only
+ * describe the block buffer. Nothing is dropped: no C3D_FrameEnd list follows a native frame. */
+void plat_gpudump_record_list(u32 seq, u32 frame, const u32* addr, u32 words, const void* verts, u32 vert_bytes,
+                              const void* idx, u32 idx_bytes) {
+    dump_note(seq, frame, addr, words, verts, vert_bytes, idx, idx_bytes, 1);
+}
+
+static void dump_note(u32 seq, u32 frame, const u32* addr, u32 words, const void* verts, u32 vert_bytes, const void* idx,
+                      u32 idx_bytes, int native) {
+    ListNote n = {seq, frame, s_last.valid && s_last.seq == seq ? s_last.part + 1 : 0, addr, words, (uintptr_t)verts,
+                  (uintptr_t)idx, vert_bytes, idx_bytes, addr != NULL, 0, {{0}}, native};
     u32 na = __atomic_exchange_n(&s_acc_n, 0, __ATOMIC_ACQ_REL);
     n.nacc = na < ACC_MAX ? na : ACC_MAX;
     memcpy(n.acc, s_acc, n.nacc * sizeof(AccList));
-    s_acc_drop = addr;
+    s_acc_drop = native ? NULL : addr;
     s_last = n;
     if (s_target_frame >= 0 && (int)frame == s_target_frame && addr != NULL) {
         write_files("dump", &n, NULL);

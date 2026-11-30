@@ -2106,6 +2106,7 @@ void gx_rec_frame(void) {
     s_dda_skipped = s_dda_calls = 0;
     gx_tev_memo_log(f);
     gx_bbox_stats_log(f);
+    gx_fog_stats_log(f);
     if (s_fuse) {
         PLOG_I("gxrecfuse frame %lu: per frame vtxdesc %lu calls, %lu flushes, %lu recorded | state lists %lu fused "
                "(%lu calls, %lu recorded), %lu the old way (vtxdesc %lu, more bytes %lu, other calls %lu), %lu decoded "

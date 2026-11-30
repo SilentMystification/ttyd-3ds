@@ -319,6 +319,28 @@ Dolphin (tool) issues found by the sweep:
 - **Debug DOL stack overflow (fixed).** A long `padscript` overran the 512-byte line of the debug DOL's `tst_log` when the switches were echoed at boot. The game crashed (invalid reads in `OSDumpContext`) and Dolphin died with SIGILL (`prologue_stg0_00`, the first run). The echo is now cut to 400 characters (`gcdebug.c`). The rerun passes.
 - **Dolphin's Vulkan backend crashes (SIGSEGV)** between frames 1400 and 1720 in `ch3_stg3_06` (`tou_03`) and `ch5_stg5_10` (`muj_20`): 3 times out of 3 and 2 out of 2. The same `tou_03` run with the Null backend (no shots) runs through, and its state equals the port's through frame 1800. `story_sweep.py` now repeats a failed shot run without shots, so the state is still compared.
 
+### Prologue scene (`prologue`)
+
+The new-game prologue on aaa_00 (room-to-map crossfade and page curl at about game frames 3880-4120, logo and ocean
+about 4300-5100, ship about 6400-8300). It is a named scene in `tools/port3ds/gx_perf_ab.py` (`SCENES["prologue"]`, so
+`determ_ab.py`, `gx_perf_ab.py` and scripts that import `SCENES` accept it). The switches are
+`map=aaa_00,prologue padscript=wait*1450,a*3,wait*57,...`: A from frame 1450, 3 frames of A every 60.
+A run takes about 170 s to frame 4300 (use `--long`; one Azahar at a time).
+
+```
+# vramtable=1 against 0 over the copy-target scene: a shot every 8 frames, 3880..4256
+python3 tools/port3ds/determ_ab.py --build build/3ds/game-dev/ttyd.3dsx --stall 0 \
+  --a "vramtable=0 vramstats=30 copystats=30" --b "vramtable=1 vramstats=30 copystats=30" \
+  --scenes prologue --first 3880 --count 48 --stride 8 --long 450
+# counters (fog fallback line, copy-target slot lines): frames to 8400 cover the logo, ocean and ship scenes
+python3 tools/port3ds/run_azahar.py --build build/3ds/game-dev/ttyd.3dsx --log 3ds/ttyd/latest.log --frames 8400 \
+  --long 1200 --stall 0 --switches "<SCENES['prologue']> gxthreadstats=30 vramtable=1 vramstats=30"
+```
+
+`determ_ab.py --stride N` takes a shot every N frames (`shots=N`); `--first` should be a multiple of N.
+The `gxthread   fog:` line (Debug mode, `gxthreadstats=N`, no switch) gives per frame the draws with a valid GX fog:
+how many used the ramp stage and how many fell back to the PICA fog (3 texture units, no free TEV stage, `gxfogramp=0`).
+
 ### Crashes, svcBreak and hangs
 
 Exceptions, `plat_fatal`, the watchdog (`wdog=N`, default 10 s without a frame) and every `svcBreak` (the game links with `--wrap=svcBreak`, so libctru and citro3d panics count) go through one report path in `port3ds/plat/crash.c`.

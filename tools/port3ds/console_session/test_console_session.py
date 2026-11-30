@@ -211,6 +211,71 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(doc["entries"] and all("name" in e and "switches" in e for e in doc["entries"]))
 
 
+class NextManifestTests(unittest.TestCase):
+    """next.json: the one console session of docs/CONSOLE_SESSION_NEXT.md."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.s = S.Session(make_args(self.tmp.name, manifest=str(HERE / "next.json"), with_destructive=True))
+        self.steps = self.s.plan()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_order_and_coverage(self):
+        ids = [s["id"] for s in self.steps]
+        self.assertEqual(ids[0], "H0")
+        self.assertEqual(ids[-1], "X5", "the reboot is last: it restarts the console")
+        self.assertEqual(len(ids), len(set(ids)))
+        groups = []
+        for i in ids:
+            g = i.split(".")[0]
+            if g not in groups:
+                groups.append(g)
+        for a, b in (("B0", "PC"), ("PC", "GC"), ("GC", "HS"), ("HS", "EB"), ("EB", "NM"), ("HS", "GS"), ("NP", "NF"), ("NF", "HF"), ("HF", "BE")):
+            self.assertLess(groups.index(a), groups.index(b), (a, b))
+        cfgs = {(s["meta"]["group"], s["meta"]["config"]) for s in self.steps if s.get("kind") == "baseline"}
+        for want in (("B0", "D"), ("PC", "KP"), ("GC", "gpuclean"), ("GC", "gpustore"), ("HS", "vstrideold"), ("EB", "EV2"),
+                     ("VTB", "vramtable"), ("NS", "nspr"), ("SA", "sincos"), ("NM", "Knmap"), ("NP", "Nmemo"),
+                     ("GS", "KS"), ("GS", "IS"), ("GP", "KPS"), ("NF", "Nfast"), ("HF", "Nhit"), ("BE", "best")):
+            self.assertIn(want, cfgs)
+        hs = [s for s in self.steps if s["id"].startswith("HS.")]
+        self.assertEqual(len(hs), 10)
+        for s in hs:
+            self.assertIn("gpuhangloc=32", s["switches"].split())
+            self.assertIn("gpudump=820", s["switches"].split())
+
+    def test_bounded_and_safe(self):
+        for s in self.steps:
+            if s["id"] != "H0":
+                self.assertEqual(s.get("gate"), {"step_ok": "H0"}, s["id"])
+            self.assertNotIn("gxthread=2", s.get("switches", "").split(), s["id"])
+            self.assertTrue(s.get("est_s"), s["id"])
+            if s.get("type", "run") != "cmd":
+                self.assertGreater(s.get("timeout_s", self.s.defaults["timeout_s"]), 0)
+                self.assertLessEqual(s.get("timeout_s", self.s.defaults["timeout_s"]), 480, s["id"])
+        for s in self.steps:
+            if s["id"].startswith(("HS.", "PRO", "NM.", "NP.", "VTB.", "GS.", "GP.", "NF.", "HF.", "BE.")):
+                self.assertEqual(s.get("retries"), 0, s["id"])
+        self.assertTrue(next(s for s in self.steps if s["id"] == "X5").get("destructive"))
+
+    def test_switch_text_fits_the_devupdate_limit(self):
+        for s in self.steps:
+            e, _, _ = self.s.entry_for(s, 1)
+            self.assertLess(len(e["switches"]), 0x2F0, s["id"])
+
+    def test_total_estimate(self):
+        total = sum(s["est_s"] for s in self.steps)
+        self.assertLess(total, 3.5 * 3600)
+        worst = sum(s.get("timeout_s", 300) * (s.get("retries", self.s.defaults["retries"]) + 1) for s in self.steps)
+        self.assertLess(worst, 24 * 3600)
+
+    def test_pause_scene_enters_after_the_console_warp(self):
+        ns = [s for s in self.steps if s["id"].startswith("NS.pause_hw.")]
+        self.assertEqual(len(ns), 2)
+        self.assertIn("padscript=wait*900,start*3", ns[0]["switches"])
+
+
 class VerdictAndRecoveryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

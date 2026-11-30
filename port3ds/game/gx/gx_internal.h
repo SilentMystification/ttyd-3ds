@@ -223,6 +223,7 @@ extern u64 gx_vdesc_ver[2];
  * gx_opt_dirty: 1; 2 (gxone=2 raises it) also makes every rebuild in full and compares (the kept PICA state, the
  * transform's flags, the uniform block): `gxdirty verify` lines. */
 extern int gx_opt_dirty;
+extern int gx_nmapfast; /* switch nmapfast (gx_ret.c): the native map parts' shortcuts */
 extern u32 gx_dirty;
 /* Switch gxone (GX native step 2, docs/PORT_3DS_GX_NATIVE.md): 1 the dirty classes are interned by their GX bytes at
  * the draw boundary and the back end gets their ids (plat_gpu_set_state_one); 2 as 1 plus the back end's and
@@ -532,6 +533,8 @@ void gx_bbox_counts(u32* reads, u32* mism);
 extern void** gx_bbx_hint;     /* set before gx_draw_vsh: the cache entry's box record (switch gxbbox) */
 void gx_bbx_free(void* p);
 void gx_bbox_stats_log(u32 frames); /* the gxthreadstats bbox line */
+extern u32 gx_stat_fog_sets;          /* GXSetFog calls with a fog type, since the last fog line */
+void gx_fog_stats_log(u32 frames);  /* the gxthreadstats fog line (Debug mode) */
 /* Decodes a GameCube-format texture to RGBA8 (row-major). */
 void gx_tex_decode_rgba8(const u8* src, u32 w, u32 h, u32 fmt, const u16* tlut, u32 tlut_fmt, u8* out);
 

@@ -205,6 +205,13 @@ void partyChkGnd(PartyEntry* party) {
     HitEntry* hit;
     f32 a, b, c;
 
+#ifdef TARGET_PORT
+    /* port-only: the original leaves a, b and c uninitialised and relies on partyChkFrontStep writing them; the port
+       sets the values that function writes first, so no stack leftover can read as "a step 5 units higher ahead" */
+    a = party->position.y;
+    b = -1.0f;
+    c = 0.0f;
+#endif
     if (!(party->flags & PARTY_FLAG_FORCE_FALL)) {
         attr = 0;
 #if VERSION <= VERSION_DEMO_JP

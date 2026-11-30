@@ -16,7 +16,12 @@
  *     the normal exit, whose aptExit starts the new build with the switches
  *     as APT deliver arguments (plat_switches_load reads them);
  *   - on_resume undoes on_begin when there is no relaunch;
- *   - a crash hands over to the updater's recovery mode (plat/crash.c);
+ *   - the updater screen (updater_redraw): the library's step list (devupdate_progress, devupdate_format) on
+ *     the whole bottom screen, drawn by the CPU (plat_updater_lines in plat/menu.c, ctrdk fbtext); on_begin,
+ *     on_ready add the game's own steps (pause, audio, save write);
+ *   - a crash hands over to the updater's recovery mode (plat/crash.c) first thing, before the report's
+ *     slow steps; the recovery thread is registered as essential with the crash handler (on_thread) and
+ *     waits for the network without a limit; its requests show the same view, CPU-drawn, no GPU;
  *   - queue runs (devupdate.py queue ...): the library's files and queue
  *     commands keep their files in sdmc:/3ds/ttyd/queue/ and write the card
  *     through plat/sdio.c; each log line goes to the queue's `until` matcher
@@ -163,15 +168,41 @@ void plat_devupdate_frame(void) {
     PLOG_I("devupdate: game thread resumed");
 }
 
+/* The updater screen: the library's progress model as text (devupdate_format), drawn by the CPU on the whole
+ * bottom screen (plat_updater_lines). In recovery mode the same view replaces the crash screen's bottom half
+ * once the PC sends a request; nothing there touches the GPU, GSP or the console lock. */
+static char s_footer[48];
+static uint32_t s_footer_req = 0xFFFFFFFFu;
+
+static void updater_redraw(void) {
+    const DevUpdateProgress* p = devupdate_progress();
+    int recovery = devupdate_in_recovery();
+    if (recovery && (p->request == DEVUPDATE_REQ_RECOVERY || p->request == DEVUPDATE_REQ_NONE)) {
+        return; /* recovery mode starting: the crash screen keeps the bottom until the PC sends a request */
+    }
+    uint32_t req_key = (uint32_t)p->request << 1 | (uint32_t)recovery;
+    if (req_key != s_footer_req || s_footer[0] == '\0') {
+        char addr[24];
+        plat_devupdate_address(addr, sizeof(addr)); /* a soc call: once per request, not per redraw */
+        snprintf(s_footer, sizeof(s_footer), "dev server %s", addr[0] ? addr : "(no network address)");
+        s_footer_req = req_key;
+    }
+    static char lines[30 * 41];
+    static uint8_t kinds[30];
+    DevUpdateFormatInfo info = {"TTYD 3DS updater", s_build_line, s_footer};
+    devupdate_format(p, &info, lines, kinds, 40, 30);
+    plat_updater_lines(lines, kinds, 30, recovery);
+}
+
 static void on_begin(void* user) {
     (void)user;
-    plat_updater_screen(1);
-    snprintf(s_build_line, sizeof(s_build_line), "build %s -> %s", plat_build_string(),
-             devupdate_incoming_version()[0] ? devupdate_incoming_version() : "?");
-    PLOG_I("devupdate: %s", s_build_line);
-    plat_updater_draw("Updater", s_build_line, "Starting", 0);
+    PLOG_I("devupdate: build %s -> %s", s_build_line,
+           devupdate_incoming_version()[0] ? devupdate_incoming_version() : "?");
+    plat_updater_screen(1); /* the whole bottom screen: cleared, the log and the HUD go to their buffers */
+    updater_redraw();
     s_relaunch = 0;
     LightEvent_Clear(&s_resume);
+    devupdate_step_begin("pause game");
     s_pause_req = 1;
     /* No state of the game may block an update: wait at most PAUSE_WAIT_MS for the game thread to reach
      * a frame boundary (the Options menu polls every 16 ms; a map load, a battle start or a card write
@@ -183,6 +214,7 @@ static void on_begin(void* user) {
         svcSleepThread(10000000LL);
         waited += 10;
     }
+    devupdate_step_end(true, s_paused ? "at frame boundary" : "still running");
     if (!s_paused) {
         PLOG_W("devupdate: the game thread did not reach a frame boundary in %d ms; going on (phase \"%s\", map %s, "
                "options menu %d, save busy %d, stereo %d, wd holds %d, frame %lu)",
@@ -194,45 +226,38 @@ static void on_begin(void* user) {
                plat_get_phase(), plat_options_menu_is_open(), s_save_busy != NULL ? s_save_busy() : 0);
     }
     if (plat_gpuprobe_mode()) {
+        devupdate_step_begin("hold watchdog (probe mode)");
         plat_wd_hold(1); /* probe mode: no game, no audio, no GPU of the game to grey */
-    } else
-    plat_pause_begin_updater(s_paused); /* the shared debug pause: watchdog held (no frames is not a hang), sound muted, top screen greyed (only with the game thread parked: the GPU is idle then) */
+    } else {
+        devupdate_step_begin("mute audio, hold watchdog");
+        plat_pause_begin_updater(s_paused); /* the shared debug pause: watchdog held (no frames is not a hang), sound muted, top screen greyed (only with the game thread parked: the GPU is idle then) */
+    }
+    devupdate_step_end(true, s_paused && !plat_gpuprobe_mode() ? "greyed" : NULL);
+    devupdate_step_begin("core 1 limit");
     plat_cpu_limit_transfer(1);
+    devupdate_step_end(true, "30%");
 }
 
 static void on_status(DevUpdatePhase phase, uint32_t done, uint32_t total, const char* text, void* user) {
     (void)user;
-    static uint64_t t0, last_t, last_done;
-    static float kibs;
-    uint64_t now = svcGetSystemTick();
-    if (phase == DEVUPDATE_PH_RECEIVING) {
-        if (done == 0 || t0 == 0 || done < last_done) {
-            t0 = last_t = now;
-            last_done = done;
-            kibs = 0;
-        } else if (now - last_t >= SYSCLOCK_ARM11 / 2 || done == total) {
-            kibs = (float)(done - last_done) / 1024.0f / ((float)(now - last_t) / (float)SYSCLOCK_ARM11);
-            last_t = now;
-            last_done = done;
-        }
+    (void)done;
+    (void)total;
+    (void)text;
+    if (phase == DEVUPDATE_PH_ERROR) {
+        s_update_failed = 1;
     }
-    char line[48];
-    const char* title = "Updater";
-    switch (phase) {
-    case DEVUPDATE_PH_RECEIVING:
-        snprintf(line, sizeof(line), "Receiving CIA %lu of %lu KiB %.0f KiB/s", (unsigned long)(done / 1024),
-                 (unsigned long)(total / 1024), (double)kibs);
-        break;
-    case DEVUPDATE_PH_CHECKING: snprintf(line, sizeof(line), "Checking CRC"); break;
-    case DEVUPDATE_PH_INSTALLING: snprintf(line, sizeof(line), "Installing and committing"); break;
-    case DEVUPDATE_PH_RELAUNCHING: snprintf(line, sizeof(line), "Relaunching"); done = total = 1; break;
-    default: snprintf(line, sizeof(line), "Error: %s", text != NULL ? text : "update stopped"); s_update_failed = 1; break;
-    }
-    plat_updater_draw(title, s_build_line, line, total ? (int)((uint64_t)done * 100 / total) : 0);
+    updater_redraw();
 }
 
 static void on_resume(void* user) {
     (void)user;
+    if (devupdate_in_recovery()) {
+        /* A crash came during this request: the crash screen and the recovery view own the screens now, and the
+         * game, audio and the watchdog are the crash handler's. Only the paused game thread is let go. */
+        s_pause_req = 0;
+        LightEvent_Signal(&s_resume);
+        return;
+    }
     if (s_update_failed) {
         for (int i = 0; i < 10; i++) {
             svcSleepThread(300000000LL); /* the error stays readable before the old screen returns */
@@ -260,9 +285,16 @@ static bool on_ready(void* user) {
     /* Only the card queue matters here. The watchdog hold count is not looked at: the Options menu,
      * a load and the pause itself all hold it, and none of them is a reason to delay the relaunch. */
     int waited = 0;
+    int busy = s_save_busy != NULL && s_save_busy();
+    if (busy) {
+        devupdate_step_begin("wait for the save write");
+    }
     while (s_save_busy != NULL && s_save_busy() && waited < 1000) {
         svcSleepThread(10000000LL); /* up to 10 s */
         waited++;
+    }
+    if (busy) {
+        devupdate_step_end(waited < 1000, waited < 1000 ? "written" : "still busy");
     }
     if (waited >= 1000) {
         PLOG_W("devupdate: a save was still running after 10 s; relaunching anyway");
@@ -293,6 +325,16 @@ static void log_line(int level, const char* text, void* user) {
     plat_log(level, "%s", text);
 }
 
+/* The library's server and recovery threads: registered with the crash handler (stack scan, thread table);
+ * the recovery thread is the one a crash in recovery mode must not lose. */
+static void on_thread(const char* name, void* user) {
+    (void)user;
+    crash_thread_register(name, 0x6000);
+    if (strcmp(name, "du-recovery") == 0) {
+        crash_thread_essential();
+    }
+}
+
 static bool recovery_hook(const char* report, void* user) {
     (void)user;
     return devupdate_enter_recovery(report);
@@ -305,6 +347,7 @@ void plat_devupdate_init(void) {
         return;
     }
     LightEvent_Init(&s_resume, RESET_ONESHOT);
+    snprintf(s_build_line, sizeof(s_build_line), "%s", plat_build_string()); /* also for the recovery view */
     if (devupdate_launch_from()[0] != '\0') {
         PLOG_I("updated from %s", devupdate_launch_from());
     }
@@ -325,6 +368,8 @@ void plat_devupdate_init(void) {
     cfg.on_relaunch = on_relaunch;
     cfg.on_status = on_status;
     cfg.on_recovery_exit = on_recovery_exit;
+    cfg.on_thread = on_thread;
+    cfg.recovery_net_seconds = -1; /* after a crash the server waits for the network as long as it takes (START exits) */
     cfg.log = log_line;
     cfg.files_dir = "queue"; /* sdmc:/3ds/ttyd/queue: uploaded padfiles, queue.txt, results.txt, out/ */
     cfg.files_ro_dir = "sdmc:/3ds/ttyd"; /* read-only over the PC ("files get @/latest.log"): the game's latest.log and previous.log */

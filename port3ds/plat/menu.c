@@ -25,6 +25,7 @@
 
 #include <3ds.h>
 
+#include "ctrdk/fbtext.h"
 #include "ctrdk/supervisor.h"
 #include "plat/gpu.h"
 #include "plat/hud.h"
@@ -212,26 +213,42 @@ static void hud_line(int row, const char* text) {
     }
 }
 
-/* The updater screen (devupdate): rows 1-7 are its title, build line, status line and progress bar, the log
- * keeps scrolling in the rows below. Off puts back exactly what was on the screen before. Called from the
- * updater thread while the game thread is paused. */
+/* The console lock, but bounded: the updater must not depend on a thread that holds it (one that crashed or
+ * hangs). 0 = not taken after 200 ms; the caller goes on without it. */
+static int console_lock_bounded(void) {
+    for (int i = 0; i < 200; i++) {
+        if (plat_console_trylock()) {
+            return 1;
+        }
+        svcSleepThread(1000000LL);
+    }
+    return 0;
+}
+
+/* What the updater view has on the screen (text and kind per row), so a redraw writes changed rows only. */
+static char s_upd_rows[30][COLS + 1];
+static uint8_t s_upd_kinds[30];
+static int s_upd_valid;
+
+/* The updater screen (devupdate) owns the whole bottom screen while on: it is cleared, and the log, the HUD
+ * and a menu only fill their buffers (s_menu_mode, at() refuses rows). The view is drawn by the CPU straight
+ * into the frame buffer (ctrdk fbtext: no stdio lock, no GSP call). Off repaints exactly what was there
+ * before from the buffers. Called from the updater thread. */
 void plat_updater_screen(int on) {
     if (!s_console_up) {
         return;
     }
-    plat_console_lock();
+    int locked = console_lock_bounded();
     if (on && !s_upd) {
         s_upd_prev_menu = s_menu_mode;
-        s_menu_mode = 0;
-        repaint(1); /* the log and footer back first (a menu may have covered them) */
+        s_menu_mode = 1; /* the log goes to its buffer only */
         s_upd = 1;
-        s_upd_draw = 1;
-        for (int r = 1; r < LOG_FIRST; r++) {
-            at(r, "");
+        s_upd_valid = 0;
+        FbText t;
+        if (fbtext_begin(CTRDK_FB_BOTTOM, &t)) {
+            fbtext_clear(&t);
+            fbtext_flush(&t);
         }
-        at(1, "Updater");
-        at(LOG_FIRST - 1, k_dashes);
-        s_upd_draw = 0;
     } else if (!on && s_upd) {
         s_upd = 0;
         s_menu_mode = s_upd_prev_menu;
@@ -242,39 +259,46 @@ void plat_updater_screen(int on) {
                 s_shadow[r][0] = 1; /* the menu draws itself again */
             }
         }
+        present_bottom();
     }
-    present_bottom();
-    plat_console_unlock();
+    if (locked) {
+        plat_console_unlock();
+    }
     if (!on && s_menu_mode) {
         plat_options_menu_redraw();
     }
 }
 
-void plat_updater_draw(const char* title, const char* build, const char* line, int percent) {
-    if (!s_console_up || !s_upd) {
+void plat_updater_lines(const char* lines, const uint8_t* kinds, int rows, int recovery) {
+    static int s_was_recovery;
+    if (recovery && !s_was_recovery) {
+        s_was_recovery = 1;
+        s_upd_valid = 0; /* the crash screen drew the bottom */
+    }
+    if (!recovery && (!s_console_up || !s_upd)) {
         return;
     }
-    char bar[COLS + 1];
-    int pc = percent < 0 ? 0 : percent > 100 ? 100 : percent;
-    int fill = pc * 30 / 100;
-    int i = 0;
-    bar[i++] = '[';
-    for (int k = 0; k < 30; k++) {
-        bar[i++] = k < fill ? '#' : '-';
+    FbText t;
+    if (!fbtext_begin(CTRDK_FB_BOTTOM, &t)) {
+        return;
     }
-    snprintf(bar + i, sizeof(bar) - (size_t)i, "] %3d%%", pc);
-    char head[COLS + 1];
-    snprintf(head, sizeof(head), "%s", title);
-    plat_console_lock();
-    s_upd_draw = 1;
-    at(1, head);
-    at(2, build);
-    at(4, line);
-    at(6, bar);
-    s_upd_draw = 0;
-    present_bottom();
-    plat_console_unlock();
-    plat_menu_shot_tick(); /* test aid: shotbottom=N also counts the updater's redraws */
+    if (rows > 30) {
+        rows = 30;
+    }
+    for (int r = 0; r < rows; r++) {
+        const char* text = lines + r * (COLS + 1);
+        if (s_upd_valid && s_upd_kinds[r] == kinds[r] && strcmp(s_upd_rows[r], text) == 0) {
+            continue;
+        }
+        snprintf(s_upd_rows[r], sizeof(s_upd_rows[r]), "%s", text);
+        s_upd_kinds[r] = kinds[r];
+        fbtext_line(&t, r, text, kinds[r]);
+    }
+    s_upd_valid = 1;
+    fbtext_flush(&t);
+    if (!recovery) {
+        plat_menu_shot_tick(); /* test aid: shotbottom=N also counts the updater's redraws */
+    }
 }
 
 void plat_console_row(int row, const char* text) { at(row, text); }

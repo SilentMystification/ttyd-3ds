@@ -150,7 +150,18 @@ void plat_console_init(void) {
         return;
     }
     consoleInit(GFX_BOTTOM, &s_console);
-    snprintf(s_build_row, sizeof(s_build_row), "v%s %s", PORT3DS_VERSION, plat_build_string());
+    {
+        /* plat_build_string() is "#<n> <hash>"; the hash is already in PORT3DS_VERSION, so show only "#<n>". */
+        const char* b = plat_build_string();
+        int n = 0;
+        while (b[n] != '\0' && b[n] != ' ') {
+            n++;
+        }
+#ifndef PORT3DS_REGION_NAME
+#define PORT3DS_REGION_NAME "?"
+#endif
+        snprintf(s_build_row, sizeof(s_build_row), "v%s %.*s %s", PORT3DS_VERSION, n, b, PORT3DS_REGION_NAME);
+    }
     memset(s_shadow, 1, sizeof(s_shadow));
     s_console_up = 1;
     s_log_col = 0;

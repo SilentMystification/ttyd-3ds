@@ -311,7 +311,7 @@ add_dependencies(ttyd_dol ttyd_build_stamp)
 target_link_libraries(ttyd_port_plat PRIVATE ttyd_gx_shader_bin)
 target_compile_options(ttyd_port_plat PRIVATE -std=gnu11 -O2 -g ${TTYD_PORT_WARNINGS}
     -fno-strict-aliasing -ffunction-sections -fdata-sections)
-target_compile_definitions(ttyd_port_plat PRIVATE PORT3DS_PLAT_SIDE=1)
+target_compile_definitions(ttyd_port_plat PRIVATE PORT3DS_PLAT_SIDE=1 PORT3DS_REGION_NAME="${TTYD_REGION_NAME}")
 target_include_directories(ttyd_port_plat PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include" "${TTYD_GEN_DIR}"
     "${TTYD_REPO_DIR}/libs/ctr-devkit/include")
 

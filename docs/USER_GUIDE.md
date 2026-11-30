@@ -27,7 +27,7 @@ real hardware is unverified.
    - copy `ttyd.cia` to the SD card, open FBI, choose SD, find the file, and choose Install CIA; or
    - in FBI choose Remote Install, then Receive URLs over the network, and send the file from a computer.
 3. Make the folder `sdmc:/3ds/ttyd/` on the SD card if it is not there yet. The port also makes it on first start.
-4. Copy your disc image to **`sdmc:/3ds/ttyd/game.iso`**. The name must be exactly `game.iso`.
+4. Copy your disc image to **`sdmc:/3ds/ttyd/`**. The name does not matter: any file name; the game reads the game ID and revision from the image header, not from the name. Plain `.iso`/`.gcm` (also `.nkit.iso`), `.ciso` and `.gcz` images work; `.rvz` and `.wia` are not supported yet (the log names them as unsupported). Images for the other regions can stay beside it: the game uses the one for the CIA's region. If two images fit, it uses the one named on the first line of `sdmc:/3ds/ttyd/disc.txt`, else the newest file. The log (`latest.log`) lists every image it looked at and why each was refused.
 5. Start **TTYD 3DS** from the HOME Menu.
 
 No other file is needed: the Japanese build draws the GameCube system font from the 3DS's own system font.
@@ -38,7 +38,7 @@ install the CIA.
 
 ## First boot
 
-- The port opens `game.iso`, checks it, and reads the file table. It then starts the game.
+- The port looks at the disc images in `sdmc:/3ds/ttyd/`, picks the one for this build's region, checks it, and reads the file table. It then starts the game.
 - There is **no separate conversion step** and no progress bar. The port converts models, maps and textures
   from the disc while you play, as the game loads them.
 - You see the game's own logos, then the title screen.
@@ -149,7 +149,7 @@ a note such as **Debug mode applies after Reboot Game**.
    folder" card keeps the files in Dolphin's `GC/<region>/Card A/` folder already; unverified: Dolphin paths). From a
    real memory card, use a GameCube save tool that writes `.gci`. `.gcs` and `.sav` files must be converted to `.gci`
    first (Dolphin's Memory Card Manager can import them).
-2. Copy it into **`sdmc:/3ds/ttyd/`**, the folder of `game.iso` (not into `card/`). Any name that ends in `.gci`
+2. Copy it into **`sdmc:/3ds/ttyd/`**, the folder of the disc image (not into `card/`). Any name that ends in `.gci`
    (upper or lower case) works.
 3. Start the game, or choose Options > Settings > **Import .gci save** and press **A** twice (the game restarts).
 
@@ -202,9 +202,10 @@ The port shows these and waits for START. Press START to leave.
 | --- | --- |
 | This port needs a New 3DS, New 3DS XL or New 2DS XL. | Use a New 3DS family console. |
 | The SD card cannot be used (missing or write-protected). | Put in the SD card. Make sure it is not write-protected. |
-| No disc image found. Copy your Paper Mario: The Thousand-Year Door disc image (G8ME01) to sdmc:/3ds/ttyd/game.iso | Put the image at that exact path and name. |
-| sdmc:/3ds/ttyd/game.iso cannot be read. | Check the file. Copy it again. |
-| sdmc:/3ds/ttyd/game.iso is not the right game: found X, this build needs G8ME01. | Wrong game or wrong region. If X is not letters (shown as ?), the file is probably a compressed format. Convert it to a plain `.iso`. |
+| No disc image found. Copy your Paper Mario: The Thousand-Year Door disc image (G8ME01) to sdmc:/3ds/ttyd/ | Put the image in that folder. Any file name works. |
+| No disc image for G8ME01 (US) in sdmc:/3ds/ttyd/. NAME: REASON | The folder has disc files, but none is the right game and revision for this build. The line names one file and why it was refused (other region, revision, unsupported format such as RVZ, damaged file). |
+| The disc image cannot be read. | Check the file. Copy it again. |
+| The disc image is not the right game: found X, this build needs G8ME01. | Wrong game or wrong region. This message is rare now: the port skips images of other regions on its own. |
 | This build supports revision 0 of G8ME01; the image is revision N. | Use a revision 0 disc image. |
 | The disc image's file table cannot be read. / is damaged. | The image is damaged or cut short. Dump or copy it again. |
 | Not enough memory: heap ... linear ... Install the CIA and start it from the HOME Menu. | Install the CIA instead of using the `.3dsx`. |

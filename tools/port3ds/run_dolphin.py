@@ -3,7 +3,7 @@
 
     tools/port3ds/run_dolphin.py --frames 600 --read gp:4 --deref gp:0x100 --json out.json
 
-Boots iso/game.iso (or --dol with the ISO as the disc) with no window, no
+Boots the disc found by header in iso/ (see discfind.py; or --dol with the ISO as the disc) with no window, no
 video output and the GDB stub enabled, in an isolated Dolphin user folder
 (build/dolphin-profile/), so your own Dolphin settings are untouched.
 
@@ -68,6 +68,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from elfsyms import load_symbols  # noqa: E402
@@ -294,7 +297,7 @@ def shot_loop(rsp, syms, args, start):
 def main():
     ap = argparse.ArgumentParser(description="Run TTYD in headless Dolphin and read memory by symbol.")
     ap.add_argument("--version", default="G8ME01")
-    ap.add_argument("--iso", type=Path, default=REPO / "iso" / "game.iso")
+    ap.add_argument("--iso", type=Path, help="default: the disc for --version found by header (discfind.py; any file name; Dolphin reads CISO/GCZ too)")
     ap.add_argument("--dol", type=Path, help="boot this DOL with --iso as the disc")
     ap.add_argument("--elf", type=Path, help="symbol source (default build/<version>/MarioSt.elf)")
     ap.add_argument("--frames", type=int, default=0, help="game frames (marioStMain calls) to run first")
@@ -319,6 +322,8 @@ def main():
     ap.add_argument("--xfb-size", default="608x480", help="with --shots: fbWidth x xfbHeight (default 608x480)")
     ap.add_argument("--video", help="video backend (default Null; Vulkan with --shots)")
     args = ap.parse_args()
+    if args.iso is None:
+        args.iso = discfind.default_iso(args.version, plain_only=False)
     global PROFILE
     # A signal (SIGTERM from a caller's timeout, Ctrl-C) is a result, not "no result": the emulator is stopped by
     # the normal exit path, and the usage log says what ended the run.

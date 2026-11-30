@@ -53,6 +53,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import emu_usage  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -102,9 +105,8 @@ def parse_list(text):
 def ensure_azahar_profile():
     sd = AZ_PROFILE / "data" / "azahar-emu" / "sdmc" / "3ds" / "ttyd"
     sd.mkdir(parents=True, exist_ok=True)
-    iso = sd / "game.iso"
-    if not iso.exists():
-        iso.hardlink_to(REPO / "iso" / "game.iso")
+    if discfind.ensure_in_dir(sd, "G8ME01") is None:
+        sys.exit("gallery: no US disc image found (iso/, any file name; see tools/port3ds/discfind.py)")
     return sd
 
 
@@ -407,7 +409,7 @@ def cmd_battlelist(args):
     sys.path.insert(0, str(REPO / "tools/port3ds"))
     from map_sweep import disc_maps
     out = OUT_ROOT / args.name
-    maps = args.maps.split(",") if args.maps else [m for m in disc_maps(REPO / "iso/game.iso")
+    maps = args.maps.split(",") if args.maps else [m for m in disc_maps(discfind.default_iso())
                                                     if not m.startswith("stg")]
     sd = ensure_azahar_profile()
     (sd / "sweep.txt").write_text("".join(f"{m} {args.story}\n" for m in maps))

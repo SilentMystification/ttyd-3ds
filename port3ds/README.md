@@ -38,7 +38,7 @@ This file is for players. The full guide (every message, every option, troublesh
 1. Check the download against `SHA256SUMS` (`sha256sum -c SHA256SUMS`).
 2. Install the CIA of your disc's region with FBI. The CIA is the supported way: it sets the memory mode and the CPU
    speed the game needs. The `.3dsx` (Homebrew Launcher) can fail with "Not enough memory"; then use the CIA.
-3. Copy your disc image to **`sdmc:/3ds/ttyd/game.iso`** (exactly this name; make the folder if it is not there).
+3. Copy your disc image to **`sdmc:/3ds/ttyd/`** (make the folder if it is not there). The name does not matter: any file name; the game reads the game ID and revision from the image header, not from the name. Plain `.iso`/`.gcm` (also `.nkit.iso`), `.ciso` and `.gcz` images work; `.rvz` and `.wia` are not supported yet (the log names them as unsupported). Images for the other regions can stay beside it: the game uses the one for the CIA's region. If two images fit, it uses the one named on the first line of `sdmc:/3ds/ttyd/disc.txt`, else the newest file. The log (`latest.log`) lists every image it looked at and why each was refused.
 4. Start **TTYD 3DS** from the HOME Menu.
 
 There is no conversion step. The port converts models, maps and textures from the disc while you play.
@@ -75,7 +75,7 @@ L and R = L and R (fully pressed); ZR = Z. ZL does nothing until you give it a j
      card, the file is already in Dolphin's `GC/<region>/Card A/` folder.
    - A real GameCube memory card: copy the save off with a GameCube save tool that writes `.gci` files (for example
      GCMM). `.gcs` and `.sav` files are other formats; convert them to `.gci` in Dolphin's Memory Card Manager first.
-2. Copy the `.gci` file into **`sdmc:/3ds/ttyd/`** (the folder of `game.iso`, not `card/`). Any file name that ends in
+2. Copy the `.gci` file into **`sdmc:/3ds/ttyd/`** (the folder of the disc image, not `card/`). Any file name that ends in
    `.gci` works; the port reads the save's real name from inside the file.
 3. Start the game, or, while it runs, open Options > Settings > **Import .gci save** and press A twice (the game then
    restarts; a `.3dsx` returns to the Homebrew Launcher, start it again).
@@ -116,7 +116,7 @@ emulator; its cost and depth settings are not yet measured and tuned on a real c
 
 ## Problems and bug reports
 
-- A message on a black screen names the problem (no `game.iso`, wrong disc, damaged image, not enough memory); press
+- A message on a black screen names the problem (no disc image, wrong disc, damaged image, not enough memory); press
   START to leave. The table of messages is in the user guide.
 - After a crash the report is in `sdmc:/3ds/ttyd/crash.txt`. With Debug mode on, the log of the last run is
   `sdmc:/3ds/ttyd/latest.log`.

@@ -1,7 +1,7 @@
 /* Dolphin DVD for the 3DS port: files from the user's disc image.
  *
- * DVDInit opens sdmc:/3ds/ttyd/game.iso, checks the game ID against the
- * version this build is for, and loads the FST. Paths resolve as on the
+ * DVDInit finds the disc image in sdmc:/3ds/ttyd/ (any file name; the header says which game and revision),
+ * checks the game ID against the version this build is for, and loads the FST. Paths resolve as on the
  * GameCube (relative to the root, "." and ".." allowed, names compared
  * without case). A read runs on the platform file thread while the calling
  * game thread sleeps, so other game threads run meanwhile as they do while
@@ -76,15 +76,24 @@ void DVDInit(void) {
         return;
     }
     u64 size = 0;
-    if (plat_disc_open(&size) != 0) {
-        plat_user_error("  No disc image found.\n\n  Copy your Paper Mario: The Thousand-Year\n  Door disc image (" EXPECTED_ID ") to\n\n  sdmc:/3ds/ttyd/game.iso");
+    int orc = plat_disc_open_id(EXPECTED_ID, 0, &size);
+    if (orc == -2) {
+        char fname[40], why[100];
+        if (plat_disc_refused(fname, 28, why, sizeof(why))) {
+            fname[27] = '\0';
+            plat_user_error("  No disc image for " EXPECTED_ID " (" EXPECTED_REGION ") in\n  sdmc:/3ds/ttyd/.\n\n  %s:\n  %.36s\n\n"
+                            "  Any file name works; the image's\n  header decides.", fname, why);
+        }
+    }
+    if (orc != 0) {
+        plat_user_error("  No disc image found.\n\n  Copy your Paper Mario: The Thousand-Year\n  Door disc image (" EXPECTED_ID ") to\n\n  sdmc:/3ds/ttyd/ (any file name; .iso, .gcm,\n  .ciso or .gcz).");
     }
     u8 header[0x440];
     if (size < sizeof(header) || plat_disc_read(0, header, sizeof(header)) != (s32)sizeof(header)) {
-        plat_user_error("  sdmc:/3ds/ttyd/game.iso cannot be read.");
+        plat_user_error("  The disc image cannot be read.");
     }
-    /* Before anything this version parses: the FST, main.dol and the RELs
-     * differ per region, so another region's disc is refused here. */
+    /* plat_disc_open_id already matched the ID and revision from the header; this stays as the last check before
+     * anything this version parses (the FST, main.dol and the RELs differ per region). */
     if (memcmp(header, EXPECTED_ID, 6) != 0 || be32(header + 0x1C) != 0xC2339F3Du) {
         char id[7];
         memcpy(id, header, 6);
@@ -92,14 +101,8 @@ void DVDInit(void) {
             id[i] = isprint((unsigned char)id[i]) ? id[i] : '?';
         }
         id[6] = '\0';
-        if (memcmp(header, "G8M", 3) == 0 && memcmp(header + 4, "01", 2) == 0 && be32(header + 0x1C) == 0xC2339F3Du) {
-            /* The same game for another region (G8MJ01, G8ME01, G8MP01). */
-            PLOG_E("DVD: this build is for " EXPECTED_ID ", the disc is %s", id);
-            plat_user_error("  This build is for the " EXPECTED_REGION " version\n  (" EXPECTED_ID "); the disc is %s.\n\n"
-                            "  Use the build for the disc's region,\n  or copy the " EXPECTED_ID " disc to\n"
-                            "  sdmc:/3ds/ttyd/game.iso.", id);
-        }
-        plat_user_error("  sdmc:/3ds/ttyd/game.iso is not the right\n  game: found %s, this build needs\n  " EXPECTED_ID ".", id);
+        PLOG_E("DVD: this build is for " EXPECTED_ID ", the disc is %s", id);
+        plat_user_error("  The disc image is not the right\n  game: found %s, this build needs\n  " EXPECTED_ID ".", id);
     }
     if (header[7] != 0) {
         plat_user_error("  This build supports revision 0 of " EXPECTED_ID ";\n  the image is revision %d.", header[7]);

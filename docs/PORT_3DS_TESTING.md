@@ -92,11 +92,11 @@ tools/port3ds/run_azahar.py --build build/3ds/probe/ttyd_probe.cia \
 
 ### The game in Azahar
 
-The game reads the disc image from the emulated SD card. Link it there once (a hard link: no second copy of 1.4 GB, and visible inside the Flatpak):
+The game reads the disc image from the emulated SD card; it finds it by header, so any file name works (`tools/port3ds/discfind.py --list` shows what it would pick in `iso/`; `tools/port3ds/test_discfmt.c` is the host test of the format and pick logic). `run_azahar.py`, `gallery.py`, `systems_test.py` and `devupdate_azahar.py` link a matching disc into the profile when it has none. To do it by hand, link it there once (a hard link: no second copy of 1.4 GB, and visible inside the Flatpak):
 
 ```sh
 mkdir -p build/azahar-profile/data/azahar-emu/sdmc/3ds/ttyd
-ln -f iso/game.iso build/azahar-profile/data/azahar-emu/sdmc/3ds/ttyd/game.iso
+ln -f iso/game.iso build/azahar-profile/data/azahar-emu/sdmc/3ds/ttyd/game.iso   # optional: run_azahar.py links the disc for --disc-version itself when the profile has none
 tools/port3ds/build.sh
 tools/port3ds/run_azahar.py --build build/3ds/game/ttyd.cia --log 3ds/ttyd/latest.log \
     --switches "map=gor_01 shots=100 shotmax=40" \

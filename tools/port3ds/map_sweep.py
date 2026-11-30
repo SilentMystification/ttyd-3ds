@@ -29,6 +29,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import emu_usage  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -145,7 +148,7 @@ def run(build, todo, story, frames, party, timeout, fastboot=True):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build", type=Path, default=ROOT / "build/3ds/game/ttyd.cia")
-    ap.add_argument("--iso", type=Path, default=ROOT / "iso/game.iso")
+    ap.add_argument("--iso", type=Path, default=discfind.default_iso(), help="default: the US disc found by header (discfind.py)")
     ap.add_argument("--maps", help="comma-separated maps (default: every map on the disc)")
     ap.add_argument("--area", help="only maps whose name starts with this")
     ap.add_argument("--story", type=int, default=0, help="GSW 0 for every map")

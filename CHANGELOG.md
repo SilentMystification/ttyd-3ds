@@ -7,7 +7,7 @@ The version is in `port3ds/VERSION`; the release steps are in [docs/RELEASE.md](
 First release of the Paper Mario: The Thousand-Year Door port for the New 3DS. It runs the decompiled game code on the 3DS and reads all game data from the player's own GameCube disc image.
 
 - **Regions:** US (G8ME01), JP (G8MJ01) and PAL (G8MP01) builds, each a CIA and a 3dsx. A build refuses another region's disc with a message. JP and PAL in-game testing needs those discs and is not done yet.
-- **Install:** one CIA per region; the disc image goes to `sdmc:/3ds/ttyd/game.iso`. No conversion step: models, maps and textures are converted while playing.
+- **Install:** one CIA per region; the disc image goes to `sdmc:/3ds/ttyd/` (any file name; `.iso`, `.gcm`, `.ciso`, `.gcz`; found by its header). No conversion step: models, maps and textures are converted while playing.
 - **Graphics:** GX translated to the PICA200 (display-list cache, draw merging, unlit fast path, vertex-shader path under test), a real THP movie decoder.
 - **Audio:** MusyX on NDSP.
 - **Saves:** big-endian, GameCube- and Dolphin-compatible; old port saves are migrated.

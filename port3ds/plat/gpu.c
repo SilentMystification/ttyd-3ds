@@ -131,6 +131,9 @@ static int s_gpu_fence = 1, s_sync_all;
 static u32 s_submit_seq, s_gpu_done_seq;
 static LightEvent s_fence_ev;
 
+uint32_t plat_gpu_submit_seq(void) { return __atomic_load_n(&s_submit_seq, __ATOMIC_ACQUIRE); }
+uint32_t plat_gpu_done_seq(void) { return __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE); }
+
 static void gpu_done_publish(u32 seq) {
     __atomic_store_n(&s_gpu_done_seq, seq, __ATOMIC_RELEASE);
     LightEvent_Signal(&s_fence_ev);
@@ -779,6 +782,61 @@ void* plat_gpu_stream_alloc(uint32_t bytes) {
     return p;
 }
 
+/* ---- Cache cleaning before GPU reads (switches gpustore, gpuclean; default 0) ----
+ * Console 2026-11-30 (docs/console_pulls/20261130_qtmbench): svcStoreProcessDataCache (write-back only, the lines
+ * stay valid) takes 12-25 us for 4 KB to 2 MB; GSPGPU_FlushDataCache (an IPC to GSP that also invalidates) 46 us to
+ * 2.9 ms. The outer (L2) cache is write-through, so a store has only the L1 to write back.
+ *  - gpustore=1: every per-frame or per-upload clean of a buffer the CPU wrote and the GPU only reads is a store
+ *    (plat_gpu_clean). Where the CPU reads GPU output the invalidates stay as they are.
+ *  - gpuclean=1 (implies gpustore=1): C3D_FrameEnd(0) flushes the whole linear heap through GSP before every record
+ *    (citro3d 1.7.1, disassembly: GSPGPU_FlushDataCache(__ctru_linear_heap, __ctru_linear_heap_size) unless the
+ *    flags have GX_CMDLIST_FLUSH). Instead, one store of the linear heap, then C3D_FrameEnd(GX_CMDLIST_FLUSH) (GSP
+ *    flushes only the last command list). The record's own cleans of linear buffers are then skipped (the heap store
+ *    covers them); buffers outside the heap (QTM placements) keep theirs.
+ * Needs the SVCs 0x52-0x54 in the ExHeader (port3ds/rsf/ttyd.rsf). Set once in plat_gpu_init. */
+static int s_gpustore, s_gpuclean;
+static int s_peekinval; /* switch peekinval (default 0): plat_gpu_peek_argb invalidates the pixel's line first */
+extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
+
+void plat_gpu_clean(const void* p, uint32_t bytes) {
+    if (s_gpustore) {
+        svcStoreProcessDataCache(CUR_PROCESS_HANDLE, (u32)p, bytes);
+    } else {
+        GSPGPU_FlushDataCache(p, bytes);
+    }
+}
+
+/* 1 when [p, p + bytes) lies in the linear heap (gpuclean's store covers it). */
+static inline int in_linear_heap(const void* p, u32 bytes) {
+    u32 a = (u32)p;
+    return a >= __ctru_linear_heap && a - __ctru_linear_heap + bytes <= __ctru_linear_heap_size;
+}
+
+/* A texture the CPU filled (C3D_TexFlush's range: every level). */
+static void tex_clean(C3D_Tex* tex) {
+    if (s_gpustore) {
+        plat_gpu_clean(tex->data, C3D_TexCalcTotalSize(tex->size, tex->maxLevel));
+    } else {
+        C3D_TexFlush(tex);
+    }
+}
+
+static u64 s_clean_ticks; /* gpuclean: ticks in the heap stores since the last stats line (render thread) */
+static u32 s_clean_n;
+
+/* C3D_FrameEnd for the renderer: gpuclean's heap store, or citro3d's own whole-heap flush. */
+static void frame_end(void) {
+    if (s_gpuclean) {
+        u64 t0 = svcGetSystemTick();
+        svcStoreProcessDataCache(CUR_PROCESS_HANDLE, __ctru_linear_heap, __ctru_linear_heap_size);
+        s_clean_ticks += svcGetSystemTick() - t0;
+        s_clean_n++;
+        C3D_FrameEnd(GX_CMDLIST_FLUSH);
+    } else {
+        C3D_FrameEnd(0);
+    }
+}
+
 /* Written streams are flushed from the CPU cache once, before the record
  * that may draw them goes to the render thread (a flush per draw cost more
  * than the draw). Adjacent ranges merge. */
@@ -790,7 +848,11 @@ static u32 s_ndirty;
 
 static void stream_flush_dirty(void) {
     for (u32 i = 0; i < s_ndirty; i++) {
-        GSPGPU_FlushDataCache((const void*)s_dirty[i].lo, (u32)(s_dirty[i].hi - s_dirty[i].lo));
+        const void* p = (const void*)s_dirty[i].lo;
+        u32 n = (u32)(s_dirty[i].hi - s_dirty[i].lo);
+        if (!s_gpuclean || !in_linear_heap(p, n)) { /* gpuclean: the heap store at the record's end covers it */
+            plat_gpu_clean(p, n);
+        }
     }
     s_ndirty = 0;
 }
@@ -1227,7 +1289,7 @@ uint32_t plat_gpu_tex_create(uint32_t width, uint32_t height, uint32_t fmt, cons
         return 0;
     }
     memcpy(t->tex.data, pixels, bytes < t->tex.size ? bytes : t->tex.size);
-    C3D_TexFlush(&t->tex);
+    tex_clean(&t->tex);
     return h;
 }
 
@@ -1252,7 +1314,7 @@ uint32_t plat_gpu_tex_create_begin(uint32_t width, uint32_t height, uint32_t fmt
     return h;
 }
 
-void plat_gpu_tex_create_end(uint32_t handle) { C3D_TexFlush(&s_tex[handle].tex); }
+void plat_gpu_tex_create_end(uint32_t handle) { tex_clean(&s_tex[handle].tex); }
 
 uint32_t plat_gpu_tex_max_levels(uint32_t width, uint32_t height) {
     if (width < 8 || height < 8 || width > 1024 || height > 1024) {
@@ -1283,7 +1345,7 @@ uint32_t plat_gpu_tex_create_mip(uint32_t width, uint32_t height, uint32_t fmt, 
         mip_bytes = total - t->tex.size;
     }
     memcpy((u8*)t->tex.data + t->tex.size, mip_pixels, mip_bytes);
-    GSPGPU_FlushDataCache(t->tex.data, total);
+    plat_gpu_clean(t->tex.data, total);
     return h;
 }
 
@@ -1420,7 +1482,7 @@ void plat_gpu_stage_free(void* p) {
 
 /* The writer's cache lines go to memory (call on the thread that wrote the block: the cores' L1 caches are not
  * cleaned by another core's maintenance). */
-void plat_gpu_stage_flush(void* p, uint32_t bytes) { GSPGPU_FlushDataCache(p, bytes); }
+void plat_gpu_stage_flush(void* p, uint32_t bytes) { plat_gpu_clean(p, bytes); }
 
 static u32 dt_morton(u32 x, u32 y) {
     return (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3);
@@ -1509,7 +1571,7 @@ uint32_t plat_gpu_tex_create_xfer(uint32_t width, uint32_t height, uint32_t fmt,
     if (j == NULL) {
         /* no job slot: tile here from the block (CPU, no wait) */
         dt_cpu_tile(stage, width, height, bytes / (width * height), t->tex.data);
-        C3D_TexFlush(&t->tex);
+        tex_clean(&t->tex);
         plat_gpu_stage_free(stage);
         s_dts.cpu_nojob++;
     }
@@ -1553,7 +1615,7 @@ static void dt_issue(u32 seq) {
         if (s_gx_entries + 1 > 24) {
             if (!j->verify) {
                 dt_cpu_tile(j->stage, j->w, j->h, j->bytes / (j->w * j->h), t->tex.data);
-                GSPGPU_FlushDataCache(t->tex.data, j->bytes);
+                plat_gpu_clean(t->tex.data, j->bytes);
                 s_dts.cpu_render++;
             } else {
                 s_dts.vskip++;
@@ -2079,7 +2141,7 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
                        (unsigned long)r0);
                 RPHASE(7);
                 gpudump_note();
-                C3D_FrameEnd(0);
+                frame_end();
                 RPHASE(1);
                 C3D_FrameBegin(0);
                 RPHASE(6);
@@ -3034,9 +3096,13 @@ static void direct_log(void) {
            (unsigned long)s_dst.mismatches, (unsigned long)s_dst.uncached, (unsigned long)s_dst.degenerate,
            (unsigned long)s_dst.maxw[0], (unsigned long)s_dst.maxw[1], (unsigned long)s_dst.maxw[2],
            (unsigned long)s_dst.maxw[3]);
-    PLOG_I("gxdirect frame %lu: GSP data-cache flushes per frame %lu calls (%lu stream ranges), %lu bytes",
+    PLOG_I("gxdirect frame %lu: data-cache cleans per frame %lu calls (%lu stream ranges), %lu bytes (%s); "
+           "heap stores %lu, %lu us each",
            (unsigned long)s_frame_counter, (unsigned long)(s_dst.fl_calls / n), (unsigned long)(s_dst.fl_ranges / n),
-           (unsigned long)(s_dst.fl_bytes / n));
+           (unsigned long)(s_dst.fl_bytes / n), s_gpustore ? "svc store" : "GSP flush", (unsigned long)s_clean_n,
+           (unsigned long)(s_clean_n ? s_clean_ticks / (SYSCLOCK_ARM11 / 1000000u) / s_clean_n : 0));
+    s_clean_ticks = 0;
+    s_clean_n = 0;
     memset(&s_dst, 0, sizeof(s_dst));
 }
 
@@ -5045,8 +5111,11 @@ static int oh_init(void) {
     s_oh_words = kb * 256u;
     int fl = -1; /* gxchunk: the frame list placement (the GPU reads the words) */
     if (s_chunk) {
-        fl = plat_place_register("gx frame list", 2u * s_oh_words * 4u, 16, PLAT_PREFS(PLAT_TIER_LINEAR, PLAT_TIER_HEAP),
-                                 PLAT_PF_GPU_READ);
+        fl = plat_place_policy()
+                 ? plat_place_register("gx frame list", 2u * s_oh_words * 4u, 16,
+                                       PLAT_PREFS(PLAT_TIER_QTM, PLAT_TIER_LINEAR, PLAT_TIER_HEAP), PLAT_PF_GPU_READ)
+                 : plat_place_register("gx frame list", 2u * s_oh_words * 4u, 16,
+                                       PLAT_PREFS(PLAT_TIER_LINEAR, PLAT_TIER_HEAP), PLAT_PF_GPU_READ);
         const char* tier = "none";
         if (fl >= 0) {
             plat_place_info(fl, NULL, NULL, NULL, &tier);
@@ -5200,23 +5269,42 @@ static void render_record(Record* r) {
     BufInfo_Init(&bi);
     BufInfo_Add(&bi, r->verts, sizeof(PlatGpuVertex), 5, 0x43210);
     C3D_SetBufInfo(&bi);
-    for (u32 i = 0; i < r->ndirty; i++) {
-        GSPGPU_FlushDataCache((const void*)r->dirty[i].lo, (u32)(r->dirty[i].hi - r->dirty[i].lo));
-        s_dst.fl_bytes += (u32)(r->dirty[i].hi - r->dirty[i].lo);
+    if (!s_gpuclean) {
+        for (u32 i = 0; i < r->ndirty; i++) {
+            plat_gpu_clean((const void*)r->dirty[i].lo, (u32)(r->dirty[i].hi - r->dirty[i].lo));
+            s_dst.fl_bytes += (u32)(r->dirty[i].hi - r->dirty[i].lo);
+        }
+        s_dst.fl_calls += r->ndirty + 1 + (r->nidx > 0);
+        s_dst.fl_ranges += r->ndirty;
+        plat_gpu_clean(r->verts, r->nverts * sizeof(PlatGpuVertex));
+        s_dst.fl_bytes += r->nverts * (u32)sizeof(PlatGpuVertex);
+        if (r->nidx > 0) {
+            plat_gpu_clean(r->idx, r->nidx * sizeof(u16));
+            s_dst.fl_bytes += r->nidx * 2u;
+        }
+    } else {
+        /* gpuclean: the heap store before C3D_FrameEnd covers what is in the linear heap; the rest is cleaned here */
+        for (u32 i = 0; i < r->ndirty; i++) {
+            const void* p = (const void*)r->dirty[i].lo;
+            u32 n = (u32)(r->dirty[i].hi - r->dirty[i].lo);
+            if (!in_linear_heap(p, n)) {
+                plat_gpu_clean(p, n);
+                s_dst.fl_calls++;
+                s_dst.fl_ranges++;
+                s_dst.fl_bytes += n;
+            }
+        }
+        if (r->nidx > 0 && !in_linear_heap(r->idx, r->nidx * 2u)) { /* the index arena in QTM (qtmplan) */
+            plat_gpu_clean(r->idx, r->nidx * sizeof(u16));
+            s_dst.fl_calls++;
+            s_dst.fl_bytes += r->nidx * 2u;
+        }
     }
-    s_dst.fl_calls += r->ndirty + 1 + (r->nidx > 0);
-    s_dst.fl_ranges += r->ndirty;
     r->ndirty = 0;
-    GSPGPU_FlushDataCache(r->verts, r->nverts * sizeof(PlatGpuVertex));
-    s_dst.fl_bytes += r->nverts * (u32)sizeof(PlatGpuVertex);
-    if (r->nidx > 0) {
-        GSPGPU_FlushDataCache(r->idx, r->nidx * sizeof(u16));
-        s_dst.fl_bytes += r->nidx * 2u;
-    }
     if (s_chunk && !s_ck_tier_linear && r->now > 0) {
         /* gxchunk: the frame list outside linear memory (place=): its one flush. In linear memory C3D_FrameEnd(0)
-         * flushes the whole linear heap before the queue runs, which covers it. */
-        GSPGPU_FlushDataCache(r->ow, r->now * 4u);
+         * flushes the whole linear heap before the queue runs, which covers it (gpuclean: the heap store). */
+        plat_gpu_clean(r->ow, r->now * 4u);
         s_dst.fl_calls++;
         s_dst.fl_bytes += r->now * 4u;
     }
@@ -5615,7 +5703,7 @@ eye_again:
     }
     RPHASE(7);
     gpudump_note();
-    C3D_FrameEnd(0);
+    frame_end();
     RPHASE(0);
     if (r->present) {
         direct_log();
@@ -5866,6 +5954,11 @@ uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y) {
     const u32* buf = (const u32*)s_efb->frameBuf.colorBuf;
     u32 idx = ((py >> 3) * (TARGET_W >> 3) + (px >> 3)) * 64 + ((px & 1) | ((py & 1) << 1) | ((px & 2) << 1) |
                                                                   ((py & 2) << 2) | ((px & 4) << 2) | ((py & 4) << 3));
+    if (s_peekinval) {
+        /* VRAM is mapped cacheable (qtmbench pte: inner WB-WA, outer WT): a line read by an earlier peek can still
+         * hold what was there before the GPU drew. The CPU never writes the EFB, so the invalidate drops nothing. */
+        GSPGPU_InvalidateDataCache((const void*)((uintptr_t)&buf[idx] & ~31u), 32);
+    }
     u32 v = buf[idx]; /* RGBA8: R in the top byte */
     return (v & 0xFF) << 24 | v >> 8;
 }
@@ -6095,7 +6188,29 @@ static void gpu_reset_log(int level, const char* text, void* user) {
     }
 }
 
+/* gpuplace (memplace.c, before packing): the renderer's placements that register late are budgeted now. The
+ * frame list exists only with gxchunk; its size is oh_init's (2 x gxonehopkb). */
+void plat_gpu_place_manifest(void) {
+    if (plat_switch_int("gxchunk", 0) != 0) {
+        u32 kb = (u32)plat_switch_int("gxonehopkb", 512);
+        if (kb < 64 || kb > 4096) {
+            kb = 512;
+        }
+        int h = plat_place_reserve("gx frame list", 2u * kb * 1024u, 16,
+                                   PLAT_PREFS(PLAT_TIER_QTM, PLAT_TIER_LINEAR, PLAT_TIER_HEAP), PLAT_PF_GPU_READ);
+        plat_place_priority(h, 1);
+    }
+}
+
 void plat_gpu_init(void) {
+    s_gpuclean = plat_switch_int("gpuclean", 0) != 0;
+    s_gpustore = s_gpuclean || plat_switch_int("gpustore", 0) != 0;
+    s_peekinval = plat_switch_int("peekinval", 0) != 0;
+    if (s_gpustore) {
+        PLOG_I("gpu: cleans before GPU reads by svcStoreProcessDataCache%s; peekinval %d",
+               s_gpuclean ? ", one linear-heap store per record instead of citro3d's whole-heap GSP flush" : "",
+               s_peekinval);
+    }
     LightLock_Init(&s_tex_lock);
     LightEvent_Init(&s_submit, RESET_ONESHOT);
     LightEvent_Init(&s_done, RESET_STICKY);
@@ -6199,6 +6314,12 @@ void plat_gpu_init(void) {
     si.uloc_rot0 = s_uloc_rot0;
     si.uloc_rot1 = s_uloc_rot1;
     stereo_init(&si);
+    /* gpuplace: the VRAM the fixed targets leave, less the copy targets' reserve (vramtexreserve, as vramtex), is the
+     * VRAM tier's budget */
+    {
+        u32 free_now = vramSpaceFree(), reserve = (u32)plat_switch_int("vramtexreserve", 512) << 10;
+        plat_memplace_vram_open(free_now > reserve ? free_now - reserve : 0);
+    }
     AttrInfo_Init(&s_attr);
     AttrInfo_AddLoader(&s_attr, 0, GPU_FLOAT, 4);
     AttrInfo_AddLoader(&s_attr, 1, GPU_UNSIGNED_BYTE, 4);

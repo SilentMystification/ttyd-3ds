@@ -307,7 +307,7 @@ void stereo_prepare(void) {
             }
         }
     }
-    GSPGPU_FlushDataCache(s_mesh[s_mesh_buf][0], 2 * s_nverts * sizeof(PlatGpuVertex)); /* both eyes: one block */
+    plat_gpu_clean(s_mesh[s_mesh_buf][0], 2 * s_nverts * sizeof(PlatGpuVertex)); /* both eyes: one block */
     s_prep_us = (u32)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000u));
 }
 

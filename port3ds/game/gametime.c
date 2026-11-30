@@ -135,7 +135,10 @@ void port_gt_objxz(u32 tri, void* caller) {
 
 int port_gt_probe(void) {
     s_every = (u32)plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0));
-    port_gt_on = (s_every > 0 && plat_debug()) ? 1 : 0;
+    port_gt_on = (plat_switch_int("gametime", 0) > 0 && plat_debug()) ? 1 : 0;
+    if (s_every == 0) {
+        s_every = 60;
+    }
     port_gt_sub = port_gt_on ? plat_switch_int("gametime2", 0) : 0;
     if (port_gt_on) {
         PLOG_I("gametime: per-subsystem game-thread timers, a line every %lu frames", (unsigned long)s_every);

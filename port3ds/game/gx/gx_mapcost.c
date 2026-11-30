@@ -53,7 +53,7 @@ void mc_begin_slow(void) {
 
 void mc_init(void) {
 #ifndef TTYD_RETAIL
-    if (!plat_debug() || plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0)) <= 0) {
+    if (!plat_debug() || plat_switch_int("mapcost", 0) <= 0) {
         return;
     }
     mc_on = 1;

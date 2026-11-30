@@ -142,7 +142,7 @@ u32 gx_stat_fog_sets;
 static inline void fog_count(u32 n) {
     if (s_fc_on <= 0) {
         if (s_fc_on < 0) {
-            s_fc_on = plat_debug() && plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0)) > 0;
+            s_fc_on = plat_debug() && plat_switch_int("fogcount", 0) > 0;
         }
         if (!s_fc_on) {
             return;

@@ -3226,17 +3226,21 @@ static AnimationWork* wp = &work;
 // animprejob (see portAnimPreBegin): 1 while early pose evaluations may be outstanding; then every driver access to a
 // pose first settles it (waits for the worker, restores the pose's backup).
 static int port_apj_live;
+static int s_apj_site; // source line of the settling access (statistics)
+static u32 s_apj_site_n[96][2];
 static void portAnimPreSettle(s32 poseId);
 static void portAnimPreSettleAll(void);
 #define PORT_APJ_SETTLE(id)            \
     do {                               \
         if (port_apj_live) {           \
+            s_apj_site = __LINE__;     \
             portAnimPreSettle(id);     \
         }                              \
     } while (0)
 #define PORT_APJ_SETTLE_ALL()          \
     do {                               \
         if (port_apj_live) {           \
+            s_apj_site = __LINE__;     \
             portAnimPreSettleAll();    \
         }                              \
     } while (0)
@@ -4510,10 +4514,12 @@ static u32 s_apj_arena_cap;
 static u8* s_apj_vbuf;     // animprejob=2: the worker's result while the call runs again
 static u32 s_apj_vbuf_cap;
 static struct {
-    u32 windows, submitted, hits, keymiss, settled, unused, cancelled, late, waits, compared, mismatches, skipped;
+    u32 vskip, calls, windows, submitted, hits, keymiss, settled, unused, cancelled, late, waits, compared, mismatches, skipped;
     u64 wait_ticks;
 } s_apj_stats;
 static u32 s_apj_logged;
+static u32 s_apj_why[16]; // key miss reasons: PortAnimKey fields in order, 14 = post lastFrame, 15 = useFloatScratch
+
 
 static inline u32 apjSize4(u32 n) {
     return (n + 3u) & ~3u;
@@ -4660,6 +4666,13 @@ static void portAnimPreSettleSlot(PortAnimSlot* s, int at_end) {
     if (st == APJ_CANCELLED) {
         s_apj_stats.cancelled++;
     } else if (st == APJ_DONE) {
+        for (u32 q = 0; q < 96 && !at_end; q++) {
+            if (s_apj_site_n[q][0] == (u32)s_apj_site || s_apj_site_n[q][0] == 0) {
+                s_apj_site_n[q][0] = (u32)s_apj_site;
+                s_apj_site_n[q][1]++;
+                break;
+            }
+        }
         portAnimPreRestore(s);
         s->state = APJ_SETTLED;
         if (at_end) {
@@ -4727,10 +4740,23 @@ static void portAnimPreVerify(PortAnimSlot* s, AnimationPose* pose) {
     portAnimPreSaveOut(&cur, pose, (const u8*)pose->vtxArrayPos, (const u8*)pose->vtxArrayNrm);
     portAnimPreRestore(s);
     portAnimPoseMainBody(s->poseId, NULL);
+    // the vertical-retrace callback advances renderTime and renderFieldTime at any moment (as on the GameCube): a clock that moved
+    // since the key was taken makes the call run again read other times than the worker did, so that hit is not compared
+    if (gp->renderFieldTime != s->key.renderFieldTime || gp->renderTime != s->key.renderTime) {
+        s_apj_stats.vskip++;
+        return;
+    }
     s_apj_stats.compared++;
     if (memcmp(v, (const u8*)pose + APJ_SCAL_OFF, APJ_SCAL_LEN) != 0 || memcmp(v + APJ_SCAL_LEN, &pose->scaleZFlip, 4) != 0 ||
         memcmp(v + APJ_SCAL_LEN + 4, &pose->loopTime, 4) != 0 || memcmp(v + APJ_SCAL_LEN + 8, &pose->curKeyValue, 4) != 0) {
         portAnimPreMismatch("frame, keyframe or loop values", s->poseId);
+        for (u32 q = 0; q < APJ_SCAL_LEN; q++) {
+            if (v[q] != ((const u8*)pose + APJ_SCAL_OFF)[q]) {
+                PLOG_W("[ANIMPREJOB]   pose offset 0x%lx: worker %02x, call %02x; type %ld rate %f", (unsigned long)(APJ_SCAL_OFF + q),
+                       (unsigned)v[q], (unsigned)((const u8*)pose + APJ_SCAL_OFF)[q], (long)pose->type, (double)pose->localTimeRate);
+                break;
+            }
+        }
     }
     const u8* d = cur.bk;
     if (memcmp(d, pose->bufferVtxPos, (u32)s->nA * sizeof(Vec)) != 0 ||
@@ -4788,6 +4814,35 @@ static int portAnimPreTake(s32 poseId) {
         return 1;
     }
     s_apj_stats.keymiss++;
+    {
+        const PortAnimKey* a = &k;
+        const PortAnimKey* b = &s->key;
+        int w = 15;
+        if ((s32)wp->useFloatScratch != 0) {
+            w = 15;
+        } else if (a->data != b->data || a->anim != b->anim) {
+            w = 0;
+        } else if (a->renderFieldTime != b->renderFieldTime || a->renderTime != b->renderTime) {
+            w = 1;
+        } else if (a->localTime != b->localTime) {
+            w = 2;
+        } else if (a->flags != b->flags || a->typeFlags != b->typeFlags) {
+            w = 3;
+        } else if (a->type != b->type || a->fileId != b->fileId || a->animId != b->animId || a->paperId != b->paperId) {
+            w = 4;
+        } else if (a->localTimeRate != b->localTimeRate) {
+            w = 5;
+        } else if (a->rotationY != b->rotationY) {
+            w = 6;
+        } else if (memcmp(a->cam, b->cam, sizeof(a->cam)) != 0) {
+            w = 7;
+        } else if (memcmp(a->bufs, b->bufs, sizeof(a->bufs)) != 0) {
+            w = 8;
+        } else {
+            w = 14;
+        }
+        s_apj_why[w]++;
+    }
     portAnimPreRestore(s);
     s->state = APJ_SETTLED;
     return 0;
@@ -4924,16 +4979,25 @@ void portAnimPreFrame(u32 frame) {
     if (s_apj <= 0 || frame % 120 != 0 || s_apj_stats.windows == s_last) {
         return;
     }
+    for (u32 q = 0; q < 96 && s_apj_site_n[q][0] != 0; q++) {
+        PLOG_I("[ANIMPREJOB] settle site animdrv.c:%lu %lu", (unsigned long)s_apj_site_n[q][0], (unsigned long)s_apj_site_n[q][1]);
+    }
     s_last = s_apj_stats.windows;
     const u64 tpu = PLAT_TICKS_PER_SEC / 1000000u;
+    PLOG_I("[ANIMPREJOB] why: data/anim %lu, render time %lu, localTime %lu, flags %lu, ids %lu, rate %lu, rotY %lu, cam %lu, "
+           "bufs %lu, post lastFrame %lu, floatscratch %lu; calls in window %lu",
+           (unsigned long)s_apj_why[0], (unsigned long)s_apj_why[1], (unsigned long)s_apj_why[2], (unsigned long)s_apj_why[3],
+           (unsigned long)s_apj_why[4], (unsigned long)s_apj_why[5], (unsigned long)s_apj_why[6], (unsigned long)s_apj_why[7],
+           (unsigned long)s_apj_why[8], (unsigned long)s_apj_why[14], (unsigned long)s_apj_why[15],
+           (unsigned long)s_apj_stats.calls);
     PLOG_I("[ANIMPREJOB] frame %lu: %lu windows, %lu poses submitted, %lu skipped; %lu hits, %lu key misses, %lu settled by an "
            "access, %lu not evaluated by the game, %lu taken by the game before the worker; %lu waits %lu us; compared %lu, "
-           "mismatches %lu",
+           "mismatches %lu, clock moved (not compared) %lu",
            (unsigned long)frame, (unsigned long)s_apj_stats.windows, (unsigned long)s_apj_stats.submitted,
            (unsigned long)s_apj_stats.skipped, (unsigned long)s_apj_stats.hits, (unsigned long)s_apj_stats.keymiss,
            (unsigned long)s_apj_stats.settled, (unsigned long)s_apj_stats.unused, (unsigned long)s_apj_stats.cancelled,
            (unsigned long)s_apj_stats.waits, (unsigned long)(s_apj_stats.wait_ticks / tpu), (unsigned long)s_apj_stats.compared,
-           (unsigned long)s_apj_stats.mismatches);
+           (unsigned long)s_apj_stats.mismatches, (unsigned long)s_apj_stats.vskip);
 }
 
 void animPoseMain(s32 poseId) {
@@ -4944,6 +5008,7 @@ void animPoseMain(s32 poseId) {
         return; // ablate=poseeval (Debug mode, measurement): no pose evaluation inside camDraw
     }
     if (s_apj_open) {
+        s_apj_stats.calls++;
         portAnimPreRecord(poseId);
         if (port_apj_live && portAnimPreTake(poseId)) {
             return;

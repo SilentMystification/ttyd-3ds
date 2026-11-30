@@ -11,15 +11,28 @@
  *   probe=ids             only these case ids, groups, or prefix* (comma list)
  *   probesafe             skip the cases that may fault memory
  *   probetimeout=ms       wait per case
+ *   gpuprobe=cost         the PICA cost probe instead (last paragraph); probe=ids selects its cases, probetimeout=ms
+ *                         is the wait per frame (default 3000)
  *
  * Output: sdmc:/3ds/ttyd/gpuprobe.txt (table), gpuprobe.journal, gpuprobe/<case>.bin; from the PC:
  *   devupdate.py files get @/gpuprobe.txt
  * The log line "GPUPROBE DONE ..." gives the summary.
+ *
+ * The cost probe (docs/PORT_3DS_60FPS_PATH.md item 0.4) measures what the PICA charges, with citro3d and the
+ * game's vertex shader (shaders/gx.v.pica): the time of a frame (C3D_GetDrawingTime) with N full-target quads
+ * against one with fewer gives the ns per pixel of a target and mode; 30,000 vertices of zero-area triangles
+ * with lighting off and on give the ns per vertex. Output sdmc:/3ds/ttyd/gpuprobe_cost.txt; the log has
+ * "gpuprobe cost:" lines and "GPUPROBE COST DONE ...".
  */
 #include <stdio.h>
 #include <string.h>
 
+#include <citro3d.h>
+#include <stdarg.h>
+
+#include "ctrdk/gpureset.h"
 #include "ctrdk/gpuprobe.h"
+#include "gx_shbin.h"
 #include "plat_internal.h"
 
 #define PROBE_DIR "sdmc:/3ds/ttyd" /* devupdate's read-only folder: files get @/gpuprobe.txt */
@@ -83,11 +96,638 @@ static void show(const char* l1, const char* l2) {
     gfxSwapBuffers();
 }
 
+
+/* ---- The PICA cost probe (gpuprobe=cost) ---------------------------------------------------------------- */
+
+#define COST_FILE PROBE_DIR "/gpuprobe_cost.txt"
+#define COST_NLO 2     /* quads in the short frame */
+#define COST_NHI 10    /* quads in the long frame */
+#define COST_REPS 3    /* each frame length is measured this often; the least time counts */
+#define COST_VTX 30000 /* vertices of zero-area triangles (a multiple of 3) */
+#define COST_TEX_W 512 /* the texture the textured modes sample (an EFB copy is about this size) */
+#define COST_TEX_H 512
+#define COST_DEFAULT_TIMEOUT_MS 3000
+
+typedef struct { /* the game's CPU-path vertex (plat/gpu.c s_attr): clip position, colour, three texture coordinates */
+    float pos[4];
+    u8 clr[4];
+    float tc[3][2];
+} CostQuadVtx;
+
+typedef struct { /* the shader path's layout: position, colour, normal (v0, v1, v5) */
+    float pos[3];
+    u8 clr[4];
+    float nrm[3];
+} CostTriVtx;
+
+enum { COST_FLAT, COST_BLEND, COST_DEPTH, COST_TEX_VRAM, COST_TEX_LIN, COST_NMODES };
+static const char* const k_mode_name[COST_NMODES] = {"flat", "blend", "depth", "texvram", "texlin"};
+
+static struct {
+    int hung; /* a frame did not finish in time: nothing more runs, nothing is freed */
+    int timeout_ms;
+    const char* only;
+    int measured, skipped;
+    DVLB_s* dvlb;
+    shaderProgram_s prog;
+    int u_rot0, u_rot1, u_vsh, u_clip, u_texsel, u_vscale, u_clrmix, u_matclr, u_lit, u_eyerow, u_nrmrow, u_amb;
+    int u_dmode, u_amode, u_lpos, u_ldir, u_lcol, u_lka, u_lkk, u_lcount, u_lsel, u_ambmix;
+    C3D_AttrInfo quad_attr, tri_attr;
+    C3D_BufInfo quad_buf, tri_buf;
+    CostQuadVtx* quads; /* COST_NHI quads of 4 vertices, linear */
+    CostTriVtx* tris;   /* COST_VTX vertices, linear */
+    C3D_Tex tex_vram, tex_lin;
+    int have_tex_vram, have_tex_lin;
+} cs;
+
+static void cost_out(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void cost_out(const char* fmt, ...) {
+    FILE* f = fopen(COST_FILE, "a"); /* closed per line: a crash or freeze keeps what was measured */
+    if (f == NULL) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fclose(f);
+}
+
+static void cost_row(const char* id, const char* group, const char* result, double ns, const char* unit, double lo_ms,
+                     double hi_ms, const char* note) {
+    cost_out("%-40s %-7s %-6s %10.3f %-4s %9.4f %9.4f  %s\n", id, group, result, ns, unit, lo_ms, hi_ms, note);
+}
+
+/* probe=ids: a comma list of case ids, groups ("cost", "costvtx") or prefix*; none selects all */
+static int cost_selected(const char* id, const char* group) {
+    if (cs.only == NULL || cs.only[0] == '\0') {
+        return 1;
+    }
+    char buf[128];
+    snprintf(buf, sizeof buf, "%s", cs.only);
+    for (char* tok = strtok(buf, ","); tok != NULL; tok = strtok(NULL, ",")) {
+        size_t n = strlen(tok);
+        if (n > 0 && tok[n - 1] == '*') {
+            if (strncmp(id, tok, n - 1) == 0) {
+                return 1;
+            }
+        } else if (strcmp(id, tok) == 0 || strcmp(group, tok) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* C3D_FrameBegin that gives up: true when the frame is open */
+static int cost_begin(void) {
+    u64 t0 = osGetTime();
+    while (!C3D_FrameBegin(C3D_FRAME_NONBLOCK)) {
+        if (osGetTime() - t0 > (u64)cs.timeout_ms) {
+            PLOG_E("gpuprobe cost: the GPU did not finish a frame in %d ms: the probe stops", cs.timeout_ms);
+            cs.hung = 1;
+            return 0;
+        }
+        svcSleepThread(100 * 1000);
+        plat_wd_progress();
+    }
+    return 1;
+}
+
+static void cost_uniform_rows(int loc, int n, const float* v) {
+    for (int i = 0; i < n; i++) {
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, loc + i, v[4 * i], v[4 * i + 1], v[4 * i + 2], v[4 * i + 3]);
+    }
+}
+
+/* State shared by every draw: no culling, tests and fog; one texture environment stage. */
+static void cost_common_state(int textured) {
+    C3D_BindProgram(&cs.prog);
+    C3D_TexEnv* env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_Both, textured ? GPU_TEXTURE0 : GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    for (int i = 1; i < 6; i++) {
+        C3D_TexEnvInit(C3D_GetTexEnv(i));
+    }
+    C3D_CullFace(GPU_CULL_NONE);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    C3D_DepthMap(true, -1.0f, 0.0f);
+}
+
+/* One frame of nq full-target quads in `mode` on rt; true when it was submitted. */
+static int cost_quad_frame(C3D_RenderTarget* rt, int mode, int nq) {
+    if (!cost_begin()) {
+        return 0;
+    }
+    C3D_FrameDrawOn(rt);
+    int tex = mode == COST_TEX_VRAM || mode == COST_TEX_LIN;
+    cost_common_state(tex);
+    if (tex) {
+        C3D_TexBind(0, mode == COST_TEX_VRAM ? &cs.tex_vram : &cs.tex_lin);
+    }
+    if (mode == COST_BLEND) {
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+                       GPU_ONE_MINUS_SRC_ALPHA);
+    } else {
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    }
+    C3D_DepthTest(mode == COST_DEPTH, GPU_ALWAYS, mode == COST_DEPTH ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+    C3D_SetAttrInfo(&cs.quad_attr);
+    C3D_SetBufInfo(&cs.quad_buf);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, cs.u_rot0, 1, 0, 0, 0); /* the CPU path: identity rotation */
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, cs.u_rot1, 0, 1, 0, 0);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_vsh, false);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_lit, false);
+    for (int i = 0; i < nq; i++) {
+        if (mode == COST_DEPTH && i == 1) {
+            /* the first quad filled the depth buffer (always passes); the rest pass the test one by one */
+            C3D_DepthTest(true, GPU_LEQUAL, GPU_WRITE_ALL);
+        }
+        C3D_DrawArrays(GPU_TRIANGLE_STRIP, i * 4, 4);
+    }
+    C3D_FrameEnd(0);
+    return 1;
+}
+
+/* Frame time in ms of nq quads: the next, empty frame's begin has waited for the drawing. -1: hung. */
+static float cost_quad_time(C3D_RenderTarget* rt, int mode, int nq) {
+    if (!cost_quad_frame(rt, mode, nq) || !cost_begin()) {
+        return -1.0f;
+    }
+    float ms = C3D_GetDrawingTime();
+    C3D_FrameEnd(0);
+    return ms;
+}
+
+static void cost_make_quads(void) {
+    static const float xy[4][2] = {{-1, 1}, {1, 1}, {-1, -1}, {1, -1}};
+    static const float uv[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+    for (int i = 0; i < COST_NHI; i++) {
+        /* depth = -z: quad 0 far, then nearer and nearer, so every quad of the depth mode passes LEQUAL */
+        float z = -(i == 0 ? 0.99f : 0.9f - 0.05f * (float)(i - 1));
+        for (int k = 0; k < 4; k++) {
+            CostQuadVtx* v = &cs.quads[i * 4 + k];
+            v->pos[0] = xy[k][0];
+            v->pos[1] = xy[k][1];
+            v->pos[2] = z;
+            v->pos[3] = 1.0f;
+            v->clr[0] = 255;
+            v->clr[1] = 128;
+            v->clr[2] = 64;
+            v->clr[3] = 128;
+            for (int u = 0; u < 3; u++) {
+                v->tc[u][0] = uv[k][0];
+                v->tc[u][1] = uv[k][1];
+            }
+        }
+    }
+    GSPGPU_FlushDataCache(cs.quads, COST_NHI * 4 * sizeof(CostQuadVtx));
+}
+
+static void cost_make_tris(void) {
+    for (int i = 0; i < COST_VTX; i++) { /* every triangle's three vertices at one point: zero area */
+        CostTriVtx* v = &cs.tris[i];
+        v->pos[0] = 0.25f;
+        v->pos[1] = -0.25f;
+        v->pos[2] = -0.5f;
+        v->clr[0] = 200;
+        v->clr[1] = 150;
+        v->clr[2] = 100;
+        v->clr[3] = 255;
+        v->nrm[0] = 0.0f;
+        v->nrm[1] = 0.0f;
+        v->nrm[2] = 1.0f;
+    }
+    GSPGPU_FlushDataCache(cs.tris, COST_VTX * sizeof(CostTriVtx));
+}
+
+static const struct {
+    int w, h;
+    const char* name;
+} k_cost_sizes[] = {{480, 800, "480x800"}, {512, 608, "efb512x608"}, {240, 400, "240x400"}};
+static const struct {
+    int fmt;
+    const char* name;
+} k_cost_colors[] = {{GPU_RB_RGBA8, "rgba8"}, {GPU_RB_RGB565, "rgb565"}};
+static const struct {
+    int fmt;
+    const char* name;
+} k_cost_depths[] = {{GPU_RB_DEPTH24_STENCIL8, "d24s8"}, {GPU_RB_DEPTH24, "d24"}, {GPU_RB_DEPTH16, "d16"}, {-1, "none"}};
+
+static void cost_case_id(char* id, size_t n, int s, int c, int d, int m) {
+    snprintf(id, n, "cost_%s_%s_%s_%s", k_cost_sizes[s].name, k_cost_colors[c].name, k_cost_depths[d].name,
+             k_mode_name[m]);
+}
+
+/* Measures one quad case; writes its row; false when the probe must stop. */
+static int cost_quad_case(int s, int c, int d, int mode, C3D_RenderTarget* rt, double* ns_out) {
+    char id[56];
+    cost_case_id(id, sizeof id, s, c, d, mode);
+    *ns_out = -1.0;
+    if (!cost_selected(id, "cost")) {
+        return 1;
+    }
+    if (mode == COST_DEPTH && k_cost_depths[d].fmt < 0) {
+        cost_row(id, "cost", "SKIP", 0, "px", 0, 0, "no depth buffer");
+        cs.skipped++;
+        return 1;
+    }
+    float lo = 1e9f, hi = 1e9f;
+    for (int r = 0; r < COST_REPS; r++) {
+        float a = cost_quad_time(rt, mode, COST_NLO);
+        float b = a < 0 ? -1.0f : cost_quad_time(rt, mode, COST_NHI);
+        if (a < 0 || b < 0) {
+            cost_row(id, "cost", "HANG", 0, "px", 0, 0, "frame wait timed out");
+            return 0;
+        }
+        lo = a < lo ? a : lo;
+        hi = b < hi ? b : hi;
+        plat_wd_progress();
+    }
+    int w = k_cost_sizes[s].w, h = k_cost_sizes[s].h;
+    double ns = (double)(hi - lo) * 1e6 / (double)(COST_NHI - COST_NLO) / ((double)w * (double)h);
+    char note[64];
+    snprintf(note, sizeof note, "%d vs %d quads of %dx%d%s", COST_NLO, COST_NHI, w, h, hi <= lo ? " (no difference)" : "");
+    cost_row(id, "cost", "OK", ns, "px", lo, hi, note);
+    cs.measured++;
+    *ns_out = ns;
+    return 1;
+}
+
+/* All targets of one pass: modes first..last (the non-textured modes never bind a texture, so no unit stays
+ * enabled from an earlier case). */
+static void cost_quad_pass(int first, int last) {
+    for (int s = 0; s < 3 && !cs.hung; s++) {
+        for (int c = 0; c < 2 && !cs.hung; c++) {
+            for (int d = 0; d < 4 && !cs.hung; d++) {
+                int any = 0;
+                for (int m = first; m <= last; m++) {
+                    char id[56];
+                    cost_case_id(id, sizeof id, s, c, d, m);
+                    any |= cost_selected(id, "cost");
+                }
+                if (!any) {
+                    continue;
+                }
+                C3D_RenderTarget* rt =
+                    C3D_RenderTargetCreate((u32)k_cost_sizes[s].w, (u32)k_cost_sizes[s].h,
+                                           (GPU_COLORBUF)k_cost_colors[c].fmt, k_cost_depths[d].fmt);
+                if (rt == NULL) {
+                    PLOG_W("gpuprobe cost: no VRAM for %s %s %s: skipped", k_cost_sizes[s].name,
+                           k_cost_colors[c].name, k_cost_depths[d].name);
+                    for (int m = first; m <= last; m++) {
+                        char id[56];
+                        cost_case_id(id, sizeof id, s, c, d, m);
+                        if (cost_selected(id, "cost")) {
+                            cost_row(id, "cost", "SKIP", 0, "px", 0, 0, "target allocation failed");
+                            cs.skipped++;
+                        }
+                    }
+                    continue;
+                }
+                double ns[COST_NMODES];
+                for (int m = first; m <= last; m++) {
+                    ns[m] = -1.0;
+                }
+                for (int m = first; m <= last && !cs.hung; m++) {
+                    if ((m == COST_TEX_VRAM && !cs.have_tex_vram) || (m == COST_TEX_LIN && !cs.have_tex_lin)) {
+                        char id[56];
+                        cost_case_id(id, sizeof id, s, c, d, m);
+                        if (cost_selected(id, "cost")) {
+                            cost_row(id, "cost", "SKIP", 0, "px", 0, 0, "texture allocation failed");
+                            cs.skipped++;
+                        }
+                        continue;
+                    }
+                    if (!cost_quad_case(s, c, d, m, rt, &ns[m])) {
+                        break;
+                    }
+                }
+                if (!cs.hung) {
+                    char line[200];
+                    int n = snprintf(line, sizeof line, "gpuprobe cost: %s %s %s ns/px:", k_cost_sizes[s].name,
+                                     k_cost_colors[c].name, k_cost_depths[d].name);
+                    for (int m = first; m <= last && n > 0 && n < (int)sizeof line; m++) {
+                        n += snprintf(line + n, sizeof line - (size_t)n, " %s %.3f", k_mode_name[m], ns[m]);
+                    }
+                    PLOG_I("%s", line);
+                    /* idle: the last frame was an empty one whose begin waited for the drawing */
+                    C3D_RenderTargetDelete(rt);
+                }
+            }
+        }
+    }
+}
+
+/* One frame of nv vertices of zero-area triangles through the shader path; lit: the light block runs. */
+static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit) {
+    if (!cost_begin()) {
+        return -1.0f;
+    }
+    C3D_FrameDrawOn(rt);
+    cost_common_state(0);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_SetAttrInfo(&cs.tri_attr);
+    C3D_SetBufInfo(&cs.tri_buf);
+    C3D_FixedAttribSet(2, 0, 0, 0, 0);
+    C3D_FixedAttribSet(3, 0, 0, 0, 0);
+    C3D_FixedAttribSet(4, 0, 0, 0, 0);
+    static const float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    static const float one4[4] = {1, 1, 1, 1}, zero4[4] = {0, 0, 0, 0}, sel[4] = {1, 0, 0, 0};
+    static const float dmode[4] = {0, 1, 0, 0}, lsel[4] = {0, 1, 0, 0};
+    static const float lpos[4] = {1, 2, 3, 0}, ldir[4] = {0, 0, 1, 0}, lcol[4] = {1, 1, 1, 0}, lka[4] = {1, 0, 0, 0};
+    cost_uniform_rows(cs.u_clip, 4, ident);
+    cost_uniform_rows(cs.u_eyerow, 3, ident);
+    cost_uniform_rows(cs.u_nrmrow, 3, ident);
+    cost_uniform_rows(cs.u_vscale, 1, one4);
+    cost_uniform_rows(cs.u_clrmix, 1, one4);
+    cost_uniform_rows(cs.u_matclr, 1, zero4);
+    for (int i = 0; i < 3; i++) {
+        cost_uniform_rows(cs.u_texsel + i, 1, sel);
+    }
+    cost_uniform_rows(cs.u_amb, 1, zero4);
+    cost_uniform_rows(cs.u_ambmix, 1, zero4);
+    cost_uniform_rows(cs.u_dmode, 1, dmode);
+    cost_uniform_rows(cs.u_amode, 1, dmode);
+    cost_uniform_rows(cs.u_lsel, 1, lsel);
+    cost_uniform_rows(cs.u_lpos, 1, lpos);
+    cost_uniform_rows(cs.u_ldir, 1, ldir);
+    cost_uniform_rows(cs.u_lcol, 1, lcol);
+    cost_uniform_rows(cs.u_lka, 1, lka);
+    cost_uniform_rows(cs.u_lkk, 1, lka);
+    C3D_IVUnifSet(GPU_VERTEX_SHADER, cs.u_lcount, 0, 0, 1, 0); /* one light */
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_vsh, true);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_lit, lit != 0);
+    if (nv > 0) {
+        C3D_DrawArrays(GPU_TRIANGLES, 0, nv);
+    }
+    C3D_FrameEnd(0);
+    if (!cost_begin()) {
+        return -1.0f;
+    }
+    float ms = C3D_GetDrawingTime();
+    C3D_FrameEnd(0);
+    return ms;
+}
+
+static void cost_vertex_cases(void) {
+    static const char* const ids[2] = {"costvtx_unlit", "costvtx_lit"};
+    int any = 0;
+    for (int lit = 0; lit < 2; lit++) {
+        any |= cost_selected(ids[lit], "costvtx");
+    }
+    if (!any || cs.hung) {
+        return;
+    }
+    C3D_RenderTarget* rt = NULL;
+    const char* why = NULL;
+    if (cs.tris == NULL) {
+        why = "vertex buffer allocation failed";
+    } else if ((rt = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1)) == NULL) {
+        why = "target allocation failed";
+    }
+    if (why != NULL) {
+        PLOG_W("gpuprobe cost: vertex cases skipped: %s", why);
+        for (int lit = 0; lit < 2; lit++) {
+            if (cost_selected(ids[lit], "costvtx")) {
+                cost_row(ids[lit], "costvtx", "SKIP", 0, "vtx", 0, 0, why);
+                cs.skipped++;
+            }
+        }
+        return;
+    }
+    double res[2] = {-1.0, -1.0};
+    for (int lit = 0; lit < 2 && !cs.hung; lit++) {
+        if (!cost_selected(ids[lit], "costvtx")) {
+            continue;
+        }
+        float lo = 1e9f, hi = 1e9f;
+        int bad = 0;
+        for (int r = 0; r < COST_REPS && !bad; r++) {
+            float a = cost_tri_time(rt, 0, lit);
+            float b = a < 0 ? -1.0f : cost_tri_time(rt, COST_VTX, lit);
+            if (a < 0 || b < 0) {
+                bad = 1;
+                break;
+            }
+            lo = a < lo ? a : lo;
+            hi = b < hi ? b : hi;
+            plat_wd_progress();
+        }
+        if (bad) {
+            cost_row(ids[lit], "costvtx", "HANG", 0, "vtx", 0, 0, "frame wait timed out");
+            break;
+        }
+        double ns = (double)(hi - lo) * 1e6 / (double)COST_VTX;
+        char note[64];
+        snprintf(note, sizeof note, "0 vs %d vertices, %s%s", COST_VTX, lit ? "lighting on (1 light)" : "lighting off",
+                 hi <= lo ? " (no difference)" : "");
+        cost_row(ids[lit], "costvtx", "OK", ns, "vtx", lo, hi, note);
+        cs.measured++;
+        res[lit] = ns;
+    }
+    if (!cs.hung) {
+        PLOG_I("gpuprobe cost: %d zero-area triangle vertices ns/vtx: unlit %.3f lit %.3f", COST_VTX, res[0], res[1]);
+        C3D_RenderTargetDelete(rt);
+    }
+}
+
+static void cost_log(int level, const char* text, void* user) {
+    (void)user;
+    if (level == 0) {
+        PLOG_E("%s", text);
+    } else if (level == 1) {
+        PLOG_W("%s", text);
+    } else {
+        PLOG_I("%s", text);
+    }
+}
+
+static int cost_uloc(const char* name) { return shaderInstanceGetUniformLocation(cs.prog.vertexShader, name); }
+
+static void cost_texture_fill(C3D_Tex* t) {
+    u32* p = t->data;
+    for (u32 k = 0; k < t->size / 4; k++) {
+        p[k] = 0x80402010u * (k | 1u);
+    }
+    C3D_TexFlush(t);
+    C3D_TexSetFilter(t, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+}
+
+/* Runs the whole probe. The result is in the file; cs.hung says the GPU stopped answering. */
+static void cost_run(void) {
+    memset(&cs, 0, sizeof cs);
+    cs.timeout_ms = plat_switch_int("probetimeout", 0);
+    if (cs.timeout_ms <= 0) {
+        cs.timeout_ms = COST_DEFAULT_TIMEOUT_MS;
+    }
+    static char only[128];
+    cs.only = plat_switch_value("probe", only, sizeof(only)) ? only : NULL;
+    int emu = on_emulator();
+    FILE* f = fopen(COST_FILE, "w");
+    if (f != NULL) {
+        fprintf(f, "# gpuprobe=cost (docs/PORT_3DS_60FPS_PATH.md item 0.4), build %s\n", plat_build_string());
+        fprintf(f, "# emulator: %d%s\n", emu, emu ? " (the timings mean nothing)" : "");
+        fprintf(f, "# px: ns per pixel = (frame of %d quads - frame of %d quads) / %d / (width x height); least of %d\n",
+                COST_NHI, COST_NLO, COST_NHI - COST_NLO, COST_REPS);
+        fprintf(f, "# vtx: ns per vertex = (frame of %d vertices - empty frame) / %d; zero-area triangles, shader path\n",
+                COST_VTX, COST_VTX);
+        fprintf(f, "# modes: flat; blend (src alpha); depth (LEQUAL test + write); texvram, texlin (512x512 RGBA8, linear filter)\n");
+        fprintf(f, "%-40s %-7s %-6s %10s %-4s %9s %9s  %s\n", "case", "group", "result", "ns", "unit", "lo_ms", "hi_ms",
+                "note");
+        fclose(f);
+    }
+    gpureset_startup(500, cost_log, NULL);
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+        PLOG_E("gpuprobe cost: citro3d init failed");
+        cost_row("init", "cost", "ERR", 0, "px", 0, 0, "C3D_Init failed");
+        return;
+    }
+    cs.dvlb = DVLB_ParseFile((u32*)gx_shbin, gx_shbin_size);
+    shaderProgramInit(&cs.prog);
+    shaderProgramSetVsh(&cs.prog, &cs.dvlb->DVLE[0]);
+    cs.u_rot0 = cost_uloc("rot0");
+    cs.u_rot1 = cost_uloc("rot1");
+    cs.u_vsh = cost_uloc("vsh");
+    cs.u_clip = cost_uloc("clip");
+    cs.u_texsel = cost_uloc("texsel");
+    cs.u_vscale = cost_uloc("vscale");
+    cs.u_clrmix = cost_uloc("clrmix");
+    cs.u_matclr = cost_uloc("matclr");
+    cs.u_lit = cost_uloc("lit");
+    cs.u_eyerow = cost_uloc("eyerow");
+    cs.u_nrmrow = cost_uloc("nrmrow");
+    cs.u_amb = cost_uloc("amb");
+    cs.u_dmode = cost_uloc("dmode");
+    cs.u_amode = cost_uloc("amode");
+    cs.u_lpos = cost_uloc("lpos");
+    cs.u_ldir = cost_uloc("ldir");
+    cs.u_lcol = cost_uloc("lcol");
+    cs.u_lka = cost_uloc("lka");
+    cs.u_lkk = cost_uloc("lkk");
+    cs.u_lcount = cost_uloc("lcount");
+    cs.u_lsel = cost_uloc("lsel");
+    cs.u_ambmix = cost_uloc("ambmix");
+    if (cs.u_rot0 < 0 || cs.u_rot1 < 0 || cs.u_vsh < 0 || cs.u_lit < 0 || cs.u_clip < 0 || cs.u_lcount < 0 ||
+        cs.u_lpos < 0 || cs.u_texsel < 0 || cs.u_eyerow < 0 || cs.u_nrmrow < 0) {
+        PLOG_E("gpuprobe cost: the shader lacks a uniform the probe sets");
+        cost_row("init", "cost", "ERR", 0, "px", 0, 0, "shader uniforms missing");
+        shaderProgramFree(&cs.prog);
+        DVLB_Free(cs.dvlb);
+        C3D_Fini();
+        return;
+    }
+
+    AttrInfo_Init(&cs.quad_attr);
+    AttrInfo_AddLoader(&cs.quad_attr, 0, GPU_FLOAT, 4);
+    AttrInfo_AddLoader(&cs.quad_attr, 1, GPU_UNSIGNED_BYTE, 4);
+    AttrInfo_AddLoader(&cs.quad_attr, 2, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(&cs.quad_attr, 3, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(&cs.quad_attr, 4, GPU_FLOAT, 2);
+    AttrInfo_Init(&cs.tri_attr);
+    AttrInfo_AddLoader(&cs.tri_attr, 0, GPU_FLOAT, 3);
+    AttrInfo_AddLoader(&cs.tri_attr, 1, GPU_UNSIGNED_BYTE, 4);
+    AttrInfo_AddLoader(&cs.tri_attr, 5, GPU_FLOAT, 3);
+    AttrInfo_AddFixed(&cs.tri_attr, 2);
+    AttrInfo_AddFixed(&cs.tri_attr, 3);
+    AttrInfo_AddFixed(&cs.tri_attr, 4);
+
+    cs.quads = linearAlloc(COST_NHI * 4 * sizeof(CostQuadVtx));
+    cs.tris = linearAlloc(COST_VTX * sizeof(CostTriVtx));
+    if (cs.quads == NULL) {
+        PLOG_E("gpuprobe cost: no linear memory for the quads");
+        cost_row("init", "cost", "ERR", 0, "px", 0, 0, "no linear memory for the quads");
+    } else {
+        cost_make_quads();
+        BufInfo_Init(&cs.quad_buf);
+        BufInfo_Add(&cs.quad_buf, cs.quads, sizeof(CostQuadVtx), 5, 0x43210);
+        if (cs.tris != NULL) {
+            cost_make_tris();
+            BufInfo_Init(&cs.tri_buf);
+            BufInfo_Add(&cs.tri_buf, cs.tris, sizeof(CostTriVtx), 3, 0x210);
+        } else {
+            PLOG_W("gpuprobe cost: no linear memory for %d vertices: the vertex cases are skipped", COST_VTX);
+        }
+        /* pass 1: the modes with no texture bound */
+        cost_quad_pass(COST_FLAT, COST_DEPTH);
+        /* pass 2: the two texture sources (a texture is bound only from here on) */
+        if (!cs.hung) {
+            cs.have_tex_vram = C3D_TexInitVRAM(&cs.tex_vram, COST_TEX_W, COST_TEX_H, GPU_RGBA8);
+            cs.have_tex_lin = C3D_TexInit(&cs.tex_lin, COST_TEX_W, COST_TEX_H, GPU_RGBA8);
+            if (!cs.have_tex_vram) {
+                PLOG_W("gpuprobe cost: no VRAM for the %dx%d texture: texvram cases skipped", COST_TEX_W, COST_TEX_H);
+            } else {
+                cost_texture_fill(&cs.tex_vram);
+            }
+            if (!cs.have_tex_lin) {
+                PLOG_W("gpuprobe cost: no memory for the %dx%d linear texture: texlin cases skipped", COST_TEX_W,
+                       COST_TEX_H);
+            } else {
+                cost_texture_fill(&cs.tex_lin);
+            }
+            cost_quad_pass(COST_TEX_VRAM, COST_TEX_LIN);
+            if (!cs.hung) {
+                if (cs.have_tex_vram) {
+                    C3D_TexDelete(&cs.tex_vram);
+                }
+                if (cs.have_tex_lin) {
+                    C3D_TexDelete(&cs.tex_lin);
+                }
+            }
+        }
+        cost_vertex_cases();
+    }
+    if (!cs.hung) { /* a hung GPU may still read these: they stay allocated then, the process ends soon */
+        if (cs.quads != NULL) {
+            linearFree(cs.quads);
+        }
+        if (cs.tris != NULL) {
+            linearFree(cs.tris);
+        }
+        shaderProgramFree(&cs.prog);
+        DVLB_Free(cs.dvlb);
+        C3D_Fini();
+    }
+}
+
+static void idle_loop(void) __attribute__((noreturn));
+static void idle_loop(void) {
+    while (aptMainLoop()) {
+        plat_wd_progress();
+        plat_devupdate_frame(); /* pauses for an update and leaves for a relaunch */
+        hidScanInput();
+        if (hidKeysDown() & KEY_START) {
+            break;
+        }
+        gspWaitForVBlank();
+    }
+    plat_quit(0);
+}
+
 void plat_gpuprobe_mode_run(void) {
     s_mode = 1;
     PLOG_I("gpuprobe mode: the game does not start; switches \"%s\"", plat_switches_text());
     plat_set_phase("gpuprobe");
     gfxInitDefault();
+    char mode[16];
+    if (plat_switch_value("gpuprobe", mode, sizeof mode) && strcmp(mode, "cost") == 0) {
+        show("Running the PICA cost probe...", "(about a minute)");
+        plat_wd_hold(1);
+        cost_run();
+        plat_wd_hold(0);
+        PLOG_I("GPUPROBE COST DONE: %d measured, %d skipped%s; file %s", cs.measured, cs.skipped,
+               cs.hung ? ", the GPU hung (probe stopped)" : "", COST_FILE);
+        char c1[64], c2[96];
+        snprintf(c1, sizeof c1, "GPUPROBE COST DONE: %d measured, %d skipped%s", cs.measured, cs.skipped,
+                 cs.hung ? ", HUNG" : "");
+        snprintf(c2, sizeof c2, "files get @/gpuprobe_cost.txt");
+        show(c1, c2);
+        idle_loop();
+    }
     show("Running the probe...", "(the GPU hangs on purpose)");
 
     GpuProbeConfig pc;
@@ -116,14 +756,5 @@ void plat_gpuprobe_mode_run(void) {
     snprintf(l1, sizeof l1, "GPUPROBE DONE: %d OK, %d not OK", ps.ok, bad);
     snprintf(l2, sizeof l2, "files get @/gpuprobe.txt");
     show(l1, l2);
-    while (aptMainLoop()) {
-        plat_wd_progress();
-        plat_devupdate_frame(); /* pauses for an update and leaves for a relaunch */
-        hidScanInput();
-        if (hidKeysDown() & KEY_START) {
-            break;
-        }
-        gspWaitForVBlank();
-    }
-    plat_quit(0);
+    idle_loop();
 }

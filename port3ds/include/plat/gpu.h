@@ -92,8 +92,11 @@ void plat_gpu_tex_free(uint32_t handle);
  * allocation that failed asks for this before it retries). Game thread. */
 void plat_gpu_tex_reclaim(void);
 /* Reads a texture back (copies whose memory the game reads with the CPU);
- * waits for the render thread. Returns bytes written in RGBA8 linear rows. */
+ * waits for the render thread and the GPU. RGBA8 and RGB565 copy targets. Returns bytes written in RGBA8 linear
+ * rows, top row first. */
 uint32_t plat_gpu_tex_read(uint32_t handle, void* rgba8, uint32_t width, uint32_t height);
+/* 1: a copy fills its whole power-of-two target, stretched (switch copyfull, default 1); 0: at 1:1 from the corner. */
+int plat_gpu_copy_fills_target(void);
 
 /* ---- Draw state ----
  * One combiner stage, PICA register encoding (GPU_TEVSRC etc.). */

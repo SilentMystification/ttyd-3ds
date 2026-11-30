@@ -1899,7 +1899,34 @@ void gx_rec_excl_end(void) {
 }
 
 /* Memory reports (include/plat/memstable.h), on the reporting thread before they apply. */
+static void mem_hook_rec(int kind, const void* p, uint32_t n);
 static void mem_hook(int kind, const void* p, uint32_t n) {
+    mem_hook_rec(kind, p, n);
+    gx_tex_mem_event(kind, p, n, NULL); /* after the release fence: the copies recorded before it are registered */
+}
+
+static void move_hook(void* dst, const void* src, uint32_t n) { gx_tex_mem_event(GX_MEM_MOVE, dst, n, src); }
+
+/* gx_tex.c's copy registry is translator state. 1: the caller may change it now (it translates, or it is the game
+ * thread and everything recorded so far is translated: waited for here); 0: another thread (queue the change). */
+int gx_rec_quiesce(void) {
+    if (gx_tls_translator) {
+        return 1;
+    }
+    if (!t_game) {
+        return 0;
+    }
+    if (gx_rec_mode != 0 && rd_seen() != s_wr) {
+        if (gx_rec_on()) {
+            gx_rec_fence(GXF_RELEASE);
+        } else {
+            wait_translated(s_wr); /* gx_rec_direct: the frame's start translates on this thread */
+        }
+    }
+    return 1;
+}
+
+static void mem_hook_rec(int kind, const void* p, uint32_t n) {
     if (!t_game || gx_tls_translator) {
         return;
     }
@@ -2152,6 +2179,9 @@ void gx_rec_init(void) {
         PLOG_W("gxthread=%d: off with gxonehop/gxone (no translator thread in that mode)", mode);
         mode = 0;
     }
+    /* every mode: the copy registry (gx_tex.c) follows the memory reports */
+    plat_memstable_set_hook(mem_hook);
+    plat_memstable_set_move_hook(move_hook);
     if (mode == 0) {
         return;
     }
@@ -2215,7 +2245,6 @@ void gx_rec_init(void) {
     }
     gx_rec_mode = mode;
     gx_rec_fast_update();
-    plat_memstable_set_hook(mem_hook);
     plat_gpu_set_shot_hook(shot_hook);
     PLOG_I("gxthread=%d: GX calls recorded into a %lu KB ring, translated %s%s", mode,
            (unsigned long)(words / 256u), mode == 2 ? "on core 2" : "on the game thread at each fence",

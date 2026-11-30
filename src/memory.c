@@ -746,6 +746,9 @@ void smartGarbage(void) {
                 fileGarbageMoveMem(ptr, entry->file);
             } else {
                 memmove(ptr, addr, entry->size);
+#ifdef TARGET_PORT
+                plat_memstable_move(ptr, addr, entry->size); // a GPU copy result kept for addr moves with the bytes
+#endif
                 entry->address = ptr;
             }
         }

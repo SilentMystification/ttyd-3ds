@@ -98,6 +98,9 @@ void plat_crash_line(const char* s, int n);
  * shown on screen with the message until START, then the process ends.
  * Also written to the log. */
 void plat_user_error(const char* fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+/* A one-line message for the player (plat/menu.c): shown on the bottom screen, on the row above the build row, for
+ * two minutes, whatever the Debug mode; also logged. 40 characters fit. */
+void plat_notice(const char* text);
 /* Context shown in crash reports: a short name of what the game loop is
  * doing and the current map (set by the game side). */
 void plat_set_phase(const char* phase);

@@ -5,8 +5,11 @@
  * language set in the GameCube's IPL menu. The port maps the 3DS system
  * language onto the five the game has (English, German, French, Spanish,
  * Italian); Dutch is passed as Dutch, which the game shows in English, as on
- * the GameCube; every other 3DS language gets English. Switch lang=<en|de|fr|
- * es|it|nl> (or 0..5, the OS_LANG_* number) overrides it. G8ME01 sets English
+ * the GameCube; every other 3DS language gets English. The Options setting
+ * Settings / Game language (PAL build; key "language": 0 System, 1 English ..
+ * 5 Italiano) overrides the system language, and the switch lang=<en|de|fr|
+ * es|it|nl> (or 0..5, the OS_LANG_* number) overrides both. The game reads it
+ * once at start-up, so a change applies after Reboot Game. G8ME01 sets English
  * and G8MJ01 Japanese without asking (the JP font is SJIS, os_font.c).
  *
  * EURGB60. On the GameCube the PAL release's start-up prompt (seq_logo.c)
@@ -18,6 +21,7 @@
 #include <dolphin/os.h>
 #include <string.h>
 
+#include "plat/options.h"
 #include "plat/plat.h"
 #include "plat/region.h"
 
@@ -56,8 +60,10 @@ u8 OSGetLanguage(void) {
     if (s_lang < 0) {
         int sys = plat_system_language();
         int sw = switch_language();
-        s_lang = sw >= 0 ? sw : map_3ds_language(sys);
-        PLOG_I("language: %d (3DS system language %d%s)", s_lang, sys, sw >= 0 ? ", switch lang=" : "");
+        int opt = opt_get_language(); /* 0 System, 1..5 = OS_LANG_ENGLISH..OS_LANG_ITALIAN */
+        s_lang = sw >= 0 ? sw : opt >= 1 && opt <= 5 ? opt - 1 : map_3ds_language(sys);
+        PLOG_I("language: %d (3DS system language %d, option %d%s)", s_lang, sys, opt,
+               sw >= 0 ? ", switch lang=" : "");
     }
     return (u8)s_lang;
 }

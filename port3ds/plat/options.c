@@ -65,7 +65,7 @@ static int name_count(const PlatOptItem* it) {
 static const char* const k_debug_names[] = {"auto", "on", "off", NULL}; /* PLAT_OPT_DEBUG_* order */
 static const PlatOptItem k_plat_items[] = {
     {PLAT_OPT_KEY_DEBUGMODE, "Debug mode", PLAT_OPT_CHOICE, PLAT_OPT_PAGE_SETTINGS, PLAT_OPT_DEBUG_AUTO, 0, 0, 0,
-     k_debug_names, NULL},
+     k_debug_names, NULL, NULL, NULL},
 };
 #define PLAT_ITEM_COUNT ((int)(sizeof(k_plat_items) / sizeof(k_plat_items[0])))
 

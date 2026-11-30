@@ -32,7 +32,13 @@ release (US and PAL); otherwise a stand-in with the same kinds of fields. It che
   - paper-cut's test GCIs (genuine big-endian saves, if ../paper-cut exists) read to the native data the
     tables give, and pass the game's check on the native bytes;
   - a save of another region, a truncated file and a copy of one save under two names are handled, with a log
-    line, not a crash.
+    line, not a crash;
+  - the .gci import (card.c port_card_import, run by CARDInit): a synthetic Dolphin export dropped next to card/
+    replaces the save, the replaced save is copied byte for byte to backup/<name>-<date>-<time>.gci, the source is
+    renamed .gci.imported, the player's message (plat_notice) says what happened; the dry run of the Options row
+    changes nothing; a file of another region, a damaged, cut-short, foreign or tiny file is refused with its reason
+    and nothing changes; of two exports the newer wins and the older is renamed .gci.skipped.
+  All saves are synthetic (make_save_data); no real save data is used or kept.
 """
 import os
 import re
@@ -382,6 +388,7 @@ int plat_switch_has(const char* w) { (void)w; return 0; }
 uint64_t plat_ticks(void) { return 0; }
 void plat_disc_stats(uint32_t* r, uint64_t* b) { if (r) *r = 0; if (b) *b = 0; }
 void plat_thread_yield(void) {}
+void plat_notice(const char* t) { printf("notice: %s\n", t); }
 typedef struct { pthread_t t; } PlatThread;
 typedef struct { pthread_mutex_t m; pthread_cond_t c; int s; } PlatEvent;
 typedef struct { pthread_mutex_t m; } PlatMutex;
@@ -410,7 +417,9 @@ void plat_mutex_unlock(PlatMutex* m) { pthread_mutex_unlock(&m->m); }
 """
 
 HARNESS_C = r"""
-/* usage: harness list | read NAME OUT | rewrite NAME OUT | create NAME SIZE IN   (works in ./card) */
+/* usage: harness list | read NAME OUT | rewrite NAME OUT | create NAME SIZE IN | dry   (works in ./card; CARDInit
+ * runs the .gci import of ./ first, as the port does at boot) */
+int port_card_import(int apply, char* msg, int n);
 #include <dolphin/card.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -419,6 +428,12 @@ HARNESS_C = r"""
 static void wait_done(void) { for (int i = 0; i < 5000 && CARDGetResultCode(0) == CARD_RESULT_BUSY; i++) usleep(1000); }
 int main(int argc, char** argv) {
     static char work[40960];
+    if (!strcmp(argv[1], "dry")) {
+        char msg[64];
+        int r = port_card_import(0, msg, sizeof msg);
+        printf("dry %d: %s\n", r, msg);
+        return 0;
+    }
     CARDInit();
     CARDMountAsync(0, work, NULL, NULL);
     wait_done();
@@ -677,6 +692,8 @@ def selftest_release(tmp, macro, game, res):
     rc, log = host.run(d, "create", SAVE_NAME, str(len(native)), inp)
     res.check("create 0" in log and "write 0" in log, "creating a save next to foreign files works")
 
+    selftest_import(tmp, macro, game, res, host)
+
     # 6. Two files with one save inside: the newer is used
     d = fresh(tmp, "dup_" + gamename)
     new = make_save_data(game, le=True, seed=9)
@@ -686,6 +703,95 @@ def selftest_release(tmp, macro, game, res):
     rc, log = host.run(d, "read", SAVE_NAME, out_bin)
     res.check(rc == 0 and out() == new and "hold the same save file" in log,
               "two copies of one save under two names: the newer is used, and the log says so")
+
+
+def selftest_import(tmp, macro, game, res, host):
+    """The .gci import: a save dropped into sdmc:/3ds/ttyd/ (the harness's working folder) at boot."""
+    gamename = game.decode()
+    other = b"G8MJ" if game != b"G8MJ" else b"G8ME"
+    canon = "01-%s-%s.gci" % (gamename, SAVE_NAME)
+    out_bin = os.path.join(tmp, "out.bin")
+    out = lambda: open(out_bin, "rb").read()
+    old_native = make_save_data(game, le=True, seed=3)
+    new_native = make_save_data(game, le=True, seed=7, empty_slots=(2, 3))
+    old_file = entry(game=game, t=1000) + swap_save(old_native, game)
+    new_file = entry(game=game, t=0x2A0D1C40, copies=2, perm=0x1C, first=0x2F, comment=0x20) + \
+        swap_save(new_native, game)
+
+    # 1. a Dolphin export replaces the port's save; the old one is backed up
+    d = fresh(tmp, "imp_" + gamename)
+    open(os.path.join(d, "card", canon), "wb").write(old_file)
+    open(os.path.join(d, "Paper Mario.gci"), "wb").write(new_file)
+    rc, log = host.run(d, "dry")
+    res.check("dry 1: Import Paper Mario.gci?" in log and os.path.exists(os.path.join(d, "Paper Mario.gci")) and
+              open(os.path.join(d, "card", canon), "rb").read() == old_file,
+              "import dry run (the Options row's first A) names the file and changes nothing")
+    rc, log = host.run(d, "read", SAVE_NAME, out_bin)
+    res.check(rc == 0 and "notice: Imported Paper Mario.gci, backup made\n" in log,
+              "the import at boot gives the player's message")
+    res.check(out() == new_native, "the game then reads the imported save")
+    res.check(open(os.path.join(d, "card", canon), "rb").read() == new_file and
+              sorted(os.listdir(os.path.join(d, "card"))) == [canon],
+              "card/ holds only the imported file, byte for byte, under the port's name")
+    bk = os.listdir(os.path.join(d, "backup")) if os.path.isdir(os.path.join(d, "backup")) else []
+    res.check(len(bk) == 1 and re.match(r"01-%s-%s-\d{8}-\d{6}\.gci$" % (gamename, SAVE_NAME), bk[0]) and
+              open(os.path.join(d, "backup", bk[0]), "rb").read() == old_file,
+              "the replaced save is in backup/ as <name>-<date>-<time>.gci, byte for byte (%s)" % bk)
+    res.check(not os.path.exists(os.path.join(d, "Paper Mario.gci")) and
+              os.path.exists(os.path.join(d, "Paper Mario.gci.imported")),
+              "the imported file is renamed to .gci.imported, so the next start does not import it again")
+    rc, log = host.run(d, "list")
+    res.check("notice:" not in log, "the next start imports nothing")
+
+    # 2. no earlier save; the earlier save under another name in card/ (a Dolphin copy) is replaced too
+    d = fresh(tmp, "imp2_" + gamename)
+    open(os.path.join(d, "x.GCI"), "wb").write(new_file)
+    rc, log = host.run(d, "list")
+    bdir = os.path.join(d, "backup")
+    res.check("notice: Imported x.GCI, no old save" in log and
+              (not os.path.isdir(bdir) or not os.listdir(bdir)) and
+              sorted(os.listdir(os.path.join(d, "card"))) == [canon],
+              "with no earlier save: imported, nothing backed up, and the message says so")
+    d = fresh(tmp, "imp3_" + gamename)
+    open(os.path.join(d, "card", "Paper Mario %s.GCI" % gamename), "wb").write(old_file)
+    open(os.path.join(d, "new.gci"), "wb").write(new_file)
+    rc, log = host.run(d, "read", SAVE_NAME, out_bin)
+    res.check(sorted(os.listdir(os.path.join(d, "card"))) == [canon] and out() == new_native and
+              len(os.listdir(os.path.join(d, "backup"))) == 1,
+              "a save kept in card/ under another name is backed up and replaced")
+
+    # 3. files that do not qualify stay where they are, the save is untouched, the message says why
+    cases = [
+        ("jp.gci", entry(game=other) + make_save_data(other, le=False),
+         "%s save, build is %s" % (RELEASES[other]["name"], RELEASES[game]["name"])),
+        ("bad.gci", entry(game=game) + bytes(SAVE_BLOCKS * SECTOR), "save header is damaged"),
+        ("cut.gci", entry(game=game) + swap_save(new_native, game)[:0x8000], "file is cut short"),
+        ("other.gci", entry(game=game, name="zelda_file", blocks=1) + bytes(SECTOR), "not a Paper Mario save"),
+        ("tiny.gci", b"\x01\x02", "not a GCI file"),
+    ]
+    for name, data, why in cases:
+        d = fresh(tmp, "rej_" + gamename)
+        open(os.path.join(d, "card", canon), "wb").write(old_file)
+        open(os.path.join(d, name), "wb").write(data)
+        rc, log = host.run(d, "read", SAVE_NAME, out_bin)
+        res.check(rc == 0 and ("notice: %s: %s" % (name, why)) in log and len(log.split("notice: ")[1].split("\n")[0]) <= 40 and out() == old_native and
+                  os.path.exists(os.path.join(d, name)) and not os.path.isdir(os.path.join(d, "backup")),
+                  "%s is refused (%s); the save and the file are left alone" % (name, why))
+
+    # 4. two qualifying files: the newer one is imported, the other set aside
+    d = fresh(tmp, "two_" + gamename)
+    open(os.path.join(d, "a.gci"), "wb").write(entry(game=game, t=5000) + swap_save(new_native, game))
+    open(os.path.join(d, "b.gci"), "wb").write(entry(game=game, t=4000) + swap_save(old_native, game))
+    rc, log = host.run(d, "read", SAVE_NAME, out_bin)
+    res.check(out() == new_native and os.path.exists(os.path.join(d, "a.gci.imported")) and
+              os.path.exists(os.path.join(d, "b.gci.skipped")),
+              "of two saves the newer is imported and the older renamed .gci.skipped")
+
+    # 5. an old little-endian port save is accepted too
+    d = fresh(tmp, "le_" + gamename)
+    open(os.path.join(d, "old.gci"), "wb").write(entry(game=game) + old_native)
+    rc, log = host.run(d, "read", SAVE_NAME, out_bin)
+    res.check(out() == old_native and "notice: Imported old.gci" in log, "a save of an earlier port build imports")
 
 
 def selftest():

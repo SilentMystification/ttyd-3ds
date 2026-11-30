@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. The PICA cost probe (docs/PORT_3DS_60FPS_PATH.md item 0.4, docs/PORT_3DS_TESTING.md 'PICA cost probe'): the dev CIA runs gpuprobe=cost instead of the game and writes sdmc:/3ds/ttyd/gpuprobe_cost.txt (ns per pixel for 3 target sizes x RGBA8/RGB565 x D24S8/D24/D16/none x flat/blend/depth/texvram/texlin; ns per vertex of 30,000 zero-area triangle vertices, lighting off and on). About 1-2 min on the console. The probe cannot hang the GPU on purpose; a frame that does not finish in 3 s stops it (HANG row). Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/picacost.json. The file lands in fetched/gpuprobe_cost.txt.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 10,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_configs": {},
+  "steps": [
+    {
+      "id": "K0",
+      "phase": "S",
+      "title": "install the dev CIA",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=K0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "K1",
+      "phase": "A",
+      "title": "PICA cost probe (gpuprobe=cost)",
+      "kind": "probe",
+      "tag": false,
+      "switches": "gpuprobe=cost livelog",
+      "until": "GPUPROBE COST DONE",
+      "timeout_s": 240,
+      "expect": [
+        "GPUPROBE COST DONE"
+      ],
+      "retries": 1,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "the GPU did not finish a frame"
+      ],
+      "collect": [
+        "gpuprobe_cost.txt"
+      ]
+    }
+  ]
+}

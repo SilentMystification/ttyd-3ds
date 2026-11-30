@@ -570,6 +570,7 @@ static void frame_hooks(void) {
         st.map[sizeof(st.map) - 1] = '\0';
     }
     plat_hud_frame(&st);
+    plat_mathcount_frame(gp != NULL ? gp->currentMapName : NULL);
     /* Switch framemark=N (tests, run_azahar.py --frames N): one log line once frame N's hooks are done (its
      * gwdump records are already out), so a run can end on it without a hand-written regex. */
     static int s_framemark = -1; /* -1 unread, 0 off */

@@ -59,6 +59,9 @@ int plat_debug_forced(void);  /* 1: a debug=/retail= switch decides, the setting
 void plat_debug_set(int on);  /* the menus: stores Debug mode on/off; see switches.c for what changes at once */
 void plat_debug_option_changed(void); /* plat/options.c: the "debugmode" option changed */
 
+/* libm call counter (plat/port_mathcount.c, Debug mode only): game/vi.c calls it once per game frame. */
+void plat_mathcount_frame(const char* map);
+
 /* ---- Debug switches (plat/switches.c) ----
  * Words from sdmc:/3ds/ttyd/debug3ds.txt and the 3dslink arguments, for
  * example "map=gor_01 shots wdog=20". plat_switch_has("shots") is true for a

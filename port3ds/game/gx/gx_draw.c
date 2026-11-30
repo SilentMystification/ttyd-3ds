@@ -21,6 +21,7 @@
 #include "gx_internal.h"
 #include "gx_ret_cls.h"
 #include "plat/plat.h"
+#include "port3ds/mapcost.h"
 
 int gx_unit_of_map[GX_MAX_TEXMAP];
 int gx_unit_of_stage[GX_MAX_TEV]; /* the texture unit each TEV stage samples, -1 none */
@@ -3384,15 +3385,18 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
 int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 nbytes0, u32* hint0, void** group,
                         u32* cull) {
     ensure_state();
+    mc_lap_rl(MC_BB_ENS);
     if (empty_target()) {
         return 0;
     }
     vsh_state();
+    mc_lap_rl(MC_BB_VSH);
     if (s_vsh_reasons != 0 || gx_bbox_active || s_bref_on || gx.cull == GX_CULL_ALL || s_dump ||
         unit_attr[0] != s_vsh_unit_attr[0] || unit_attr[1] != s_vsh_unit_attr[1] || unit_attr[2] != s_vsh_unit_attr[2]) {
         return 0;
     }
     void* g = gx_vsh_batch_route(gx.cur_pnmtx, bat, list0, nbytes0, hint0);
+    mc_lap_rl(MC_BB_ROUTE);
     if (g == NULL) {
         return 0;
     }

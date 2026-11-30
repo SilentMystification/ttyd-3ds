@@ -31,6 +31,7 @@
 #include "gx_internal.h"
 #include "plat/gpu.h"
 #include "plat/plat.h"
+#include "port3ds/mapcost.h"
 
 #undef gx_own_on
 int gx_own_on;
@@ -168,6 +169,7 @@ __attribute__((noinline, cold)) void gx_own_set(unsigned id, const void* ra) {
     }
     u32* r = event(ra);
     r[GC_SET]++;
+    mc_pend_set++; /* mapcost: setters since its last lap (read there only inside a map callback) */
     switch (id) {
     case REC_LoadTexObj:
     case REC_LoadTlut: r[GC_TEX]++; break;
@@ -187,6 +189,7 @@ __attribute__((noinline, cold)) void gx_own_ev(unsigned ev, const void* ra) {
     switch (ev) {
     case GOE_LIST:
         r[GC_LIST]++;
+        mc_pend_list++;
         s_nest++;
         break;
     case GOE_COPY: r[GC_COPY]++; break;

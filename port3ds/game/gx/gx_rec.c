@@ -49,6 +49,7 @@
 #include <string.h>
 
 #include "port3ds/gx_ret.h"
+#include "port3ds/mapcost.h"
 #include "gx_internal.h"
 #include "gx_lobj.h"
 #include "plat/memstable.h"
@@ -2119,6 +2120,7 @@ void gx_rec_frame(void) {
     }
     gx_dirty_log(f);
     gx_ret_log(f); /* nmap */
+    mc_log(f);     /* map draw cost timers (Debug mode) */
     gx_fifo_log(f);
     gx_immdirect_log(f);
     gx_nobj_log(f);
@@ -2160,6 +2162,7 @@ void gx_rec_init(void) {
     }
     /* gxthreadstats=N: only these counters (a tick read per fence and frame), without gxstats' per-call timers */
     s_stats_every = (u32)plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0));
+    mc_init(); /* map draw cost timers: Debug mode and gxthreadstats */
     s_fence_release = plat_switch_int("gxthreadrel", 1) != 0;
     s_split = plat_switch_int("gxthreadsplit", 1) != 0;
     s_pipeline = plat_switch_int("gxpipeline", 0) != 0;

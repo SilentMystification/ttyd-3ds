@@ -93,12 +93,13 @@ def baseline_runs(step, doc, settle, windows):
     last = first + (windows - 1) * hw_baseline.WINDOW
     by_lower = {k.lower(): k for k in {**hw_baseline.CONFIGS, **doc.get("extra_configs", {})}}
     by_lower.update(hw_baseline.ALIASES)
+    scene_sw = {**hw_baseline.SCENES, **doc.get("extra_scenes", {})}  # a manifest may add scenes (console timing differs)
     out = []
     for scene in scenes:
         for raw in step["configs"]:
             cfg, _, rep = raw.partition("#")
             cfg = by_lower.get(cfg.lower(), cfg)
-            sw = " ".join(w for w in (hw_baseline.SCENES[scene], cfg_switches(cfg, doc),
+            sw = " ".join(w for w in (scene_sw[scene], cfg_switches(cfg, doc),
                                       expand(step.get("extra", ""), doc["vars"]),
                                       f"gxthreadstats={hw_baseline.WINDOW}", "fastboot", "livelog") if w)
             sid = f"{step['id']}.{scene}.{cfg}" + (f"_r{rep}" if rep else "")
@@ -657,10 +658,16 @@ def main():
     if args.cmd == "commands":
         return print_commands(s)
     if args.cmd == "plan":
+        total = 0
         for st in s.plan():
+            est = st.get("est_s")  # optional: the manifest's console-time estimate for this step, in seconds
+            total += est or 0
             print(f"{st['id']:<24} {st.get('phase', ''):<2} {st.get('type', 'run'):<7} "
+                  f"{(str(round(est / 60, 1)) + 'm') if est else '':<6} "
                   f"{('push ' + st['cia'] + '; ') if st.get('cia') else ''}"
                   f"{expand(st.get('switches', ' '.join(st.get('argv', []))), s.vars)[:110]}")
+        if total:
+            print(f"estimated console time: {total / 60:.0f} min ({total / 3600:.1f} h)")
         return 0
     return s.run()
 

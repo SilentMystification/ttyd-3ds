@@ -861,3 +861,9 @@ Not worth it: **batching the matrix loads** (`LoadPosMtx` + `LoadNrmMtx` + `Load
 Together options 1 and 2 remove about 2.8 ms of the 7.17 (39 %): the npc owner would fall from about 8.9 to about 5.4 ms clean in gor_01. What is left is the vertex emission (Prim 3.2 ms: nanim does not take these 116 prims; their share is the next target) and the matrix loads.
 
 Raw logs: `build/azahar-gor/game_log.txt`, `build/azahar-pik/game_log.txt` (not committed).
+
+## npcmemo (branch `npcmemo`, 2026-12-01)
+
+Switch `npcmemo=1` (`=2` verify), default 0; code `port3ds/game/gx/gx_memo.c`, API `port3ds/include/port3ds/gxmemo.h`, call sites in `mapdrv.c` and `animdrv.c` (all under `TARGET_PORT`). A skip needs an equal key and the GX state words the earlier call wrote (compared byte by byte, not a version) still in place, and no recording on.
+Memoized: `mapSetMaterialTev` (with the `GXSetTevOp` inside it) for flags without the shadow/projection/highlight/charge-shine/callback bits and draw modes other than 8 and 9 with a texture; `mapSetMaterialLight` when no paper/craft/no-amb flag is set and no character light is hit (key: flags, character ambient colour); `animSetMaterial_Texture` for 1-2 textures (key: every descriptor and animation word it reads). Never memoized: the matrix, retrace and scroll branches of the TEV function, and every lit `mapSetMaterialLight` (it reads light objects, camera and position). Vertex layout in `renderProc`: not a skip (the arrays change per shape) but one direct write of the end state in place of the 13 calls; vertex versions are bumped once and only on a change.
+Azahar, dev build, config N: verify (`npcmemo=2`) gor_01, pik_00, battle: 0 differ. Unchanged share of calls (gor_01): tev 92 %, chan 94 %, tex 23 %.

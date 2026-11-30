@@ -7,6 +7,7 @@
 #include "port3ds/gamepar.h"
 #include "plat/job.h"
 #include "plat/plat.h"
+#include "port3ds/gxmemo.h"
 #include <stddef.h>
 #include <stdlib.h>
 #endif
@@ -6084,6 +6085,63 @@ static void animSetMaterial_Texture(s32 texCount_, s32* texIdRemap_, AnimPoseTex
 }
 #endif
 
+#ifdef TARGET_PORT
+/* npcmemo (port3ds/gxmemo.h): animSetMaterial_Texture reads its arguments, the pose's texture-animation entries, the
+ * texture bindings and each texture's descriptor (header words, palette header words) and nothing else, so the key is
+ * all of those, word for word; the memo skips the call when the key equals an earlier call's and the texture maps,
+ * texgens, texture matrices and TLUT 0 it wrote are still in place. A call with more than 2 textures or a bad binding
+ * (the original prints an error) runs the original. */
+static void animSetMaterial_TextureMemo(s32 texCount, s32* texIdRemap, AnimPoseTexEntry* pTexEntries, AnimTexMtx* animEntries, s32 texBindsCapacity, AnimTexBind* texBinds, AnimationTextureFile* texFile) {
+    u32 key[GXMEMO_KEY_MAX];
+    u32 n = 0;
+    int m = GXMEMO_OFF;
+    if (texCount > 0 && texCount <= 2) {
+        TEXPalette* pal = *((TEXPalette**)texFile->handle->data);
+        key[n++] = (u32)texCount;
+        key[n++] = (u32)(uintptr_t)pal;
+        for (s32 i = 0; i < texCount; i++) {
+            s32 id = texIdRemap[(u32)((texCount - i) - 1)];
+            AnimPoseTexEntry* entry = &pTexEntries[id];
+            AnimTexMtx* anim = &animEntries[id];
+            s32 bindId = entry->bindId + anim->texBindIdx;
+            if (bindId < 0 || bindId >= texBindsCapacity) {
+                n = 0;
+                break;
+            }
+            key[n++] = (u32)entry->wrapFlags;
+            key[n++] = (u32)texBinds[bindId].texType;
+            if (texBinds[bindId].texType == 0) {
+                TEXDescriptor* desc = TEXGet(pal, texBinds[bindId].texId);
+                key[n++] = (u32)(uintptr_t)desc->CLUTHeader;
+                memcpy(&key[n], desc->textureHeader, sizeof(TEXHeader));
+                n += sizeof(TEXHeader) / 4;
+                if (desc->CLUTHeader != NULL) {
+                    memcpy(&key[n], desc->CLUTHeader, sizeof(CLUTHeader));
+                    n += sizeof(CLUTHeader) / 4;
+                }
+            }
+            memcpy(&key[n++], &anim->rotate, 4);
+            memcpy(&key[n++], &anim->scaleS, 4);
+            memcpy(&key[n++], &anim->scaleT, 4);
+            memcpy(&key[n++], &anim->transS, 4);
+            memcpy(&key[n++], &anim->transT, 4);
+        }
+        if (n != 0) {
+            m = gx_memo_enter(GXMEMO_TEX, key, n);
+            if (m == GXMEMO_SKIP) {
+                return;
+            }
+        }
+    }
+    animSetMaterial_Texture(texCount, texIdRemap, pTexEntries, animEntries, texBindsCapacity, texBinds, texFile);
+    if (m == GXMEMO_RUN) {
+        gx_memo_leave(GXMEMO_TEX, key, n);
+    }
+}
+// the callers below (renderProc and the shape-draw path) take the memo
+#define animSetMaterial_Texture animSetMaterial_TextureMemo
+#endif
+
 /**
  * Replaces the shape's texture of kind texType with texObj (and texture matrix mtx, if given),
  * for paper overlays and other substituted textures; TRUE if the shape uses such a texture.
@@ -6659,6 +6717,43 @@ static void renderProc(s32 shapeId, s32 unused) {
                     posVtxPtr = (Vec*)((u8*)pose->vtxArrayPos + posVtxSize);
                     nrmVtxPtr = (Vec*)((u8*)pose->vtxArrayNrm + nrmVtxSize);
                 }
+#ifdef TARGET_PORT
+                // npcmemo: the 13 layout calls, or none when the GX state already holds this layout (gx_memo.c, GXMEMO_LAYOUT)
+                {
+                    u32 lkey[3 + 8];
+                    u32 ln = 0;
+                    lkey[ln++] = (u32)(uintptr_t)posVtxPtr;
+                    lkey[ln++] = (u32)(uintptr_t)nrmVtxPtr;
+                    lkey[ln++] = (u32)(uintptr_t)clr0VtxPtr;
+                    if (tc2 >= 0 && tc2 <= 8) {
+                        for (jj = 0; jj < tc2; jj++) {
+                            lkey[ln++] = (u32)(uintptr_t)texVtxIndices[texIds[tc2 - jj - 1]];
+                        }
+                    }
+                    const int lm = (tc2 >= 0 && tc2 <= 8) ? gx_memo_enter(GXMEMO_LAYOUT, lkey, ln) : GXMEMO_OFF;
+                    if (lm != GXMEMO_SKIP) {
+                        GXClearVtxDesc();
+                        GXSetVtxDesc(GX_VA_POS, GX_INDEX16);
+                        GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+                        GXSetArray(GX_VA_POS, posVtxPtr, sizeof(Vec));
+                        GXSetVtxDesc(GX_VA_NRM, GX_INDEX16);
+                        GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_NRM, GX_NRM_XYZ, GX_F32, 0);
+                        GXSetArray(GX_VA_NRM, nrmVtxPtr, sizeof(Vec));
+                        GXSetVtxDesc(GX_VA_CLR0, GX_INDEX16);
+                        GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+                        GXSetArray(GX_VA_CLR0, clr0VtxPtr, sizeof(GXColor));
+                        for (jj = 0; jj < tc2; jj++) {
+                            GXSetVtxDesc(GX_VA_TEX0 + jj, GX_INDEX16);
+                            GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0 + jj, GX_TEX_ST, GX_F32, 0);
+                            GXSetArray(GX_VA_TEX0 + jj, texVtxIndices[texIds[tc2 - jj - 1]], sizeof(f32) * 2);
+                        }
+                        if (lm == GXMEMO_RUN) {
+                            gx_memo_leave(GXMEMO_LAYOUT, lkey, ln);
+                        }
+                    }
+                }
+                if (tc2 == 1) { // just use texIndex[0]
+#else
                 GXClearVtxDesc();
                 GXSetVtxDesc(GX_VA_POS, GX_INDEX16);
                 GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
@@ -6674,6 +6769,7 @@ static void renderProc(s32 shapeId, s32 unused) {
                     GXSetVtxDesc(GX_VA_TEX0, GX_INDEX16);
                     GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
                     GXSetArray(GX_VA_TEX0, texVtxIndices[texIds[0]], sizeof(f32) * 2);
+#endif
 #ifdef TARGET_PORT
                     if (nanimDraw(data, draw)) {
                         continue;
@@ -6701,11 +6797,13 @@ static void renderProc(s32 shapeId, s32 unused) {
                         }
                     }
                 } else { // enumerate texIndex
+#ifndef TARGET_PORT
                     for (jj = 0; jj < tc2; jj++) {
                         GXSetVtxDesc(GX_VA_TEX0 + jj, GX_INDEX16);
                         GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0 + jj, GX_TEX_ST, GX_F32, 0);
                         GXSetArray(GX_VA_TEX0 + jj, texVtxIndices[texIds[tc2 - jj - 1]], sizeof(f32) * 2);
                     }
+#endif
 #ifdef TARGET_PORT
                     if (nanimDraw(data, draw)) {
                         continue;

@@ -254,3 +254,71 @@ pipelined or not (only if split busy exceeds the frame on the console).
    Recommendation: build without it; ask again only with console numbers.
 3. **Console session for section 5 items 1-4** (most are in docs/CONSOLE_SESSION_NEXT.md already)? They set the
    per-core target that every estimate here depends on.
+
+## S1 result (2026-12-01): how much core-0 time the GX words side holds
+
+Branch `cs_s1`. LTO build 947 (`tools/port3ds/build.sh --no-cia`, commit of the S1 code plus tooling), Debug mode, mono,
+`gxthreadstats=60` only, `gx_perf_ab.py --repeat 2 --from 841 --to 960` (windows ending 842-961, lowest busy of 2 runs).
+Config B = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1`.
+Scenes: gor_01, pik_00, battle (`gon_02 battle=1 btlauto=perfect`), walk (gor_01, `padscript=wait*790` then `cr*50,cl*50` x4;
+new scene `walk` in `gx_perf_ab.py`). Noise is about 0.3 ms.
+
+**New Debug tools** (default off; one load and branch per site when off; no lifecycle, Debug-mode tools):
+- `ablate=gxwords`: the words side returns early. At every draw boundary the dirty bits are read and cleared but nothing is
+  built: `ensure_state` (no `build_dirty`), `vsh_state` (no uniform rows), `gx_ret_classes` and `gx_ret_ctx` (no class
+  interning or install), immediate draws (`gx_draw_imm_fl`, `gx_draw_imm_route`) and `gx_draw_indexed_fl` (nanim) return
+  `GXI_NONE` (no route, plan, conversion or frame-list emission), `gx_draw_vsh` and `gx_draw_vertices` skip the draw, and a
+  batch's `bat_close` records no draws and builds no chunk. **Still running** in the ablated run (so the bound is
+  conservative): the GX setters and state machine, display-list lookup and batch open/validation (`bat_open`,
+  `gx_vsh_batch_route`, `gx_vsh_route` bookkeeping for list draws), nmap deltas, npcmemo, `GXCopyDisp`/frame end and
+  the GPU submit (the frame list is empty). **Not counted** in the ablated run: the event writing core 0 would add.
+- `ablate=poseeval`: `animPoseMain` returns at once between `camDraw`'s start and its `portAnimPreEnd` (`src/driver/animdrv.c`,
+  `TARGET_PORT` only).
+- `gxsplitcnt=1`: a `gxsplitcnt` line pair and 7 class lines every `gxthreadstats` window (`gx_draw.c`).
+  Class bytes are estimates from the GX state in force (used TEV stages, valid maps, lights, texgens).
+
+**Core-0 busy, ms per frame (Azahar):**
+
+| Scene | B | B + gxwords | **gxwords delta** | B + poseeval | poseeval delta | B + both | both delta |
+|---|---|---|---|---|---|---|---|
+| gor_01 | 30.5 | 18.6 | **11.9** | 22.8 | 7.7 | 14.2 | 16.3 |
+| pik_00 | 31.5 | 19.4 | **12.1** | 29.7 | 1.8 | 18.4 | 13.1 |
+| battle | 13.1 | 7.6 | **5.5** | 13.0 | 0.1 | 7.6 | 5.5 |
+| walk (gor_01) | 32.7 | 19.3 | **13.4** | 24.5 | 8.2 | 14.8 | 17.9 |
+
+(`poseeval` is not additive with `gxwords`: with the words gone, pose evaluation inside camDraw is the larger rest in
+gor_01 and walk; in pik_00 other game code stays. Its 7.7 / 8.2 ms in the field is the pose evaluation `animprejob`
+already moves to job worker 0 on a hit; `animprejob` on B is not measured here.)
+
+**Counters** (`gxsplitcnt=1`, B, dev build 948, per frame, windows ending 961):
+
+| Scene | draw boundaries (list / batch open / imm / nanim) | `ensure_state` with a dirty class | class installs (nmap) | list calls | imm prims, verts, pipe KB | nanim draws, unique verts, KB | dirty-class events, est. KB | est. ring KB per frame |
+|---|---|---|---|---|---|---|---|---|
+| gor_01 | 745 (237 / 243 / 219 / 46) | 294 of 745 | 229 | 5035 | 863, 14492, 14.2 | 46, 624, 9.3 | 1532, 138.5 | 170 |
+| pik_00 | 608 (93 / 358 / 87 / 70) | 173 of 608 | 313 | 5891 | 335, 6012, 5.9 | 70, 4176, 56.4 | 1688, 154.1 | 224 |
+| battle | 329 (48 / 130 / 45 / 70, 36 vertices) | 109 of 329 | 126 | 2572 | 181, 3987, 3.9 | 70, 604, 9.4 | 655, 67.9 | 85 |
+| walk | 780 (239 / 235 / 238 / 61, 5 vertices) | 326 of 786 | 221 | 5039 | 942, 16044, 15.7 | 61, 2329, 32.0 | 1593, 143.9 | 199 |
+
+Class split, gor_01 (KB per frame): CLIP 54.7 (483 events), TEV 22.9, TEX 21.4, PIX 21.2, CHAN 17.7, SCI 0.4, TEXROW 0.2.
+CLIP is the largest because the matrix class goes out at nearly every boundary: a compact matrix delta would cut it.
+
+**Ring size.** Estimated 85 KB (battle) to 224 KB (pik_00) per frame, with the dirty classes sent whole. The planned
+256-512 KB ring holds one frame with margin; a pipelined mode would need two frames (under 0.5 MB).
+
+**Checks.** determ, base `port3ds` (4f97e69e) dev build against this branch dev build, ablate off, gor_01, config B,
+shots 780-785: 6 of 6 identical (36k colours). GameCube build `configure.py --version G8ME01`, `ninja`: 100 %.
+The ablated pictures are empty by design (the frame list holds no draws); batch counts in the ablated runs equal the
+unablated ones (gor_01 243 batches, 4782 lists per frame), so the batch path stays the same in both.
+
+**Decision.** Rule: re-plan if gxwords is under 8 ms in gor_01. It is 11.9 ms, 13.4 ms walking, 12.1 ms in pik_00:
+**gxsplit stays the plan**, but the gain is at the low end of the est. (12-15) and event writing is not included:
+- Core 0 after gxsplit, minus 1-2 ms for events: gor_01 about 19.6-20.6, pik_00 about 20.9-21.9, walk 20.8-21.8, battle
+  9.1-10.1. The table "(e) gxsplit" row (15-19 / 16-19 / 7-8) is about 2-3 ms optimistic.
+- Adding the pose evaluation (`animprejob`, S7), the best case is gor_01 about 15.7, walk about 16.3, pik_00 about 20
+  (its remainder is map and other game code), battle about 9. Against 16.7 ms: gor_01 and walk only just fit,
+  with no margin; pik_00 does not.
+- So gxsplit alone does not reach 60 fps in the field maps; it must be paired with the S7 tail (animprejob, hot
+  spots) and with cuts to the core-0 remainder in pik_00 (map: 14.0 ms owner time in B). The console ratio (section 5)
+  decides whether 16.7 is the right line.
+- Core 2 would take about the removed 12-13 ms of words work plus ring decode, plus the render thread and job worker 0;
+  the S1 numbers do not measure that side.

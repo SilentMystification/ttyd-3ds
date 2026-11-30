@@ -866,8 +866,34 @@ void plat_gpu_pad_tail(void* p, uint32_t bytes) {
     plat_gpu_clean((u8*)p + bytes, end - bytes);
 }
 
+/* Switch linfail=N (Debug mode only; default 0; TEMPORARY, docs/PORT_3DS_SWITCHES.md): every Nth linear allocation of
+ * plat_gpu_stream_alloc, the texture creators and the copy target fails as if memory were out. kind: 0 stream, 1 texture,
+ * 2 copy target. Logged once per kind. */
+static int plat_linfail(int kind) {
+    static int s_n = -1;
+    static u32 s_cnt;
+    static u8 s_logged[3];
+    if (s_n < 0) {
+        s_n = plat_switch_int("linfail", 0);
+        if (s_n < 0) {
+            s_n = 0;
+        }
+    }
+    if (s_n == 0 || (__atomic_add_fetch(&s_cnt, 1, __ATOMIC_RELAXED) % (u32)s_n) != 0) {
+        return 0;
+    }
+    if (!__atomic_exchange_n(&s_logged[kind], 1, __ATOMIC_RELAXED)) {
+        static const char* const names[3] = {"stream", "texture", "copy target"};
+        PLOG_W("linfail=%d: failing %s allocations (logged once)", s_n, names[kind]);
+    }
+    return 1;
+}
+
 void* plat_gpu_stream_alloc(uint32_t bytes) {
     stream_reap(0);
+    if (plat_linfail(0)) {
+        return NULL;
+    }
     void* p = linearMemAlign(PLAT_GPU_PADDED(bytes), 16);
     if (p != NULL) {
         __atomic_fetch_add(&s_stream_bytes, (u32)linearGetSize(p), __ATOMIC_RELAXED);
@@ -1452,6 +1478,9 @@ static void pool_init(void) {
 
 /* C3D_TexInit, else (a big texture) the pool. Caller holds the slot. */
 static bool tex_init_lin(TexSlot* t, u32 width, u32 height, u32 fmt) {
+    if (plat_linfail(1)) {
+        return false;
+    }
     if (C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
         return true;
     }
@@ -1606,7 +1635,7 @@ uint32_t plat_gpu_tex_create_mip(uint32_t width, uint32_t height, uint32_t fmt, 
         return 0;
     }
     TexSlot* t = &s_tex[h];
-    if (!C3D_TexInitWithParams(&t->tex, NULL,
+    if (plat_linfail(1) || !C3D_TexInitWithParams(&t->tex, NULL,
                                (C3D_TexInitParams){(u16)width, (u16)height, (u8)levels, (GPU_TEXCOLOR)fmt, GPU_TEX_2D, false})) {
         t->live = 0;
         return 0;
@@ -2052,6 +2081,9 @@ static int efb_pack_create(int depth24) {
 
 uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fmt) {
     GMARK("tex_create_target");
+    if (plat_linfail(2)) {
+        return 0;
+    }
     u32 h = tex_alloc_slot();
     if (h == 0) {
         return 0;

@@ -2454,7 +2454,14 @@ u32 gx_tex_copy_target(const void* addr, u16 w, u16 h, u8 fmt) {
             }
         }
         if (slot->handle == 0) {
-            plat_fatal("GX: no memory for a %ux%u copy texture", w, h);
+            /* no memory: this copy is skipped (the caller draws no copy; a later sample of `addr` finds no target) */
+            static int s_logged;
+            if (!s_logged) {
+                s_logged = 1;
+                PLOG_W("GX: no memory for a %ux%u copy texture: copy skipped (logged once)", w, h);
+            }
+            s_in_registry--;
+            return 0;
         }
     }
     slot->addr = addr;

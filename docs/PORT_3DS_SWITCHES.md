@@ -310,6 +310,7 @@ objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained
 | `fonttest` | test_font.c:171 | SJIS font test |
 | `stereoforce`, `stereosep` (Ap above) | stereo.c:91 | simulated 3D slider |
 | `gxclearrgb`, `gxscribble`, `vramfail` | gx_misc.c:384, gx_dlcache.c:198, vramtex.c:128 / gpu.c:1714 | clear colour, cache scribble test, forced linear copy targets |
+| `linfail` | gpu.c `plat_linfail` (stream_alloc, tex_init_lin, mip init, tex_create_target) | TEMPORARY (added 2026-12-01, Debug only, default 0): every Nth linear allocation fails; remove after the allocation-failure audit (PORT_3DS_60FPS_PATH item 1.4) is accepted |
 | `gpuhangtest`, `gpuhangrecover`, `gpuhangtimes` | gpudump.c:215, gpu.c:6559-6560 | pretend GPU hang and recovery |
 | `crashtest`, `crashframe`, `crashaddr`, `crashshot` | crash.c:135-142 | crash handler tests |
 | `lowmem` | boot.c:448 | boot with less than the required heap |

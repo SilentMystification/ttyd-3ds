@@ -363,6 +363,15 @@ void GXCopyTex(void* dest, GXBool clear) {
                __builtin_return_address(0), (unsigned long)gx_stat_draws);
     }
     u32 handle = gx_tex_copy_target(dest, w, h, gx.copy_tex_fmt);
+    if (handle == 0) { /* no memory for the target: no copy; the clear still runs */
+        gx.version++;
+        gx_draw_state_lost();
+        if (clear) {
+            plat_gpu_clear(gx.copy_src[0], gx.copy_src[1], gx.copy_src[2], gx.copy_src[3], clear_rgba(),
+                           gx.copy_clear_z, gx.color_update, gx.z_update);
+        }
+        return;
+    }
     /* a texture at `dest` now samples the copy: the next draw looks its textures up again */
     gx.version++;
     gx_draw_state_lost();

@@ -15,7 +15,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/cmake/CtrDevkitApp.cmake")
 
 set(CTRDK_FLAGS -O2 -g -Wall -Wextra -Wno-unused-parameter -ffunction-sections -fdata-sections)
 
-add_library(ctrdk_crash STATIC "${CMAKE_CURRENT_LIST_DIR}/crash/crash.c")
+add_library(ctrdk_crash STATIC "${CMAKE_CURRENT_LIST_DIR}/crash/crash.c" "${CMAKE_CURRENT_LIST_DIR}/crash/fbtext.c")
 target_include_directories(ctrdk_crash PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_options(ctrdk_crash PRIVATE ${CTRDK_FLAGS})
 
@@ -23,7 +23,8 @@ add_library(ctrdk_devupdate STATIC
     "${CMAKE_CURRENT_LIST_DIR}/devupdate/devupdate.c"
     "${CMAKE_CURRENT_LIST_DIR}/devupdate/files.c"
     "${CMAKE_CURRENT_LIST_DIR}/devupdate/proto.c"
-    "${CMAKE_CURRENT_LIST_DIR}/devupdate/queue.c")
+    "${CMAKE_CURRENT_LIST_DIR}/devupdate/queue.c"
+    "${CMAKE_CURRENT_LIST_DIR}/devupdate/view.c")
 target_include_directories(ctrdk_devupdate PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_options(ctrdk_devupdate PRIVATE ${CTRDK_FLAGS})
 
@@ -34,7 +35,8 @@ target_compile_options(ctrdk_perf PRIVATE ${CTRDK_FLAGS})
 
 # Supervisor client (development only, optional): install, start, check and remove the
 # supervisor system module from the app. The module itself: supervisor/CMakeLists.txt.
-add_library(ctrdk_supervisor_client STATIC "${CMAKE_CURRENT_LIST_DIR}/supervisor/client.c")
+add_library(ctrdk_supervisor_client STATIC "${CMAKE_CURRENT_LIST_DIR}/supervisor/client.c"
+    "${CMAKE_CURRENT_LIST_DIR}/supervisor/autostart.c")
 target_include_directories(ctrdk_supervisor_client PUBLIC "${CMAKE_CURRENT_LIST_DIR}/include")
 target_compile_options(ctrdk_supervisor_client PRIVATE ${CTRDK_FLAGS})
 

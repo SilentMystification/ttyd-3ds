@@ -25,6 +25,7 @@
 
 #include <3ds.h>
 
+#include "ctrdk/fbtext.h"
 #include "ctrdk/supervisor.h"
 #include "plat/gpu.h"
 #include "plat/hud.h"
@@ -84,6 +85,8 @@ static char s_hud_line[HUD_ROWS][COLS + 1];
 static char s_log[LOG_ROWS][COLS + 1];
 static int s_log_col; /* characters in the last row */
 static char s_build_row[COLS + 1];
+static char s_notice[COLS + 1]; /* plat_notice: the player's message on row 29, "" when none */
+static uint32_t s_notice_until;  /* plat_uptime_ms() when it goes */
 static const char k_dashes[] = "----------------------------------------";
 /* What is on the screen for rows 1-30 as far as at() knows: a line is rewritten only when it differs. Row 0 of an entry is '\1' when unknown. */
 static char s_shadow[30][COLS + 1];
@@ -134,7 +137,7 @@ static void repaint(int force) {
     }
     at(FOOT_FIRST, "");
     at(FOOT_FIRST + 1, k_dashes);
-    at(FOOT_FIRST + 2, "");
+    at(FOOT_FIRST + 2, s_notice);
     at(FOOT_FIRST + 3, s_build_row);
     log_window();
     for (int r = LOG_FIRST - 1; r < LOG_LAST; r++) {
@@ -212,26 +215,65 @@ static void hud_line(int row, const char* text) {
     }
 }
 
-/* The updater screen (devupdate): rows 1-7 are its title, build line, status line and progress bar, the log
- * keeps scrolling in the rows below. Off puts back exactly what was on the screen before. Called from the
- * updater thread while the game thread is paused. */
+#define NOTICE_MS 120000u
+
+/* The notice row: remembered, and drawn unless a menu covers the screen. Caller holds the console lock. */
+static void notice_row(void) {
+    if (s_console_up && !s_menu_mode && !s_upd) {
+        at(FOOT_FIRST + 2, s_notice);
+    }
+}
+
+void plat_notice(const char* text) {
+    PLOG_I("notice: %s", text);
+    int locked = s_console_up;
+    if (locked) {
+        plat_console_lock();
+    }
+    snprintf(s_notice, sizeof(s_notice), "%s", text);
+    s_notice_until = plat_uptime_ms() + NOTICE_MS;
+    notice_row();
+    if (locked) {
+        plat_console_unlock();
+    }
+}
+
+/* The console lock, but bounded: the updater must not depend on a thread that holds it (one that crashed or
+ * hangs). 0 = not taken after 200 ms; the caller goes on without it. */
+static int console_lock_bounded(void) {
+    for (int i = 0; i < 200; i++) {
+        if (plat_console_trylock()) {
+            return 1;
+        }
+        svcSleepThread(1000000LL);
+    }
+    return 0;
+}
+
+/* What the updater view has on the screen (text and kind per row), so a redraw writes changed rows only. */
+static char s_upd_rows[30][COLS + 1];
+static uint8_t s_upd_kinds[30];
+static int s_upd_valid;
+
+/* The updater screen (devupdate) owns the whole bottom screen while on: it is cleared, and the log, the HUD
+ * and a menu only fill their buffers (s_menu_mode, at() refuses rows). The view is drawn by the CPU straight
+ * into the frame buffer (ctrdk fbtext: no stdio lock, no GSP call). Off repaints exactly what was there
+ * before from the buffers. Called from the updater thread. */
 void plat_updater_screen(int on) {
     if (!s_console_up) {
         return;
     }
-    plat_console_lock();
+    int locked = console_lock_bounded();
     if (on && !s_upd) {
         s_upd_prev_menu = s_menu_mode;
-        s_menu_mode = 0;
-        repaint(1); /* the log and footer back first (a menu may have covered them) */
+        s_menu_mode = 1; /* the log goes to its buffer only */
         s_upd = 1;
-        s_upd_draw = 1;
-        for (int r = 1; r < LOG_FIRST; r++) {
-            at(r, "");
+        s_upd_valid = 0;
+        FbText t;
+        if (fbtext_begin(CTRDK_FB_BOTTOM, &t)) {
+            fbtext_clear(&t);
+            fbtext_flush(&t);
         }
-        at(1, "Updater");
-        at(LOG_FIRST - 1, k_dashes);
-        s_upd_draw = 0;
     } else if (!on && s_upd) {
         s_upd = 0;
         s_menu_mode = s_upd_prev_menu;
@@ -242,39 +284,46 @@ void plat_updater_screen(int on) {
                 s_shadow[r][0] = 1; /* the menu draws itself again */
             }
         }
+        present_bottom();
     }
-    present_bottom();
-    plat_console_unlock();
+    if (locked) {
+        plat_console_unlock();
+    }
     if (!on && s_menu_mode) {
         plat_options_menu_redraw();
     }
 }
 
-void plat_updater_draw(const char* title, const char* build, const char* line, int percent) {
-    if (!s_console_up || !s_upd) {
+void plat_updater_lines(const char* lines, const uint8_t* kinds, int rows, int recovery) {
+    static int s_was_recovery;
+    if (recovery && !s_was_recovery) {
+        s_was_recovery = 1;
+        s_upd_valid = 0; /* the crash screen drew the bottom */
+    }
+    if (!recovery && (!s_console_up || !s_upd)) {
         return;
     }
-    char bar[COLS + 1];
-    int pc = percent < 0 ? 0 : percent > 100 ? 100 : percent;
-    int fill = pc * 30 / 100;
-    int i = 0;
-    bar[i++] = '[';
-    for (int k = 0; k < 30; k++) {
-        bar[i++] = k < fill ? '#' : '-';
+    FbText t;
+    if (!fbtext_begin(CTRDK_FB_BOTTOM, &t)) {
+        return;
     }
-    snprintf(bar + i, sizeof(bar) - (size_t)i, "] %3d%%", pc);
-    char head[COLS + 1];
-    snprintf(head, sizeof(head), "%s", title);
-    plat_console_lock();
-    s_upd_draw = 1;
-    at(1, head);
-    at(2, build);
-    at(4, line);
-    at(6, bar);
-    s_upd_draw = 0;
-    present_bottom();
-    plat_console_unlock();
-    plat_menu_shot_tick(); /* test aid: shotbottom=N also counts the updater's redraws */
+    if (rows > 30) {
+        rows = 30;
+    }
+    for (int r = 0; r < rows; r++) {
+        const char* text = lines + r * (COLS + 1);
+        if (s_upd_valid && s_upd_kinds[r] == kinds[r] && strcmp(s_upd_rows[r], text) == 0) {
+            continue;
+        }
+        snprintf(s_upd_rows[r], sizeof(s_upd_rows[r]), "%s", text);
+        s_upd_kinds[r] = kinds[r];
+        fbtext_line(&t, r, text, kinds[r]);
+    }
+    s_upd_valid = 1;
+    fbtext_flush(&t);
+    if (!recovery) {
+        plat_menu_shot_tick(); /* test aid: shotbottom=N also counts the updater's redraws */
+    }
 }
 
 void plat_console_row(int row, const char* text) { at(row, text); }
@@ -394,11 +443,14 @@ static void v_reboot(char* o, int n) {
              : debug_pending() || devupdate_pending() ? "needed"
                                                       : "");
 }
+void plat_options_reboot_game(void) {
+    PLOG_I("menu: Reboot Game (the reset button)");
+    s_reset_request = 4;
+    plat_options_menu_close();
+}
 static void a_reboot(int dir) {
     if (confirm(0, dir)) {
-        PLOG_I("menu: Reboot Game (the reset button)");
-        s_reset_request = 4;
-        plat_options_menu_close();
+        plat_options_reboot_game();
     }
 }
 static void v_exit_home(char* o, int n) {
@@ -470,7 +522,12 @@ static void v_supervisor(char* o, int n) {
     if (!s_sv_known) {
         sv_refresh();
     }
-    snprintf(o, (size_t)n, "%s", !s_sv.installed ? "not installed" : s_sv.running ? "running" : "installed");
+    /* boot safety (ctr-devkit "Supervisor: boot safety"): blocked after a start that never returned or a
+     * failed preflight; "no route" when only a NAND title (not used without sv_nand) or an SD file without
+     * Luma's external-modules option is there */
+    snprintf(o, (size_t)n, "%s",
+             s_sv.blocked ? "blocked" : s_sv.running ? "running" : s_sv.installed ? "installed"
+             : (s_sv.sd_cxi || s_sv.nand_installed) ? "no route" : "not installed");
 }
 static void a_supervisor(int dir) {
     if (dir != 0) {
@@ -479,7 +536,7 @@ static void a_supervisor(int dir) {
     CtrdkSvResult res;
     u64 tid = 0;
     sv_refresh();
-    int was = s_sv.installed;
+    int was = s_sv.installed || s_sv.sd_cxi || s_sv.nand_installed; /* remove also clears a block */
     APT_GetProgramID(&tid);
     if (was) {
         ctrdk_supervisor_uninstall(&res);
@@ -492,6 +549,28 @@ static void a_supervisor(int dir) {
     plat_options_menu_status(msg);
     PLOG_I("menu: supervisor %s", msg);
     sv_refresh();
+}
+/* The supervisor's power-on start (ctr-devkit "Power-on start": a Luma3DS ExHeader override of the HOME Menu;
+ * default off; escapes: SELECT at boot, L+R at boot, sdmc:/3ds/ctrdk/noautostart). */
+static int s_as_state = -2; /* -2 not read yet */
+static void v_autostart(char* o, int n) {
+    if (s_as_state == -2) {
+        char why[160];
+        s_as_state = plat_supervisor_link() ? ctrdk_supervisor_autostart(-1, why, sizeof(why)) : -1;
+    }
+    snprintf(o, (size_t)n, "< %s >", s_as_state == 1 ? "on" : s_as_state == 0 ? "off" : "n/a");
+}
+static void a_autostart(int dir) {
+    (void)dir;
+    if (!plat_supervisor_link()) {
+        return;
+    }
+    char why[200];
+    int want = s_as_state == 1 ? 0 : 1;
+    int r = ctrdk_supervisor_autostart(want, why, sizeof(why));
+    s_as_state = r < 0 ? ctrdk_supervisor_autostart(-1, why + 100, 100) : r;
+    plat_options_menu_status(r < 0 ? "autostart refused (see the log)" : want ? "autostart on" : "autostart off");
+    PLOG_I("menu: supervisor autostart %s: %d %s", want ? "on" : "off", r, why);
 }
 static void v_warpto(char* o, int n) {
     snprintf(o, (size_t)n, "%s", s_map_count ? s_maps[s_map_index] : "(no list yet)");
@@ -540,8 +619,13 @@ static const PlatSysRow k_debug_rows[] = {
      "Unattended access (devupdate, TCP 5050), kept in options.txt, so a HOME Menu start has it too.", v_devserver,
      a_devserver},
     {"Luma module",
-     "ctr-devkit supervisor. A: install from queue/ctrdk-supervisor.cia, or remove. Boot switch svinstall: install.",
+     "ctr-devkit supervisor (SD file, Luma external modules on). A: install from queue/ctrdk-supervisor.cia, or "
+     "remove (also clears a block). Boot switches svinstall, svuninstall, svclear.",
      v_supervisor, a_supervisor},
+    {"Luma module autostart",
+     "Start the supervisor at power-on (default off). Needs a HOME Menu ExHeader dump. Escapes: SELECT or L+R at "
+     "power-on, sdmc:/3ds/ctrdk/noautostart.",
+     v_autostart, a_autostart},
     {"Warp to", "The map for Warp now. Warping can break the story: not in a save you care about.", v_warpto,
      a_warpto},
     {"Warp now", "Goes to the map above at once.", NULL, a_warpnow},
@@ -560,6 +644,7 @@ const PlatSysRow* plat_sys_rows(int which, int* count) {
 void plat_sys_tab_entered(int which) {
     if (which == PLAT_SYS_DEBUG) {
         s_sv_known = 0; /* looked up again at the first draw */
+        s_as_state = -2;
     }
 }
 
@@ -705,6 +790,10 @@ void plat_hud_frame(const PlatHudStats* stats) {
     }
     for (int r = 0; r < HUD_ROWS; r++) {
         hud_line(1 + r, l[r]);
+    }
+    if (s_notice[0] != '\0' && (int32_t)(now - s_notice_until) >= 0) {
+        s_notice[0] = '\0'; /* plat_notice: its time is up */
+        notice_row();
     }
     plat_console_unlock();
 }

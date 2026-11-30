@@ -92,10 +92,10 @@ class ManifestTests(unittest.TestCase):
                      "E1a", "G0.", "G10."):
             self.assertTrue(any(i == want or i.startswith(want) for i in ids), want)
         sw = " ".join(s.get("switches", "") for s in self.steps)
-        for word in ("probesafe", "probe=qtm", "calibpmu", "texdt=2", "heaplog", "gpucore=1", "noqtm", "gxthread=2"):
+        for word in ("probesafe", "probe=qtm", "calibpmu", "texdt=2", "heaplog", "gpucore=1", "noqtm"):
             self.assertIn(word, sw)
         cfgs = {s["meta"]["config"] for s in self.steps if s.get("kind") == "baseline"}
-        for c in ("D", "C3", "K", "I", "gpucore1", "par", "all", "old", "noqtm", "recheap"):
+        for c in ("D", "K", "I", "g1", "kg1", "parD", "allD", "old", "noqtm", "recheap"):
             self.assertIn(c, cfgs)
         self.assertTrue(any(s["id"].endswith("_r2") for s in self.steps), "D repeat for the noise figure")
 
@@ -118,6 +118,53 @@ class ManifestTests(unittest.TestCase):
         gated = {c for s in self.steps if s.get("phase") == "G" for c in (s.get("gate") or {}).get("probe", [])}
         self.assertTrue({"cb_qtm", "ib_qtm"} <= gated, gated)
 
+    def test_no_hazard_by_default(self):
+        """gxthread=2 hangs the console GPU: no default step carries it; the hazard steps need --with-hazard."""
+        for s in self.steps:
+            self.assertNotIn("gxthread=2", s.get("switches", "").split(), s["id"])
+        t2 = tempfile.TemporaryDirectory()
+        s2 = S.Session(make_args(t2.name, with_hazard=True))
+        hz = [s for s in s2.plan() if s.get("hazard")]
+        self.assertTrue(hz and all("gxthread=2" in s["switches"].split() for s in hz))
+        t2.cleanup()
+
+    def test_unflagged_hazard_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = json.loads((HERE / "manifest.json").read_text())
+            doc["steps"] = [{"id": "Q", "phase": "D", "type": "baseline", "scenes": "gor_01", "configs": ["C3"]}]
+            m = Path(tmp) / "m.json"
+            m.write_text(json.dumps(doc))
+            with self.assertRaises(SystemExit):
+                S.Session(make_args(tmp, manifest=str(m))).plan()
+
+    def test_smoke_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            steps = S.Session(make_args(tmp, manifest=str(HERE / "smoke.json"))).plan()
+        ids = [s["id"] for s in steps]
+        self.assertEqual(ids[0], "S0")
+        sm = [s for s in steps if s["id"].startswith("SM.")]
+        self.assertEqual({(s["meta"]["scene"], s["meta"]["config"]) for s in sm},
+                         {(sc, c) for sc in ("gor_01", "battle") for c in ("D", "P", "gpuplace", "efb608")})
+        hr = [s for s in steps if s["id"].startswith("HR.")]
+        self.assertEqual(len(hr), 5)
+        for s in sm + hr:
+            self.assertIn("frame 1201:", s["until"])
+            self.assertEqual(s["meta"]["first"] + (s["meta"]["windows"] - 1) * 60, 1201)
+            self.assertIn("vramstats=60", s["switches"].split())
+            self.assertTrue(any("GPU hang" in rx for rx in s["fail_on"]))
+            self.assertNotIn("gxthread=2", s["switches"].split())
+        self.assertTrue(all(s.get("retries") == 0 for s in hr), "a hang is the result, not a reason to retry")
+
+    def test_hw_baseline_configs(self):
+        import hw_baseline as H
+        self.assertEqual(H.HAZARD, {"C3"})
+        for name in ("g1", "parD", "allD", "front0", "vsh0", "gxvsh0", "trust0", "copy0", "gxcache0", "fence0", "lean1",
+                     "sync1", "P", "KP", "gpustore", "gpuclean", "gpuplace", "gpuplacek", "gpuall", "efb608"):
+            self.assertIn(name, H.CONFIGS)
+            self.assertNotIn("gxthread", H.CONFIGS[name])
+        self.assertNotIn("dlspread", H.CONFIGS["old"], "dlspread is 0 by default")
+        self.assertEqual(H.resolve(["par", "ALL", "gpucore1"]), (["parD", "allD", "g1"], []))
+
     def test_destructive_and_optional_off_by_default(self):
         self.assertFalse([s for s in self.steps if s.get("destructive") or s.get("optional")])
         t2 = tempfile.TemporaryDirectory()
@@ -138,7 +185,7 @@ class ManifestTests(unittest.TestCase):
         self.assertIn("probefresh", e1["switches"])
         self.assertNotIn("probefresh", e2["switches"], "a retry resumes the journal")
         self.assertNotEqual(tag1, tag2)
-        st = next(s for s in self.steps if s["id"].startswith("D1.gor_01.C3"))
+        st = next(s for s in self.steps if s["id"].startswith("D1.gor_01.K"))
         e, tag, _ = self.s.entry_for(st, 1)
         self.assertIn(f"hwb={tag}", e["switches"])
         self.assertIn(re.escape(tag), e["until"])
@@ -331,7 +378,7 @@ class CollectorTests(unittest.TestCase):
         (root / "fetched/calib.txt").write_text(SYN_CALIB)
         (root / "fetched/calib_pmu.txt").write_text(SYN_PMU)
         recs = []
-        for cfg, base in (("D", 33000), ("C3", 30000), ("D", 33500)):
+        for cfg, base in (("D", 33000), ("K", 30000), ("D", 33500)):
             rid = f"A4.gor_01.{cfg}"
             tag = f"{rid}-1"
             log = root / f"{rid}_{base}.log"
@@ -378,7 +425,8 @@ class CollectorTests(unittest.TestCase):
             for p in (res / "patches").glob("*.patch"):
                 self.assertIn("--- a/docs/", p.read_text())
             # the D rows: both D runs appear, the noise is in the report
-            self.assertIn("C3", (res / "baseline.md").read_text())
+            self.assertIn("| K |", (res / "baseline.md").read_text())
+            self.assertIn("Runs: hang lines, pace, VRAM", report)
         for p, b in docs_before.items():
             self.assertEqual(p.read_bytes(), b, f"{p.name} was modified")
 

@@ -78,6 +78,14 @@ enum { PLAT_MEMSTABLE_FILL = 1, PLAT_MEMSTABLE_WRITE, PLAT_MEMSTABLE_RELEASE };
 typedef void (*PlatMemStableHook)(int kind, const void* p, uint32_t n);
 void plat_memstable_set_hook(PlatMemStableHook fn);
 
+/* An allocator moved n bytes from src to dst (memmove: a heap compaction). Only observed: the registry's
+ * coverage is not changed (the allocator reports the write or release of the memory as well). A consumer that
+ * keeps something for an address that is not in game memory (a GPU copy result) moves it with the bytes. Called
+ * on the reporting thread, as the hook above. One move hook; NULL removes it. */
+typedef void (*PlatMemStableMoveHook)(void* dst, const void* src, uint32_t n);
+void plat_memstable_move(void* dst, const void* src, uint32_t n);
+void plat_memstable_set_move_hook(PlatMemStableMoveHook fn);
+
 #ifdef __cplusplus
 }
 #endif

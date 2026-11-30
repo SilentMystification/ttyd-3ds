@@ -7,6 +7,10 @@
     session.py commands [--only ...]                       dry-run: print every devupdate command the run would send; sends nothing
     session.py export-loop OUT.json                        the static run steps as a plain `devupdate.py loop` manifest
     session.py prep                                        the PC builds the session needs (commands only; --build runs them)
+    session.py run --manifest smoke.json --ip ... --owner-go   the short unattended smoke list (see smoke.json)
+
+Hazardous steps (switches that hang the console GPU, such as gxthread=2: hw_baseline.HAZARD) run only with
+--with-hazard; a step with such switches must carry "hazard": true (plan() refuses it otherwise).
 
 Every run step is one `devupdate.py loop` entry: the supervisor system module pushes, launches, watches the
 heartbeat and fetches files; this driver adds what `loop` does not do: retries with switch changes, the
@@ -73,8 +77,17 @@ def cfg_switches(name, doc):
     return table[name]
 
 
+HAZARD_WORDS = ("gxthread=2",)  # switch words that hang the console GPU (docs/PORT_3DS_SWITCHES.md)
+
+
+def is_hazard_switches(text):
+    return any(w in HAZARD_WORDS for w in text.split())
+
+
 def baseline_runs(step, doc, settle, windows):
-    """A baseline step -> its run steps (one per scene and config; "D#2" is a repeat of D)."""
+    """A baseline step -> its run steps (one per scene and config; "D#2" is a repeat of D). Step fields "settle" and
+    "windows" override the command line's; "extra" adds switch words to every run."""
+    settle, windows = step.get("settle", settle), step.get("windows", windows)
     scenes = expand(step["scenes"], doc["vars"]).split(",")
     first = hw_baseline.aligned_settle(settle, hw_baseline.WINDOW)
     last = first + (windows - 1) * hw_baseline.WINDOW
@@ -86,9 +99,11 @@ def baseline_runs(step, doc, settle, windows):
             cfg, _, rep = raw.partition("#")
             cfg = by_lower.get(cfg.lower(), cfg)
             sw = " ".join(w for w in (hw_baseline.SCENES[scene], cfg_switches(cfg, doc),
+                                      expand(step.get("extra", ""), doc["vars"]),
                                       f"gxthreadstats={hw_baseline.WINDOW}", "fastboot", "livelog") if w)
             sid = f"{step['id']}.{scene}.{cfg}" + (f"_r{rep}" if rep else "")
-            out.append({**{k: v for k, v in step.items() if k not in ("type", "scenes", "configs")},
+            out.append({**{k: v for k, v in step.items() if k not in ("type", "scenes", "configs", "extra", "settle",
+                                                                        "windows")},
                         "id": sid, "type": "run", "kind": "baseline", "switches": sw,
                         "until": rf"gxthread \d frame {last}:", "timeout_s": step.get("timeout_s", 300),
                         "meta": {"group": step["id"], "scene": scene, "config": cfg, "repeat": int(rep or 1),
@@ -184,6 +199,13 @@ class Session:
             steps = [s for s in steps if s["id"] not in skip and s["id"].split(".")[0] not in skip]
         if not self.args.with_destructive:
             steps = [s for s in steps if not s.get("destructive")]
+        for s in steps:
+            words = expand(s.get("switches", "") + " " + s.get("base", ""), self.vars)
+            if is_hazard_switches(words) and not s.get("hazard"):
+                raise SystemExit(f"session: step {s['id']} has a hazardous switch ({words.strip()}) but no "
+                                 "\"hazard\": true in the manifest")
+        if not getattr(self.args, "with_hazard", False):
+            steps = [s for s in steps if not s.get("hazard")]
         if not self.args.with_optional:
             steps = [s for s in steps if not s.get("optional")]
         return steps
@@ -610,6 +632,8 @@ def main():
     ap.add_argument("--owner-go", action="store_true", help="the owner said go: required for any address but loopback")
     ap.add_argument("--with-destructive", action="store_true", help="also the supervisor reboot (H5)")
     ap.add_argument("--with-optional", action="store_true")
+    ap.add_argument("--with-hazard", action="store_true", help="also the steps marked hazard (gxthread=2: hangs the "
+                    "console GPU; only to reproduce that hang)")
     ap.add_argument("--dry", choices=["azahar", "fake"], help="the dry-run profile of the manifest (azahar: Azahar + azsv.py; "
                     "fake: fakegame.py + azsv.py, host only)")
     ap.add_argument("--cia", action="append", metavar="KEY=PATH", help="use this file for a CIA key of the manifest (dev, release, retail, det)")

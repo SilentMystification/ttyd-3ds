@@ -28,7 +28,8 @@ extern "C" {
 enum {
     PLAT_OPT_CHOICE = 0, /* value is an index into names[] (0..count-1) */
     PLAT_OPT_RANGE = 1,  /* value min..max in steps of step, shown with suffix */
-    PLAT_OPT_RESET = 2   /* action: every item on the same page returns to its default */
+    PLAT_OPT_RESET = 2,  /* action: every item on the same page returns to its default */
+    PLAT_OPT_ACTION = 3  /* action: the item's action function, after a second A (see action below) */
 };
 
 typedef struct {
@@ -40,6 +41,10 @@ typedef struct {
     int32_t min, max, step;   /* RANGE only (a CHOICE counts its names) */
     const char* const* names; /* CHOICE: the value names, NULL-terminated */
     const char* suffix;       /* RANGE: unit text, may be NULL */
+    const char* help;         /* shown under the list while the row is selected; may be NULL */
+    /* ACTION: called on A with confirm 0: writes a status line to note (40 characters) and returns 1 when there is
+     * something to do, which arms the row ("A again"); the second A calls it with confirm 1 to do it. */
+    int (*action)(int confirm, char* note, int n);
 } PlatOptItem;
 
 /* Pages of the platform's own tabs, for a game item that belongs there. An item may appear on more than one
@@ -62,6 +67,10 @@ typedef struct {
 /* The game registers its list once, early (before the first pad read).
  * Applies the stored values through on_change. */
 void plat_options_register(const PlatOptMenu* menu);
+
+/* Restarts the game as the Settings tab's Reboot Game does (the reset button; the game finishes a save in progress),
+ * and closes the menu. For an ACTION item whose result needs a fresh start. */
+void plat_options_reboot_game(void);
 
 /* ---- Generic access ---- */
 /* The value of key: the stored one when valid, else the registered default,
@@ -114,7 +123,7 @@ int opt_get_hud_mode(void);
 int opt_get_volume(void);
 /* PLAT_OPT_QUALITY_* (default auto). Performance features read this. */
 int opt_get_quality(void);
-/* Language index, PAL only (default 0). The game side maps it to its languages. */
+/* Language index, PAL only (default 0). The game side maps it to its languages (TTYD: 0 = the system language). */
 int opt_get_language(void);
 /* PLAT_OPT_TEXFILTER_* (default game). The debug switch texfilter= overrides it in the GX texture code. */
 int opt_get_texfilter(void);

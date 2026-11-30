@@ -21,6 +21,7 @@ Files, all under `tools/port3ds/console_session/`:
 
 | File | Job |
 |---|---|
+| `smoke.json` | The short smoke list for unattended runs (section "Smoke list" below): D, P, gpuplace, efb608 in gor_01 and battle to frame 1201, and the five-run GPU-hang repro in pik_00 D. Same driver. |
 | `manifest.json` | The session as data: every step, its switches, `until` pattern, timeout, expected and forbidden log lines, retries, gates, files to fetch. `session.py export-loop OUT.json` writes the static run steps as a plain `devupdate.py loop` manifest. |
 | `session.py` | The driver. One `devupdate.py loop` entry per step (the supervisor pushes, launches, watches the heartbeat, fetches files), plus retries, the recovery policy, result checks, the hang bisect (binary search on `gpudrawcut`), gates (QTM rows only after `cb_qtm`/`ib_qtm` are OK), resume, and the call of the collector. |
 | `collect.py` | Parses the fetched files and logs; writes `results/report.md`, `results.json`, `baseline.md` and `results/patches/*.patch` (GPU_RULES "New 3DS" column, 60FPS calib columns, "Console session" blocks for GX_PERF, TESTING, QTM, CTR_DEVKIT_PLAN). The docs are not changed; apply a patch with `git apply results/patches/<name>.patch` after reading it. |
@@ -37,6 +38,27 @@ python3 tools/port3ds/console_session/session.py run --resume --out build/consol
 python3 tools/port3ds/console_session/collect.py build/console-session/<folder>       # redo the report from a folder
 ```
 
+**Hazard steps.** `gxthread=2 gxpipeline=1` (config C3) hangs the console GPU (gor_01 frame 856, pik_00 frame 835;
+docs/PORT_3DS_SWITCHES.md). No default step uses it. The steps that need the GX ring (`G9a`, `G9b`) carry
+`"hazard": true` and run only with `--with-hazard`; `session.py` refuses a manifest step with `gxthread=2` that has no
+such flag.
+
+### Smoke list (short unattended run)
+
+`tools/port3ds/console_session/smoke.json`, about 25-30 min: `S0` pushes the release CIA; `SM` runs D, P (`pacing=1`),
+gpuplace (`gpuplace=1`) and efb608 in gor_01 and battle, each to game frame 1201 (windows end at 1081, 1141, 1201) with
+`vramstats=60`; `HR` is the GPU-hang repro: pik_00 with config D five times to frame 1201, no retry. A hang line
+(`GPU hang`, `fence wait for seq`) or a crash fails the run; the `gpuhang/` files are fetched. The report
+(`results/report.md`) has the table "Runs: hang lines, pace, VRAM": per run the hang lines, the last frame reached, the
+pace means (shown, repeats, dropped per 60 vblanks; latency) and the last `VRAM free` figure; each run's full log is in
+`steps/<id>/attempt1/latest.log`.
+
+```sh
+python3 tools/port3ds/console_session/session.py plan --manifest tools/port3ds/console_session/smoke.json
+python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/smoke.json --ip 192.168.8.221 --owner-go
+python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/smoke.json --ip 192.168.8.221 --owner-go --only S0,HR   # the hang repro alone
+```
+
 The session folder is `build/console-session/<time>/`: `session.log`, `steps.json` (one record per step: status, attempts, why), `steps/<id>/attempt<N>/` (the loop's files, `latest.log`), `fetched/` (`gpuprobe.txt`, `calib.txt`, `calib_pmu.txt`, probe `.bin`, `gpuhang/*`) and `results/`. Run order in the manifest is phase A, B, C, D, G, E, R (retail: cell 3 last), Z (supervisor reboot, only with `--with-destructive`). Total about 5 h 30 min as in the table at the end.
 
 ### What the program does by itself
@@ -49,13 +71,13 @@ The session folder is `build/console-session/<time>/`: `session.log`, `steps.jso
 | A4 baseline | `A4` (10 scenes) | restart per scene, windows parsed with `hw_baseline.parse` | 3 windows (frames 781, 841, 901) |
 | B hang survival | `B2` `B3` `B3r` | the pretend hang, the give-up path, the report from recovery mode | `reset #1 done`, `citro3d state marked dirty ...`; `no more resets` and the crash path |
 | C hang bisect | `C` | C1 repro, the two suspects (535, 207), else the binary search over 0..585 with `gpudrawcut`, then the confirmation with `gpudrawskip`; every run is a hang or no hang by the log; the table and the `gpuhang/` files are kept | culprit draw confirmed, or "no repro" / "not monotone" in the report |
-| D1 A/B pairs | `D1` (S4 x 9 configs, D twice) | all runs, the pair table with the D-repeat noise | windows parsed |
+| D1 A/B pairs | `D1` (S4 x 8 configs, D twice) | all runs, the pair table with the D-repeat noise | windows parsed |
 | D1 verify, job round trip | `D1v` `D1j` | `gxchunk=2 gximmfl=2`, `jobprobe` | `differ 0 records over 0`, `mismatches 0 missed 0 stale 0` |
-| D2 old/noqtm/recheap, C3 ten scenes | `D2a` `D2b` | baseline runs | windows parsed |
+| D2 old/noqtm/recheap | `D2a` | baseline runs | windows parsed |
 | D3 texdt | `D3v1..4` `D3e0` `D3e1` | verify in four scenes, load-cost pair | no `BAD n>0`, no `verify MISMATCH` |
 | D4 heap | `D4a` `D4b` | pik_00 with `heaplog` | no crash; the `heap` lines are quoted in the report |
 | D5 retail | `R1..R3d` | cells 1-3 for four scenes, then the release CIA is pushed back (`Z1`) | `bench 721-841:` line |
-| G QTM | `G0` `G4` `G8` `G9a` `G9b` `G10` | baseline pairs; `G8` runs only when `ib_qtm` is OK in the fetched probe table, `G10` only when `cb_qtm` is OK | gates read `fetched/gpuprobe.txt` |
+| G QTM | `G0` `G4` `G8` `G9a` `G9b` `G10` | baseline pairs; `G8` runs only when `ib_qtm` is OK in the fetched probe table, `G10` only when `cb_qtm` is OK; `G9a` `G9b` (the GX ring, `gxthread=2`) only with `--with-hazard` | gates read `fetched/gpuprobe.txt` |
 | E1 updater | `E1a` `E1b` | bad-CRC refusal, normal push | refusal text, `updated from` in the log |
 | E2 deterministic CIA | `E2` `E2b` `E2c` | three pushes, only if `build/ttyd_det_a.cia` exists | boots each time |
 | E3 supervisor H1-H4c | `H1` `H2` `H2p` `H4` `H4l` `H3` `H3p` `H4b` `H4bl` `H4c` | status, ping on a hang and on the crash screen, terminate, launch, the watchdog relaunch, supervisor push | `heartbeat=N`, `pm=0`, frame 61 of the next game |
@@ -87,7 +109,7 @@ Recovery policy (also in the manifest note and in `session.py --help`):
 - **Retail cell 3** (the `TTYD_RETAIL` CIA): a HOME start of a retail build has no server. The manifest passes `devupdate` and pushes the release CIA back (`Z1`); if the session dies in between, recover with FBI (`tools/port3ds/fbi_install.py`).
 - **Retail `latest.log`**: whether retail mode writes a fresh `latest.log` is not checked on hardware; the collector marks a `bench` line that carries no tag of its run as "may be the previous run's".
 - **Deterministic CIA (E2)** needs two PC builds without ccache before the session; the steps skip themselves when `build/ttyd_det_a.cia` is missing.
-- **The `PROBE_RULES` / `TEX_ALIGN_PROBE` functions** in `gpu_cmd_diff.py` for each probe row that differs from Azahar and from "Expected", and the decisions each result feeds (`gxthread=2` as default, `texdt` as default, `tex16`, QTM placements, owner-questions) stay with the planner: the report gives the numbers and the doc patches, not the decisions.
+- **The `PROBE_RULES` / `TEX_ALIGN_PROBE` functions** in `gpu_cmd_diff.py` for each probe row that differs from Azahar and from "Expected", and the decisions each result feeds (`texdt` as default, `tex16`, QTM placements, owner-questions) stay with the planner: the report gives the numbers and the doc patches, not the decisions.
 - **Anything the manifest marks FAIL** with a reason of "hang with no repro" or "not monotone" needs a person to read the table.
 
 ### The dry run (no console) and what it cannot show
@@ -113,8 +135,8 @@ tools/port3ds/build.sh libs/ctr-devkit/supervisor   # build/3ds/supervisor/ctrdk
 ```
 
 - Dev builds have LTO and `-O3` off: they are for the probe, calib, the hang tests and the updater/supervisor checks. **All timing (baseline, A/B, heap, retail) is taken with the release CIA.**
-- The A/B configs are built into `tools/port3ds/hw_baseline.py` (`--configs list` prints the switches of each; names are case-insensitive; no edit needed): `D`, `C3`, `K`, `I`, `gpucore1`, `kg1`, `par`, `all`, `old`, `noqtm`, `recheap`, `vramtex`. The old names `default`, `gxdirty`, `gxdirect` are aliases of `D`.
-- Config meaning: **D** = the defaults (`gxdirty gxdirect gximmdirect gxsdl gxrecfuse gxreclgroup texasync texfast` on, `dlspread=1500`, `tex16=0` exact textures; `gxthread=0`). **C3** = D + `gxthread=2 gxpipeline=1`. **K** = D + `gxone=1 gxchunk=1`. **I** = K + `gximmfl=1`. **gpucore1** = C3 + `gpucore=1`; **kg1** = K + `gpucore=1`; **par** = C3 + `jobw1=1 mapnameidx=1 mapdispjob=1`; **all** = gpucore1 + par; **old** = the explicit switch set from before the default flip (D2). If the planner flips `gxthread=2 gxpipeline=1` to the default before the session (owner-questions 15), D already is C3: then the "D vs C3" pair becomes `gxthread=0 gxpipeline=0` against the default.
+- The A/B configs are built into `tools/port3ds/hw_baseline.py` (`--configs list` prints the switches of each; names are case-insensitive; no edit needed): `D`, `K`, `I`, `g1`, `kg1`, `parD`, `allD`, `old`, `noqtm`, `recheap`, `vramtex`, `gpustore`, `gpuclean`, `gpuplace`, `gpuplacek`, `gpuall`, `efb608`, `P`, `KP`, the group configs `front0`, `vsh0`, `gxvsh0`, `trust0`, `copy0`, `gxcache0`, `fence0`, `lean1`, `sync1` (docs/PORT_3DS_SWITCHES.md), and the hazard `C3`. The old names `default`, `gxdirty`, `gxdirect` are aliases of `D`; `gpucore1`, `par`, `all` are aliases of `g1`, `parD`, `allD` (a note is printed).
+- Config meaning: every config is D plus its switches. **D** = the defaults (`gxdirty gxdirect gximmdirect gxsdl gxrecfuse gxreclgroup texasync texfast` on, `dlspread=0`, `tex16=0` exact textures; `gxthread=0`). **K** = D + `gxone=1 gxchunk=1`. **I** = K + `gximmfl=1`. **g1** = D + `gpucore=1`; **kg1** = K + `gpucore=1`; **parD** = D + `jobw1=1 mapnameidx=1 mapdispjob=1`; **allD** = g1 + parD; **old** = the explicit switch set from before the default flip (D2). **C3** = D + `gxthread=2 gxpipeline=1`: **HAZARD, it hangs the console GPU** (gor_01 frame 856, pik_00 frame 835; owner-questions 15: do not flip `gxthread=2`). C3 is in no default list, `hw_baseline.py` prints a warning when it is named, and it is only for a hang repro.
 - Also on the PC before the session: `tools/port3ds/hw_baseline.py --dry-run` to see the exact commands, and `$D --help` for flags.
 - Check on the console once: `sdmc:/3ds/ttyd/game.iso`, `sdmc:/3ds/dspfirm.cdc`.
 
@@ -250,37 +272,38 @@ Fill: **PORT_3DS_TESTING.md** "GPU hang" section (the culprit draw, its vertex/i
 
 ## D. New defaults, A/B pairs, retail, heap (about 2 h 15 min, release CIA)
 
-Release CIA is on the console from A4 (push it again if the dev CIA was started in between). All pairs use `hw_baseline.py` with the configs built into the tool. Scenes: `gor_01,pik_00,usu_00,battle` (core 2 is the limit in gor_01 and pik_00; usu_00 is light; battle is the regression case: C3 frame was 25 ms before the D2 change and the fence wait 5.4 ms). Windows end at 781, 841, 901; Azahar windows were 722-841: same steady state. Run-to-run spread of one config was 0.3-0.5 ms in Azahar; on the console the first pair of identical runs gives the noise: **repeat the `D` config once at the start** (run the command twice; each run has its own id). Take the same table row for each config; a difference below the noise is "none".
+Release CIA is on the console from A4 (push it again if the dev CIA was started in between). All pairs use `hw_baseline.py` with the configs built into the tool. Scenes: `gor_01,pik_00,usu_00,battle` (core 2 is the limit in gor_01 and pik_00; usu_00 is light; battle is the regression case). Windows end at 781, 841, 901; Azahar windows were 722-841: same steady state. Run-to-run spread of one config was 0.3-0.5 ms in Azahar; on the console the first pair of identical runs gives the noise: **repeat the `D` config once at the start** (run the command twice; each run has its own id). Take the same table row for each config; a difference below the noise is "none".
 
-### D1. One pass over all configs (32 runs, about 55 min)
+### D1. One pass over all configs (28 runs, about 50 min)
 
 ```sh
 S=gor_01,pik_00,usu_00,battle
-tools/port3ds/hw_baseline.py --scenes $S --configs D,C3,K,I,gpucore1,kg1,par,all
+tools/port3ds/hw_baseline.py --scenes $S --configs D,K,I,g1,kg1,parD,allD
 ```
 
 (Three further configs, 12 runs, about 20 min, in D2.) Read each pair as `B - A` in frame, core-0 busy, translator, render (ms), and whether the frame stays at the same vblank count:
 
 | Pair | A | B | Question and Azahar result | Fill |
 |---|---|---|---|---|
-| 1 | `D` | `C3` (`gxthread=2 gxpipeline=1`) | does the translator thread on core 2 pay on the console (Azahar: gor_01 50 -> 33.5, pik_00 50 -> 33.4, battle 27 -> 25) and is core 2 the limit; fence times | PORT_3DS_GX_PERF.md gate tables; owner-questions 15 (flip `gxthread=2` as default) |
-| 2 | `C3` | `K` (`gxone=1 gxchunk=1`) | Azahar: no gain (K core 0 35.7 vs C3 game 22.5): does one `GX_ProcessCommandList` per run and the frame list written on core 0 pay on the real command processor; item list below | PORT_3DS_GX_PERF.md "Gate results of step 3" timing table (add a console row) |
+| 1 | - | - | (was `D` against `C3`: done, C3 hangs the console GPU; owner-questions 15 answered "do not flip `gxthread=2`") | - |
+| 2 | `D` | `K` (`gxone=1 gxchunk=1`) | Azahar: no gain (K core 0 35.7 vs C3 game 22.5): does one `GX_ProcessCommandList` per run and the frame list written on core 0 pay on the real command processor; item list below | PORT_3DS_GX_PERF.md "Gate results of step 3" timing table (add a console row) |
 | 3 | `K` | `I` (`+ gximmfl=1`) | Azahar: core 0 -0.2..-1.1 ms, frame unchanged | "Gate results of steps 3 and 4" table |
-| 4 | `C3` | `gpucore1` (`gpucore=1`) | render thread on core 1 (Azahar: render 7.4 -> 10.9, suspect because core 1 shares the log thread and GSP completions go to core 0 only); look at core-1 load (sd, log, wdog threads): the budget is about 80 % | PORT_3DS_GAMEPAR.md "Timing" table; owner-questions 6 |
+| 4 | `D` | `g1` (`gpucore=1`) | render thread on core 1 (Azahar: render 7.4 -> 10.9, suspect because core 1 shares the log thread and GSP completions go to core 0 only); look at core-1 load (sd, log, wdog threads): the budget is about 80 % | PORT_3DS_GAMEPAR.md "Timing" table; owner-questions 6 |
 | 5 | `K` | `kg1` | same for K | same table |
-| 6 | `C3` | `par` (`jobw1=1 mapnameidx=1 mapdispjob=1`) | Azahar: about 0 (name index -0.25..-0.4 ms, mapDisp net 0); job worker 1 on core 1 round trip (`jobprobe=1 jobstats=60 gamecnt=120` in one extra run: mean us per wake) | PORT_3DS_GAMEPAR.md "Timing" table and job round trip line |
-| 7 | `gpucore1` | `all` | the three together with the render thread on core 1 | same table |
+| 6 | `D` | `parD` (`jobw1=1 mapnameidx=1 mapdispjob=1`) | Azahar: about 0 (name index -0.25..-0.4 ms, mapDisp net 0); job worker 1 on core 1 round trip (`jobprobe=1 jobstats=60 gamecnt=120` in one extra run: mean us per wake) | PORT_3DS_GAMEPAR.md "Timing" table and job round trip line |
+| 7 | `g1` | `allD` | the three together with the render thread on core 1 | same table |
 
 Pairs 2 and 3 console-test items (GX_PERF.md, steps 3 and 4; Azahar proves none): (1) the frame list is written on core 0 and flushed by `C3D_FrameEnd(0)` on the render thread's core: a stale word shows as a wrong state or a GPU hang (gpudump does not contain these runs); (2) GSP and P3D interrupt cost of a handful of lists per frame; (3) the framebuffer flush at the end of every run with draws; (4) `gximmfl`: the index arena's physical base taken once per record: `gximmfl=2` compares exactly that. Run the verify modes (`gxchunk=2`, `gximmfl=2`) in gor_01 once on the console: `restart "fastboot map=gor_01 story=30 gxone=1 gxchunk=2 gximmfl=2 gxthreadstats=60 livelog"` until `gxthread 0 frame 901:`; pass: `differ 0 records over 0`, `mismatches 0 missed 0 stale 0`, no `verify` warning, no hang.
 
-### D2. New defaults against the old, and the 10-scene `c3` (about 35 min)
+### D2. New defaults against the old (about 20 min)
 
 ```sh
 tools/port3ds/hw_baseline.py --scenes gor_01,pik_00,usu_00,battle --configs old,noqtm,recheap     # 12 runs
-tools/port3ds/hw_baseline.py --configs C3                                                          # 10 scenes with gxthread=2 gxpipeline=1
 ```
 
-`old` = `gxdirty gxdirect gximmdirect gxsdl gxrecfuse gxreclgroup texasync texfast dlspread` off and `tex16=1`: against `D` it shows what the new defaults and exact textures (`tex16=0`, +40-50 % texture memory) cost or gain on the console. Check for `tex16=0` memory trouble: no `out of memory` or heap line near zero in the logs (the pik_00 heap check is D4). `noqtm` and `recheap` are QTM questions 2 and 3 (step G); take them here to save a pass. Fill: PORT_3DS_GX_PERF.md "Defaults on, exact textures"; PORT_3DS_QTM.md section 9 (rows 2 and 3).
+(The 10-scene C3 pass is gone: C3 hangs the console GPU.)
+
+`old` = `gxdirty gxdirect gximmdirect gxsdl gxrecfuse gxreclgroup texasync texfast` off and `tex16=1` (`dlspread` is 0 in both): against `D` it shows what the new defaults and exact textures (`tex16=0`, +40-50 % texture memory) cost or gain on the console. Check for `tex16=0` memory trouble: no `out of memory` or heap line near zero in the logs (the pik_00 heap check is D4). `noqtm` and `recheap` are QTM questions 2 and 3 (step G); take them here to save a pass. Fill: PORT_3DS_GX_PERF.md "Defaults on, exact textures"; PORT_3DS_QTM.md section 9 (rows 2 and 3).
 
 ### D3. `texdt` (about 20 min)
 
@@ -296,11 +319,11 @@ python3 tools/port3ds/hw_baseline.py --scenes gor_01,pik_00 --configs D     # st
 
 Pass: `BAD 0`. If every size is BAD: run once with `texdtflip=0` (the flip convention; the `dt_tile_*` probe from A2 shows the right one). The warp is at about frame 595: compare the `[LOADPROF]` line, the worst frame time after the warp and the `texframe` conv/create columns for `texdt=0` against `texdt=1`. Azahar: about -10 ms per big map-load frame, barely used with texasync (`reserve_half`). Also `texdt=1` once in each of the four scenes with a shot compared by eye, or `determ` (`texdt=0` against `texdt=1` must be identical; `determ` shots go to `shots/`, `$D files get @/shots/...`). Fill: PORT_3DS_GX_PERF.md "`texdt`" measurement plan item 4 (add "Console results"); decides whether `texdt` becomes default.
 
-### D4. Heap check, pik_00 C3 (about 4 min)
+### D4. Heap check, pik_00 D (about 4 min)
 
 ```sh
-$D restart "fastboot map=pik_00 story=30 gxthread=2 gxpipeline=1 heaplog=60 gxthreadstats=60 livelog"
-python3 tools/port3ds/run_hw.py --no-send --until "gxthread 2 frame 901:|CRASH" --timeout 300
+$D restart "fastboot map=pik_00 story=30 heaplog=60 gxthreadstats=60 livelog"
+python3 tools/port3ds/run_hw.py --no-send --until "gxthread \d frame 901:|CRASH" --timeout 300
 grep -E "heap until map change|heap:" build/hw-last/log.txt | tail -20
 ```
 
@@ -314,13 +337,13 @@ Three cells per scene (gor_01, pik_00, usu_00, battle), each with `bench=721,841
 KEEP="retailkeep=map,story,party,battle,btlauto,fastboot,gx*,tex*,bench,devupdate*"
 SC="map=gor_01 story=30"                                  # then pik_00, usu_00, "map=gon_02 story=30 battle=1 btlauto=perfect"
 # cell 1: base, release CIA, retail=0
-$D restart "fastboot $SC gxthread=2 gxpipeline=1 bench=721,841 livelog"
+$D restart "fastboot $SC bench=721,841 livelog"
 python3 tools/port3ds/run_hw.py --no-send --until "bench 721-841:" --timeout 300
 # cell 2: same CIA, runtime retail=1 (log off: read latest.log afterwards)
-$D restart "fastboot $SC gxthread=2 gxpipeline=1 retail=1 $KEEP bench=721,841 devupdate"
+$D restart "fastboot $SC retail=1 $KEEP bench=721,841 devupdate"
 $D files get @/latest.log -o build/hw-retail/gor_01_retail1.log ; grep "bench 721-841:" build/hw-retail/gor_01_retail1.log
 # cell 3: the TTYD_RETAIL build with the same switches
-$D push build/3ds/game-retail/ttyd.cia --switches "fastboot $SC gxthread=2 gxpipeline=1 $KEEP bench=721,841 devupdate" --wait 120
+$D push build/3ds/game-retail/ttyd.cia --switches "fastboot $SC $KEEP bench=721,841 devupdate" --wait 120
 $D files get @/latest.log -o build/hw-retail/gor_01_rbuild.log
 ```
 
@@ -403,7 +426,7 @@ Skip every row whose probe failed. The method and test numbers are PORT_3DS_QTM.
 | 5, 6 textures in VRAM | `vramtex=1 vramstats=60`; then `vramtexreserve=256`, `vramtexmax=512` | - | render, the `vramstats` line (bound KB from VRAM against linear, pressure 0), picture |
 | 7 copy targets under the tier | `vramtex=1 fx=indirect` and the START menu in gor_01 | - | no `gpu: no VRAM` line after the first; `target pressure` count |
 | 8 index arenas in QTM | `qtmgpu place=log:heap,gx_state:heap,audio_state:heap,gx_index:qtm` | `ib_qtm` OK | the picture first (`shots=300 shotmax=2`), then busy and render |
-| 9 the GX ring in QTM | `gxthread=2 gxpipeline=1 gxthreadkb=256`, against the same with `place=gx_ring:qtm` | - (CPU only) | busy, translator |
+| 9 the GX ring in QTM (**HAZARD**: `gxthread=2` hangs the console GPU; manifest `G9a` `G9b` run only with `--with-hazard`) | `gxthread=2 gxpipeline=1 gxthreadkb=256`, against the same with `place=gx_ring:qtm` | - (CPU only) | busy, translator |
 | native frame list | `gxone=1 gxchunk=1 qtmgpu place=gx_frame_list:qtm` against `K` | `cb_qtm` OK (GSP's address check of a QTM list) | picture, hang lines, busy |
 | native chunks/immediate ring | placements of PORT_3DS_GX_NATIVE.md section 4b rows 1-3 (frame list, immediate ring, class blocks) | `cb_qtm`, `vb_qtm` | as above; priority rows 1-2 |
 
@@ -417,12 +440,12 @@ Also the CPU side: from A3, QTM rows (`memcpy_qtm_*`, `memset_qtm_*`) against he
 | A1-A4 dev CIA, probe, calib, baseline | 75 | go; restart after a freeze |
 | B hang survival | 15 | go |
 | C hang bisect | 20-35 | go |
-| D1-D2 A/B pairs and old/new | 85 | go |
+| D1-D2 A/B pairs and old/new | 70 | go |
 | D3-D6 texdt, heap, retail, efb608 | 50 | go |
 | G QTM | 30 | go, only after A2 |
 | E updater, deterministic CIA, supervisor | 65 | yes (menu, reboot, power) |
 
-About 5 h 30 min in all. With 2 h: PC prep, A1-A3, A4 (`default`), B, C1-C2, D1 with `default,c3,k` only. With 3 h: add C3, the rest of D1, D4, E1. Put E3 and the retail build (D5 cell 3) last: the supervisor reboot and a retail build both end in states that need a person.
+About 5 h 30 min in all. With 2 h: PC prep, A1-A3, A4 (`default`), B, C1-C2, D1 with `D,K,g1` only. With 3 h: add C3, the rest of D1, D4, E1. Put E3 and the retail build (D5 cell 3) last: the supervisor reboot and a retail build both end in states that need a person.
 
 ## Result tables to fill (index)
 

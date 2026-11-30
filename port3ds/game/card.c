@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "plat/plat.h"
@@ -680,11 +681,339 @@ static s32 post(const Job* j) {
 /* A card operation is queued or running (for a devupdate relaunch). */
 static int card_busy(void) { return s_job_head != s_job_tail; }
 
+/* ---- .gci import ----
+ *
+ * The player drops a memory card file exported from Dolphin (or a GameCube save tool) into sdmc:/3ds/ttyd/, the
+ * working directory, next to game.iso: any name ending in .gci. At the next start (CARDInit, before the game mounts
+ * the card), or after the Options row "Import .gci save" (which restarts the game), port_card_import takes it:
+ *   - a file qualifies when its GCI entry has this release's game code (G8ME, G8MJ or G8MP) and maker code 01, its
+ *     size holds the blocks the entry names, and the game's check (save_swap.c port_card_import_check) accepts the
+ *     save inside; the newest qualifying one (the entry's modification time) is imported;
+ *   - the save it replaces (every file in card/ that holds the same save) is copied first to
+ *     backup/<its name>-<YYYYMMDD-HHMMSS>.gci;
+ *   - the new file is written to card/ under the name the port uses (01-G8ME-mariost_save_file.gci), through a
+ *     temporary file, and only then are the old files removed;
+ *   - the imported file is renamed to <name>.gci.imported; other qualifying files to <name>.gci.skipped, so a later
+ *     start does not import an older one over it. A file that does not qualify stays where it is, and the result
+ *     message names it and the reason.
+ * The result goes to the log and, as a one-line notice, to the bottom screen (plat_notice). */
+#define BACKUP_DIR "backup"
+#define IMPORT_TMP CARD_DIR "/import.tmp"
+
+int port_card_import_check(const char* name, const u8* data, u32 length, char* why, int n); /* save_swap.c */
+
+typedef struct {
+    char host[64]; /* the file name in sdmc:/3ds/ttyd/ */
+    CARDDir e;
+    int ok;
+    int slots;
+    char why[40];
+} ImportCand;
+
+#define IMPORT_MAX 8
+
+static int has_suffix(const char* s, const char* suf) {
+    size_t a = strlen(s), b = strlen(suf);
+    return a >= b && strcasecmp(s + a - b, suf) == 0;
+}
+
+/* The whole file (entry and data) of a candidate; NULL when it cannot be read. */
+static u8* read_all(const char* path, long size) {
+    u8* buf = malloc(size > 0 ? (size_t)size : 1);
+    FILE* f = buf != NULL ? fopen(path, "rb") : NULL;
+    int ok = f != NULL && fread(buf, 1, (size_t)size, f) == (size_t)size;
+    if (f != NULL) {
+        fclose(f);
+    }
+    if (!ok) {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+static int write_all(const char* path, const u8* data, long size) {
+    FILE* f = fopen(path, "wb");
+    if (f == NULL) {
+        return 0;
+    }
+    int ok = fwrite(data, 1, (size_t)size, f) == (size_t)size;
+    ok = fflush(f) == 0 && ok;
+    fsync(fileno(f));
+    ok = fclose(f) == 0 && ok;
+    if (!ok) {
+        remove(path);
+    }
+    return ok;
+}
+
+static void check_candidate(ImportCand* c) {
+    u8 game[4], company[2];
+    own_ids(game, company);
+    FILE* f = fopen(c->host, "rb");
+    u8 hdr[64];
+    long size = -1;
+    int have = f != NULL && fread(hdr, 1, 64, f) == 64;
+    if (have && fseek(f, 0, SEEK_END) == 0) {
+        size = ftell(f);
+    }
+    if (f != NULL) {
+        fclose(f);
+    }
+    if (!have) {
+        snprintf(c->why, sizeof(c->why), "not a GCI file");
+        return;
+    }
+    dir_from_disk(hdr, &c->e);
+    if (memcmp(c->e.gameName, game, 4) != 0 || memcmp(c->e.company, company, 2) != 0) {
+        const char* region = foreign_region(c->e.gameName, c->e.company);
+        const char* mine = foreign_region(game, company);
+        if (region != NULL) {
+            snprintf(c->why, sizeof(c->why), "%s save, build is %s", region, mine);
+        } else {
+            snprintf(c->why, sizeof(c->why), "another game's save");
+        }
+        return;
+    }
+    long want = 64 + (long)c->e.length * SECTOR;
+    if (c->e.length == 0 || c->e.length > TOTAL_BLOCKS || size < want) {
+        snprintf(c->why, sizeof(c->why), "file is cut short");
+        return;
+    }
+    u8* buf = read_all(c->host, want);
+    if (buf == NULL) {
+        snprintf(c->why, sizeof(c->why), "cannot be read");
+        return;
+    }
+    char name[CARD_FILENAME_MAX + 1];
+    memcpy(name, c->e.fileName, CARD_FILENAME_MAX);
+    name[CARD_FILENAME_MAX] = '\0';
+    c->slots = port_card_import_check(name, buf + 64, (u32)c->e.length * SECTOR, c->why, (int)sizeof(c->why));
+    free(buf);
+    c->ok = c->slots >= 0;
+}
+
+/* Copies every card/ file that holds the save named by e to backup/; 0 when a copy failed. *count: files copied. */
+static int backup_existing(const CARDDir* e, const char* stamp, int* count, char* first, int n) {
+    *count = 0;
+    DIR* d = opendir(CARD_DIR);
+    if (d == NULL) {
+        return 1; /* no card folder: nothing to back up */
+    }
+    mkdir(BACKUP_DIR, 0777);
+    int ok = 1;
+    struct dirent* de;
+    while (ok && (de = readdir(d)) != NULL) {
+        if (!has_suffix(de->d_name, ".gci")) {
+            continue;
+        }
+        char path[128];
+        snprintf(path, sizeof(path), CARD_DIR "/%s", de->d_name);
+        FILE* f = fopen(path, "rb");
+        u8 hdr[64];
+        long size = -1;
+        int have = f != NULL && fread(hdr, 1, 64, f) == 64;
+        if (have && fseek(f, 0, SEEK_END) == 0) {
+            size = ftell(f);
+        }
+        if (f != NULL) {
+            fclose(f);
+        }
+        CARDDir o;
+        if (!have || size <= 0) {
+            continue;
+        }
+        dir_from_disk(hdr, &o);
+        if (memcmp(o.gameName, e->gameName, 4) != 0 || memcmp(o.company, e->company, 2) != 0 ||
+            strncmp((const char*)o.fileName, (const char*)e->fileName, CARD_FILENAME_MAX) != 0) {
+            continue;
+        }
+        u8* buf = read_all(path, size);
+        char dst[160];
+        size_t base = strlen(de->d_name) - 4;
+        snprintf(dst, sizeof(dst), BACKUP_DIR "/%.*s-%s.gci", (int)(base < 100 ? base : 100), de->d_name, stamp);
+        ok = buf != NULL && write_all(dst, buf, size);
+        free(buf);
+        if (ok) {
+            PLOG_I("card: import: backed up %s to %s", path, dst);
+            if (*count == 0) {
+                snprintf(first, (size_t)n, "%s", dst);
+            }
+            (*count)++;
+        } else {
+            PLOG_E("card: import: could not back up %s to %s", path, dst);
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+/* Removes the card/ files that hold the save named by e, except keep (the new file). */
+static void remove_old(const CARDDir* e, const char* keep) {
+    DIR* d = opendir(CARD_DIR);
+    if (d == NULL) {
+        return;
+    }
+    char paths[8][128];
+    int n = 0;
+    struct dirent* de;
+    while ((de = readdir(d)) != NULL && n < 8) {
+        if (!has_suffix(de->d_name, ".gci")) {
+            continue;
+        }
+        snprintf(paths[n], sizeof(paths[n]), CARD_DIR "/%s", de->d_name);
+        if (strcmp(paths[n], keep) == 0) {
+            continue;
+        }
+        FILE* f = fopen(paths[n], "rb");
+        u8 hdr[64];
+        int have = f != NULL && fread(hdr, 1, 64, f) == 64;
+        if (f != NULL) {
+            fclose(f);
+        }
+        CARDDir o;
+        if (!have) {
+            continue;
+        }
+        dir_from_disk(hdr, &o);
+        if (memcmp(o.gameName, e->gameName, 4) == 0 && memcmp(o.company, e->company, 2) == 0 &&
+            strncmp((const char*)o.fileName, (const char*)e->fileName, CARD_FILENAME_MAX) == 0) {
+            n++;
+        }
+    }
+    closedir(d);
+    for (int i = 0; i < n; i++) {
+        remove(paths[i]);
+        PLOG_I("card: import: removed the replaced file %s", paths[i]);
+    }
+}
+
+static void rename_aside(const char* host, const char* suffix) {
+    char to[96];
+    snprintf(to, sizeof(to), "%s%s", host, suffix);
+    remove(to);
+    if (rename(host, to) != 0) {
+        PLOG_W("card: import: could not rename %s to %s", host, to);
+    }
+}
+
+/* Looks for .gci files to import in the working directory. apply 0: only reports what an import would do; apply 1:
+ * imports (see above). msg receives one line for the player (<= 40 characters is shown in full).
+ * Returns 0 when there is no .gci file, 1 when one qualifies (and with apply, was imported), -1 when none qualifies
+ * or the import failed (nothing changed then). */
+int port_card_import(int apply, char* msg, int n) {
+    ImportCand c[IMPORT_MAX];
+    int count = 0, more = 0;
+    DIR* d = opendir(".");
+    if (d == NULL) {
+        snprintf(msg, (size_t)n, "No .gci file in sdmc:/3ds/ttyd/");
+        return 0;
+    }
+    struct dirent* de;
+    while ((de = readdir(d)) != NULL) {
+        if (!has_suffix(de->d_name, ".gci") || strlen(de->d_name) >= sizeof(c[0].host)) {
+            continue;
+        }
+        struct stat st;
+        if (stat(de->d_name, &st) != 0 || !S_ISREG(st.st_mode)) {
+            continue;
+        }
+        if (count == IMPORT_MAX) {
+            more++;
+            continue;
+        }
+        memset(&c[count], 0, sizeof(c[count]));
+        snprintf(c[count].host, sizeof(c[count].host), "%s", de->d_name);
+        count++;
+    }
+    closedir(d);
+    if (count == 0) {
+        snprintf(msg, (size_t)n, "No .gci file in sdmc:/3ds/ttyd/");
+        return 0;
+    }
+    if (more) {
+        PLOG_W("card: import: %d more .gci files not looked at (at most %d at once)", more, IMPORT_MAX);
+    }
+    int best = -1;
+    for (int i = 0; i < count; i++) {
+        check_candidate(&c[i]);
+        if (c[i].ok) {
+            PLOG_I("card: import: %s: \"%.32s\", %u blocks, %d of 4 slots pass the game's check", c[i].host,
+                   (const char*)c[i].e.fileName, (unsigned)c[i].e.length, c[i].slots);
+            if (best < 0 || c[i].e.time > c[best].e.time) {
+                best = i;
+            }
+        } else {
+            PLOG_W("card: import: %s not imported: %s", c[i].host, c[i].why);
+        }
+    }
+    if (best < 0) {
+        int room = 38 - (int)strlen(c[0].why); /* the reason in full, the file name in what is left of 40 columns */
+        snprintf(msg, (size_t)n, "%.*s: %s", room < 8 ? 8 : room, c[0].host, c[0].why);
+        return -1;
+    }
+    ImportCand* b = &c[best];
+    if (!apply) {
+        snprintf(msg, (size_t)n, "Import %.24s?", b->host);
+        return 1;
+    }
+    char stamp[24];
+    time_t now = time(NULL);
+    struct tm* tm = localtime(&now);
+    if (tm == NULL || strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", tm) == 0) {
+        snprintf(stamp, sizeof(stamp), "%lu", (unsigned long)now);
+    }
+    int backups = 0;
+    char first_backup[160] = "";
+    if (!backup_existing(&b->e, stamp, &backups, first_backup, (int)sizeof(first_backup))) {
+        snprintf(msg, (size_t)n, "Import stopped: backup failed");
+        return -1;
+    }
+    long size = 64 + (long)b->e.length * SECTOR;
+    u8* buf = read_all(b->host, size);
+    mkdir(CARD_DIR, 0777);
+    if (buf == NULL || !write_all(IMPORT_TMP, buf, size)) {
+        free(buf);
+        snprintf(msg, (size_t)n, "Import failed: cannot write card/");
+        PLOG_E("card: import: could not write %s", IMPORT_TMP);
+        return -1;
+    }
+    free(buf);
+    char dst[96];
+    snprintf(dst, sizeof(dst), CARD_DIR "/%.2s-%.4s-%.32s.gci", (const char*)b->e.company, (const char*)b->e.gameName,
+             (const char*)b->e.fileName);
+    remove_old(&b->e, IMPORT_TMP);
+    remove(dst);
+    if (rename(IMPORT_TMP, dst) != 0) {
+        snprintf(msg, (size_t)n, "Import failed: cannot rename in card/");
+        PLOG_E("card: import: could not rename %s to %s (the new save is in %s)", IMPORT_TMP, dst, IMPORT_TMP);
+        return -1;
+    }
+    rename_aside(b->host, ".imported");
+    for (int i = 0; i < count; i++) {
+        if (i != best && c[i].ok) {
+            rename_aside(c[i].host, ".skipped");
+            PLOG_I("card: import: %s is older than %s: renamed to %s.skipped", c[i].host, b->host, c[i].host);
+        }
+    }
+    PLOG_I("card: import: %s -> %s (%d of 4 slots usable); %s", b->host, dst, b->slots,
+           backups ? first_backup : "there was no earlier save");
+    snprintf(msg, (size_t)n, "Imported %.18s, %s", b->host, backups ? "backup made" : "no old save");
+    return 1;
+}
+
 /* ---- API ---- */
 
 void CARDInit(void) {
     if (s_thread != NULL) {
         return;
+    }
+    {
+        char msg[64];
+        int r = port_card_import(1, msg, (int)sizeof(msg)); /* before the game mounts the card */
+        if (r != 0) {
+            plat_notice(msg);
+        }
     }
     plat_set_save_busy(card_busy);
     s_lock = plat_mutex_create();

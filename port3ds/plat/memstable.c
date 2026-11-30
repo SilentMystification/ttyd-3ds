@@ -32,6 +32,16 @@ static PlatMemStableHook s_hook;
 
 void plat_memstable_set_hook(PlatMemStableHook fn) { __atomic_store_n(&s_hook, fn, __ATOMIC_RELEASE); }
 
+static PlatMemStableMoveHook s_move_hook;
+void plat_memstable_set_move_hook(PlatMemStableMoveHook fn) { __atomic_store_n(&s_move_hook, fn, __ATOMIC_RELEASE); }
+
+void plat_memstable_move(void* dst, const void* src, uint32_t n) {
+    PlatMemStableMoveHook h = __atomic_load_n(&s_move_hook, __ATOMIC_ACQUIRE);
+    if (h != NULL && n != 0 && dst != src) {
+        h(dst, src, n);
+    }
+}
+
 static inline void observe(int kind, const void* p, uint32_t n) {
     PlatMemStableHook h = __atomic_load_n(&s_hook, __ATOMIC_ACQUIRE);
     if (h != NULL) {

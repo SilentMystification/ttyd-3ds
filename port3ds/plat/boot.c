@@ -135,9 +135,17 @@ static int supervisor_wanted(void) {
     static int s_on = -1;
     if (s_on < 0) {
         s_on = plat_devupdate_enabled();
+        /* The owner's kill switch (any file manager can make it): no ensure, no heartbeat thread, so
+         * nothing in this app starts the supervisor. */
+        if (s_on && access(DATA_DIR "/nosupervisor", F_OK) == 0) {
+            s_on = 0;
+            PLOG_W("boot: supervisor: off (kill switch %s/nosupervisor)", DATA_DIR);
+        }
     }
     return s_on;
 }
+
+int plat_supervisor_link(void) { return supervisor_wanted(); }
 
 static void cpu_limit_set(u32 value, const char* why) {
     Result r = APT_SetAppCpuTimeLimit(value);
@@ -397,25 +405,37 @@ int main(int argc, char** argv) {
     PLOG_I("boot: argc %d argv[0] \"%s\" 3dslink_host 0x%08lx netload %d", argc,
            (argc > 0 && argv[0] != NULL) ? argv[0] : "(null)", (unsigned long)__3dslink_host.s_addr, s_netload);
     if (supervisor_wanted()) {
-        /* Before the GPU, audio and the disc: a build that hangs later still brings the supervisor up
-         * (nothing happens when it is not installed). */
-        PLOG_I("boot: supervisor ensure: %08lx", (unsigned long)ctrdk_supervisor_ensure());
-        /* Switch svinstall (dev builds): the Select-menu Debug row's install, done at boot so the PC can
-         * install the supervisor without the owner at the console:
-         * `devupdate.py files put ctrdk-supervisor.cia` then `devupdate.py restart "svinstall"`. */
+        /* Boot safety (docs/CTR_DEVKIT_PLAN.md "Supervisor: boot safety"): a module loader cannot load
+         * stops the whole console, so every start is guarded by ctr-devkit (kill switch, a marker for a
+         * start that never returned, a preflight). This app adds its own kill switch, nosupervisor in
+         * its folder (sdmc:/3ds/ttyd/nosupervisor), and the switches:
+         *   svuninstall  remove the supervisor (SD file and NAND title) before anything starts it;
+         *   svclear      remove the block files (one more guarded try);
+         *   svinstall    install (or update) from queue/ctrdk-supervisor.cia, then a guarded start:
+         *                `devupdate.py files put ctrdk-supervisor.cia` then `devupdate.py restart "svinstall"`. */
+        CtrdkSvStatus st;
+        CtrdkSvResult res;
+        if (plat_switch_has("svuninstall")) {
+            ctrdk_supervisor_uninstall(&res);
+            PLOG_I("boot: svuninstall: %s %08lx", res.stage ? res.stage : "ok", (unsigned long)res.result);
+        }
+        if (plat_switch_has("svclear")) {
+            ctrdk_supervisor_clear_block();
+            PLOG_I("boot: svclear: supervisor block files removed");
+        }
+        ctrdk_supervisor_status(&st);
+        PLOG_I("boot: supervisor route %d (sd file %d, luma external modules %d, nand title %d) block %d %s",
+               st.route, st.sd_cxi, st.luma_ext_modules, st.nand_installed, st.blocked, st.why);
         if (plat_switch_has("svinstall")) {
-            CtrdkSvStatus st;
-            CtrdkSvResult res;
             u64 tid = 0;
-            ctrdk_supervisor_status(&st);
-            if (st.installed) {
-                PLOG_I("boot: svinstall: supervisor already installed");
-            } else {
-                APT_GetProgramID(&tid);
-                ctrdk_supervisor_install("sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia", tid, 0, &res);
-                PLOG_I("boot: svinstall: %s %08lx%s", res.stage ? res.stage : "ok", (unsigned long)res.result,
-                       res.reboot_needed ? " (installed, not started: reboot)" : "");
-            }
+            APT_GetProgramID(&tid);
+            ctrdk_supervisor_install("sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia", tid, 0, &res);
+            PLOG_I("boot: svinstall: %s %08lx%s", res.stage ? res.stage : "ok", (unsigned long)res.result,
+                   res.reboot_needed ? " (installed, not started)" : "");
+        } else {
+            /* Before the GPU, audio and the disc: a build that hangs later still brings the supervisor up
+             * (nothing happens when it is not installed or blocked). */
+            PLOG_I("boot: supervisor ensure: %08lx", (unsigned long)ctrdk_supervisor_ensure());
         }
     }
 

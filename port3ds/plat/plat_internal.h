@@ -78,6 +78,12 @@ void plat_memplace_vram_open(uint32_t budget); /* memplace.c: gpuplace opens the
 uint32_t plat_gpu_submit_seq(void);             /* gpu.c: the last record handed to the render thread */
 uint32_t plat_gpu_done_seq(void);               /* gpu.c: the last record done on the GPU (gpufence) */
 void plat_gpu_clean(const void* p, uint32_t bytes); /* gpu.c: CPU-written data the GPU reads, out of the CPU cache (switch gpustore) */
+/* GPU-read buffers (vertex and index arenas, streams, index pools): every allocation ends on a 16-byte boundary and
+ * has PLAT_GPU_TAIL zeroed bytes after it, so a fetch past the last vertex or index (the hardware's read-ahead)
+ * reads zeros of the same allocation, never other memory. PLAT_GPU_PADDED gives the bytes to allocate. */
+#define PLAT_GPU_TAIL 256u
+#define PLAT_GPU_PADDED(bytes) ((((uint32_t)(bytes) + 15u) & ~15u) + PLAT_GPU_TAIL)
+void plat_gpu_pad_tail(void* p, uint32_t bytes); /* gpu.c: zero and clean [bytes, PLAT_GPU_PADDED(bytes)) of p */
 uint32_t plat_gpu_vram_largest_kb(void);              /* gpu.c: the largest block vramAlloc can still give (probes; not every frame) */
 void plat_tex_epoch_bump(void);      /* gpu.c (gxone): a texture object's data or size changed; any thread */
 void plat_pause_grey(void);          /* pause look: the top screen's last frame, greyed and darker (both eyes); the game's next frame replaces it */
@@ -87,8 +93,10 @@ void plat_pause_begin(void);        /* a menu pauses the game thread: hold the w
 void plat_pause_end(void);           /* ...and undo it, counting the time for plat_paused_ticks */
 void plat_pause_add_ticks(uint64_t ticks);
 void plat_pause_dump(int tick);      /* test aid: the frozen top screen as shots/pNNNNN.ppm */
-void plat_updater_screen(int on);    /* the updater screen (devupdate) replaces the bottom screen (on) or the previous screen returns (off) */
-void plat_updater_draw(const char* title, const char* build, const char* line, int percent); /* title row, build line, one status line, progress bar; the log below keeps scrolling */
+void plat_updater_screen(int on);    /* the updater screen (devupdate) takes the whole bottom screen (on: cleared, the log and HUD go to their buffers only) or the previous screen returns (off) */
+/* rows lines of 40 characters (+NUL each) with a colour kind per row (DevUpdateLineKind), drawn by the CPU (fbtext).
+ * recovery: after a crash, no console lock, no screen-up check (the crash screen owns the bottom). */
+void plat_updater_lines(const char* lines, const uint8_t* kinds, int rows, int recovery);
 void plat_console_menu_mode(int on); /* on: a menu covers the whole screen and the log goes to a buffer only; off: HUD and log are repainted from the buffers. Caller holds the console lock */
 void plat_console_log(const char* s, size_t n); /* the console writer's text, under the console lock: buffered, and shown unless a menu covers the screen */
 void plat_menu_shot_tick(void);      /* switch shotbottom=N: bottom screen to shots/bNNNNN.ppm */
@@ -106,5 +114,8 @@ void plat_cpu_limit_init(void);      /* core 1 time limit and the APT hook that 
 void plat_set_gpu_shutdown(void (*fn)(void)); /* the GPU back end's teardown, for message screens */
 void plat_set_gpu_abort(void (*fn)(void));    /* teardown for the crash screen: must not wait for other threads */
 void plat_crash_gpu_down(void);
+
+/* The ctr-devkit supervisor link is on (dev build, debug mode, no kill switch): boot.c. */
+int plat_supervisor_link(void);
 
 #endif

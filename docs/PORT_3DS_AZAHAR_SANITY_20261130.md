@@ -121,3 +121,13 @@ Azahar profile) ran the run_azahar, census and perf runs with `--build` pointing
 
 Not run here (left for later or for the console): the nmap/nanim map sweeps, gw_diff, stereo_ab, the GPU-hang run,
 the gpuplace K/vramtex determ variants and `gpuplacek`.
+
+## Exit paths in Azahar (exitcheck, 2026-12-01)
+
+Dev 3dsx, Debug mode on. Recipes (no new switch needed), all with `map=gor_01 determ gxthreadstats=60`:
+
+- Exit to Home Screen: `padscript=wait*700,select*3,wait*30,down*3,wait*10,a*3,wait*10,a*3`
+- Reboot Game: `padscript=wait*700,select*3,wait*30,a*3,wait*10,a*3`
+- Crash exit: `nodevupdate crashtest=fatal crashframe=300 crashwait=5` (`segv` does not work: Azahar logs the unmapped write and continues; with devupdate on, a crash goes to recovery mode instead of the exit). Use `--until NEVERMATCH --timeout 50` so run_azahar does not stop the emulator at the match.
+
+Azahar does not close or relaunch the title after the app ends; it stays open on a black screen. Reboot Game ends the process (OSResetSystem, then plat_quit(1)) but Azahar does not start the title again.

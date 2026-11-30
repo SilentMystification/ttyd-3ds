@@ -72,6 +72,11 @@ void plat_calib_mode_run(void) __attribute__((noreturn));
 /* menu.c: returns 1 while the Select menu is open (it consumed the input). */
 int plat_menu_input(uint32_t held, uint32_t down);
 void plat_qtm_usage(uint32_t* used, uint32_t* total); /* memplace.c: QTM RAM placed and available, bytes (0, 0 when not mapped) */
+void plat_gpu_place_manifest(void);         /* gpu.c: gpuplace reserves the renderer's late placements (memplace.c calls it) */
+void plat_memplace_vram_open(uint32_t budget); /* memplace.c: gpuplace opens the VRAM tier (gpu.c, after the fixed targets) */
+uint32_t plat_gpu_submit_seq(void);             /* gpu.c: the last record handed to the render thread */
+uint32_t plat_gpu_done_seq(void);               /* gpu.c: the last record done on the GPU (gpufence) */
+void plat_gpu_clean(const void* p, uint32_t bytes); /* gpu.c: CPU-written data the GPU reads, out of the CPU cache (switch gpustore) */
 uint32_t plat_gpu_vram_largest_kb(void);              /* gpu.c: the largest block vramAlloc can still give (probes; not every frame) */
 void plat_tex_epoch_bump(void);      /* gpu.c (gxone): a texture object's data or size changed; any thread */
 void plat_pause_grey(void);          /* pause look: the top screen's last frame, greyed and darker (both eyes); the game's next frame replaces it */

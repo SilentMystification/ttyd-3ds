@@ -85,6 +85,9 @@ AccessControlInfo:
     CloseHandle: 35
     ConnectToPort: 45
     ControlPerformanceCounter: 62   # ctr-devkit perf (ARM11 PMU/SCU counters)
+    InvalidateProcessDataCache: 82  # gpustore/gpuclean (plat/gpu.c): cache maintenance without a GSP IPC
+    StoreProcessDataCache: 83
+    FlushProcessDataCache: 84
     ControlMemory: 1
     CreateAddressArbiter: 33
     CreateEvent: 23

@@ -21,6 +21,29 @@
  * (they keep their PLAT_PLACE_* ids as handles, for log.c and gpu.c). A game
  * registers its own from a manifest function given to
  * plat_place_set_manifest, which runs before packing.
+ *
+ * Switch gpuplace=1 (default 0; 0 is the behaviour before it): the tier
+ * policy from the console measurements of 2026-11-30
+ * (docs/console_pulls/20261130_qtmbench/README.md). GPU reads from linear
+ * FCRAM slow the CPU 1.3-1.9x, GPU reads from QTM or VRAM 1.01x, and the
+ * PICA reads QTM correctly, so:
+ *   - qtmgpu is implied; the platform's GPU-read, CPU-written per-frame data
+ *     (gx index, the gx frame list) ranks QTM > LINEAR;
+ *   - every placement without a GPU flag packs after every GPU placement
+ *     (priority + PRIO_CPU_ONLY), so CPU-only data never takes QTM from GPU
+ *     data; the unused reservations (gx state, audio state) and the log move
+ *     to HEAP; the gx record takes QTM only when room is left;
+ *   - placements registered after boot can be budgeted up front: a manifest
+ *     reserves them by name (plat_place_reserve) and the late
+ *     plat_place_register of the same name adopts the reservation;
+ *   - VRAM is a tier for PLAT_PF_GPU_ONLY placements (the CPU cannot write
+ *     VRAM in the CIA: ExHeader mapping read-only, PTE AP=2). It opens with
+ *     plat_memplace_vram_open(budget) once the renderer has its fixed
+ *     targets; a VRAM placement can be given back (plat_place_release) and
+ *     placed again (plat_place_retry);
+ *   - no tier left is never fatal: the last resort is LINEAR (a GPU flag) or
+ *     HEAP, and every placement that did not get its first tier counts as a
+ *     fallback of its class (plat_memplace_report).
  */
 #include <ctype.h>
 #include <malloc.h>
@@ -29,6 +52,7 @@
 #include "plat_internal.h"
 
 #define QTM_VADDR 0x1E800000u
+#define PRIO_CPU_ONLY 1000 /* gpuplace: CPU-only placements pack after every GPU placement */
 #define QTM_BYTES 0x00200000u /* application part only */
 #define MAX_PLACE 32
 #define MAX_FORCE 16
@@ -44,6 +68,8 @@ typedef struct {
     u8 prefs[MAX_PREFS + 1];
     int tier; /* PLAT_TIER_*, -1 not placed yet */
     int forced;
+    int reserved; /* registered by plat_place_reserve, not adopted by its owner yet */
+    int fallback; /* placed in a tier after its first (or by the last resort) */
     u8* base;
 } Placement;
 
@@ -61,8 +87,13 @@ static int s_qtm;
 static int s_qtmgpu;
 static int s_packed;
 static u32 s_qtm_next; /* offset of the next free QTM byte */
+static int s_policy;   /* switch gpuplace */
+static int s_vram_open;
+static u32 s_vram_budget, s_vram_used;
 
-static const char* const k_tier_name[PLAT_TIER_COUNT] = {"QTM", "LINEAR", "HEAP"};
+static const char* const k_tier_name[PLAT_TIER_COUNT] = {"QTM", "LINEAR", "HEAP", "VRAM"};
+
+int plat_place_policy(void) { return s_policy; }
 
 int plat_qtm_available(void) { return s_qtm; }
 
@@ -107,6 +138,21 @@ int plat_place_register(const char* name, size_t bytes, size_t align, const uint
                (unsigned long)bytes, (unsigned long)align, s_count);
         return -1;
     }
+    for (int i = 0; i < s_count; i++) {
+        Placement* r = &s_table[i];
+        if (r->reserved && name_eq(r->name, name)) {
+            if (bytes <= r->budget && (r->align & ((u32)align - 1u)) == 0) {
+                r->reserved = 0;
+                r->name = name;
+                PLOG_I("[MEM] %s: takes its reservation (%lu of %lu bytes, %s)", name, (unsigned long)bytes,
+                       (unsigned long)r->budget, r->tier >= 0 ? k_tier_name[r->tier] : "unplaced");
+                return i;
+            }
+            PLOG_W("[MEM] %s: %lu bytes do not fit its reservation of %lu: placed on its own, the reservation is lost",
+                   name, (unsigned long)bytes, (unsigned long)r->budget);
+            r->reserved = 0;
+        }
+    }
     Placement* p = &s_table[s_count];
     memset(p, 0, sizeof(*p));
     p->name = name;
@@ -136,6 +182,15 @@ int plat_place_register(const char* name, size_t bytes, size_t align, const uint
     return h;
 }
 
+/* A placement budgeted at boot for an owner that registers it later (same name): see plat.h. */
+int plat_place_reserve(const char* name, size_t bytes, size_t align, const uint8_t* prefs, unsigned flags) {
+    int h = plat_place_register(name, bytes, align, prefs, flags);
+    if (h >= 0) {
+        s_table[h].reserved = 1;
+    }
+    return h;
+}
+
 void plat_place_priority(int handle, int priority) {
     if (handle >= 0 && handle < s_count) {
         s_table[handle].prio = priority;
@@ -143,6 +198,9 @@ void plat_place_priority(int handle, int priority) {
 }
 
 static int tier_allowed(const Placement* p, int tier) {
+    if (tier == PLAT_TIER_VRAM) {
+        return s_vram_open && (p->flags & PLAT_PF_GPU_ONLY) && !(p->flags & (PLAT_PF_CPU_SHARED | PLAT_PF_DSP));
+    }
     if (tier == PLAT_TIER_QTM) {
         if (!s_qtm || (p->flags & PLAT_PF_DSP)) {
             return 0;
@@ -168,6 +226,15 @@ static int tier_take(Placement* p, int tier) {
         return p->base != NULL;
     case PLAT_TIER_HEAP:
         p->base = memalign(p->align, p->budget);
+        return p->base != NULL;
+    case PLAT_TIER_VRAM:
+        if (s_vram_used + p->budget > s_vram_budget) {
+            return 0;
+        }
+        p->base = vramMemAlign(p->budget, p->align < 128 ? 128 : p->align);
+        if (p->base != NULL) {
+            s_vram_used += p->budget;
+        }
         return p->base != NULL;
     }
     return 0;
@@ -198,11 +265,32 @@ static void plat_memplace_place(int h) {
         if (tier_take(p, t)) {
             p->tier = t;
             p->used = 0;
+            p->fallback = t != tries[0];
             PLOG_I("[MEM] placed %-11s %7lu bytes in %s%s", p->name, (unsigned long)p->budget, k_tier_name[t],
                    (i == 0 && p->forced == t) ? " (forced)" : "");
             return;
         }
         PLOG_W("[MEM] %s: %s has no room for %lu bytes", p->name, k_tier_name[t], (unsigned long)p->budget);
+    }
+    if (p->flags & PLAT_PF_GPU_ONLY) {
+        /* a GPU-only pool (VRAM) has its own fallback: left unplaced, plat_place_retry can place it later */
+        p->fallback = 1;
+        PLOG_W("[MEM] %s: no listed tier has room for %lu bytes: unplaced (the owner falls back)", p->name,
+               (unsigned long)p->budget);
+        return;
+    }
+    if (s_policy) {
+        /* the last resort: FCRAM, linear when the GPU touches it */
+        int t = (p->flags & (PLAT_PF_GPU_READ | PLAT_PF_GPU_WRITE | PLAT_PF_GPU_ONLY | PLAT_PF_DSP)) ? PLAT_TIER_LINEAR
+                                                                                                   : PLAT_TIER_HEAP;
+        if (tier_take(p, t)) {
+            p->tier = t;
+            p->used = 0;
+            p->fallback = 1;
+            PLOG_W("[MEM] placed %-11s %7lu bytes in %s (last resort: no listed tier had room)", p->name,
+                   (unsigned long)p->budget, k_tier_name[t]);
+            return;
+        }
     }
     plat_fatal("memplace: no tier for %s (%lu bytes)", p->name, (unsigned long)p->budget);
 }
@@ -275,17 +363,45 @@ void plat_memplace_init(void) {
          * only when room was made (place=log:heap,gx_state:heap,audio_state:heap). */
         [PLAT_PLACE_GX_INDEX] = {"gx index", 768u << 10, PLAT_PF_GPU_READ, {PLAT_TIER_LINEAR, PLAT_TIER_NONE, PLAT_TIER_NONE}},
     };
+    /* gpuplace=1: GPU-read data first in QTM, CPU-only data after it or in the heap (see the top of this file) */
+    static const struct {
+        u8 prefs[3];
+        int prio;
+    } k_policy[PLAT_PLACE_COUNT] = {
+        [PLAT_PLACE_GX_RECORD] = {{PLAT_TIER_QTM, PLAT_TIER_HEAP, PLAT_TIER_NONE}, PRIO_CPU_ONLY},
+        [PLAT_PLACE_GX_STATE] = {{PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}, PRIO_CPU_ONLY + 1},
+        [PLAT_PLACE_AUDIO_STATE] = {{PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}, PRIO_CPU_ONLY + 2},
+        [PLAT_PLACE_LOG] = {{PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}, PRIO_CPU_ONLY + 3},
+        [PLAT_PLACE_GX_INDEX] = {{PLAT_TIER_QTM, PLAT_TIER_LINEAR, PLAT_TIER_NONE}, 0},
+    };
+    s_policy = plat_switch_int("gpuplace", 0) != 0;
     for (int i = 0; i < PLAT_PLACE_COUNT; i++) {
-        plat_place_register(k_own[i].name, k_own[i].bytes, 64, k_own[i].prefs, k_own[i].flags);
+        plat_place_register(k_own[i].name, k_own[i].bytes, 64, s_policy ? k_policy[i].prefs : k_own[i].prefs,
+                            k_own[i].flags);
+        if (s_policy) {
+            plat_place_priority(i, k_policy[i].prio);
+        }
     }
+    if (s_policy) {
+        plat_gpu_place_manifest(); /* the renderer's late placements, reserved now (gpu.c) */
+    }
+    int own_end = s_count;
     if (s_manifest != NULL) {
         s_manifest();
+    }
+    if (s_policy) {
+        /* the game's CPU-only placements pack after every GPU placement */
+        for (int i = own_end; i < s_count; i++) {
+            if (!(s_table[i].flags & (PLAT_PF_GPU_READ | PLAT_PF_GPU_WRITE | PLAT_PF_GPU_ONLY))) {
+                s_table[i].prio += PRIO_CPU_ONLY;
+            }
+        }
     }
     /* The first 2 MiB of QTM RAM is the application part; noqtm puts the
      * buffers back in FCRAM (for comparison or a bad QTM). */
     int mapped = qtm_mapped();
     s_qtm = !plat_switch_has("noqtm") && mapped;
-    s_qtmgpu = plat_switch_has("qtmgpu");
+    s_qtmgpu = plat_switch_has("qtmgpu") || s_policy; /* console 2026-11-30: the PICA reads QTM correctly */
     parse_place_switch();
 
     /* Pack by priority (registration order among equals) into the tiers. */
@@ -303,6 +419,9 @@ void plat_memplace_init(void) {
     }
     s_packed = 1;
 
+    if (s_policy) {
+        plat_memplace_report();
+    }
     if (s_qtm) {
         PLOG_I("[MEM] QTM mapped at %08lx, %lu of %lu bytes placed", (unsigned long)QTM_VADDR,
                (unsigned long)s_qtm_next, (unsigned long)QTM_BYTES);
@@ -351,8 +470,67 @@ int plat_place_info(int i, const char** name, void** base, size_t* bytes, const 
 }
 
 void plat_memplace_report(void) {
+    /* fallbacks by class: GPU-only, GPU-read/write, CPU-shared, other */
+    u32 fb[4] = {0}, n[4] = {0};
     for (int i = 0; i < s_count; i++) {
-        PLOG_I("[MEM] %-11s %7lu of %7lu bytes (%s)", s_table[i].name, (unsigned long)s_table[i].used,
-               (unsigned long)s_table[i].budget, s_table[i].tier >= 0 ? k_tier_name[s_table[i].tier] : "unplaced");
+        const Placement* p = &s_table[i];
+        PLOG_I("[MEM] %-11s %7lu of %7lu bytes (%s%s%s)", p->name, (unsigned long)p->used, (unsigned long)p->budget,
+               p->tier >= 0 ? k_tier_name[p->tier] : "unplaced", p->fallback ? ", fallback" : "",
+               p->reserved ? ", reserved, owner not registered" : "");
+        int c = (p->flags & PLAT_PF_GPU_ONLY) ? 0 : (p->flags & (PLAT_PF_GPU_READ | PLAT_PF_GPU_WRITE)) ? 1
+                : (p->flags & PLAT_PF_CPU_SHARED)                                                     ? 2
+                                                                                                      : 3;
+        n[c]++;
+        fb[c] += (u32)p->fallback;
     }
+    PLOG_I("[MEM] fallbacks: gpu-only %lu/%lu, gpu %lu/%lu, cpu-shared %lu/%lu, other %lu/%lu; QTM %lu of %lu, "
+           "VRAM %lu of %lu bytes",
+           (unsigned long)fb[0], (unsigned long)n[0], (unsigned long)fb[1], (unsigned long)n[1], (unsigned long)fb[2],
+           (unsigned long)n[2], (unsigned long)fb[3], (unsigned long)n[3], (unsigned long)(s_qtm ? s_qtm_next : 0),
+           (unsigned long)(s_qtm ? QTM_BYTES : 0), (unsigned long)s_vram_used, (unsigned long)s_vram_budget);
+}
+
+/* gpuplace: the VRAM tier opens with `budget` bytes, once the renderer holds its fixed targets. */
+void plat_memplace_vram_open(uint32_t budget) {
+    if (!s_policy) {
+        return;
+    }
+    s_vram_open = 1;
+    s_vram_budget = budget;
+    PLOG_I("[MEM] VRAM tier open: %lu KB", (unsigned long)(budget >> 10));
+}
+
+/* A VRAM placement gives its memory back (the caller guarantees the GPU no longer reads it). */
+void plat_place_release(int handle) {
+    if (handle < 0 || handle >= s_count) {
+        return;
+    }
+    Placement* p = &s_table[handle];
+    if (p->tier != PLAT_TIER_VRAM || p->base == NULL) {
+        return;
+    }
+    vramFree(p->base);
+    s_vram_used -= p->budget;
+    p->base = NULL;
+    p->tier = -1;
+    p->used = 0;
+    PLOG_I("[MEM] %s: VRAM given back (%lu bytes)", p->name, (unsigned long)p->budget);
+}
+
+/* A released VRAM placement tries its VRAM tier again: 1 when placed. No fallback tier (the owner keeps its
+ * own fallback), no log line on failure. */
+int plat_place_retry(int handle) {
+    if (handle < 0 || handle >= s_count) {
+        return 0;
+    }
+    Placement* p = &s_table[handle];
+    if (p->base != NULL) {
+        return 1;
+    }
+    if (!tier_allowed(p, PLAT_TIER_VRAM) || !tier_take(p, PLAT_TIER_VRAM)) {
+        return 0;
+    }
+    p->tier = PLAT_TIER_VRAM;
+    p->used = 0;
+    return 1;
 }

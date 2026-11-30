@@ -31,6 +31,7 @@
 #include "gx_shbin.h"
 #include "plat/gpu.h"
 #include "plat/hud.h"
+#include "plat/owner.h"
 #include "plat/pmu.h"
 #include "pica_enc.h"
 #include "pica_model.h"
@@ -310,6 +311,10 @@ static struct {
     u32 frame;
 } s_stream_pending[STREAM_PENDING];
 static u32 s_stream_npending, s_stream_bytes;
+/* Guards s_stream_pending and s_stream_npending (docs/PORT_3DS_CORESPLIT.md "S3 audit"): the stream allocator is
+ * reached from the game thread and, under gxsplit, from the back-end thread. LightLock: an uncontended lock or
+ * unlock is one exclusive load/store pair, no system call. The value 1 is what LightLock_Init sets (unlocked). */
+static LightLock s_stream_lock = 1;
 static int s_depth_shots; /* switch gxdepthshot: every shot also saves the depth buffer */
 
 /* ---- Orientation ----
@@ -854,7 +859,8 @@ void plat_gpu_draw(const PlatGpuVertex* vertices, uint32_t count) {
 
 /* ---- Shader path: streams and draws (game thread) ---- */
 
-static void stream_reap(int all) {
+/* The caller holds s_stream_lock. */
+static void stream_reap_locked(int all) {
     u32 k = 0;
     for (u32 i = 0; i < s_stream_npending; i++) {
         if (all || s_frame_counter >= s_stream_pending[i].frame) {
@@ -864,7 +870,16 @@ static void stream_reap(int all) {
             s_stream_pending[k++] = s_stream_pending[i];
         }
     }
-    s_stream_npending = k;
+    __atomic_store_n(&s_stream_npending, k, __ATOMIC_RELAXED);
+}
+
+static void stream_reap(int all) {
+    if (__atomic_load_n(&s_stream_npending, __ATOMIC_RELAXED) == 0) {
+        return; /* nothing held (the usual case: gx_vsh frees through plat_gpu_stream_free_now): no lock */
+    }
+    LightLock_Lock(&s_stream_lock);
+    stream_reap_locked(all);
+    LightLock_Unlock(&s_stream_lock);
 }
 
 void plat_gpu_pad_tail(void* p, uint32_t bytes) {
@@ -897,6 +912,7 @@ static int plat_linfail(int kind) {
 }
 
 void* plat_gpu_stream_alloc(uint32_t bytes) {
+    PLAT_OWNER("plat_gpu_stream_alloc");
     stream_reap(0);
     if (plat_linfail(0)) {
         return NULL;
@@ -1011,6 +1027,7 @@ static void stream_take_dirty(Record* r) {
 }
 
 void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
+    PLAT_OWNER("plat_gpu_stream_commit");
     uintptr_t lo = (uintptr_t)p, hi = lo + bytes;
     for (u32 i = 0; i < s_ndirty; i++) {
         if (lo <= s_dirty[i].hi && hi >= s_dirty[i].lo) {
@@ -1030,6 +1047,7 @@ void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
 /* Frees a stream block at once. The caller owns the proof that no frame in flight reads it (gx_vsh.c: the block held
  * no stream for 8 presented frames, and a released range is held for 3 more before it counts as free). */
 void plat_gpu_stream_free_now(void* p) {
+    PLAT_OWNER("plat_gpu_stream_free_now");
     if (p == NULL) {
         return;
     }
@@ -1038,18 +1056,23 @@ void plat_gpu_stream_free_now(void* p) {
 }
 
 void plat_gpu_stream_free(void* p) {
+    PLAT_OWNER("plat_gpu_stream_free");
     if (p == NULL) {
         return;
     }
+    LightLock_Lock(&s_stream_lock);
     if (s_stream_npending == STREAM_PENDING) {
-        /* the queue is full: wait until the render thread is idle, then nothing in flight reads them */
+        /* the queue is full: wait until the render thread is idle, then nothing in flight reads them. The lock stays
+         * held across the sync so no entry can arrive that the sync did not cover (the render thread never takes
+         * this lock; this path is a full queue, 4096 pending frees, not a frame path). */
         plat_gpu_sync();
-        stream_reap(1);
+        stream_reap_locked(1);
     }
     /* the record being written and the one being rendered may both read it */
     s_stream_pending[s_stream_npending].p = p;
     s_stream_pending[s_stream_npending].frame = s_frame_counter + 3;
-    s_stream_npending++;
+    __atomic_store_n(&s_stream_npending, s_stream_npending + 1, __ATOMIC_RELAXED);
+    LightLock_Unlock(&s_stream_lock);
 }
 
 /* Switch gpufinite (temporary, default 1; with the CPU path's guard in gx_draw.c): shader-path uniforms the PICA
@@ -1352,6 +1375,7 @@ void plat_gpu_vsh_drawl(const void* stream, uint32_t layout, uint32_t scales, ui
 
 void plat_gpu_clear(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t rgba, uint32_t depth24, int clear_color,
                     int clear_depth) {
+    PLAT_OWNER("plat_gpu_clear");
     if (s_onehop) {
         oh_need_room(16, 0);
         oh_c3d_cmd(OHC_CLEAR);
@@ -1371,6 +1395,7 @@ void plat_gpu_clear(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t rgb
 void plat_gpu_copy_tex(uint16_t x, uint16_t y, uint16_t w, uint16_t h, int half, uint32_t handle, uint32_t dst_w,
                        uint32_t dst_h) {
     GMARK("copy_tex");
+    PLAT_OWNER("plat_gpu_copy_tex");
     if (s_onehop) {
         oh_need_room(20, 0);
         oh_c3d_cmd(OHC_COPY);
@@ -1395,6 +1420,7 @@ uint32_t plat_gpu_present_count(void) { return s_presents; }
 
 void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     GMARK("frame_end");
+    PLAT_OWNER("plat_gpu_frame_end");
     s_presents++;
     (void)efb_w;
     (void)efb_h;
@@ -4719,6 +4745,7 @@ int plat_gpu_one_active(void) { return s_one; }
 uint32_t plat_gpu_one_capacity(int cls) { return s_one && (u32)cls < ONE_CLS ? s_one_st[cls].cap : 0; }
 
 uint32_t plat_gpu_one_block(int cls, const PlatGpuState* st) {
+    PLAT_OWNER("plat_gpu_one_block");
     if (!s_one || (u32)cls >= ONE_CLS) {
         return 0;
     }
@@ -5264,6 +5291,7 @@ static u32* ck_packet(u32* w, const u16* idx, u32 count) {
 }
 
 uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cull) {
+    PLAT_OWNER("plat_gpu_chunk_build");
     if (!s_chunk || n == 0 || n > CK_MAX_DRAWS) {
         s_ckst.never++;
         return PLAT_GPU_CHUNK_NEVER;
@@ -8739,6 +8767,7 @@ void plat_gpu_place_manifest(void) {
 int plat_vsh_stride_old; /* switch vstrideold, see gpu.h */
 
 void plat_gpu_init(void) {
+    plat_owner_init();
     plat_vsh_stride_old = plat_switch_int("vstrideold", 0) != 0;
     s_gpuclean = plat_switch_int("gpuclean", 0) != 0;
     s_gpustore = s_gpuclean || plat_switch_int("gpustore", 0) != 0;

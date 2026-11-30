@@ -20,6 +20,7 @@
 #include "gx_bigmem.h"
 #include "gx_internal.h"
 #include "gx_ret_cls.h"
+#include "plat/owner.h"
 #include "plat/plat.h"
 #include "port3ds/mapcost.h"
 
@@ -3535,6 +3536,7 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
 }
 
 void gx_draw_batch_end(void* group, u32 n, u32 verts, u32 idx) {
+    PLAT_OWNER("gx_draw_batch_end");
     gx_vsh_batch_count(group, n, verts, idx);
     gx_stat_draws += n;
     fog_count(n);
@@ -3788,6 +3790,7 @@ dumped:
 }
 
 void gx_draw_frame_begin(void) {
+    PLAT_OWNER("gx_draw_frame_begin");
     static u32 frame;
     static int dump_at = -1;
     static int copy_from, copy_left, copy_stride = 1, copy_seen; /* switch gxdumpcopy=N,K[,S] */

@@ -48,7 +48,9 @@
 
 #include "gx_bigmem.h"
 #include "gx_internal.h"
+#include "plat/owner.h"
 #include "plat/plat.h"
+#include "plat/thread.h"
 
 #define SEG_VERTS 16384
 #define ISEG_UNITS 49152 /* indices in an index segment (a multiple of 3); stride 2 marks one */
@@ -106,8 +108,15 @@ static struct {
  * always a prefix and a reap pops them from the head. Scanning the whole list at every seg_alloc (two a build since
  * the index segments, with twice the entries) cost 6 ms a frame in the battle (about 42 builds a frame). */
 static u32 s_phead, s_npending;
+/* Guards the segment pool (s_seg and its counters, s_pending, s_phead, s_npending) and the stream allocator behind it
+ * (docs/PORT_3DS_CORESPLIT.md "S3 audit"): the pool is reached from the thread that builds streams (seg_alloc), from
+ * dlcache eviction (gx_vsh_stream_free) and from the frame end (pending_reap, seg_trim, imm_trim); under gxsplit those
+ * are not one thread. Functions named *_l need it held, the others take it. Order: s_pool_lock, then plat's
+ * stream lock (plat_gpu_stream_alloc). Held for microseconds; never across plat_gpu_sync except in the full-queue
+ * path of gx_vsh_stream_free (the render thread never takes it). */
+static PlatLock s_pool_lock = PLAT_LOCK_INIT;
 
-static void seg_release(Seg* sg, u32 start, u32 len) {
+static void seg_release_l(Seg* sg, u32 start, u32 len) {
     s_used_b[sg->stride == 2] -= len * sg->stride;
     if (start + len == sg->bump) {
         sg->bump = start;
@@ -143,10 +152,10 @@ static void seg_release(Seg* sg, u32 start, u32 len) {
     sg->nruns++;
 }
 
-static void pending_reap(void) {
+static void pending_reap_l(void) {
     u32 now = plat_gpu_present_count(), h = s_phead;
     while (h < s_npending && (s32)(now - s_pending[h].frame) >= 0) {
-        seg_release(&s_seg[s_pending[h].seg], s_pending[h].start, s_pending[h].len);
+        seg_release_l(&s_seg[s_pending[h].seg], s_pending[h].start, s_pending[h].len);
         h++;
     }
     if (h == s_npending) {
@@ -157,12 +166,12 @@ static void pending_reap(void) {
 }
 
 /* n vertices of `stride` bytes (stride 2: n u16 indices of an index segment): segment and first unit, or -1. */
-static int seg_alloc(u32 stride, u32 n, u32* first) {
+static int seg_alloc_l(u32 stride, u32 n, u32* first) {
     u32 cap = stride == 2 ? ISEG_UNITS : SEG_VERTS;
     if (n > cap) {
         return -1;
     }
-    pending_reap();
+    pending_reap_l();
     u32 k = stride == 2, nb = n * stride;
     s_used_b[k] += nb;
     s_req_b[k] += nb;
@@ -235,7 +244,7 @@ static int seg_alloc(u32 stride, u32 n, u32* first) {
 /* Gives back the memory of a segment that held no range for SEG_IDLE_FRAMES presented frames. Every range released
  * into it was held 3 presented frames first (gx_vsh_stream_free), so no frame in flight reads it. The slot stays
  * (stream indices); seg_alloc reuses it. Same thread as seg_alloc. */
-static void seg_trim(void) {
+static void seg_trim_l(void) {
     u32 now = plat_gpu_present_count();
     for (u32 s = 0; s < s_nseg; s++) {
         Seg* sg = &s_seg[s];
@@ -267,6 +276,20 @@ static void seg_trim(void) {
         sg->base = NULL;
         sg->idle = 0;
     }
+}
+
+static int seg_alloc(u32 stride, u32 n, u32* first) {
+    PLAT_OWNER("gx_vsh seg_alloc");
+    plat_lock(&s_pool_lock);
+    int r = seg_alloc_l(stride, n, first);
+    plat_unlock(&s_pool_lock);
+    return r;
+}
+
+static void seg_release(Seg* sg, u32 start, u32 len) {
+    plat_lock(&s_pool_lock);
+    seg_release_l(sg, start, len);
+    plat_unlock(&s_pool_lock);
 }
 
 /* ---- Counters (per frame, summed for gxstats) ---- */
@@ -895,7 +918,7 @@ static struct {
 static int s_gimm_cur = -1;
 
 /* The ring's chunks that no draw wrote to for SEG_IDLE_FRAMES presented frames (the current one stays). */
-static void imm_trim(void) {
+static void imm_trim_l(void) {
     u32 now = plat_gpu_present_count();
     for (int i = 0; i < IMM_CHUNKS; i++) {
         if (i != s_imm_cur && s_imm[i].base != NULL && (s32)(now - s_imm[i].last_frame) >= SEG_IDLE_FRAMES) {
@@ -979,21 +1002,23 @@ const GxVshImm* gx_vsh_imm_at(u8 prim, const void* base, u32 first, u32 n, const
 }
 
 void gx_vsh_stream_free(GxVshStream* s) {
+    PLAT_OWNER("gx_vsh_stream_free");
     if (s == NULL) {
         return;
     }
+    plat_lock(&s_pool_lock);
     if (s_npending + 2 > PENDING_MAX && s_phead != 0) {
         s_npending -= s_phead; /* room at the end: move the held ranges to the front */
         memmove(s_pending, s_pending + s_phead, s_npending * sizeof(s_pending[0]));
         s_phead = 0;
     }
     if (s_npending + 2 > PENDING_MAX) {
-        plat_gpu_sync(); /* nothing in flight reads any of them now */
+        plat_gpu_sync(); /* nothing in flight reads any of them now (the lock stays: no range may arrive meanwhile) */
         u32 now = plat_gpu_present_count();
         for (u32 i = 0; i < s_npending; i++) {
             s_pending[i].frame = now;
         }
-        pending_reap();
+        pending_reap_l();
     }
     s_pending[s_npending].seg = (u16)s->seg;
     s_pending[s_npending].start = s->first;
@@ -1007,6 +1032,7 @@ void gx_vsh_stream_free(GxVshStream* s) {
         s_pending[s_npending].frame = s_pending[s_npending - 1].frame;
         s_npending++;
     }
+    plat_unlock(&s_pool_lock);
     free(s);
 }
 
@@ -1473,9 +1499,12 @@ static void census_log(void) {
 
 void gx_vsh_frame(void) {
     s_frames_total++;
-    pending_reap();
-    seg_trim();
-    imm_trim();
+    PLAT_OWNER("gx_vsh_frame");
+    plat_lock(&s_pool_lock);
+    pending_reap_l();
+    seg_trim_l();
+    imm_trim_l();
+    plat_unlock(&s_pool_lock);
     s_req_b[0] = s_req_b[1] = 0;
     if (s_check_at != 0 && gx_perf_frame_no() == s_check_at) {
         census_log();

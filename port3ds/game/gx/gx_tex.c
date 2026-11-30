@@ -24,6 +24,7 @@
 #include "plat/job.h"
 #include "plat/memstable.h"
 #include "plat/options.h"
+#include "plat/owner.h"
 #include "plat/plat.h"
 #include "plat/thread.h"
 #include "gx_div.h"
@@ -1822,6 +1823,7 @@ void gx_tex_mem_event(int kind, const void* p, u32 n, const void* src) {
         return;
     }
     if (gx_rec_quiesce()) {
+        PLAT_OWNER("gx_tex_mem_event (copy_apply)"); /* other threads queue below, not a violation */
         copy_apply(kind, a, n, (uintptr_t)src);
         return;
     }
@@ -2303,6 +2305,7 @@ void gx_tex_invalidate_all(void) {
 }
 
 void gx_tex_frame_end(void) {
+    PLAT_OWNER("gx_tex_frame_end");
     stat_frame_end();
     mode_refresh();
     if (s_census_every && ++s_census_frames % (u32)s_census_every == 0) {

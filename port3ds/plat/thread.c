@@ -88,6 +88,9 @@ void plat_thread_join(PlatThread* t) {
     free(t);
 }
 
+void plat_lock(PlatLock* l) { LightLock_Lock((LightLock*)&l->v); }
+void plat_unlock(PlatLock* l) { LightLock_Unlock((LightLock*)&l->v); }
+
 void plat_thread_yield(void) { svcSleepThread(0); }
 void plat_thread_sleep_ns(int64_t ns) { svcSleepThread(ns); }
 int plat_thread_core(void) { return svcGetProcessorID(); }

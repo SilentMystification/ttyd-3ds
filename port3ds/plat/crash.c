@@ -24,6 +24,7 @@
 
 #include "ctrdk/crash.h"
 #include "ctrdk/supervisor.h"
+#include "plat/owner.h"
 #include "plat_internal.h"
 
 static volatile const char* s_phase = "boot";
@@ -47,7 +48,10 @@ void plat_wd_progress(void) { crash_wd_progress(); }
 void plat_wd_hold(int on) { crash_wd_hold(on != 0); }
 void plat_wd_quiesce(void) { crash_wd_quiesce(); }
 uint32_t plat_wd_frames(void) { return crash_frame_count(); }
-void plat_thread_register(const char* name, unsigned size) { crash_thread_register(name, size); }
+void plat_thread_register(const char* name, unsigned size) {
+    plat_owner_name_self(name);
+    crash_thread_register(name, size);
+}
 void plat_crash_install_thread(void) { crash_install_handler(); }
 void plat_exit_process(void) { crash_exit_process(); }
 

@@ -1,0 +1,1213 @@
+devupdate: devupdate: listening on 192.168.8.221:5050, title 000400000fd88c00 (cia), am:net ok, recovery ready
+[  0.0 s] qtmbench 2026-11-25 23:57:40
+[I] build = 2026-11-25 23:57:40
+[I] switches = devupdate ctrdk_from=2026-11-25_23:57:40
+[I] model = New 3DS
+[I] emulator = no
+[I] luma = 13.5.0
+[I] kernel = 2.58-0
+[I] app_memory = 126976 KiB used of 126976 KiB
+[I] linear_free = 31193 KiB
+[I] core1_limit = 80% (set 80: rc 00000000)
+[I] cores = core0 yes, core1 yes, core2 yes
+[I] tick_cost = 0.272 us per svcGetSystemTick
+region heap   base 081C3000 size 8192 KiB present 1 cpu_write 1 gpu 0 pa 00000000
+region linear base 1418A000 size 8192 KiB present 1 cpu_write 1 gpu 1 pa 2018A000
+region qtm    base 1E800000 size 2048 KiB present 1 cpu_write 1 gpu 1 pa 1F000000
+region vram   base 1F000000 size 2048 KiB present 1 cpu_write 0 gpu 1 pa 18000000
+[I] options = quick=0 budget=2048K trials=3 window=250ms chase=262144 only=all
+[I] gsp_perflog = on (rc 00000000)
+[I] gpu = ready
+[I] pmu = available via svcControlPerformanceCounter (rc 00000000); user-mode CP15 c15 is privileged-only on the ARM11 MPCore
+[R] perf/available/-/c-1/0 1 ok 
+[  0.3 s] performance counters
+perf core 0 busy loop: core0 cyc=18048173 drmiss=288 ext=548 scu_rd=39310 scu_wr=14272 scu_miss0=135 scu_miss1=2628 scu_miss2=37 scu_rbusy0=728869 scu_rbusy1=0 scu_wbusy0=138967 ticks=6016218
+[R] perf/cycles_per_tick/-/c0/0 3 x read on core 0; valid=3
+perf core 0 heap 16 MiB read: core0 cyc=24988911 drmiss=2095151 ext=524578 scu_rd=569782 scu_wr=14663 scu_miss0=523959 scu_miss1=3714 scu_miss2=38 scu_rbusy0=17538297 scu_rbusy1=0 scu_wbusy0=308677
+[R] perf/pmn0_per_line_heap/-/c0/4194304 3.996 /line drmiss
+[R] perf/pmn1_per_line_heap/-/c0/4194304 1.001 /line ext
+[R] perf/scu0_per_line_heap/-/c0/4194304 1.087 /line scu_rd
+perf core 0 qtm 16 MiB read: core0 cyc=16536353 drmiss=2091771 ext=523572 scu_rd=557929 scu_wr=13014 scu_miss0=523091 scu_miss1=2578 scu_miss2=22 scu_rbusy0=9131710 scu_rbusy1=0 scu_wbusy0=156245
+[R] perf/pmn0_per_line_qtm/-/c0/2097152 3.99 /line drmiss
+[R] perf/pmn1_per_line_qtm/-/c0/2097152 0.9986 /line ext
+[R] perf/scu0_per_line_qtm/-/c0/2097152 1.064 /line scu_rd
+perf core 1 busy loop: core1 cyc=18864565 drmiss=4840 ext=9947 scu_rd=44395 scu_wr=15206 scu_miss0=137 scu_miss1=3325 scu_miss2=22 scu_rbusy0=882507 scu_rbusy1=0 scu_wbusy0=131464 ticks=7581352
+[R] perf/cycles_per_tick/-/c1/0 2.488 x read on core 1; valid=3
+perf core 1 heap 16 MiB read: core1 cyc=26608047 drmiss=2107891 ext=544941 scu_rd=580569 scu_wr=17738 scu_miss0=70 scu_miss1=531754 scu_miss2=22 scu_rbusy0=18348155 scu_rbusy1=0 scu_wbusy0=321831
+[R] perf/pmn0_per_line_heap/-/c1/4194304 4.02 /line drmiss
+[R] perf/pmn1_per_line_heap/-/c1/4194304 1.039 /line ext
+[R] perf/scu0_per_line_heap/-/c1/4194304 1.107 /line scu_rd
+perf core 1 qtm 16 MiB read: core1 cyc=17402029 drmiss=2103904 ext=538332 scu_rd=557780 scu_wr=7843 scu_miss0=39 scu_miss1=529508 scu_miss2=0 scu_rbusy0=9270667 scu_rbusy1=0 scu_wbusy0=38539
+[R] perf/pmn0_per_line_qtm/-/c1/2097152 4.013 /line drmiss
+[R] perf/pmn1_per_line_qtm/-/c1/2097152 1.027 /line ext
+[R] perf/scu0_per_line_qtm/-/c1/2097152 1.064 /line scu_rd
+perf core 2 busy loop: core2 cyc=18027788 drmiss=100 ext=232 scu_rd=41637 scu_wr=15243 scu_miss0=91 scu_miss1=2518 scu_miss2=56 scu_rbusy0=805677 scu_rbusy1=0 scu_wbusy0=144643 ticks=6009102
+[R] perf/cycles_per_tick/-/c2/0 3 x read on core 2; valid=3
+perf core 2 heap 16 MiB read: core2 cyc=24979092 drmiss=2090816 ext=522990 scu_rd=566236 scu_wr=15204 scu_miss0=83 scu_miss1=3357 scu_miss2=522787 scu_rbusy0=17577751 scu_rbusy1=0 scu_wbusy0=307992
+[R] perf/pmn0_per_line_heap/-/c2/4194304 3.988 /line drmiss
+[R] perf/pmn1_per_line_heap/-/c2/4194304 0.9975 /line ext
+[R] perf/scu0_per_line_heap/-/c2/4194304 1.08 /line scu_rd
+perf core 2 qtm 16 MiB read: core2 cyc=16512385 drmiss=2087094 ext=522188 scu_rd=558833 scu_wr=13247 scu_miss0=70 scu_miss1=2694 scu_miss2=521871 scu_rbusy0=9154794 scu_rbusy1=0 scu_wbusy0=161724
+[R] perf/pmn0_per_line_qtm/-/c2/2097152 3.981 /line drmiss
+[R] perf/pmn1_per_line_qtm/-/c2/2097152 0.996 /line ext
+[R] perf/scu0_per_line_qtm/-/c2/2097152 1.066 /line scu_rd
+[  1.0 s] cpu_bw heap core 0
+[R] cpu_bw/read_ldm/heap/c0/4096 4154 MB/s (4154) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/8192 4220 MB/s (4219) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/16384 4070 MB/s (4057) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/32768 1180 MB/s (1171) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/65536 974 MB/s (973.4) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/131072 893.3 MB/s (888.5) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/262144 856.8 MB/s (851.4) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/524288 839.3 MB/s (805.1) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/1048576 828.6 MB/s (819) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/2097152 662.6 MB/s (633.5) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/4194304 549.3 MB/s (549) ran on core 0
+[R] cpu_bw/read_ldm/heap/c0/8388608 524.3 MB/s (510.5) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/4096 4154 MB/s (4154) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/8192 4219 MB/s (4219) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/16384 4192 MB/s (4191) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/32768 1114 MB/s (1107) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/65536 925 MB/s (924.3) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/131072 854.7 MB/s (842) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/262144 838.8 MB/s (828.2) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/524288 800.7 MB/s (798.6) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/1048576 794.7 MB/s (793.6) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/2097152 807.7 MB/s (796) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/4194304 799.5 MB/s (788.9) ran on core 0
+[R] cpu_bw/write_stm/heap/c0/8388608 792.9 MB/s (791.1) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/4096 2520 MB/s (2520) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/8192 2484 MB/s (2461) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/16384 645.7 MB/s (641.4) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/32768 645.3 MB/s (640) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/65536 638.1 MB/s (634.3) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/131072 635.4 MB/s (612) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/262144 628.6 MB/s (625.4) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/524288 625.1 MB/s (620.4) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/1048576 609.8 MB/s (598.5) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/2097152 453.5 MB/s (430.5) ran on core 0
+[R] cpu_bw/copy_ldmstm/heap/c0/4194304 332.8 MB/s (326.2) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/4096 795.8 MB/s (795.6) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/8192 797.2 MB/s (785.5) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/16384 501.6 MB/s (471.7) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/32768 467.4 MB/s (465.8) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/65536 463.2 MB/s (454.3) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/131072 465.8 MB/s (464.7) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/262144 466.2 MB/s (466) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/524288 465.9 MB/s (463.9) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/1048576 457.8 MB/s (437.1) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/2097152 382 MB/s (365.8) ran on core 0
+[R] cpu_bw/memcpy/heap/c0/4194304 320.9 MB/s (317.1) ran on core 0
+[R] cpu_bw/memset/heap/c0/4096 2086 MB/s (2086) ran on core 0
+[R] cpu_bw/memset/heap/c0/8192 2115 MB/s (2115) ran on core 0
+[R] cpu_bw/memset/heap/c0/16384 2128 MB/s (2095) ran on core 0
+[R] cpu_bw/memset/heap/c0/32768 1071 MB/s (1058) ran on core 0
+[R] cpu_bw/memset/heap/c0/65536 904.5 MB/s (888.8) ran on core 0
+[R] cpu_bw/memset/heap/c0/131072 839.1 MB/s (832.3) ran on core 0
+[R] cpu_bw/memset/heap/c0/262144 813.6 MB/s (780.7) ran on core 0
+[R] cpu_bw/memset/heap/c0/524288 816.1 MB/s (811.6) ran on core 0
+[R] cpu_bw/memset/heap/c0/1048576 797.8 MB/s (796.5) ran on core 0
+[R] cpu_bw/memset/heap/c0/2097152 809.8 MB/s (792.5) ran on core 0
+[R] cpu_bw/memset/heap/c0/4194304 805.9 MB/s (776.8) ran on core 0
+[R] cpu_bw/memset/heap/c0/8388608 794.2 MB/s (791.9) ran on core 0
+[  2.5 s] cpu_bw heap core 1
+[R] cpu_bw/read_ldm/heap/c1/4096 4154 MB/s (4152) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/8192 4219 MB/s (4214) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/16384 3978 MB/s (3885) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/32768 930.2 MB/s (912.9) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/65536 794.3 MB/s (775) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/131072 746.3 MB/s (736.5) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/262144 714.1 MB/s (635.4) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/524288 705.6 MB/s (612.5) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/1048576 641.4 MB/s (621.9) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/2097152 537 MB/s (516.2) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/4194304 430.5 MB/s (428.5) ran on core 1
+[R] cpu_bw/read_ldm/heap/c1/8388608 415.2 MB/s (415.2) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/4096 4154 MB/s (4154) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/8192 4219 MB/s (4219) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/16384 4091 MB/s (3734) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/32768 880.9 MB/s (866.1) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/65536 776.1 MB/s (745.1) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/131072 724.5 MB/s (718.8) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/262144 681.8 MB/s (601.8) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/524288 694 MB/s (611) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/1048576 688.2 MB/s (602.4) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/2097152 692.2 MB/s (606.9) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/4194304 647.7 MB/s (638.8) ran on core 1
+[R] cpu_bw/write_stm/heap/c1/8388608 645 MB/s (622.5) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/4096 2520 MB/s (2455) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/8192 2491 MB/s (2448) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/16384 510 MB/s (499.9) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/32768 516 MB/s (508.5) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/65536 503.4 MB/s (499.1) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/131072 502.6 MB/s (500) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/262144 502.9 MB/s (499.5) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/524288 489.6 MB/s (458.4) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/1048576 449.4 MB/s (434.9) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/2097152 355.7 MB/s (340.7) ran on core 1
+[R] cpu_bw/copy_ldmstm/heap/c1/4194304 265.6 MB/s (263.2) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/4096 683 MB/s (607.2) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/8192 671.6 MB/s (601.6) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/16384 395.7 MB/s (376.7) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/32768 391 MB/s (362.2) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/65536 388.5 MB/s (360.9) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/131072 388.3 MB/s (361.3) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/262144 364.9 MB/s (356.5) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/524288 358.9 MB/s (354.9) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/1048576 359.4 MB/s (341.3) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/2097152 311.6 MB/s (283.1) ran on core 1
+[R] cpu_bw/memcpy/heap/c1/4194304 254.9 MB/s (252.4) ran on core 1
+[R] cpu_bw/memset/heap/c1/4096 2086 MB/s (2070) ran on core 1
+[R] cpu_bw/memset/heap/c1/8192 2114 MB/s (2113) ran on core 1
+[R] cpu_bw/memset/heap/c1/16384 2125 MB/s (1972) ran on core 1
+[R] cpu_bw/memset/heap/c1/32768 889 MB/s (829.5) ran on core 1
+[R] cpu_bw/memset/heap/c1/65536 755.9 MB/s (742) ran on core 1
+[R] cpu_bw/memset/heap/c1/131072 721.2 MB/s (620.9) ran on core 1
+[R] cpu_bw/memset/heap/c1/262144 689.7 MB/s (616) ran on core 1
+[R] cpu_bw/memset/heap/c1/524288 689 MB/s (612) ran on core 1
+[R] cpu_bw/memset/heap/c1/1048576 685.6 MB/s (608.4) ran on core 1
+[R] cpu_bw/memset/heap/c1/2097152 678.9 MB/s (616.1) ran on core 1
+[R] cpu_bw/memset/heap/c1/4194304 649.9 MB/s (637.5) ran on core 1
+[R] cpu_bw/memset/heap/c1/8388608 643.3 MB/s (621.7) ran on core 1
+[  4.3 s] cpu_bw heap core 2
+[R] cpu_bw/read_ldm/heap/c2/4096 4155 MB/s (4154) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/8192 4220 MB/s (4219) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/16384 4253 MB/s (4253) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/32768 4196 MB/s (4155) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/65536 1103 MB/s (1103) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/131072 963.8 MB/s (961.6) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/262144 886.2 MB/s (882.4) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/524288 853.8 MB/s (833.7) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/1048576 837.9 MB/s (828) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/2097152 691.2 MB/s (656.4) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/4194304 549.5 MB/s (548.9) ran on core 2
+[R] cpu_bw/read_ldm/heap/c2/8388608 521.8 MB/s (511.4) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/4096 4154 MB/s (4154) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/8192 4219 MB/s (4219) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/16384 4253 MB/s (4253) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/32768 4247 MB/s (4230) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/65536 1075 MB/s (1070) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/131072 943 MB/s (906.2) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/262144 870.2 MB/s (845.9) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/524288 825.9 MB/s (805.2) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/1048576 807.8 MB/s (796.9) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/2097152 794.3 MB/s (790.6) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/4194304 807.5 MB/s (792.9) ran on core 2
+[R] cpu_bw/write_stm/heap/c2/8388608 796.6 MB/s (791.6) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/4096 2520 MB/s (2520) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/8192 2546 MB/s (2501) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/16384 2529 MB/s (2527) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/32768 499.9 MB/s (498.7) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/65536 564.3 MB/s (554.5) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/131072 597.5 MB/s (591.1) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/262144 619 MB/s (609.9) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/524288 601.8 MB/s (593.7) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/1048576 593.4 MB/s (574.1) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/2097152 348.9 MB/s (312.6) ran on core 2
+[R] cpu_bw/copy_ldmstm/heap/c2/4194304 229.9 MB/s (227.4) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/4096 795.8 MB/s (795.8) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/8192 799.9 MB/s (799.5) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/16384 796.7 MB/s (796.3) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/32768 455 MB/s (446.5) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/65536 456.6 MB/s (452.4) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/131072 459.3 MB/s (455.9) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/262144 456.2 MB/s (456.2) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/524288 457.9 MB/s (457.5) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/1048576 445 MB/s (413.6) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/2097152 316.9 MB/s (305) ran on core 2
+[R] cpu_bw/memcpy/heap/c2/4194304 224.1 MB/s (223) ran on core 2
+[R] cpu_bw/memset/heap/c2/4096 2086 MB/s (2086) ran on core 2
+[R] cpu_bw/memset/heap/c2/8192 2115 MB/s (2115) ran on core 2
+[R] cpu_bw/memset/heap/c2/16384 2129 MB/s (2129) ran on core 2
+[R] cpu_bw/memset/heap/c2/32768 2134 MB/s (2133) ran on core 2
+[R] cpu_bw/memset/heap/c2/65536 1049 MB/s (1049) ran on core 2
+[R] cpu_bw/memset/heap/c2/131072 901.5 MB/s (891.4) ran on core 2
+[R] cpu_bw/memset/heap/c2/262144 834.5 MB/s (831.8) ran on core 2
+[R] cpu_bw/memset/heap/c2/524288 811.2 MB/s (807.8) ran on core 2
+[R] cpu_bw/memset/heap/c2/1048576 815 MB/s (809.3) ran on core 2
+[R] cpu_bw/memset/heap/c2/2097152 792.6 MB/s (788.9) ran on core 2
+[R] cpu_bw/memset/heap/c2/4194304 778 MB/s (774.6) ran on core 2
+[R] cpu_bw/memset/heap/c2/8388608 793.4 MB/s (789.6) ran on core 2
+[  5.8 s] cpu_bw linear core 0
+[R] cpu_bw/read_ldm/linear/c0/4096 4155 MB/s (4154) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/8192 4220 MB/s (4219) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/16384 4153 MB/s (4153) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/32768 1167 MB/s (1157) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/65536 965.8 MB/s (958) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/131072 888.4 MB/s (884.1) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/262144 855.3 MB/s (853.7) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/524288 842.4 MB/s (841.9) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/1048576 828.9 MB/s (817.6) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/2097152 652.7 MB/s (634.8) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/4194304 556.3 MB/s (541) ran on core 0
+[R] cpu_bw/read_ldm/linear/c0/8388608 519.5 MB/s (517.1) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/4096 4154 MB/s (4153) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/8192 4219 MB/s (4219) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/16384 4200 MB/s (4195) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/32768 1135 MB/s (1118) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/65536 924 MB/s (887.5) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/131072 860.6 MB/s (850.1) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/262144 821.7 MB/s (818.6) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/524288 814.4 MB/s (801.3) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/1048576 814.3 MB/s (795) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/2097152 797.8 MB/s (792.5) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/4194304 792.9 MB/s (787.8) ran on core 0
+[R] cpu_bw/write_stm/linear/c0/8388608 794.1 MB/s (792.2) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/4096 2520 MB/s (2520) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/8192 2490 MB/s (2486) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/16384 630.7 MB/s (630.3) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/32768 655.6 MB/s (645.8) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/65536 637.7 MB/s (636.4) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/131072 636.4 MB/s (629) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/262144 631.9 MB/s (617.9) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/524288 620.6 MB/s (615.1) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/1048576 591.9 MB/s (567.3) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/2097152 453.4 MB/s (434.4) ran on core 0
+[R] cpu_bw/copy_ldmstm/linear/c0/4194304 329.9 MB/s (327.3) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/4096 795.8 MB/s (795.8) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/8192 793.6 MB/s (784.5) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/16384 471 MB/s (468.8) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/32768 466.8 MB/s (466.5) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/65536 469.2 MB/s (465.8) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/131072 465.4 MB/s (465.2) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/262144 466.1 MB/s (459.7) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/524288 461.8 MB/s (457) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/1048576 462.3 MB/s (454.7) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/2097152 397.2 MB/s (384.3) ran on core 0
+[R] cpu_bw/memcpy/linear/c0/4194304 322.4 MB/s (315.5) ran on core 0
+[R] cpu_bw/memset/linear/c0/4096 2086 MB/s (2086) ran on core 0
+[R] cpu_bw/memset/linear/c0/8192 2115 MB/s (2115) ran on core 0
+[R] cpu_bw/memset/linear/c0/16384 2125 MB/s (2124) ran on core 0
+[R] cpu_bw/memset/linear/c0/32768 1074 MB/s (1072) ran on core 0
+[R] cpu_bw/memset/linear/c0/65536 905.9 MB/s (888.8) ran on core 0
+[R] cpu_bw/memset/linear/c0/131072 835 MB/s (815.3) ran on core 0
+[R] cpu_bw/memset/linear/c0/262144 809.8 MB/s (805) ran on core 0
+[R] cpu_bw/memset/linear/c0/524288 802.6 MB/s (793.3) ran on core 0
+[R] cpu_bw/memset/linear/c0/1048576 791.1 MB/s (767.2) ran on core 0
+[R] cpu_bw/memset/linear/c0/2097152 816.7 MB/s (793.9) ran on core 0
+[R] cpu_bw/memset/linear/c0/4194304 795.1 MB/s (790.7) ran on core 0
+[R] cpu_bw/memset/linear/c0/8388608 795.3 MB/s (794.1) ran on core 0
+[  7.3 s] cpu_bw linear core 1
+[R] cpu_bw/read_ldm/linear/c1/4096 4151 MB/s (4093) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/8192 4219 MB/s (4196) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/16384 4069 MB/s (4009) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/32768 937 MB/s (904.4) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/65536 785.8 MB/s (782.1) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/131072 728.7 MB/s (725.6) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/262144 713.8 MB/s (713.3) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/524288 717.8 MB/s (629.6) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/1048576 675.2 MB/s (613.8) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/2097152 520.1 MB/s (492.4) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/4194304 435.4 MB/s (430.8) ran on core 1
+[R] cpu_bw/read_ldm/linear/c1/8388608 415 MB/s (409.3) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/4096 4153 MB/s (4082) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/8192 4219 MB/s (4218) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/16384 4186 MB/s (4124) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/32768 909.3 MB/s (896.7) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/65536 757.9 MB/s (745.9) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/131072 703 MB/s (622.5) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/262144 690.1 MB/s (617.6) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/524288 693.3 MB/s (614.4) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/1048576 686.1 MB/s (608.5) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/2097152 695.2 MB/s (613.9) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/4194304 644.4 MB/s (641) ran on core 1
+[R] cpu_bw/write_stm/linear/c1/8388608 644.2 MB/s (627.5) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/4096 2520 MB/s (2491) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/8192 2475 MB/s (2455) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/16384 518.3 MB/s (507.6) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/32768 510.1 MB/s (506.8) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/65536 505.5 MB/s (503.2) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/131072 514.1 MB/s (500.6) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/262144 501.7 MB/s (500.6) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/524288 503.5 MB/s (493.5) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/1048576 478.6 MB/s (464.8) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/2097152 368 MB/s (357) ran on core 1
+[R] cpu_bw/copy_ldmstm/linear/c1/4194304 261.3 MB/s (255.9) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/4096 678 MB/s (604.3) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/8192 684.7 MB/s (593.3) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/16384 393 MB/s (370.9) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/32768 392.1 MB/s (363.1) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/65536 388.2 MB/s (364.1) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/131072 386.9 MB/s (363.2) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/262144 360.3 MB/s (359.9) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/524288 359 MB/s (355.4) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/1048576 357.2 MB/s (334.6) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/2097152 302.3 MB/s (282) ran on core 1
+[R] cpu_bw/memcpy/linear/c1/4194304 256 MB/s (249.1) ran on core 1
+[R] cpu_bw/memset/linear/c1/4096 2086 MB/s (2058) ran on core 1
+[R] cpu_bw/memset/linear/c1/8192 2101 MB/s (2098) ran on core 1
+[R] cpu_bw/memset/linear/c1/16384 2108 MB/s (2082) ran on core 1
+[R] cpu_bw/memset/linear/c1/32768 873.8 MB/s (760.3) ran on core 1
+[R] cpu_bw/memset/linear/c1/65536 760.2 MB/s (738.6) ran on core 1
+[R] cpu_bw/memset/linear/c1/131072 672.1 MB/s (618.1) ran on core 1
+[R] cpu_bw/memset/linear/c1/262144 688.1 MB/s (616.9) ran on core 1
+[R] cpu_bw/memset/linear/c1/524288 685.5 MB/s (610.7) ran on core 1
+[R] cpu_bw/memset/linear/c1/1048576 696.3 MB/s (607) ran on core 1
+[R] cpu_bw/memset/linear/c1/2097152 690.3 MB/s (601.6) ran on core 1
+[R] cpu_bw/memset/linear/c1/4194304 646.4 MB/s (641.9) ran on core 1
+[R] cpu_bw/memset/linear/c1/8388608 641.9 MB/s (624.6) ran on core 1
+[  9.1 s] cpu_bw linear core 2
+[R] cpu_bw/read_ldm/linear/c2/4096 4155 MB/s (4154) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/8192 4220 MB/s (4219) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/16384 4253 MB/s (4253) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/32768 4194 MB/s (4194) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/65536 1163 MB/s (1162) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/131072 961 MB/s (957.7) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/262144 889.5 MB/s (882.4) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/524288 858.6 MB/s (855.7) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/1048576 835.8 MB/s (833.2) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/2097152 668 MB/s (627.5) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/4194304 554.8 MB/s (546.6) ran on core 2
+[R] cpu_bw/read_ldm/linear/c2/8388608 522.7 MB/s (511.6) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/4096 4154 MB/s (4154) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/8192 4219 MB/s (4219) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/16384 4253 MB/s (4252) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/32768 4241 MB/s (4231) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/65536 1088 MB/s (1085) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/131072 914.1 MB/s (902.8) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/262144 859.8 MB/s (853.7) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/524288 810.9 MB/s (797.8) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/1048576 790.8 MB/s (771.6) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/2097152 808.5 MB/s (801.6) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/4194304 810.1 MB/s (789.4) ran on core 2
+[R] cpu_bw/write_stm/linear/c2/8388608 800.4 MB/s (794.2) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/4096 2520 MB/s (2518) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/8192 2546 MB/s (2546) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/16384 2527 MB/s (2520) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/32768 529.9 MB/s (522.3) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/65536 593.4 MB/s (580.3) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/131072 612.6 MB/s (609.7) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/262144 629.6 MB/s (629.2) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/524288 596.6 MB/s (572.3) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/1048576 607.1 MB/s (531.8) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/2097152 389.3 MB/s (327.6) ran on core 2
+[R] cpu_bw/copy_ldmstm/linear/c2/4194304 227.1 MB/s (223.6) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/4096 795.8 MB/s (795.8) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/8192 800 MB/s (800) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/16384 800 MB/s (799.6) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/32768 459.3 MB/s (452.4) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/65536 466.9 MB/s (459) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/131072 462 MB/s (458.2) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/262144 456.5 MB/s (447.3) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/524288 457.1 MB/s (439.7) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/1048576 451.9 MB/s (451.7) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/2097152 318.2 MB/s (304.6) ran on core 2
+[R] cpu_bw/memcpy/linear/c2/4194304 225.1 MB/s (224.2) ran on core 2
+[R] cpu_bw/memset/linear/c2/4096 2086 MB/s (2086) ran on core 2
+[R] cpu_bw/memset/linear/c2/8192 2115 MB/s (2115) ran on core 2
+[R] cpu_bw/memset/linear/c2/16384 2129 MB/s (2129) ran on core 2
+[R] cpu_bw/memset/linear/c2/32768 2134 MB/s (2133) ran on core 2
+[R] cpu_bw/memset/linear/c2/65536 1049 MB/s (1024) ran on core 2
+[R] cpu_bw/memset/linear/c2/131072 897.4 MB/s (888.7) ran on core 2
+[R] cpu_bw/memset/linear/c2/262144 839.5 MB/s (834.4) ran on core 2
+[R] cpu_bw/memset/linear/c2/524288 814.8 MB/s (812.2) ran on core 2
+[R] cpu_bw/memset/linear/c2/1048576 803.8 MB/s (798.3) ran on core 2
+[R] cpu_bw/memset/linear/c2/2097152 805.9 MB/s (798.8) ran on core 2
+[R] cpu_bw/memset/linear/c2/4194304 810.4 MB/s (785.4) ran on core 2
+[R] cpu_bw/memset/linear/c2/8388608 796.7 MB/s (787.8) ran on core 2
+[ 10.6 s] cpu_bw qtm core 0
+[R] cpu_bw/read_ldm/qtm/c0/4096 4155 MB/s (4154) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/8192 4220 MB/s (4219) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/16384 4072 MB/s (4044) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/32768 1180 MB/s (1175) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/65536 966.3 MB/s (923.8) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/131072 893.9 MB/s (882) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/262144 855.9 MB/s (854.4) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/524288 842.5 MB/s (840.2) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/1048576 833.7 MB/s (833.4) ran on core 0
+[R] cpu_bw/read_ldm/qtm/c0/2097152 819.9 MB/s (819) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/4096 4154 MB/s (4154) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/8192 4219 MB/s (4219) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/16384 4202 MB/s (4200) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/32768 1540 MB/s (1525) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/65536 1319 MB/s (1317) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/131072 1237 MB/s (1236) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/262144 1203 MB/s (1202) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/524288 1183 MB/s (1180) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/1048576 1175 MB/s (1168) ran on core 0
+[R] cpu_bw/write_stm/qtm/c0/2097152 1173 MB/s (1172) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/4096 2520 MB/s (2520) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/8192 2477 MB/s (2468) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/16384 696.9 MB/s (694.2) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/32768 671.2 MB/s (669.7) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/65536 656.4 MB/s (652.3) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/131072 649.2 MB/s (648.5) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/262144 647.4 MB/s (645.7) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/524288 645.6 MB/s (643.8) ran on core 0
+[R] cpu_bw/copy_ldmstm/qtm/c0/1048576 642.5 MB/s (640.6) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/4096 795.8 MB/s (795.7) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/8192 796.4 MB/s (794.3) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/16384 471.9 MB/s (470.2) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/32768 468.2 MB/s (467.3) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/65536 469.9 MB/s (467) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/131072 470.2 MB/s (467.4) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/262144 468 MB/s (462.2) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/524288 468.6 MB/s (468.2) ran on core 0
+[R] cpu_bw/memcpy/qtm/c0/1048576 468 MB/s (467.6) ran on core 0
+[R] cpu_bw/memset/qtm/c0/4096 2015 MB/s (2015) ran on core 0
+[R] cpu_bw/memset/qtm/c0/8192 2077 MB/s (2077) ran on core 0
+[R] cpu_bw/memset/qtm/c0/16384 2109 MB/s (2107) ran on core 0
+[R] cpu_bw/memset/qtm/c0/32768 1453 MB/s (1447) ran on core 0
+[R] cpu_bw/memset/qtm/c0/65536 1304 MB/s (1296) ran on core 0
+[R] cpu_bw/memset/qtm/c0/131072 1271 MB/s (1255) ran on core 0
+[R] cpu_bw/memset/qtm/c0/262144 1248 MB/s (1245) ran on core 0
+[R] cpu_bw/memset/qtm/c0/524288 1234 MB/s (1234) ran on core 0
+[R] cpu_bw/memset/qtm/c0/1048576 1229 MB/s (1229) ran on core 0
+[R] cpu_bw/memset/qtm/c0/2097152 1214 MB/s (1208) ran on core 0
+[ 11.7 s] cpu_bw qtm core 1
+[R] cpu_bw/read_ldm/qtm/c1/4096 4155 MB/s (4154) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/8192 4219 MB/s (4160) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/16384 3981 MB/s (3915) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/32768 907.3 MB/s (880.9) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/65536 772.2 MB/s (771.9) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/131072 713.6 MB/s (711.6) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/262144 712.9 MB/s (701.5) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/524288 694.6 MB/s (623) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/1048576 683.2 MB/s (617.3) ran on core 1
+[R] cpu_bw/read_ldm/qtm/c1/2097152 698.8 MB/s (619.1) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/4096 4154 MB/s (4154) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/8192 4219 MB/s (4201) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/16384 3994 MB/s (3794) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/32768 1518 MB/s (1140) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/65536 1027 MB/s (1023) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/131072 992.9 MB/s (981.4) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/262144 966.2 MB/s (948.8) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/524288 956.2 MB/s (949.3) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/1048576 950.9 MB/s (944.3) ran on core 1
+[R] cpu_bw/write_stm/qtm/c1/2097152 950.7 MB/s (941.3) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/4096 2517 MB/s (2499) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/8192 2484 MB/s (2476) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/16384 610 MB/s (541.6) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/32768 525.9 MB/s (524.9) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/65536 521 MB/s (516.6) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/131072 512.9 MB/s (510.8) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/262144 510.1 MB/s (506.5) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/524288 511.5 MB/s (504.5) ran on core 1
+[R] cpu_bw/copy_ldmstm/qtm/c1/1048576 505.7 MB/s (500.8) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/4096 671.4 MB/s (605) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/8192 671.9 MB/s (602.5) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/16384 397.8 MB/s (378.6) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/32768 392.3 MB/s (366) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/65536 391.7 MB/s (366.3) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/131072 395.8 MB/s (361.4) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/262144 365.1 MB/s (360.6) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/524288 368.3 MB/s (357.3) ran on core 1
+[R] cpu_bw/memcpy/qtm/c1/1048576 360 MB/s (357.6) ran on core 1
+[R] cpu_bw/memset/qtm/c1/4096 2052 MB/s (1985) ran on core 1
+[R] cpu_bw/memset/qtm/c1/8192 2099 MB/s (1971) ran on core 1
+[R] cpu_bw/memset/qtm/c1/16384 2057 MB/s (2053) ran on core 1
+[R] cpu_bw/memset/qtm/c1/32768 1349 MB/s (1106) ran on core 1
+[R] cpu_bw/memset/qtm/c1/65536 1033 MB/s (1033) ran on core 1
+[R] cpu_bw/memset/qtm/c1/131072 1006 MB/s (1002) ran on core 1
+[R] cpu_bw/memset/qtm/c1/262144 991.8 MB/s (991.4) ran on core 1
+[R] cpu_bw/memset/qtm/c1/524288 987.5 MB/s (985.4) ran on core 1
+[R] cpu_bw/memset/qtm/c1/1048576 994.1 MB/s (986) ran on core 1
+[R] cpu_bw/memset/qtm/c1/2097152 983.2 MB/s (978.2) ran on core 1
+[ 12.8 s] cpu_bw qtm core 2
+[R] cpu_bw/read_ldm/qtm/c2/4096 4155 MB/s (4155) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/8192 4220 MB/s (4220) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/16384 4253 MB/s (4253) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/32768 4192 MB/s (4173) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/65536 1179 MB/s (1175) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/131072 959 MB/s (957.7) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/262144 883.7 MB/s (883.7) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/524288 852.5 MB/s (851.9) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/1048576 836.7 MB/s (836) ran on core 2
+[R] cpu_bw/read_ldm/qtm/c2/2097152 829.2 MB/s (826.9) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/4096 4154 MB/s (4154) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/8192 4219 MB/s (4219) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/16384 4251 MB/s (4251) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/32768 4242 MB/s (4237) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/65536 1532 MB/s (1521) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/131072 1330 MB/s (1317) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/262144 1232 MB/s (1226) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/524288 1205 MB/s (1199) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/1048576 1186 MB/s (1184) ran on core 2
+[R] cpu_bw/write_stm/qtm/c2/2097152 1177 MB/s (1175) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/4096 2521 MB/s (2520) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/8192 2546 MB/s (2546) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/16384 2526 MB/s (2521) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/32768 718.5 MB/s (693) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/65536 670.3 MB/s (670.1) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/131072 656.3 MB/s (654.6) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/262144 649.7 MB/s (646.2) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/524288 647.1 MB/s (647) ran on core 2
+[R] cpu_bw/copy_ldmstm/qtm/c2/1048576 643.2 MB/s (642.9) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/4096 795.8 MB/s (795.7) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/8192 800 MB/s (800) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/16384 799.9 MB/s (798.4) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/32768 502.1 MB/s (476.7) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/65536 472.3 MB/s (467.9) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/131072 468.4 MB/s (467.6) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/262144 467.6 MB/s (467.3) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/524288 469.1 MB/s (468.3) ran on core 2
+[R] cpu_bw/memcpy/qtm/c2/1048576 468.3 MB/s (468.1) ran on core 2
+[R] cpu_bw/memset/qtm/c2/4096 2086 MB/s (2086) ran on core 2
+[R] cpu_bw/memset/qtm/c2/8192 2115 MB/s (2115) ran on core 2
+[R] cpu_bw/memset/qtm/c2/16384 2129 MB/s (2129) ran on core 2
+[R] cpu_bw/memset/qtm/c2/32768 2135 MB/s (2134) ran on core 2
+[R] cpu_bw/memset/qtm/c2/65536 1448 MB/s (1381) ran on core 2
+[R] cpu_bw/memset/qtm/c2/131072 1320 MB/s (1320) ran on core 2
+[R] cpu_bw/memset/qtm/c2/262144 1267 MB/s (1265) ran on core 2
+[R] cpu_bw/memset/qtm/c2/524288 1242 MB/s (1240) ran on core 2
+[R] cpu_bw/memset/qtm/c2/1048576 1236 MB/s (1232) ran on core 2
+[R] cpu_bw/memset/qtm/c2/2097152 1228 MB/s (1226) ran on core 2
+[ 13.7 s] cpu_bw vram core 0
+[R] cpu_bw/read_ldm/vram/c0/4096 4155 MB/s (4154) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/8192 4219 MB/s (4218) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/16384 4110 MB/s (3980) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/32768 1149 MB/s (1140) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/65536 962.1 MB/s (961.9) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/131072 895.3 MB/s (888.9) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/262144 854.4 MB/s (847.4) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/524288 840.1 MB/s (838.4) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/1048576 831.4 MB/s (829.4) ran on core 0
+[R] cpu_bw/read_ldm/vram/c0/2097152 681.9 MB/s (669.5) ran on core 0
+[ 13.9 s] cpu_bw vram core 1
+[R] cpu_bw/read_ldm/vram/c1/4096 4154 MB/s (3945) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/8192 4219 MB/s (4119) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/16384 3940 MB/s (3508) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/32768 934.2 MB/s (909.6) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/65536 780.6 MB/s (779.9) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/131072 729.2 MB/s (715.3) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/262144 724.6 MB/s (714.2) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/524288 710.5 MB/s (622.3) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/1048576 618.5 MB/s (597.5) ran on core 1
+[R] cpu_bw/read_ldm/vram/c1/2097152 524.6 MB/s (519.7) ran on core 1
+[ 14.2 s] cpu_bw vram core 2
+[R] cpu_bw/read_ldm/vram/c2/4096 4154 MB/s (4153) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/8192 4220 MB/s (4220) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/16384 4253 MB/s (4253) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/32768 4197 MB/s (4158) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/65536 1171 MB/s (1133) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/131072 965 MB/s (957.2) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/262144 886.8 MB/s (885.8) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/524288 856.6 MB/s (854.2) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/1048576 830.6 MB/s (828.8) ran on core 2
+[R] cpu_bw/read_ldm/vram/c2/2097152 682.2 MB/s (658.7) ran on core 2
+[ 14.4 s] cpu_xcopy
+[R] cpu_xcopy/memcpy/heap>qtm/c0/1048576 451.3 MB/s (444.6) 
+[R] cpu_xcopy/copy_ldmstm/heap>qtm/c0/1048576 635.3 MB/s (632.5) 
+[R] cpu_xcopy/memcpy/qtm>heap/c0/1048576 464.1 MB/s (460.9) 
+[R] cpu_xcopy/copy_ldmstm/qtm>heap/c0/1048576 631 MB/s (624.4) 
+[R] cpu_xcopy/memcpy/linear>qtm/c0/1048576 452.6 MB/s (447.5) 
+[R] cpu_xcopy/copy_ldmstm/linear>qtm/c0/1048576 631.3 MB/s (630.4) 
+[R] cpu_xcopy/memcpy/qtm>linear/c0/1048576 466.4 MB/s (460.2) 
+[R] cpu_xcopy/copy_ldmstm/qtm>linear/c0/1048576 629.5 MB/s (622) 
+[R] cpu_xcopy/memcpy/heap>linear/c0/1048576 466.4 MB/s (462.7) 
+[R] cpu_xcopy/copy_ldmstm/heap>linear/c0/1048576 619.4 MB/s (618.2) 
+[R] cpu_xcopy/memcpy/linear>heap/c0/1048576 466.5 MB/s (465.2) 
+[R] cpu_xcopy/copy_ldmstm/linear>heap/c0/1048576 621.9 MB/s (620.9) 
+[R] cpu_xcopy/memcpy/vram>heap/c0/1048576 452.3 MB/s (444.8) 
+[R] cpu_xcopy/copy_ldmstm/vram>heap/c0/1048576 602.7 MB/s (589.6) 
+[R] cpu_xcopy/memcpy/vram>qtm/c0/1048576 466.8 MB/s (465.9) 
+[R] cpu_xcopy/copy_ldmstm/vram>qtm/c0/1048576 636.6 MB/s (635.8) 
+[ 14.8 s] cpu_lat heap
+[R] cpu_lat/chase/heap/c0/4096 4.975 ns 
+[R] cpu_lat/chase/heap/c1/4096 5.071 ns 
+[R] cpu_lat/chase/heap/c2/4096 4.975 ns 
+[R] cpu_lat/chase/heap/c0/8192 4.98 ns 
+[R] cpu_lat/chase/heap/c1/8192 5.086 ns 
+[R] cpu_lat/chase/heap/c2/8192 4.974 ns 
+[R] cpu_lat/chase/heap/c0/16384 5.035 ns 
+[R] cpu_lat/chase/heap/c1/16384 5.282 ns 
+[R] cpu_lat/chase/heap/c2/16384 4.975 ns 
+[R] cpu_lat/chase/heap/c0/32768 28.55 ns 
+[R] cpu_lat/chase/heap/c1/32768 35.49 ns 
+[R] cpu_lat/chase/heap/c2/32768 5.003 ns 
+[R] cpu_lat/chase/heap/c0/65536 33.29 ns 
+[R] cpu_lat/chase/heap/c1/65536 41.56 ns 
+[R] cpu_lat/chase/heap/c2/65536 28.53 ns 
+[R] cpu_lat/chase/heap/c0/131072 33.73 ns 
+[R] cpu_lat/chase/heap/c1/131072 41.81 ns 
+[R] cpu_lat/chase/heap/c2/131072 33.21 ns 
+[R] cpu_lat/chase/heap/c0/262144 33.71 ns 
+[R] cpu_lat/chase/heap/c1/262144 41.94 ns 
+[R] cpu_lat/chase/heap/c2/262144 33.6 ns 
+[R] cpu_lat/chase/heap/c0/524288 33.72 ns 
+[R] cpu_lat/chase/heap/c1/524288 43.23 ns 
+[R] cpu_lat/chase/heap/c2/524288 33.83 ns 
+[R] cpu_lat/chase/heap/c0/1048576 35.2 ns 
+[R] cpu_lat/chase/heap/c1/1048576 43.37 ns 
+[R] cpu_lat/chase/heap/c2/1048576 33.79 ns 
+[R] cpu_lat/chase/heap/c0/2097152 62.56 ns 
+[R] cpu_lat/chase/heap/c1/2097152 79.18 ns 
+[R] cpu_lat/chase/heap/c2/2097152 52.79 ns 
+[R] cpu_lat/chase/heap/c0/4194304 160.6 ns 
+[R] cpu_lat/chase/heap/c1/4194304 204.7 ns 
+[R] cpu_lat/chase/heap/c2/4194304 160.8 ns 
+[R] cpu_lat/chase/heap/c0/8388608 195.4 ns 
+[R] cpu_lat/chase/heap/c1/8388608 244.6 ns 
+[R] cpu_lat/chase/heap/c2/8388608 195.2 ns 
+[ 16.3 s] cpu_lat linear
+[R] cpu_lat/chase/linear/c0/4096 4.975 ns 
+[R] cpu_lat/chase/linear/c1/4096 5.001 ns 
+[R] cpu_lat/chase/linear/c2/4096 4.974 ns 
+[R] cpu_lat/chase/linear/c0/8192 4.979 ns 
+[R] cpu_lat/chase/linear/c1/8192 5.02 ns 
+[R] cpu_lat/chase/linear/c2/8192 4.974 ns 
+[R] cpu_lat/chase/linear/c0/16384 5.04 ns 
+[R] cpu_lat/chase/linear/c1/16384 5.292 ns 
+[R] cpu_lat/chase/linear/c2/16384 4.975 ns 
+[R] cpu_lat/chase/linear/c0/32768 28.55 ns 
+[R] cpu_lat/chase/linear/c1/32768 35.53 ns 
+[R] cpu_lat/chase/linear/c2/32768 4.999 ns 
+[R] cpu_lat/chase/linear/c0/65536 33.55 ns 
+[R] cpu_lat/chase/linear/c1/65536 41.12 ns 
+[R] cpu_lat/chase/linear/c2/65536 28.57 ns 
+[R] cpu_lat/chase/linear/c0/131072 33.72 ns 
+[R] cpu_lat/chase/linear/c1/131072 41.82 ns 
+[R] cpu_lat/chase/linear/c2/131072 33.22 ns 
+[R] cpu_lat/chase/linear/c0/262144 34 ns 
+[R] cpu_lat/chase/linear/c1/262144 41.9 ns 
+[R] cpu_lat/chase/linear/c2/262144 33.6 ns 
+[R] cpu_lat/chase/linear/c0/524288 33.62 ns 
+[R] cpu_lat/chase/linear/c1/524288 43.53 ns 
+[R] cpu_lat/chase/linear/c2/524288 33.99 ns 
+[R] cpu_lat/chase/linear/c0/1048576 35.47 ns 
+[R] cpu_lat/chase/linear/c1/1048576 43.49 ns 
+[R] cpu_lat/chase/linear/c2/1048576 33.79 ns 
+[R] cpu_lat/chase/linear/c0/2097152 54.5 ns 
+[R] cpu_lat/chase/linear/c1/2097152 69.69 ns 
+[R] cpu_lat/chase/linear/c2/2097152 52.38 ns 
+[R] cpu_lat/chase/linear/c0/4194304 160.2 ns 
+[R] cpu_lat/chase/linear/c1/4194304 203.2 ns 
+[R] cpu_lat/chase/linear/c2/4194304 162.1 ns 
+[R] cpu_lat/chase/linear/c0/8388608 194.2 ns 
+[R] cpu_lat/chase/linear/c1/8388608 246.3 ns 
+[R] cpu_lat/chase/linear/c2/8388608 195.4 ns 
+[ 17.9 s] cpu_lat qtm
+[R] cpu_lat/chase/qtm/c0/4096 5.056 ns 
+[R] cpu_lat/chase/qtm/c1/4096 5.185 ns 
+[R] cpu_lat/chase/qtm/c2/4096 4.975 ns 
+[R] cpu_lat/chase/qtm/c0/8192 4.98 ns 
+[R] cpu_lat/chase/qtm/c1/8192 4.979 ns 
+[R] cpu_lat/chase/qtm/c2/8192 4.975 ns 
+[R] cpu_lat/chase/qtm/c0/16384 5.039 ns 
+[R] cpu_lat/chase/qtm/c1/16384 5.09 ns 
+[R] cpu_lat/chase/qtm/c2/16384 4.975 ns 
+[R] cpu_lat/chase/qtm/c0/32768 28.56 ns 
+[R] cpu_lat/chase/qtm/c1/32768 35.29 ns 
+[R] cpu_lat/chase/qtm/c2/32768 5.083 ns 
+[R] cpu_lat/chase/qtm/c0/65536 33.21 ns 
+[R] cpu_lat/chase/qtm/c1/65536 41.62 ns 
+[R] cpu_lat/chase/qtm/c2/65536 28.57 ns 
+[R] cpu_lat/chase/qtm/c0/131072 33.83 ns 
+[R] cpu_lat/chase/qtm/c1/131072 41.77 ns 
+[R] cpu_lat/chase/qtm/c2/131072 33.22 ns 
+[R] cpu_lat/chase/qtm/c0/262144 33.83 ns 
+[R] cpu_lat/chase/qtm/c1/262144 41.9 ns 
+[R] cpu_lat/chase/qtm/c2/262144 33.61 ns 
+[R] cpu_lat/chase/qtm/c0/524288 33.6 ns 
+[R] cpu_lat/chase/qtm/c1/524288 41.71 ns 
+[R] cpu_lat/chase/qtm/c2/524288 33.67 ns 
+[R] cpu_lat/chase/qtm/c0/1048576 33.96 ns 
+[R] cpu_lat/chase/qtm/c1/1048576 43.23 ns 
+[R] cpu_lat/chase/qtm/c2/1048576 33.65 ns 
+[R] cpu_lat/chase/qtm/c0/2097152 35.87 ns 
+[R] cpu_lat/chase/qtm/c1/2097152 47.15 ns 
+[R] cpu_lat/chase/qtm/c2/2097152 36.9 ns 
+[ 18.5 s] cpu_lat vram
+[R] cpu_lat/chase/vram/c0/4096 4.975 ns 
+[R] cpu_lat/chase/vram/c1/4096 5.255 ns 
+[R] cpu_lat/chase/vram/c2/4096 4.975 ns 
+[R] cpu_lat/chase/vram/c0/8192 4.98 ns 
+[R] cpu_lat/chase/vram/c1/8192 5.01 ns 
+[R] cpu_lat/chase/vram/c2/8192 4.975 ns 
+[R] cpu_lat/chase/vram/c0/16384 5.039 ns 
+[R] cpu_lat/chase/vram/c1/16384 5.045 ns 
+[R] cpu_lat/chase/vram/c2/16384 4.975 ns 
+[R] cpu_lat/chase/vram/c0/32768 28.84 ns 
+[R] cpu_lat/chase/vram/c1/32768 35.32 ns 
+[R] cpu_lat/chase/vram/c2/32768 4.996 ns 
+[R] cpu_lat/chase/vram/c0/65536 33.3 ns 
+[R] cpu_lat/chase/vram/c1/65536 41.31 ns 
+[R] cpu_lat/chase/vram/c2/65536 28.56 ns 
+[R] cpu_lat/chase/vram/c0/131072 33.83 ns 
+[R] cpu_lat/chase/vram/c1/131072 41.87 ns 
+[R] cpu_lat/chase/vram/c2/131072 33.22 ns 
+[R] cpu_lat/chase/vram/c0/262144 33.83 ns 
+[R] cpu_lat/chase/vram/c1/262144 41.63 ns 
+[R] cpu_lat/chase/vram/c2/262144 33.61 ns 
+[R] cpu_lat/chase/vram/c0/524288 33.72 ns 
+[R] cpu_lat/chase/vram/c1/524288 43.62 ns 
+[R] cpu_lat/chase/vram/c2/524288 33.6 ns 
+[R] cpu_lat/chase/vram/c0/1048576 34.05 ns 
+[R] cpu_lat/chase/vram/c1/1048576 44.28 ns 
+[R] cpu_lat/chase/vram/c2/1048576 33.67 ns 
+[R] cpu_lat/chase/vram/c0/2097152 45.68 ns 
+[R] cpu_lat/chase/vram/c1/2097152 59.37 ns 
+[R] cpu_lat/chase/vram/c2/2097152 45.28 ns 
+[ 19.2 s] cpu_rand heap
+[R] cpu_rand/rand_read/heap/c0/16384 14.34 ns (69.75) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c0/16384 10.59 ns (94.41) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c1/16384 18.67 ns (53.55) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c1/16384 13.45 ns (74.37) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c2/16384 14.3 ns (69.94) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c2/16384 10.57 ns (94.62) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c0/262144 41.29 ns (24.22) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c0/262144 108.8 ns (9.19) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c1/262144 52.17 ns (19.17) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c1/262144 134.2 ns (7.45) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c2/262144 39.41 ns (25.37) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c2/262144 101.5 ns (9.853) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c0/2097152 59.82 ns (16.72) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c0/2097152 157.8 ns (6.339) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c1/2097152 80.86 ns (12.37) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c1/2097152 198.7 ns (5.033) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c2/2097152 59.97 ns (16.67) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c2/2097152 156.8 ns (6.378) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c0/8388608 190.6 ns (5.248) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c0/8388608 306.8 ns (3.259) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c1/8388608 239.9 ns (4.168) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c1/8388608 376 ns (2.66) aux = M accesses/s
+[R] cpu_rand/rand_read/heap/c2/8388608 190.5 ns (5.25) aux = M accesses/s
+[R] cpu_rand/rand_write/heap/c2/8388608 304.1 ns (3.288) aux = M accesses/s
+[ 23.0 s] cpu_rand linear
+[R] cpu_rand/rand_read/linear/c0/16384 14.4 ns (69.44) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c0/16384 10.59 ns (94.44) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c1/16384 18.7 ns (53.48) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c1/16384 13.46 ns (74.32) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c2/16384 14.3 ns (69.94) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c2/16384 10.57 ns (94.62) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c0/262144 41.28 ns (24.23) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c0/262144 109 ns (9.175) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c1/262144 52.19 ns (19.16) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c1/262144 133.7 ns (7.479) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c2/262144 39.41 ns (25.38) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c2/262144 101.5 ns (9.853) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c0/2097152 59.89 ns (16.7) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c0/2097152 158 ns (6.331) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c1/2097152 77.64 ns (12.88) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c1/2097152 199.6 ns (5.009) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c2/2097152 59.54 ns (16.8) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c2/2097152 157 ns (6.368) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c0/8388608 190.5 ns (5.25) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c0/8388608 306.6 ns (3.262) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c1/8388608 239.8 ns (4.169) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c1/8388608 376.6 ns (2.656) aux = M accesses/s
+[R] cpu_rand/rand_read/linear/c2/8388608 190.1 ns (5.261) aux = M accesses/s
+[R] cpu_rand/rand_write/linear/c2/8388608 303.8 ns (3.291) aux = M accesses/s
+[ 26.8 s] cpu_rand qtm
+[R] cpu_rand/rand_read/qtm/c0/16384 14.34 ns (69.76) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c0/16384 10.57 ns (94.62) aux = M accesses/s
+[R] cpu_rand/rand_read/qtm/c1/16384 18.3 ns (54.64) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c1/16384 13.44 ns (74.41) aux = M accesses/s
+[R] cpu_rand/rand_read/qtm/c2/16384 14.33 ns (69.78) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c2/16384 10.61 ns (94.27) aux = M accesses/s
+[R] cpu_rand/rand_read/qtm/c0/262144 41.22 ns (24.26) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c0/262144 31.71 ns (31.53) aux = M accesses/s
+[R] cpu_rand/rand_read/qtm/c1/262144 52.26 ns (19.14) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c1/262144 40.13 ns (24.92) aux = M accesses/s
+[R] cpu_rand/rand_read/qtm/c2/262144 39.41 ns (25.38) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c2/262144 29.59 ns (33.8) aux = M accesses/s
+[R] cpu_rand/rand_read/qtm/c0/2097152 44.75 ns (22.35) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c0/2097152 36.3 ns (27.55) aux = M accesses/s
+[R] cpu_rand/rand_read/qtm/c1/2097152 57.1 ns (17.51) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c1/2097152 45.99 ns (21.75) aux = M accesses/s
+[R] cpu_rand/rand_read/qtm/c2/2097152 44.44 ns (22.5) aux = M accesses/s
+[R] cpu_rand/rand_write/qtm/c2/2097152 36.05 ns (27.74) aux = M accesses/s
+[ 27.7 s] cpu_rand vram
+[R] cpu_rand/rand_read/vram/c0/16384 14.34 ns (69.75) aux = M accesses/s
+[R] cpu_rand/rand_read/vram/c1/16384 18.27 ns (54.73) aux = M accesses/s
+[R] cpu_rand/rand_read/vram/c2/16384 14.3 ns (69.94) aux = M accesses/s
+[R] cpu_rand/rand_read/vram/c0/262144 41.24 ns (24.25) aux = M accesses/s
+[R] cpu_rand/rand_read/vram/c1/262144 52.15 ns (19.17) aux = M accesses/s
+[R] cpu_rand/rand_read/vram/c2/262144 39.42 ns (25.37) aux = M accesses/s
+[R] cpu_rand/rand_read/vram/c0/2097152 54.2 ns (18.45) aux = M accesses/s
+[R] cpu_rand/rand_read/vram/c1/2097152 70.7 ns (14.14) aux = M accesses/s
+[R] cpu_rand/rand_read/vram/c2/2097152 53.69 ns (18.62) aux = M accesses/s
+[ 28.3 s] cache maintenance
+[R] cache/gsp_flush_clean/heap/c0/4096 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_flush_dirty/heap/c0/4096 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/heap/c0/4096 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/svc_flush_clean/heap/c0/4096 25.28 us (6472) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/heap/c0/4096 25.27 us (6468) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/heap/c0/4096 11.98 us (3067) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/heap/c0/4096 12.79 us (3275) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/heap/c0/4096 18.68 us (4782) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/heap/c0/65536 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_flush_dirty/heap/c0/65536 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/heap/c0/65536 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/svc_flush_clean/heap/c0/65536 70.1 us (1122) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/heap/c0/65536 100.8 us (1612) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/heap/c0/65536 13.58 us (217.3) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/heap/c0/65536 55.21 us (883.3) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/heap/c0/65536 57.36 us (917.8) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/heap/c0/262144 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_flush_dirty/heap/c0/262144 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/heap/c0/262144 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/svc_flush_clean/heap/c0/262144 195.8 us (783.3) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/heap/c0/262144 191.9 us (767.7) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/heap/c0/262144 29.7 us (118.8) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/heap/c0/262144 55.89 us (223.6) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/heap/c0/262144 180.5 us (722.1) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/heap/c0/1048576 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_flush_dirty/heap/c0/1048576 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/heap/c0/1048576 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/svc_flush_clean/heap/c0/1048576 695.5 us (695.5) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/heap/c0/1048576 569.1 us (569.1) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/heap/c0/1048576 14.9 us (14.9) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/heap/c0/1048576 67.64 us (67.64) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/heap/c0/1048576 673.7 us (673.7) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/heap/c0/2097152 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_flush_dirty/heap/c0/2097152 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/heap/c0/2097152 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/svc_flush_clean/heap/c0/2097152 1290 us (645.1) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/heap/c0/2097152 1086 us (542.8) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/heap/c0/2097152 22.81 us (11.41) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/heap/c0/2097152 70.35 us (35.18) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/heap/c0/2097152 1294 us (646.9) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/linear/c0/4096 45.73 us (1.171e+04) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/linear/c0/4096 47.71 us (1.221e+04) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/linear/c0/4096 27.24 us (6974) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/linear/c0/4096 27.43 us (7022) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/linear/c0/4096 24.62 us (6304) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/linear/c0/4096 11.11 us (2845) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/linear/c0/4096 12.57 us (3218) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/linear/c0/4096 14.69 us (3760) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/linear/c0/65536 137.1 us (2194) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/linear/c0/65536 113.3 us (1812) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/linear/c0/65536 81.51 us (1304) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/linear/c0/65536 69.87 us (1118) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/linear/c0/65536 129.9 us (2079) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/linear/c0/65536 13.29 us (212.7) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/linear/c0/65536 55.59 us (889.4) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/linear/c0/65536 57.28 us (916.5) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/linear/c0/262144 1479 us (5916) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/linear/c0/262144 1662 us (6648) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/linear/c0/262144 1470 us (5880) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/linear/c0/262144 196.9 us (787.6) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/linear/c0/262144 191.6 us (766.3) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/linear/c0/262144 12.99 us (51.95) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/linear/c0/262144 55.6 us (222.4) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/linear/c0/262144 180.7 us (722.6) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/linear/c0/1048576 1915 us (1915) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/linear/c0/1048576 2583 us (2583) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/linear/c0/1048576 1890 us (1890) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/linear/c0/1048576 682.4 us (682.4) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/linear/c0/1048576 567.8 us (567.8) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/linear/c0/1048576 22.99 us (22.99) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/linear/c0/1048576 62.02 us (62.02) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/linear/c0/1048576 674.4 us (674.4) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/linear/c0/2097152 1715 us (857.3) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/linear/c0/2097152 2916 us (1458) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/linear/c0/2097152 1881 us (940.6) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/linear/c0/2097152 1358 us (678.9) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/linear/c0/2097152 1119 us (559.5) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/linear/c0/2097152 24.53 us (12.27) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/linear/c0/2097152 68.67 us (34.33) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/linear/c0/2097152 1286 us (643.2) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/qtm/c0/4096 42.83 us (1.096e+04) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/qtm/c0/4096 36.84 us (9432) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/qtm/c0/4096 26.91 us (6890) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/qtm/c0/4096 24.83 us (6357) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/qtm/c0/4096 24.52 us (6277) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/qtm/c0/4096 11.7 us (2996) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/qtm/c0/4096 11.45 us (2931) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/qtm/c0/4096 15.29 us (3915) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/qtm/c0/65536 85.91 us (1375) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/qtm/c0/65536 82.63 us (1322) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/qtm/c0/65536 72.42 us (1159) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/qtm/c0/65536 73.95 us (1183) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/qtm/c0/65536 59.93 us (958.9) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/qtm/c0/65536 13.13 us (210.1) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/qtm/c0/65536 14.43 us (230.8) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/qtm/c0/65536 96.03 us (1536) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/qtm/c0/262144 1667 us (6666) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/qtm/c0/262144 1784 us (7134) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/qtm/c0/262144 1490 us (5959) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/qtm/c0/262144 192.6 us (770.3) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/qtm/c0/262144 152 us (608) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/qtm/c0/262144 12.99 us (51.95) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/qtm/c0/262144 14.64 us (58.54) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/qtm/c0/262144 180.4 us (721.5) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/qtm/c0/1048576 2633 us (2633) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/qtm/c0/1048576 3106 us (3106) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/qtm/c0/1048576 2603 us (2603) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/qtm/c0/1048576 698.2 us (698.2) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/qtm/c0/1048576 531.9 us (531.9) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/qtm/c0/1048576 16.09 us (16.09) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/qtm/c0/1048576 16.9 us (16.9) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/qtm/c0/1048576 687.2 us (687.2) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/qtm/c0/2097152 3364 us (1682) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_dirty/qtm/c0/2097152 2115 us (1058) rc=00000000 aux=us per MiB
+[R] cache/gsp_inval_clean/qtm/c0/2097152 3344 us (1672) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/qtm/c0/2097152 1385 us (692.7) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_dirty/qtm/c0/2097152 1026 us (512.8) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/qtm/c0/2097152 22.91 us (11.45) rc=00000000 aux=us per MiB
+[R] cache/svc_store_dirty/qtm/c0/2097152 23.74 us (11.87) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/qtm/c0/2097152 1293 us (646.3) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/vram/c0/4096 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/vram/c0/4096 30.1 us (7705) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/vram/c0/4096 29.13 us (7457) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/vram/c0/4096 11.74 us (3006) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/vram/c0/4096 14.69 us (3760) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/vram/c0/65536 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/vram/c0/65536 73.01 us (1168) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/vram/c0/65536 69.72 us (1115) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/vram/c0/65536 13.11 us (209.7) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/vram/c0/65536 57.67 us (922.7) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/vram/c0/262144 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/vram/c0/262144 1492 us (5968) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/vram/c0/262144 192.3 us (769.3) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/vram/c0/262144 12.85 us (51.41) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/vram/c0/262144 198.1 us (792.6) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/vram/c0/1048576 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/vram/c0/1048576 2031 us (2031) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/vram/c0/1048576 688.1 us (688.1) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/vram/c0/1048576 17.57 us (17.57) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/vram/c0/1048576 702.1 us (702.1) rc=00000000 aux=us per MiB
+[R] cache/gsp_flush_clean/vram/c0/2097152 nan us rc=E0E02BF5 aux=us per MiB
+[R] cache/gsp_inval_clean/vram/c0/2097152 2082 us (1041) rc=00000000 aux=us per MiB
+[R] cache/svc_flush_clean/vram/c0/2097152 1303 us (651.6) rc=00000000 aux=us per MiB
+[R] cache/svc_store_clean/vram/c0/2097152 20.78 us (10.39) rc=00000000 aux=us per MiB
+[R] cache/svc_inval_clean/vram/c0/2097152 1320 us (659.8) rc=00000000 aux=us per MiB
+[ 30.9 s] conc: two cores
+[R] conc/single/c0:heap/c0/4194304 540.5 MB/s 
+[R] conc/single/c0:qtm/c0/2097152 821 MB/s 
+[R] conc/single/c2:heap/c2/4194304 541.7 MB/s 
+[R] conc/same_region/c0:heap+c2:heap/c0/4194304 541.9 MB/s (541.9) aux = core 2 MB/s; sum 1084
+[R] conc/same_region/c0:qtm+c2:qtm/c0/2097152 823.8 MB/s (823.8) aux = core 2 MB/s; sum 1648
+[R] conc/same_region/c0:heap+c1:heap/c0/4194304 526.7 MB/s (526.7) aux = core 1 MB/s; sum 1053
+[R] conc/diff_buffers/c0:heap+c2:heap2/c0/4194304 403.2 MB/s (404.1) aux = core 2 MB/s; sum 807
+[R] conc/diff_buffers/c0:heap+c2:linear/c0/4194304 396.6 MB/s (397.7) aux = core 2 MB/s; sum 794
+[R] conc/diff_region/c0:qtm+c2:heap2/c0/2097152 738 MB/s (499) aux = core 2 MB/s; sum 1237
+[R] conc/diff_region/c0:heap+c2:qtm/c0/4194304 497.2 MB/s (742.2) aux = core 2 MB/s; sum 1239
+[R] conc/diff_region/c0:qtm+c1:heap2/c0/2097152 758.2 MB/s (394.6) aux = core 1 MB/s; sum 1153
+[ 33.9 s] gpu reads from linear
+[R] gpu_check/vbo/linear/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/vbo_rep/linear/c-1/9437184 1.914e+04 us (1.906e+04) aux=GSP us; 493 MB/s
+[R] gpu_check/ibo/linear/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/ibo_rep/linear/c-1/1572864 2.548e+04 us (2.543e+04) aux=GSP us; 62 MB/s
+[R] gpu_check/tex/linear/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/tex_rep/linear/c-1/4194304 6545 us (6492) aux=GSP us; 641 MB/s
+[R] gpu_check/cmdlist/linear/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/cmdlist/linear/c-1/295600 521.3 us (471) aux=GSP us; 567 MB/s
+[R] gpu_check/texcopy_src/linear/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/texcopy_src/linear/c-1/262144 745 us (725) aux=GSP us; 352 MB/s
+[R] gpu_check/dispxfer_src/linear/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/dispxfer_src/linear/c-1/262144 892.7 us (874) aux=GSP us; 294 MB/s
+[ 34.4 s] gpu writes into linear
+[R] gpu_check/fill_dst/linear/c-1/0 2.621e+05 badpx MISMATCH; as-is; rc=00000000
+[R] gpu_write/fill/linear/c-1/1048576 287.7 us (268) aux=GSP us; 3645 MB/s
+[R] gpu_check/texcopy_dst/linear/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/texcopy/linear/c-1/1048576 2911 us (2893) aux=GSP us; 360 MB/s
+[R] gpu_check/dispxfer_dst/linear/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/dispxfer/linear/c-1/262144 872.3 us (853) aux=GSP us; 301 MB/s
+[R] gpu_check/rendertarget/linear/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/rendertarget_rep/linear/c-1/4194304 1.668e+04 us (1.662e+04) aux=GSP us; 251 MB/s
+[ 34.6 s] gpu reads from qtm
+[R] gpu_check/vbo/qtm/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/vbo_rep/qtm/c-1/9437184 1.911e+04 us (1.906e+04) aux=GSP us; 494 MB/s
+[R] gpu_check/ibo/qtm/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/ibo_rep/qtm/c-1/1572864 2.548e+04 us (2.542e+04) aux=GSP us; 62 MB/s
+[R] gpu_check/tex/qtm/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/tex_rep/qtm/c-1/4194304 4163 us (4114) aux=GSP us; 1008 MB/s
+[R] gpu_check/cmdlist/qtm/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/cmdlist/qtm/c-1/295600 522.3 us (471) aux=GSP us; 566 MB/s
+[R] gpu_check/texcopy_src/qtm/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/texcopy_src/qtm/c-1/262144 436.5 us (414) aux=GSP us; 601 MB/s
+[R] gpu_check/dispxfer_src/qtm/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/dispxfer_src/qtm/c-1/262144 496.7 us (478) aux=GSP us; 528 MB/s
+[ 35.1 s] gpu writes into qtm
+[R] gpu_check/fill_dst/qtm/c-1/0 2.621e+05 badpx MISMATCH; as-is; rc=00000000
+[R] gpu_write/fill/qtm/c-1/1048576 289 us (267) aux=GSP us; 3628 MB/s
+[R] gpu_check/texcopy_dst/qtm/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/texcopy/qtm/c-1/1048576 1994 us (1957) aux=GSP us; 526 MB/s
+[R] gpu_check/dispxfer_dst/qtm/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/dispxfer/qtm/c-1/262144 584.6 us (566) aux=GSP us; 448 MB/s
+[R] gpu_check/rendertarget/qtm/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/rendertarget_rep/qtm/c-1/4194304 7206 us (7156) aux=GSP us; 582 MB/s
+[ 35.3 s] gpu reads from vram
+[R] gpu_check/vbo/vram/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/vbo_rep/vram/c-1/9437184 1.911e+04 us (1.906e+04) aux=GSP us; 494 MB/s
+[R] gpu_check/ibo/vram/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/ibo_rep/vram/c-1/1572864 2.549e+04 us (2.544e+04) aux=GSP us; 62 MB/s
+[R] gpu_check/tex/vram/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/tex_rep/vram/c-1/4194304 4151 us (4102) aux=GSP us; 1010 MB/s
+[R] gpu_check/cmdlist/vram/c-1/0 0 badpx ok; y-flip; rc=00000000
+[R] gpu_read/cmdlist/vram/c-1/295600 518.5 us (463) aux=GSP us; 570 MB/s
+[R] gpu_check/texcopy_src/vram/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/texcopy_src/vram/c-1/262144 317 us (297) aux=GSP us; 827 MB/s
+[R] gpu_check/dispxfer_src/vram/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_read/dispxfer_src/vram/c-1/262144 310.1 us (292) aux=GSP us; 845 MB/s
+[ 35.8 s] gpu writes into vram
+[R] gpu_check/fill_dst/vram/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/fill/vram/c-1/1048576 317.5 us (298) aux=GSP us; 3303 MB/s
+[R] gpu_check/texcopy_dst/vram/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/texcopy/vram/c-1/1048576 1106 us (1086) aux=GSP us; 948 MB/s
+[R] gpu_check/dispxfer_dst/vram/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/dispxfer/vram/c-1/262144 309.9 us (278) aux=GSP us; 846 MB/s
+[R] gpu_check/rendertarget/vram/c-1/0 0 badpx ok; as-is; rc=00000000
+[R] gpu_write/rendertarget_rep/vram/c-1/4194304 4144 us (4097) aux=GSP us; 1012 MB/s
+[ 36.0 s] coherency
+[R] coherency/cpu_wr_gpu_rd_noflush/linear/c-1/16384 0 %stale new 4096 old 0 of 4096 words
+[R] coherency/cpu_wr_flush_gpu_rd/linear/c-1/16384 0 %stale new 4096 old 0 of 4096 words
+[R] coherency/gpu_wr_cpu_rd_noinval/linear/c-1/16384 nan %stale 4096 of 4096 words still old (the fill did not reach memory)
+[R] coherency/gpu_wr_inval_cpu_rd/linear/c-1/16384 100 %stale 4096 of 4096 words old
+[R] coherency/cpu_wr_gpu_rd_noflush/linear/c-1/1048576 0 %stale new 262144 old 0 of 262144 words
+[R] coherency/cpu_wr_flush_gpu_rd/linear/c-1/1048576 0 %stale new 262144 old 0 of 262144 words
+[R] coherency/gpu_wr_cpu_rd_noinval/linear/c-1/1048576 nan %stale 262144 of 262144 words still old (the fill did not reach memory)
+[R] coherency/gpu_wr_inval_cpu_rd/linear/c-1/1048576 100 %stale 262144 of 262144 words old
+[R] coherency/cpu_wr_gpu_rd_noflush/qtm/c-1/16384 0 %stale new 4096 old 0 of 4096 words
+[R] coherency/cpu_wr_flush_gpu_rd/qtm/c-1/16384 0 %stale new 4096 old 0 of 4096 words
+[R] coherency/gpu_wr_cpu_rd_noinval/qtm/c-1/16384 nan %stale 4096 of 4096 words still old (the fill did not reach memory)
+[R] coherency/gpu_wr_inval_cpu_rd/qtm/c-1/16384 100 %stale 4096 of 4096 words old
+[R] coherency/cpu_wr_gpu_rd_noflush/qtm/c-1/1048576 0 %stale new 262144 old 0 of 262144 words
+[R] coherency/cpu_wr_flush_gpu_rd/qtm/c-1/1048576 0 %stale new 262144 old 0 of 262144 words
+[R] coherency/gpu_wr_cpu_rd_noinval/qtm/c-1/1048576 nan %stale 262144 of 262144 words still old (the fill did not reach memory)
+[R] coherency/gpu_wr_inval_cpu_rd/qtm/c-1/1048576 100 %stale 262144 of 262144 words old
+[ 36.4 s] contention matrix
+[I] contend_gpu_core = 1 (GPU feeder threads; -1 = none, GPU rows skipped)
+[R] contend_raw/load_tex/linear/c-1/4194304 8247 us one run, no aggressor
+[R] contend_raw/load_vtx/linear/c-1/9437184 1.917e+04 us one run, no aggressor
+[R] contend_raw/load_tex/qtm/c-1/4194304 4176 us one run, no aggressor
+[R] contend_raw/load_vtx/qtm/c-1/9437184 1.912e+04 us one run, no aggressor
+[R] contend_raw/load_tex/vram/c-1/4194304 4165 us one run, no aggressor
+[R] contend_raw/load_vtx/vram/c-1/9437184 1.912e+04 us one run, no aggressor
+[I] ndsp = ok
+[R] contend_raw/c0_read_heap4M/none/c-1/0 539.9 MB/s aux=aggr MB/s; dmiss=16863605 ext=4222710
+[R] contend/c0_read_heap4M/none/c-1/0 1 x (539.9) 
+[R] contend_raw/c0_read_heap4M/gpu_tex:lin/c-1/0 402.3 MB/s (359.5) aux=aggr MB/s; dmiss=12580089 ext=3154481
+[R] contend/c0_read_heap4M/gpu_tex:lin/c-1/0 1.342 x (402.3) 
+[R] contend_raw/c0_read_heap4M/gpu_tex:qtm/c-1/0 532.3 MB/s (524.3) aux=aggr MB/s; dmiss=16642155 ext=4172138
+[R] contend/c0_read_heap4M/gpu_tex:qtm/c-1/0 1.014 x (532.3) 
+[R] contend_raw/c0_read_heap4M/gpu_tex:vram/c-1/0 532.9 MB/s (524.3) aux=aggr MB/s; dmiss=16667662 ext=4178854
+[R] contend/c0_read_heap4M/gpu_tex:vram/c-1/0 1.013 x (532.9) 
+[R] contend_raw/c0_read_heap4M/gpu_vtx:lin/c-1/0 329.5 MB/s (429) aux=aggr MB/s; dmiss=10298656 ext=2581441
+[R] contend/c0_read_heap4M/gpu_vtx:lin/c-1/0 1.639 x (329.5) 
+[R] contend_raw/c0_read_heap4M/gpu_vtx:qtm/c-1/0 536.6 MB/s (429) aux=aggr MB/s; dmiss=16772137 ext=4201476
+[R] contend/c0_read_heap4M/gpu_vtx:qtm/c-1/0 1.006 x (536.6) 
+[R] contend_raw/c0_read_heap4M/dt:lin>lin/c-1/0 357 MB/s (135.8) aux=aggr MB/s; dmiss=11165517 ext=2801794
+[R] contend/c0_read_heap4M/dt:lin>lin/c-1/0 1.512 x (357) 
+[R] contend_raw/c0_read_heap4M/ndsp/c-1/0 533 MB/s aux=aggr MB/s; dmiss=16673721 ext=4195158
+[R] contend/c0_read_heap4M/ndsp/c-1/0 1.013 x (533) 
+[R] contend_raw/c0_read_heap4M/c2:heap/c-1/0 391.6 MB/s (404.1) aux=aggr MB/s; dmiss=12234369 ext=3063884
+[R] contend/c0_read_heap4M/c2:heap/c-1/0 1.379 x (391.6) 
+[R] contend_raw/c0_read_heap4M/c2:qtm/c-1/0 498.5 MB/s (749.4) aux=aggr MB/s; dmiss=15573282 ext=3899451
+[R] contend/c0_read_heap4M/c2:qtm/c-1/0 1.083 x (498.5) 
+[R] contend_raw/c0_lat_heap4M/none/c-1/0 162.1 ns aux=aggr MB/s; dmiss=1548755 ext=1550708
+[R] contend/c0_lat_heap4M/none/c-1/0 1 x (162.1) 
+[R] contend_raw/c0_lat_heap4M/gpu_tex:lin/c-1/0 243.5 ns (312.3) aux=aggr MB/s; dmiss=1034736 ext=1037768
+[R] contend/c0_lat_heap4M/gpu_tex:lin/c-1/0 1.502 x (243.5) 
+[R] contend_raw/c0_lat_heap4M/gpu_tex:qtm/c-1/0 164 ns (524.3) aux=aggr MB/s; dmiss=1536795 ext=1540784
+[R] contend/c0_lat_heap4M/gpu_tex:qtm/c-1/0 1.012 x (164) 
+[R] contend_raw/c0_lat_heap4M/gpu_tex:vram/c-1/0 163.9 ns (524.3) aux=aggr MB/s; dmiss=1536525 ext=1540351
+[R] contend/c0_lat_heap4M/gpu_tex:vram/c-1/0 1.011 x (163.9) 
+[R] contend_raw/c0_lat_heap4M/gpu_vtx:lin/c-1/0 303.3 ns (429) aux=aggr MB/s; dmiss=832570 ext=835032
+[R] contend/c0_lat_heap4M/gpu_vtx:lin/c-1/0 1.871 x (303.3) 
+[R] contend_raw/c0_lat_heap4M/gpu_vtx:qtm/c-1/0 162.3 ns (429) aux=aggr MB/s; dmiss=1550311 ext=1552866
+[R] contend/c0_lat_heap4M/gpu_vtx:qtm/c-1/0 1.001 x (162.3) 
+[R] contend_raw/c0_lat_heap4M/dt:lin>lin/c-1/0 264.3 ns (133.9) aux=aggr MB/s; dmiss=958904 ext=962892
+[R] contend/c0_lat_heap4M/dt:lin>lin/c-1/0 1.63 x (264.3) 
+[R] contend_raw/c0_lat_heap4M/ndsp/c-1/0 164.5 ns aux=aggr MB/s; dmiss=1537986 ext=1554802
+[R] contend/c0_lat_heap4M/ndsp/c-1/0 1.015 x (164.5) 
+[R] contend_raw/c0_lat_heap4M/c2:heap/c-1/0 306.7 ns (327.2) aux=aggr MB/s; dmiss=823076 ext=824914
+[R] contend/c0_lat_heap4M/c2:heap/c-1/0 1.892 x (306.7) 
+[R] contend_raw/c0_lat_heap4M/c2:qtm/c-1/0 198 ns (699.7) aux=aggr MB/s; dmiss=1270030 ext=1271994
+[R] contend/c0_lat_heap4M/c2:qtm/c-1/0 1.221 x (198) 
+[R] contend_raw/c0+2_read_heap/none/c-1/0 797.4 MB/s aux=aggr MB/s; dmiss=12442389 ext=3116514
+[R] contend/c0+2_read_heap/none/c-1/0 1 x (797.4) 
+[R] contend_raw/c0+2_read_heap/gpu_tex:lin/c-1/0 457.2 MB/s (312.3) aux=aggr MB/s; dmiss=7132745 ext=1790519
+[R] contend/c0+2_read_heap/gpu_tex:lin/c-1/0 1.744 x (457.2) 
+[R] contend_raw/c0+2_read_heap/gpu_tex:qtm/c-1/0 785.6 MB/s (524.3) aux=aggr MB/s; dmiss=12256562 ext=3075964
+[R] contend/c0+2_read_heap/gpu_tex:qtm/c-1/0 1.015 x (785.6) 
+[R] contend_raw/c0+2_read_heap/gpu_tex:vram/c-1/0 785.7 MB/s (524.5) aux=aggr MB/s; dmiss=12253487 ext=3073717
+[R] contend/c0+2_read_heap/gpu_tex:vram/c-1/0 1.015 x (785.7) 
+[R] contend_raw/c0+2_read_heap/gpu_vtx:lin/c-1/0 405.5 MB/s (401.6) aux=aggr MB/s; dmiss=6328734 ext=1588382
+[R] contend/c0+2_read_heap/gpu_vtx:lin/c-1/0 1.966 x (405.5) 
+[R] contend_raw/c0+2_read_heap/gpu_vtx:qtm/c-1/0 796.1 MB/s (429) aux=aggr MB/s; dmiss=12418987 ext=3112191
+[R] contend/c0+2_read_heap/gpu_vtx:qtm/c-1/0 1.002 x (796.1) 
+[R] contend_raw/c0+2_read_heap/dt:lin>lin/c-1/0 452.2 MB/s (133.9) aux=aggr MB/s; dmiss=7053143 ext=1773102
+[R] contend/c0+2_read_heap/dt:lin>lin/c-1/0 1.763 x (452.2) 
+[R] contend_raw/c0+2_read_heap/ndsp/c-1/0 799.7 MB/s aux=aggr MB/s; dmiss=12448631 ext=3138218
+[R] contend/c0+2_read_heap/ndsp/c-1/0 0.9971 x (799.7) 
+[R] contend_raw/c0_read_qtm2M/none/c-1/0 821.5 MB/s aux=aggr MB/s; dmiss=25603724 ext=6408283
+[R] contend/c0_read_qtm2M/none/c-1/0 1 x (821.5) 
+[R] contend_raw/c0_read_qtm2M/gpu_tex:lin/c-1/0 816.9 MB/s (419.4) aux=aggr MB/s; dmiss=25503136 ext=6388309
+[R] contend/c0_read_qtm2M/gpu_tex:lin/c-1/0 1.006 x (816.9) 
+[R] contend_raw/c0_read_qtm2M/gpu_tex:qtm/c-1/0 805.6 MB/s (524.3) aux=aggr MB/s; dmiss=25152319 ext=6301870
+[R] contend/c0_read_qtm2M/gpu_tex:qtm/c-1/0 1.02 x (805.6) 
+[R] contend_raw/c0_read_qtm2M/gpu_tex:vram/c-1/0 818.2 MB/s (524.3) aux=aggr MB/s; dmiss=25534004 ext=6396750
+[R] contend/c0_read_qtm2M/gpu_tex:vram/c-1/0 1.004 x (818.2) 
+[R] contend_raw/c0_read_qtm2M/gpu_vtx:lin/c-1/0 816.2 MB/s (429) aux=aggr MB/s; dmiss=25474860 ext=6379481
+[R] contend/c0_read_qtm2M/gpu_vtx:lin/c-1/0 1.007 x (816.2) 
+[R] contend_raw/c0_read_qtm2M/gpu_vtx:qtm/c-1/0 781.3 MB/s (429) aux=aggr MB/s; dmiss=24380846 ext=6105303
+[R] contend/c0_read_qtm2M/gpu_vtx:qtm/c-1/0 1.051 x (781.3) 
+[R] contend_raw/c0_read_qtm2M/dt:lin>lin/c-1/0 814.6 MB/s (174.8) aux=aggr MB/s; dmiss=25424191 ext=6370798
+[R] contend/c0_read_qtm2M/dt:lin>lin/c-1/0 1.008 x (814.6) 
+[R] contend_raw/c0_read_qtm2M/ndsp/c-1/0 814.4 MB/s aux=aggr MB/s; dmiss=25429212 ext=6386601
+[R] contend/c0_read_qtm2M/ndsp/c-1/0 1.009 x (814.4) 
+[R] contend_raw/c0_read_qtm2M/c2:heap/c-1/0 739.4 MB/s (502.5) aux=aggr MB/s; dmiss=23064163 ext=5773536
+[R] contend/c0_read_qtm2M/c2:heap/c-1/0 1.111 x (739.4) 
+[R] contend_raw/c0_read_qtm2M/c2:qtm/c-1/0 820.9 MB/s (823.3) aux=aggr MB/s; dmiss=25623873 ext=6415886
+[R] contend/c0_read_qtm2M/c2:qtm/c-1/0 1.001 x (820.9) 
+[R] contend_raw/c0_lat_qtm1M/none/c-1/0 33.8 ns aux=aggr MB/s; dmiss=7407208 ext=7409507
+[R] contend/c0_lat_qtm1M/none/c-1/0 1 x (33.8) 
+[R] contend_raw/c0_lat_qtm1M/gpu_tex:lin/c-1/0 33.82 ns (419.4) aux=aggr MB/s; dmiss=7406413 ext=7410175
+[R] contend/c0_lat_qtm1M/gpu_tex:lin/c-1/0 1.001 x (33.82) 
+[R] contend_raw/c0_lat_qtm1M/gpu_tex:qtm/c-1/0 33.84 ns (524.1) aux=aggr MB/s; dmiss=7403192 ext=7407631
+[R] contend/c0_lat_qtm1M/gpu_tex:qtm/c-1/0 1.001 x (33.84) 
+[R] contend_raw/c0_lat_qtm1M/gpu_tex:vram/c-1/0 33.82 ns (524.3) aux=aggr MB/s; dmiss=7407250 ext=7411559
+[R] contend/c0_lat_qtm1M/gpu_tex:vram/c-1/0 1.001 x (33.82) 
+[R] contend_raw/c0_lat_qtm1M/gpu_vtx:lin/c-1/0 33.8 ns (429) aux=aggr MB/s; dmiss=7408830 ext=7411902
+[R] contend/c0_lat_qtm1M/gpu_vtx:lin/c-1/0 1 x (33.8) 
+[R] contend_raw/c0_lat_qtm1M/gpu_vtx:qtm/c-1/0 33.78 ns (429) aux=aggr MB/s; dmiss=7412801 ext=7415834
+[R] contend/c0_lat_qtm1M/gpu_vtx:qtm/c-1/0 0.9995 x (33.78) 
+[R] contend_raw/c0_lat_qtm1M/dt:lin>lin/c-1/0 33.85 ns (174.8) aux=aggr MB/s; dmiss=7404661 ext=7409608
+[R] contend/c0_lat_qtm1M/dt:lin>lin/c-1/0 1.001 x (33.85) 
+[R] contend_raw/c0_lat_qtm1M/ndsp/c-1/0 33.98 ns aux=aggr MB/s; dmiss=7379942 ext=7396563
+[R] contend/c0_lat_qtm1M/ndsp/c-1/0 1.005 x (33.98) 
+[R] contend_raw/c0_lat_qtm1M/c2:heap/c-1/0 41.01 ns (503.7) aux=aggr MB/s; dmiss=6106974 ext=6108869
+[R] contend/c0_lat_qtm1M/c2:heap/c-1/0 1.213 x (41.01) 
+[R] contend_raw/c0_lat_qtm1M/c2:qtm/c-1/0 37.65 ns (815.5) aux=aggr MB/s; dmiss=6652572 ext=6654627
+[R] contend/c0_lat_qtm1M/c2:qtm/c-1/0 1.114 x (37.65) 
+[R] contend_raw/gpu_tex_lin/none/c-1/0 8176 us aux=aggressor MB/s
+[R] contend/gpu_tex_lin/none/c-1/0 1 x (8176) 
+[R] contend_raw/gpu_tex_lin/ndsp/c-1/0 8177 us aux=aggressor MB/s
+[R] contend/gpu_tex_lin/ndsp/c-1/0 1 x (8177) 
+[R] contend_raw/gpu_tex_lin/c0+2:heap/c-1/0 1.311e+04 us (475.5) aux=aggressor MB/s
+[R] contend/gpu_tex_lin/c0+2:heap/c-1/0 1.604 x (1.311e+04) 
+[R] contend_raw/gpu_tex_lin/c0+2:qtm/c-1/0 8256 us (1637) aux=aggressor MB/s
+[R] contend/gpu_tex_lin/c0+2:qtm/c-1/0 1.01 x (8256) 
+[R] contend_raw/gpu_vtx_lin/none/c-1/0 2.074e+04 us aux=aggressor MB/s
+[R] contend/gpu_vtx_lin/none/c-1/0 1 x (2.074e+04) 
+[R] contend_raw/gpu_vtx_lin/ndsp/c-1/0 2.073e+04 us aux=aggressor MB/s
+[R] contend/gpu_vtx_lin/ndsp/c-1/0 0.9999 x (2.073e+04) 
+[R] contend_raw/gpu_vtx_lin/c0+2:heap/c-1/0 2.202e+04 us (432.6) aux=aggressor MB/s
+[R] contend/gpu_vtx_lin/c0+2:heap/c-1/0 1.062 x (2.202e+04) 
+[R] contend_raw/gpu_vtx_lin/c0+2:qtm/c-1/0 2.074e+04 us (1638) aux=aggressor MB/s
+[R] contend/gpu_vtx_lin/c0+2:qtm/c-1/0 1 x (2.074e+04) 
+[R] contend_raw/gpu_tex_qtm/none/c-1/0 5999 us aux=aggressor MB/s
+[R] contend/gpu_tex_qtm/none/c-1/0 1 x (5999) 
+[R] contend_raw/gpu_tex_qtm/ndsp/c-1/0 6000 us aux=aggressor MB/s
+[R] contend/gpu_tex_qtm/ndsp/c-1/0 1 x (6000) 
+[R] contend_raw/gpu_tex_qtm/c0+2:heap/c-1/0 5982 us (781.6) aux=aggressor MB/s
+[R] contend/gpu_tex_qtm/c0+2:heap/c-1/0 0.9972 x (5982) 
+[R] contend_raw/gpu_tex_qtm/c0+2:qtm/c-1/0 5984 us (1616) aux=aggressor MB/s
+[R] contend/gpu_tex_qtm/c0+2:qtm/c-1/0 0.9976 x (5984) 
+results: 1125 records -> sdmc:/3ds/qtmbench/results.json, results.txt
+[ 59.0 s] mapping report
+[R] map/perm/heap/c-1/93949952 3 perm (5) base=081B3000 size=5999000 state=private pa=00000000
+[R] map/perm/linear/c-1/33554432 3 perm (7) base=14000000 size=2000000 state=continuous pa=2018A000
+[R] map/perm/qtm/c-1/2097152 3 perm (3) base=1E800000 size=200000 state=static pa=1F000000
+[R] map/perm/vram/c-1/6291456 1 perm (3) base=1F000000 size=600000 state=static pa=18000000
+[R] map/perm/qtm+2M/c-1/6291456 0 perm (0) base=1EA00000 size=600000 state=free
+[R] map/prot_to_r/heap/c-1/4096 1 ok rc=00000000 perm_after=1 restore=00000000
+[R] map/prot_to_r/qtm/c-1/4096 0 ok rc=E0E01BF5 perm_after=3 restore=00000000
+[R] map/alias_map/qtm/c-1/4096 0 ok rc=E0E01BF5
+[R] map/alias_map/heap/c-1/4096 1 ok rc=00000000 same=1 unmap=00000000
+results: 1134 records -> sdmc:/3ds/qtmbench/results.json, results.txt
+[ 62.5 s] page tables
+[R] map/pte/heap/c-1/0 5.723e+08 raw (7.731e+08) 4K page normal inner=WB-WA outer=WT S=1 XN=1 AP=1
+[I] heap_attrs = 4K page normal inner=WB-WA outer=WT S=1 XN=1 AP=1
+[R] map/pte/linear/c-1/0 5.374e+08 raw (5.374e+08) supersection normal inner=WB-WA outer=WT S=1 XN=1 AP=3
+[I] linear_attrs = supersection normal inner=WB-WA outer=WT S=1 XN=1 AP=3
+[R] map/pte/qtm/c-1/0 5.203e+08 raw (5.203e+08) section normal inner=WB-WA outer=WT S=1 XN=1 AP=3
+[I] qtm_attrs = section normal inner=WB-WA outer=WT S=1 XN=1 AP=3
+[R] map/pte/vram/c-1/0 4.029e+08 raw (4.029e+08) section normal inner=WB-WA outer=WT S=1 XN=1 AP=2
+[I] vram_attrs = section normal inner=WB-WA outer=WT S=1 XN=1 AP=2
+[I] duration = 62.3 s
+results: 1138 records -> sdmc:/3ds/qtmbench/results.json, results.txt
+[ 65.8 s] QTMBENCH DONE

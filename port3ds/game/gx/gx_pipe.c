@@ -348,11 +348,11 @@ static inline __attribute__((always_inline)) void read_vertex_g(Reader* r, u8 fm
 
 static void read_vertex(Reader* r, u8 fmt, GxVertex* v) { read_vertex_g(r, fmt, v, &gx); }
 
-/* ---- Switch gximmdirect: pipe writes straight into the ring's PICA layout ----
+/* ---- Immediate primitives: pipe writes straight into the ring's PICA layout (gximmdirect) ----
  * A plan of steps is built once per primitive from the vertex description and
  * format, then run per vertex over the slots. Each step reads what read_vertex
  * reads and converts it with the same expressions, so the bytes equal those
- * gx_vsh_imm_write makes from read_vertex's GxVertex (gximmdirect=2 checks). */
+ * gx_vsh_imm_write makes from read_vertex's GxVertex. */
 enum { IS_SKIP, IS_COMP, IS_COMP_IDX, IS_CLR, IS_CLR_IDX };
 typedef struct {
     u8 op;
@@ -838,60 +838,10 @@ int gx_imm_rec_ok(const GxState* g, u8 prim, u32 n) {
     return s_ok;
 }
 
-/* counters (switch gximmdirect; the gxthreadstats line) */
+/* counters (the gxthreadstats gximmdirect line) */
 static struct {
-    u32 shader, cpu, old, none, rec, rec_fail, verify, mism, state_diff, verify_skip;
+    u32 shader, cpu, old, none, rec, rec_fail;
 } s_id;
-/* gximmdirect=2: the reference decode and bytes, one set per thread (the game thread's GXEnd while recording, the
- * translating thread). Sized to the largest primitive seen so far, not to VERTS_MAX: two full sets took 1.4 MB of
- * heap, and pik_00's first map load (gxcache's tables) leaves about 1.3 MB free at its peak, so the verify mode
- * ran the game out of heap ("no memory to convert"). A buffer that cannot grow skips the check (counted). */
-static u8* s_id_ref_t[2];
-static GxVertex* s_id_verts_t[2];
-static u32 s_id_cap_t[2];
-
-/* gximmdirect=2: decodes the primitive the old way (read_vertex under g) and compares the ring bytes. */
-void gx_imm_verify(const GxState* g, u8 fmt, const PPCWGPipe* sl, u32 n, const u8* got, const u8 attr_slot[8]) {
-    int t = gx_tls_translator != 0;
-    if (n > s_id_cap_t[t]) {
-        u32 cap = (n + 63u) & ~63u;
-        free(s_id_ref_t[t]);
-        free(s_id_verts_t[t]);
-        s_id_ref_t[t] = memalign(32, cap * 64u);
-        s_id_verts_t[t] = memalign(32, sizeof(GxVertex) * cap);
-        s_id_cap_t[t] = s_id_ref_t[t] != NULL && s_id_verts_t[t] != NULL ? cap : 0;
-        if (s_id_cap_t[t] == 0) {
-            free(s_id_ref_t[t]);
-            free(s_id_verts_t[t]);
-            s_id_ref_t[t] = NULL;
-            s_id_verts_t[t] = NULL;
-            s_id.verify_skip++;
-            return;
-        }
-    }
-    u8* s_id_ref = s_id_ref_t[t];
-    GxVertex* s_id_verts = s_id_verts_t[t];
-    Reader r = {sl, NULL, NULL};
-    for (u32 i = 0; i < n; i++) {
-        read_vertex_g(&r, fmt, &s_id_verts[i], g);
-    }
-    u8 slots[8];
-    gx_vsh_imm_write(s_id_verts, n, g->vtx_desc, s_id_ref, slots);
-    u32 bytes = n * s_imm_stride_c;
-    s_id.verify++;
-    if (!gx_mem_equal(s_id_ref, got, bytes) || memcmp(slots, attr_slot, 8) != 0) {
-        u32 at = 0;
-        while (at < bytes && s_id_ref[at] == got[at]) {
-            at++;
-        }
-        if (s_id.mism++ < 8) {
-            PLOG_W("gximmdirect verify: primitive of %lu vertices (fmt %u, from %p) differs at vertex %lu byte %lu: "
-                   "%02x, decoded %02x",
-                   (unsigned long)n, fmt, gx_begin_caller, (unsigned long)(at / s_imm_stride_c),
-                   (unsigned long)(at % s_imm_stride_c), at < bytes ? got[at] : 0u, at < bytes ? s_id_ref[at] : 0u);
-        }
-    }
-}
 
 /* The immediate primitive in pipe slots `sl` (gxthread=0, the split's direct part, a recorded GXR_PRIM). 0: the
  * caller takes the GxVertex path. */
@@ -912,9 +862,6 @@ static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
         u8 attr_slot[8];
         u8* dst = gx_vsh_imm_dst();
         gx_imm_convert(&gx, fmt, sl, n, dst, attr_slot);
-        if (gx_opt_immdirect == 2) {
-            gx_imm_verify(&gx, fmt, sl, n, dst, attr_slot);
-        }
         gx_draw_imm_shader(gx_vsh_imm_done(prim, n, attr_slot), n);
         s_id.shader++;
         return 1;
@@ -935,12 +882,9 @@ static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
 
 /* Translator: a primitive the game thread wrote to its chunks at GXEnd (gx_rec.c, GXR_PRIMD). */
 void gx_draw_prim_ring(u8 primfmt, u16 n, const void* caller, const u8* base, u32 first, const u8 attr_slot[8],
-                       int has_nrm, int state_same) {
+                       int has_nrm) {
     u8 prim = (u8)(primfmt & 0xF8);
     gx_begin_caller = (void*)caller;
-    if (!state_same) {
-        s_id.state_diff++; /* the translator's vertex state is not the shadow's (never seen): drawn as written */
-    }
     if (gx_perf_on > 0) {
         gx_perf.imm_verts += n;
         gx_perf.imm_prims++;
@@ -997,17 +941,12 @@ void gx_imm_rec_count(int ok) {
 }
 
 void gx_immdirect_log(u32 frames) {
-    if (!gx_opt_immdirect) {
-        return;
-    }
     u32 f = frames ? frames : 1;
     PLOG_I("gximmdirect frame %lu: per frame %lu to the ring, %lu routed to the cpu, %lu the old way, %lu nothing to "
-           "draw | recorded at GXEnd %lu, the old way %lu | verify %lu checks, %lu mismatches, %lu vertex-state "
-           "differences, %lu skipped for want of memory (total)",
+           "draw | recorded at GXEnd %lu, the old way %lu",
            (unsigned long)gx_perf_frame_no(), (unsigned long)(s_id.shader / f), (unsigned long)(s_id.cpu / f),
            (unsigned long)(s_id.old / f), (unsigned long)(s_id.none / f), (unsigned long)(s_id.rec / f),
-           (unsigned long)(s_id.rec_fail / f), (unsigned long)s_id.verify, (unsigned long)s_id.mism,
-           (unsigned long)s_id.state_diff, (unsigned long)s_id.verify_skip);
+           (unsigned long)(s_id.rec_fail / f));
     s_id.shader = s_id.cpu = s_id.old = s_id.none = s_id.rec = s_id.rec_fail = 0;
 }
 
@@ -1185,7 +1124,7 @@ static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
             gx_perf.imm_verts += n;
         }
     }
-    if (gx_opt_immdirect && !s_in_list && r->slot != NULL && n <= VERTS_MAX && !gx_dlc_capturing &&
+    if (!s_in_list && r->slot != NULL && n <= VERTS_MAX && !gx_dlc_capturing &&
         imm_direct(r->slot, prim, fmt, n)) {
         return; /* immediate mode written straight into the ring (or routed to the CPU first) */
     }
@@ -1271,7 +1210,7 @@ void GXEnd(void) {
             }
         }
     } else if (s_nverts > 0 && gx_rec_on()) {
-        if (!gx_opt_immdirect || !gx_rec_prim_direct((u8)(s_prim | s_fmt), s_nverts, s_begin_ra, s_pipe)) {
+        if (!gx_rec_prim_direct((u8)(s_prim | s_fmt), s_nverts, s_begin_ra, s_pipe)) {
             gx_rec_prim((u8)(s_prim | s_fmt), s_nverts, s_begin_ra, s_pipe,
                         (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe));
         }
@@ -1294,7 +1233,7 @@ int gx_pipe_native_begin(const void* ident) {
     if (s_in_begin) {
         gx_end_open_primitive(ident);
     }
-    if (!gx_opt_immdirect || !gx_opt_immfl || gx_dl_recording() || gx_rec_on() || gx_dlc_capturing) {
+    if (!gx_opt_immfl || gx_dl_recording() || gx_rec_on() || gx_dlc_capturing) {
         return 0;
     }
     run_pending_raw();
@@ -1545,13 +1484,11 @@ void gx_call_list(const void* list, u32 nbytes, const void* caller) {
     if (gx_dlcache_enabled() && gx_dlcache_call(&gx, list, nbytes)) {
         s_list_kind = 1; /* drawn from the cache: only lists of primitives are cached */
     } else {
-        if (gx_opt_sdl) {
-            u32 done = gx_sdl_run((const u8*)list, nbytes, gx_sdl_hint);
-            if (done != 0) {
-                s_list_kind |= 2;
-                own_fused = 1;
-                r.p += done;
-            }
+        u32 done = gx_sdl_run((const u8*)list, nbytes, gx_sdl_hint);
+        if (done != 0) {
+            s_list_kind |= 2;
+            own_fused = 1;
+            r.p += done;
         }
         run_commands(&r, 1);
         gx_dlc_cap_finish(&gx, s_list_kind);

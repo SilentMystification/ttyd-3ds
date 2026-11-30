@@ -721,7 +721,7 @@ int gx_vsh_imm_room(u32 n) {
     return 0;
 }
 
-/* The ring layout of n assembled vertices (gx_vsh_imm_build's writer; gximmdirect=2 compares with it). */
+/* The ring layout of n assembled vertices (gx_vsh_imm_build's writer). */
 void gx_vsh_imm_write(const GxVertex* v, u32 n, const u8* vtx_desc, u8* out, u8 attr_slot[8]) {
     u8 slot_attr[3] = {0, 0, 0};
     u32 nslots = 0;

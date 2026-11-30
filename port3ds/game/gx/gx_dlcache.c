@@ -160,7 +160,7 @@ static inline DlcEntry* E(u16 i) { return i ? &s_e[i - 1] : NULL; }
 static inline u16 IDX(const DlcEntry* e) { return (u16)(e - s_e + 1); }
 
 /* gxbatch (below) */
-static int s_bat_on;        /* switch gxbatch: 0 off, 1 on, 2 verify */
+static int s_bat_on;        /* 0 off (no cache, gxscribble, gxthread=3, no memory), 1 on, 2 verify (gxbatch=2) */
 static u32 s_dlc_epoch = 1; /* bumped whenever any entry's gen is */
 static void bat_kill_chain(DlcEntry* e);
 static void bat_init(void);
@@ -977,15 +977,17 @@ static inline BatMember* b_members(const Batch* b) { return (BatMember*)b->blob;
 static inline BatDraw* b_draws(const Batch* b) { return (BatDraw*)(b_members(b) + b->n); }
 static inline GxAttrFmt* b_vat(const Batch* b) { return (GxAttrFmt*)(b_draws(b) + b->ndraws); }
 
+#define BAT_INDEX_KB 512u /* the index pool in linear memory */
+
 static void bat_init(void) {
-    s_bat_on = plat_switch_int("gxbatch", 1);
-    if (s_bat_on < 0 || s_bat_on > 2 || s_enabled != 1 || s_scribble_at != 0 || plat_switch_int("gxthread", 0) == 3) {
+    if (s_enabled != 1 || s_scribble_at != 0 || plat_switch_int("gxthread", 0) == 3) {
         s_bat_on = 0;
-    }
-    if (!s_bat_on) {
         return;
     }
-    u32 kb = (u32)plat_switch_int("gxbatchkb", 512);
+    /* gxbatch=2: the verify, kept as a gate of gxlobj and nmap (docs/PORT_3DS_SWITCHES.md); Debug mode only, as every
+     * switch. No other value of gxbatch is read since R1. */
+    s_bat_on = plat_switch_int("gxbatch", 1) == 2 ? 2 : 1;
+    const u32 kb = BAT_INDEX_KB;
     s_ix_cap = kb * 1024u / sizeof(u16);
     s_ix = plat_gpu_stream_alloc(s_ix_cap * sizeof(u16));
     if (s_ix != NULL) {

@@ -55,7 +55,7 @@ static void rec(u32 id, const u32* words, u32 n) {
  * list is being recorded, as before), recorded only for the translator. gx_rec_fast.w (gx_internal.h) decides the
  * common cases in one load: nothing records, or the game thread records with nothing open; the translator thread
  * always applies. */
-/* gxstatecache: the call is being applied here; when `gx` holds these words already there is nothing to do */
+/* gxstatededup: the call is being applied here; when `gx` holds these words already there is nothing to do */
 #define DD_APPLY(id, ...)                                                            \
     do {                                                                             \
         if (gx_opt_statededup) {                                                     \
@@ -138,7 +138,7 @@ static void rec(u32 id, const u32* words, u32 n) {
         DD_APPLY(id, __VA_ARGS__);                                     \
     } while (0)
 
-/* `cls`: the gxdirty class (GXD_*) the setter wrote; set whether the switch is on or not (one store). */
+/* `cls`: the dirty class (GXD_*) the setter wrote (one store). */
 static inline void touch(u32 cls) {
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0));
@@ -147,13 +147,13 @@ static inline void touch(u32 cls) {
     gx_dirty |= cls;
 }
 
-/* switch gxdirty: the setter's state holds these values already, so it returns before it changes anything (no
- * version change). The compare is the setter's own, inline: no table. */
-#define SAME(cond)                         \
-    do {                                   \
-        if (gx_opt_dirty && (cond)) {      \
-            return;                        \
-        }                                  \
+/* The setter's state holds these values already, so it returns before it changes anything (no version change).
+ * The compare is the setter's own, inline: no table. */
+#define SAME(cond)      \
+    do {                \
+        if (cond) {     \
+            return;     \
+        }               \
     } while (0)
 
 /* A matrix or the projection changed. build_state reads neither (the
@@ -182,8 +182,8 @@ static u32 c2u(GXColor c) { return (u32)c.r << 24 | (u32)c.g << 16 | (u32)c.b <<
  *        place of `w`. The record path (gxthread, C3) is the code it was before gxfifo: one load, `ble` in place of
  *        `beq`, the translator test, `== 1`, gx_rec_call inlined (docs/PORT_3DS_GX_PERF.md, "gxfifo: the cold-path
  *        cost", has the instruction counts). 3 is tested after `== 1`, so the record path does not see it: X_ver.
- *   < 0 (gxfifo=1, `w` 0, gxdirty on, no gxstatededup): a tail call of X_fast.
- *   0:   (gxfifo=0, or gxdirty off / gxstatededup, with `w` 0): a tail call of X_apply, the old body with only its
+ *   < 0 (gxfifo=1, `w` 0, no gxstatededup): a tail call of X_fast.
+ *   0:   (gxfifo=0, or gxstatededup, with `w` 0): a tail call of X_apply, the old body with only its
  *        apply part (`w` 0: nothing records, no primitive open, no display list; X_body(2)).
  *   X_fast:  the GameCube's "a few FIFO stores": the arguments packed as the bytes GxState holds them, one or two
  *            word compares with GxState itself (ARMv6 loads unaligned words), return when equal; else the stores,
@@ -885,10 +885,8 @@ void GXGetProjectionv(f32* ptr) {
 
 void GXSetViewport(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {
     REC(SetViewport, F2U(left), F2U(top), F2U(wd), F2U(ht), F2U(nearz), F2U(farz));
-    if (gx_opt_dirty) {
-        const f32 v[6] = {left, top, wd, ht, nearz, farz};
-        SAME(gx_mem_equal(gx.vp, v, sizeof(v)));
-    }
+    const f32 v[6] = {left, top, wd, ht, nearz, farz};
+    SAME(gx_mem_equal(gx.vp, v, sizeof(v)));
     gx.vp[0] = left;
     gx.vp[1] = top;
     gx.vp[2] = wd;
@@ -1055,19 +1053,17 @@ static FIFO_BODY void chan_ctrl_body(const int hot, GXChannelID chan, GXBool ena
     case GX_COLOR1A1: first = 1; last = 3; break;
     default: first = last = (int)chan; break;
     }
-    if (gx_opt_dirty) {
-        int same = 1;
-        for (int c = first; c <= last && c <= 3; c += 2) {
-            same &= gx.chan[c].enable == (u8)enable && gx.chan[c].amb_src == (u8)amb_src &&
-                    gx.chan[c].mat_src == (u8)mat_src && gx.chan[c].light_mask == light_mask &&
-                    gx.chan[c].diff_fn == (u8)diff_fn && gx.chan[c].attn_fn == (u8)attn_fn;
-            if (first == last) {
-                break;
-            }
+    int same = 1;
+    for (int c = first; c <= last && c <= 3; c += 2) {
+        same &= gx.chan[c].enable == (u8)enable && gx.chan[c].amb_src == (u8)amb_src &&
+                gx.chan[c].mat_src == (u8)mat_src && gx.chan[c].light_mask == light_mask &&
+                gx.chan[c].diff_fn == (u8)diff_fn && gx.chan[c].attn_fn == (u8)attn_fn;
+        if (first == last) {
+            break;
         }
-        if (same) {
-            return;
-        }
+    }
+    if (same) {
+        return;
     }
     for (int c = first; c <= last; c += 2) {
         if (c > 3) {
@@ -1158,11 +1154,9 @@ static FIFO_FAST void chan_amb_fast(GXChannelID chan, GXColor amb_color);
 static void chan_amb_ver(GXChannelID chan, GXColor amb_color);
 static FIFO_BODY void chan_amb_body(const int hot, GXChannelID chan, GXColor amb_color) {
     RECF(hot, chan_amb, (chan, amb_color), SetChanAmbColor, chan, c2u(amb_color));
-    if (gx_opt_dirty) {
-        GXColor t[2] = {gx.amb[0], gx.amb[1]};
-        set_chan_color(t, chan, amb_color);
-        SAME(c2u(t[0]) == c2u(gx.amb[0]) && c2u(t[1]) == c2u(gx.amb[1]));
-    }
+    GXColor t[2] = {gx.amb[0], gx.amb[1]};
+    set_chan_color(t, chan, amb_color);
+    SAME(c2u(t[0]) == c2u(gx.amb[0]) && c2u(t[1]) == c2u(gx.amb[1]));
     set_chan_color(gx.amb, chan, amb_color);
     touch(GXD_CHAN);
 }
@@ -1189,11 +1183,9 @@ static FIFO_FAST void chan_mat_fast(GXChannelID chan, GXColor mat_color);
 static void chan_mat_ver(GXChannelID chan, GXColor mat_color);
 static FIFO_BODY void chan_mat_body(const int hot, GXChannelID chan, GXColor mat_color) {
     RECF(hot, chan_mat, (chan, mat_color), SetChanMatColor, chan, c2u(mat_color));
-    if (gx_opt_dirty) {
-        GXColor t[2] = {gx.mat[0], gx.mat[1]};
-        set_chan_color(t, chan, mat_color);
-        SAME(c2u(t[0]) == c2u(gx.mat[0]) && c2u(t[1]) == c2u(gx.mat[1]));
-    }
+    GXColor t[2] = {gx.mat[0], gx.mat[1]};
+    set_chan_color(t, chan, mat_color);
+    SAME(c2u(t[0]) == c2u(gx.mat[0]) && c2u(t[1]) == c2u(gx.mat[1]));
     set_chan_color(gx.mat, chan, mat_color);
     touch(GXD_CHAN);
 }
@@ -2172,14 +2164,13 @@ void gx_dl_replay_port_op(const u8** pp, const u8* end) {
     gx_apply_call(id, w);
 }
 
-/* ---- Pre-decoded state calls of display lists (switch gxsdl, default 0) ----
+/* ---- Pre-decoded state calls of display lists (gxsdl) ----
  * A material or state list is the same bytes called again and again. The leading run of NOPs and port opcodes of
  * a list is decoded once into plain call words (id | count << 8, then the words) and kept with a copy of the
  * bytes it came from; each call of the list compares the bytes (the list's own memory may have changed) and then
  * applies the kept calls through gx_apply_call, as gx_dl_replay_port_op would have. What follows the prefix is
  * left to the caller's byte decoder. A list with no such prefix keeps a four-byte signature so the next call
  * does not scan again. A mismatch decodes the list afresh. Same calls, same order, same words: no picture change. */
-int gx_opt_sdl;
 #define SDL_SLOTS 4096
 #define SDL_POOL_WORDS (512 * 1024) /* the most the pool holds before it starts again */
 #define SDL_POOL_FIRST (16 * 1024)  /* what it starts with: it grows to what the lists need (gor_01: under 8 K words) */
@@ -2586,7 +2577,7 @@ void gx_state_init(u16 efb_w, u16 efb_h) {
     memset(&gx, 0, sizeof(gx));
     gx_vdesc_ver[0]++;
     gx_dd_apply_forget(); /* the setters' table described the state before this */
-    gx_dirty = GXD_ALL;    /* gxdirty: everything is built again */
+    gx_dirty = GXD_ALL;    /* everything is built again */
     gx.efb_w = efb_w;
     gx.efb_h = efb_h;
     GXClearVtxDesc();

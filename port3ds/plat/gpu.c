@@ -52,6 +52,8 @@ static int s_efb608;          /* switch efb608 */
  * and the GPU never touches them: draws are scissored to the window (s_clip_y0/y1), the present is scissored to the
  * picture, the copies, captures and stereo read the window only. Depth D24 (2): stencil is never used. */
 static int s_efbpack;
+static int s_vtable; /* switch vramtable: the fixed VRAM table (memplace.c); implies efbpack=2 */
+static PlatVramFixed s_vfixed; /* what efb_pack_create took, for the table */
 #define EFB_WIN_Y0 88  /* (96 - 1) rounded down to 8 */
 #define EFB_WIN_Y1 712 /* (96 + 608 + 1) rounded up to 8 */
 static int s_clip_y0 = 0, s_clip_y1 = 800; /* viewport rows the scissor clamps to: the allocated rows */
@@ -248,6 +250,8 @@ typedef struct {
     u8 via_scratch; /* a copy target in linear memory, filled through the VRAM scratch target */
     u8 dt_busy;     /* texdt: transfer jobs (queued, in flight or being verified) that use this memory: not freed meanwhile */
     u8 pooled;      /* the data is the big-texture pool (tex_init_lin), not citro3d's allocation */
+    u8 ct_table;    /* vramtable: a copy target's memory is a slot of the fixed VRAM table, not citro3d's allocation */
+    u8 ct_vram;     /* a copy target whose memory is VRAM (a table slot or citro3d's) */
     u32 free_after_frame;
     C3D_RenderTarget* target;
 } TexSlot;
@@ -1521,12 +1525,45 @@ static bool tex_init_lin(TexSlot* t, u32 width, u32 height, u32 fmt) {
     return true;
 }
 
+/* Live copy targets by where their memory is (index 1: VRAM): count and bytes, for the vramstats lines. */
+static u32 s_ct_n[2], s_ct_bytes[2];
+
+void plat_gpu_ct_live(uint32_t* vram_n, uint32_t* vram_bytes, uint32_t* lin_n, uint32_t* lin_bytes) {
+    *vram_n = __atomic_load_n(&s_ct_n[1], __ATOMIC_RELAXED);
+    *vram_bytes = __atomic_load_n(&s_ct_bytes[1], __ATOMIC_RELAXED);
+    *lin_n = __atomic_load_n(&s_ct_n[0], __ATOMIC_RELAXED);
+    *lin_bytes = __atomic_load_n(&s_ct_bytes[0], __ATOMIC_RELAXED);
+}
+
+static void ct_account(const TexSlot* t, int dir) {
+    int v = t->ct_vram != 0;
+    if (dir > 0) {
+        __atomic_add_fetch(&s_ct_n[v], 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&s_ct_bytes[v], t->tex.size, __ATOMIC_RELAXED);
+    } else {
+        __atomic_sub_fetch(&s_ct_n[v], 1, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&s_ct_bytes[v], t->tex.size, __ATOMIC_RELAXED);
+    }
+}
+
+/* The texture's memory back: a copy target's table slot, else C3D_TexDelete. */
+static void tex_data_delete(TexSlot* t) {
+    if (t->is_target) {
+        ct_account(t, -1);
+    }
+    if (t->ct_table) {
+        plat_vtable_ct_free(t->tex.data);
+    } else {
+        C3D_TexDelete(&t->tex);
+    }
+}
+
 /* C3D_TexDelete, or the pool back. s_tex_lock held. */
 static void tex_delete_locked(TexSlot* t) {
     if (t->pooled) {
         s_pool_busy = 0;
     } else {
-        C3D_TexDelete(&t->tex);
+        tex_data_delete(t);
     }
 }
 
@@ -1580,7 +1617,7 @@ static void reap_targets(void) {
             RPHASE(5);
             C3D_RenderTargetDelete(t->target);
             RPHASE(4);
-            C3D_TexDelete(&t->tex);
+            tex_data_delete(t);
             memset(t, 0, sizeof(*t));
         }
     }
@@ -1998,6 +2035,9 @@ static void dt_reap(void) {
 
 /* VRAM budget helpers (copy targets): the largest block vramAlloc can still give. */
 static u32 vram_largest_kb(void) {
+    if (s_vtable) {
+        return 0; /* the VRAM table owns all VRAM; probing with vramAlloc would break its rule */
+    }
     for (u32 kb = 3072; kb >= 64; kb -= 64) {
         void* p = vramAlloc(kb * 1024);
         if (p != NULL) {
@@ -2084,6 +2124,13 @@ static int efb_pack_create(int depth24) {
     s_clip_y0 = EFB_WIN_Y0;
     s_clip_y1 = EFB_WIN_Y1;
     s_depth24 = depth24;
+    s_vfixed.efb_color = c;
+    s_vfixed.efb_color_bytes = csize;
+    s_vfixed.efb_depth = d;
+    s_vfixed.efb_depth_bytes = dsize;
+    s_vfixed.screen = scr;
+    s_vfixed.screen_bytes = scr_bytes;
+    s_vfixed.scratch_bytes = SCRATCH_BYTES;
     PLOG_I("efbpack=%d: EFB colour %lu KB at %p (view %p), depth %s %lu KB at %p (view %p), screen at %p", depth24 ? 2 : 1,
            (unsigned long)(csize >> 10), (void*)c, (void*)cb, depth24 ? "D24" : "D24S8", (unsigned long)(dsize >> 10),
            (void*)d, (void*)db, (void*)scr);
@@ -2108,8 +2155,28 @@ uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fm
     if (s_vramfail < 0) {
         s_vramfail = plat_switch_int("vramfail", 0);
     }
-    if (s_vramfail != 1 && C3D_TexInitVRAM(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
+    if (s_vramfail != 1 && s_vtable) {
+        /* vramtable: a fixed slot of the table (memplace.c), a texture object over it as citro3d's VRAM init makes */
+        u32 bytes = width * height * c3d_fmt_bits(fmt) / 8u;
+        void* mem = plat_vtable_ct_alloc(bytes);
+        if (mem != NULL) {
+            memset(&t->tex, 0, sizeof(t->tex));
+            t->tex.data = mem;
+            t->tex.fmt = (GPU_TEXCOLOR)fmt;
+            t->tex.width = (u16)width;
+            t->tex.height = (u16)height;
+            t->tex.size = bytes;
+            t->ct_table = 1;
+            t->ct_vram = 1;
+            t->is_target = 1;
+            ct_account(t, 1);
+            return h;
+        }
+        plat_vt_note_target(&t->tex); /* the linear init below is a copy target, not a texture for the tier */
+    } else if (s_vramfail != 1 && C3D_TexInitVRAM(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
         t->is_target = 1;
+        t->ct_vram = 1;
+        ct_account(t, 1);
         return h;
     }
     PLOG_W("gpu: no VRAM for a %lux%lu copy target, format %lu (%lu KB): free %lu KB, largest block %lu KB%s",
@@ -2126,6 +2193,7 @@ uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fm
     GSPGPU_FlushDataCache(t->tex.data, t->tex.size);
     t->is_target = 1;
     t->via_scratch = s_scratch_mem != NULL;
+    ct_account(t, 1);
     return h;
 }
 
@@ -7823,8 +7891,23 @@ void plat_gpu_init(void) {
     if (s_efbpack < 0 || s_efbpack > 2) {
         s_efbpack = 0;
     }
+    s_vtable = plat_vtable_wanted();
+    if (s_vtable && s_efb608) {
+        PLOG_W("vramtable: off (efb608 has no packed layout)");
+        s_vtable = 0;
+    }
+    if (s_vtable) {
+        if (s_efbpack != 2) {
+            PLOG_I("vramtable=1: efbpack=2 assumed (was %d)", s_efbpack);
+        }
+        s_efbpack = 2;
+    }
     if (s_efbpack && !efb_pack_create(s_efbpack == 2)) {
         s_efbpack = 0;
+        if (s_vtable) {
+            PLOG_W("vramtable: off (the packed EFB layout failed)");
+            s_vtable = 0;
+        }
     }
     if (!s_efbpack) {
         s_efb = C3D_RenderTargetCreate(TARGET_W, TARGET_H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
@@ -7931,7 +8014,17 @@ void plat_gpu_init(void) {
     stereo_init(&si);
     /* gpuplace: the VRAM the fixed targets leave, less the copy targets' reserve (vramtexreserve, as vramtex), is the
      * VRAM tier's budget */
-    {
+    if (s_vtable) {
+        /* the fixed VRAM table: from here nothing allocates VRAM (copy targets, stereo and the texture tier take their
+         * blocks from it); the memplace VRAM tier stays closed */
+        stereo_vram_need(&s_vfixed.stereo_right_bytes, &s_vfixed.stereo_dtarget_bytes);
+        if (plat_vtable_build(&s_vfixed)) {
+            stereo_vram_set(plat_vtable_stereo(0), plat_vtable_stereo(1));
+        } else {
+            s_vtable = 0;
+        }
+    }
+    if (!s_vtable) {
         u32 free_now = vramSpaceFree(), reserve = (u32)plat_switch_int("vramtexreserve", 512) << 10;
         plat_memplace_vram_open(free_now > reserve ? free_now - reserve : 0);
     }

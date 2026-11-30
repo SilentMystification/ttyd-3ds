@@ -33,6 +33,11 @@
  * Default off: whether the GPU reads VRAM faster than FCRAM under load is a
  * console measurement. Azahar shows only that the picture is unchanged.
  *
+ * With vramtable=1 (memplace.c, "The fixed VRAM table") the tier's blocks are the table's texture arenas (up to
+ * PLAT_VT_TIER_MAX, fixed at boot, never given back), copy targets have their own region, and promotion is
+ * by bytes sampled: any texture bound within the last 60 frames (and in 2 of them) is a candidate, ranked by smoothed
+ * binds per frame times its size; vramtexrate defaults to 1024 KB a frame and 8 textures a frame.
+ *
  * With gpuplace=1 (memplace.c) the tier's VRAM is one memplace placement
  * ("vram textures", VRAM tier, PLAT_PF_GPU_ONLY) instead of a block per
  * bank: the VRAM tier's budget is what the renderer's fixed targets leave
@@ -52,13 +57,14 @@
 #define VT_MIN_AGE 30u
 #define VT_MIN_FRAMES 8u
 #define VT_COLD 120u
-#define VT_MAX_COPIES 4
+#define VT_MAX_COPIES 8 /* the most a frame can copy (vramtable; s_max_copies is 4 without it) */
 #define VT_ZOMBIES 128
-#define VT_ARENAS 2
+#define VT_ARENAS PLAT_VT_TIER_MAX
 #define VT_ALIGN 0x80u
 #define VT_FREE_DELAY 3u /* frames between an eviction and the reuse of its VRAM */
 #define VT_PAUSE 600u    /* frames without the tier after a failed target allocation */
 #define VT_FORMATS 14
+#define VT_RECENT 60u /* vramtable: a texture bound within this many frames is a candidate */
 
 typedef struct {
     C3D_Tex* tex; /* key; NULL: free slot */
@@ -106,6 +112,8 @@ static u32 s_reserve, s_cap, s_rate, s_budget;
 static u32 s_stats_every;
 static int s_policy;        /* gpuplace */
 static int s_place = -1;    /* gpuplace: the "vram textures" placement */
+static int s_table_want;    /* vramtable: promotion by bytes sampled, arenas from the fixed VRAM table (memplace.c) */
+static u32 s_max_copies = 4;
 /* census, summed over the interval */
 static struct {
     u32 frames;
@@ -124,7 +132,8 @@ static const char* const k_fmt[VT_FORMATS] = {"RGBA8", "RGB8", "RGBA5551", "RGB5
 static void vt_init(void) {
     LightLock_Init(&s_lock);
     s_stats_every = (u32)plat_switch_int("vramstats", 0);
-    int on = plat_switch_int("vramtex", 0) != 0;
+    s_table_want = plat_vtable_wanted();
+    int on = plat_switch_int("vramtex", 0) != 0 || s_table_want; /* vramtable=1 implies the tier */
     if (on && plat_switch_int("vramfail", 0) == 1) {
         PLOG_W("vramtex: off with vramfail=1 (copy targets in linear memory cannot be told from textures)");
         on = 0;
@@ -135,7 +144,8 @@ static void vt_init(void) {
         s_cap = 1024; /* the stereo colour snapshot (2 MiB, written by the GPU) must never qualify */
     }
     s_cap <<= 10;
-    s_rate = (u32)plat_switch_int("vramtexrate", 256) << 10;
+    s_rate = (u32)plat_switch_int("vramtexrate", s_table_want ? 1024 : 256) << 10;
+    s_max_copies = s_table_want ? VT_MAX_COPIES : 4;
     s_budget = (u32)plat_switch_int("vramtexkb", 6144) << 10;
     s_policy = plat_place_policy();
     int mode = on ? 2 : s_stats_every != 0 ? 1 : 0;
@@ -332,18 +342,36 @@ static void vt_make_arena_placed(void) {
 }
 
 /* One block per VRAM bank, as large as the reserve and the budget allow. */
+/* vramtable: the arenas are the table's tier blocks, fixed for the whole run (never given back). */
+static void vt_make_arenas_table(void) {
+    for (int a = 0; a < VT_ARENAS; a++) {
+        void* base = NULL;
+        u32 bytes = 0;
+        s_arena[a].release = 0;
+        if (s_arena[a].base == NULL && plat_vtable_tier(a, &base, &bytes)) {
+            s_arena[a].base = base;
+            s_arena[a].size = bytes;
+        }
+    }
+    s_arenas_made = 1;
+}
+
 static void vt_make_arenas(void) {
+    if (plat_vtable_on()) {
+        vt_make_arenas_table();
+        return;
+    }
     if (s_policy) {
         vt_make_arena_placed();
         return;
     }
-    static const vramAllocPos k_bank[VT_ARENAS] = {VRAM_ALLOC_B, VRAM_ALLOC_A};
+    static const vramAllocPos k_bank[2] = {VRAM_ALLOC_B, VRAM_ALLOC_A};
     u32 free_now = vramSpaceFree();
     u32 left = free_now > s_reserve ? free_now - s_reserve : 0;
     if (left > s_budget) {
         left = s_budget;
     }
-    for (u32 a = 0; a < VT_ARENAS; a++) {
+    for (u32 a = 0; a < 2; a++) {
         s_arena[a].release = 0;
         if (s_arena[a].base != NULL) {
             continue;
@@ -382,7 +410,9 @@ static void vt_zombies_reap(void) {
         for (u32 i = 0; i < s_zombies; i++) {
             busy |= s_zombie[i].arena == a;
         }
-        if (!busy) {
+        if (!busy && plat_vtable_on()) {
+            s_arena[a].release = 0; /* the table's block stays; it is usable again */
+        } else if (!busy) {
             if (s_policy) {
                 plat_place_release(s_place);
             } else {
@@ -392,6 +422,14 @@ static void vt_zombies_reap(void) {
             s_arenas_made = 0;
         }
     }
+}
+
+static u32 vt_tier_bytes(void) {
+    u32 n = 0;
+    for (u32 a = 0; a < VT_ARENAS; a++) {
+        n += s_arena[a].size;
+    }
+    return n;
 }
 
 static void vt_stats_line(void) {
@@ -418,7 +456,7 @@ static void vt_stats_line(void) {
            (unsigned long)(s_st.tex_vram / f), (unsigned long)(s_st.bytes_vram / f >> 10), (unsigned long)(s_st.binds / f),
            (unsigned long)(s_st.binds_other / f), (unsigned long)live, (unsigned long)(live_bytes >> 10),
            (unsigned long)live_vram, (unsigned long)(live_vram_bytes >> 10),
-           (unsigned long)((s_arena[0].size + s_arena[1].size) >> 10), (unsigned long)s_st.promoted,
+           (unsigned long)(vt_tier_bytes() >> 10), (unsigned long)s_st.promoted,
            (unsigned long)(s_st.promoted_bytes >> 10), (unsigned long)s_st.evicted, (unsigned long)s_st.pressure,
            (unsigned long)s_st.nofit, (unsigned long)(vramSpaceFree() >> 10));
     char line[320];
@@ -431,6 +469,17 @@ static void vt_stats_line(void) {
     }
     PLOG_I("vramstats:   KB by format (bound per frame/live):%s; command buffer %lu/1000 of its half per record",
            n ? line : " none", (unsigned long)(s_st.cmdbuf * 1000.0f / (float)f));
+    {
+        u32 vn, vb, ln, lb;
+        plat_gpu_ct_live(&vn, &vb, &ln, &lb);
+        PLOG_I("vramstats:   copy targets live: %lu in VRAM (%lu KB), %lu in linear (%lu KB)", (unsigned long)vn,
+               (unsigned long)(vb >> 10), (unsigned long)ln, (unsigned long)(lb >> 10));
+        if (plat_vtable_on()) {
+            char cts[200];
+            plat_vtable_ct_stats(cts, sizeof(cts));
+            PLOG_I("vramstats:   %s", cts);
+        }
+    }
     memset(&s_st, 0, sizeof(s_st));
 }
 
@@ -511,6 +560,9 @@ static void vt_use(int unit, C3D_Tex* tex) {
     }
 }
 
+/* Rank of a candidate. Default: binds per frame. vramtable: bytes sampled per frame (binds x texture size). */
+static inline u64 vt_score(const VtEnt* e) { return s_table_want ? (u64)e->heat * e->bytes : e->heat; }
+
 /* A frame was queued to the GPU (render thread, outside a frame). */
 static void vt_frame(void) {
     u32 done = s_frame; /* the frame the binds since the last call belong to */
@@ -543,13 +595,20 @@ static void vt_frame(void) {
         }
         e->heat = e->heat - (e->heat >> 3) + ((u32)e->frame_binds << 5);
         e->frame_binds = 0;
-        if (s_mode != 2 || e->vram != NULL || e->last_frame != done || e->bytes > s_cap || e->bytes < 16 ||
-            done - e->born < VT_MIN_AGE || e->frames_used < VT_MIN_FRAMES) {
+        if (s_mode != 2 || e->vram != NULL || e->bytes > s_cap || e->bytes < 16) {
+            continue;
+        }
+        if (s_table_want) {
+            /* vramtable: bound in the last 60 frames, bound in at least 2 of them, a few frames old */
+            if (done - e->last_frame >= VT_RECENT || done - e->born < 8 || e->frames_used < 2) {
+                continue;
+            }
+        } else if (e->last_frame != done || done - e->born < VT_MIN_AGE || e->frames_used < VT_MIN_FRAMES) {
             continue;
         }
         VtEnt* c = e;
-        for (int k = 0; k < VT_MAX_COPIES; k++) {
-            if (best[k] == NULL || c->heat > best[k]->heat) {
+        for (u32 k = 0; k < s_max_copies; k++) {
+            if (best[k] == NULL || vt_score(c) > vt_score(best[k])) {
                 VtEnt* t = best[k];
                 best[k] = c;
                 c = t;
@@ -565,7 +624,7 @@ static void vt_frame(void) {
             vt_make_arenas();
         }
         u32 copied = 0;
-        for (int k = 0; k < VT_MAX_COPIES && best[k] != NULL; k++) {
+        for (u32 k = 0; k < s_max_copies && best[k] != NULL; k++) {
             VtEnt* e = best[k];
             if (copied + e->bytes > s_rate && copied != 0) {
                 continue;
@@ -613,7 +672,7 @@ bool __wrap_C3D_TexInitWithParams(C3D_Tex* tex, C3D_TexCube* cube, C3D_TexInitPa
     LightLock_Lock(&s_lock);
     if (p.onVram) {
         s_vram_failed = ok ? NULL : tex;
-        if (!ok && (s_arena[0].base != NULL || s_arena[1].base != NULL)) {
+        if (!ok && !plat_vtable_on() && (s_arena[0].base != NULL || s_arena[1].base != NULL)) {
             s_pressure = 1; /* the caller falls back this once; the next frame gives the VRAM back */
         }
     } else {
@@ -652,4 +711,14 @@ void __wrap_C3D_FrameEnd(u8 flags) {
         vt_frame();
         LightLock_Unlock(&s_lock);
     }
+}
+
+/* vramtable: the renderer made this copy target without VRAM (no free slot): linear memory, but not a texture. */
+void plat_vt_note_target(const void* tex) {
+    if (vt_on() == 0) {
+        return;
+    }
+    LightLock_Lock(&s_lock);
+    s_vram_failed = (C3D_Tex*)tex;
+    LightLock_Unlock(&s_lock);
 }

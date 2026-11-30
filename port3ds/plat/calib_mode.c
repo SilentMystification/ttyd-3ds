@@ -31,6 +31,7 @@
 #include "ctrdk/perf.h"
 #include "port_divconst.h"
 #include "plat_internal.h"
+#include "plat/port_sincosf.h"
 
 /* The game's own functions, linked from port3ds/game (the generated matrix library and src/system.c).
  * Plain floats and pointers cross the two halves. */
@@ -187,6 +188,59 @@ static uint32_t k_cosf(const Bench* b, uint32_t n) {
         x += 0.013f;
         if (x > 6.2831853f) {
             x -= 6.2831853f;
+        }
+    }
+    s_fsink = acc;
+    return (uint32_t)(acc * 100.0f);
+}
+/* sinf + cosf of one angle (newlib, two reductions) against port_sincosf (one reduction): the sincosfast A/B,
+ * docs/PORT_3DS_SINCOS.md. "_pair" is the call pattern of PSMTXRotRad; x runs over a game-like range (0..2 pi),
+ * "_big" over 0..~3000 (the second reduction tier). Cycles per call: calibpmu, or ns x 804 MHz. */
+static uint32_t k_sincosf_newlib(const Bench* b, uint32_t n) {
+    float x = s_fin[3], acc = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        acc += sinf(x) + cosf(x);
+        x += 0.013f;
+        if (x > 6.2831853f) {
+            x -= 6.2831853f;
+        }
+    }
+    s_fsink = acc;
+    return (uint32_t)(acc * 100.0f);
+}
+static uint32_t k_sincosf_port(const Bench* b, uint32_t n) {
+    float x = s_fin[3], acc = 0, s, c;
+    for (uint32_t i = 0; i < n; i++) {
+        port_sincosf(x, &s, &c);
+        acc += s + c;
+        x += 0.013f;
+        if (x > 6.2831853f) {
+            x -= 6.2831853f;
+        }
+    }
+    s_fsink = acc;
+    return (uint32_t)(acc * 100.0f);
+}
+static uint32_t k_sincosf_newlib_big(const Bench* b, uint32_t n) {
+    float x = s_fin[3], acc = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        acc += sinf(x) + cosf(x);
+        x += 0.37f;
+        if (x > 3000.0f) {
+            x -= 3000.0f;
+        }
+    }
+    s_fsink = acc;
+    return (uint32_t)(acc * 100.0f);
+}
+static uint32_t k_sincosf_port_big(const Bench* b, uint32_t n) {
+    float x = s_fin[3], acc = 0, s, c;
+    for (uint32_t i = 0; i < n; i++) {
+        port_sincosf(x, &s, &c);
+        acc += s + c;
+        x += 0.37f;
+        if (x > 3000.0f) {
+            x -= 3000.0f;
         }
     }
     s_fsink = acc;
@@ -1212,6 +1266,10 @@ static void build_table(void) {
     add("cpu float", "flt_sqrt", k_sqrtf, NULL, NULL, 0, 1, 0);
     add("libm", "sinf", k_sinf, NULL, NULL, 0, 1, 0);
     add("libm", "cosf", k_cosf, NULL, NULL, 0, 1, 0);
+    add("libm", "sincosf_newlib_pair", k_sincosf_newlib, NULL, NULL, 0, 1, 0);
+    add("libm", "sincosf_port_pair", k_sincosf_port, NULL, NULL, 0, 1, 0);
+    add("libm", "sincosf_newlib_big", k_sincosf_newlib_big, NULL, NULL, 0, 1, 0);
+    add("libm", "sincosf_port_big", k_sincosf_port_big, NULL, NULL, 0, 1, 0);
     add("libm", "atan2f", k_atan2f, NULL, NULL, 0, 1, 0);
     add("timing model (op = instruction)", "tm_alu16", tm_alu16, NULL, NULL, 0, 18, 0);
     add("timing model (op = instruction)", "tm_mul16", tm_mul16, NULL, NULL, 0, 18, 0);

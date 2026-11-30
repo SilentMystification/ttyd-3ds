@@ -20,6 +20,10 @@ SOURCES = ["mtx.c", "mtx44.c", "mtxvec.c", "mtx44vec.c", "vec.c", "quat.c", "mtx
 DEF = re.compile(r"^(?:static\s+)?(?:inline\s+)?(void|f32|u32|BOOL|s32)\s+(C_\w+)\s*\(([^)]*)\)\s*\{", re.M)
 
 
+# a sinf/cosf pair of one angle becomes one call (switch sincosfast, docs/PORT_3DS_SINCOS.md)
+SINCOS = re.compile(r"(\w+) = sinf\((\w+)\);\s*(\w+) = cosf\(\2\);")
+
+
 def extract(text):
     out = []
     for m in DEF.finditer(text):
@@ -77,6 +81,7 @@ def main():
             seen.add(fn)
             if fn == "C_MTXConcat":
                 body = concat_body()
+            body = SINCOS.sub(r"port_sincos_sw(\2, &\1, &\3);", body)
             funcs.append((ret, fn, args, body, name))
 
     lines = [
@@ -84,6 +89,20 @@ def main():
         "#include <dolphin/mtx.h>",
         "#include <math.h>",
         "#include <string.h>",
+        '#include "plat/plat.h"',
+        '#include "plat/port_sincosf.h"',
+        "static int s_sincosfast = -1;",
+        "static inline void port_sincos_sw(f32 x, f32* s, f32* c) {",
+        "    if (__builtin_expect(s_sincosfast < 0, 0)) {",
+        '        s_sincosfast = plat_switch_int("sincosfast", 0) != 0; /* temporary A/B switch, default 0 */',
+        "    }",
+        "    if (s_sincosfast) {",
+        "        port_sincosf(x, s, c);",
+        "    } else {",
+        "        *s = sinf(x);",
+        "        *c = cosf(x);",
+        "    }",
+        "}",
         "#define ASSERTMSGLINE(line, cond, msg) ((void)0)",
         "#define ASSERTLINE(line, cond) ((void)0)",
         "",

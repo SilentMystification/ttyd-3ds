@@ -367,6 +367,12 @@ target_link_options(ttyd PRIVATE -Wl,--gc-sections -Wl,--wrap=svcBreak -Wl,--wra
 if(TTYD_LTO)
     target_link_options(ttyd PRIVATE -flto=auto -O2)
 endif()
+# libm call counter (plat/port_mathcount.c; docs/PORT_3DS_SINCOS.md): Debug-mode statistics, not in a retail build.
+if(NOT TTYD_RETAIL)
+    foreach(_fn sin cos sinf cosf tan tanf atan atan2 atan2f acos asin hypot pow log sqrt PSMTXRotRad)
+        target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
+    endforeach()
+endif()
 target_link_libraries(ttyd PRIVATE ttyd_gx_shader_bin ctrdk_devupdate ctrdk_crash ctrdk_perf ctrdk_gpuprobe ctrdk_supervisor_client ctrdk_gpureset citro3d ctru z m)
 # The image must end below 0x01000000 (PORT_IS_ADDR, sound-id flag bits): fail the build, not the boot.
 add_custom_command(TARGET ttyd POST_BUILD

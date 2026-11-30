@@ -1021,6 +1021,7 @@ Rows for the switch table:
 | `gxchunk=0/1/2` | GX native step 3 (docs/PORT_3DS_GX_NATIVE.md, "Step 3 as built"). Needs `gxone=1` (off with `gxone=2`, `gpufence=0`, `gpudrawcut`, `gpudrawskip`). 0 (default) off. 1: each gxbatch batch gets one prebuilt chunk of PICA words (attribute setup, scale rows, cull, draw packets) that the game thread copies into the frame list at a use; every word run of the frame list (placement `gx frame list`, linear memory) is submitted by the render thread as a command list of its own (`GX_ProcessCommandList`) instead of being copied into citro3d's buffer. 2: as 1, and the per-draw words of every chunk use are built beside it; when the record comes back both go through a PICA register-file model, compared at every chunk draw (`gxchunk verify` warnings). `gxchunkkb=N`: the chunk store (placement `gx chunks`, default 256). With `gxthreadstats=N`: a `gxchunk frame N:` line (chunk uses, draws, words, builds, store resets, lists submitted, citro3d splits, runs copied; verify draws compared, differ, one-sided, not compared) |
 | `gximmfl=0/1/2` | GX native step 4 (docs/PORT_3DS_GX_NATIVE.md, "Step 4 as built"). Needs `gxchunk=1` or `2` (so `gxone=1`, `gxthread=0`). 0 (default) off. 1: `GXEnd` routes an immediate primitive with the eligibility bits of its classes (vertex class plan, uniform block parts), converts it into the ring chunk and writes the draw into the frame list in one pass; the triangle indices go straight into the record's index arena. The pass-group route and the K hysteresis are unchanged (same words as 0). 2: as 1, and each immediate draw's old route bits and index list are compared on the game thread, its words (the old path's, built beside) through the register-file model (`gximmfl verify` and `gxchunk verify` warnings). With `gxthreadstats=N`: a `gximmfl frame N:` line (draws, merged, none; front-end checks, route differ, index differ) |
 | `gximmnow=0/1` | 0 (default). 1: a new immediate draw's pass-group record starts with the streak K (its group takes the shader path in its first frame when nothing in it is ineligible). **Not identical** to 0: up to K frames after a load, immediate draws that 0 keeps on the CPU path take the shader. Owner question open |
+| `gxfifo=0/1/2` | GX native revised plan step 2 (docs/PORT_3DS_GX_NATIVE.md, "Step 2 of the revised plan as built: `gxfifo`"). 0 (default): every setter runs its old body. 1: 36 hot setters compare their packed arguments with GxState in one or two words and store, bump and mark dirty only on a change; the vertex description, formats, arrays and matrix loads compare too. Active only with `gxthread=0`, nothing recorded, no primitive open, `gxdirty` on and no `gxstatededup`; else the old body. 2: each such call runs the fast and the old body and compares bytes, versions and dirty bits (`gxfifo verify` warnings, `gxfifo frame N:` line with `gxthreadstats`) |
 | `gxfogcache=0/1` | 1 (default): the fog LUT is recomputed only when the fog parameters change and goes to the back end with an id instead of being hashed; 0 recomputes and hashes it on every rebuild (A/B) |
 | `gxunlit=0/1` | 1 (default): unlit colour channels skip `channel_color` and the eye-space normal; 0 the general path (A/B) |
 | `gxmerge=0/1` | 1 (default): consecutive draws with nothing recorded between them extend one draw command (`plat/gpu.c`); 0 one command per draw (A/B). `gxstats` shows `gpu draws N (of M calls)` |
@@ -1481,6 +1482,110 @@ Release CIA; verify runs `--long 200`, `--allow-hw-faults`.
 | battle | 31.7 / 24.3 / 0.9 | 32.0 / 23.8 / 0.9 | 33.4 / 15.6 / 20.8 / 3.8 (fence 12.4) |
 
   `gximmfl=1` takes 0.2-1.1 ms of core-0 busy off K (pik_00 most: 1 150 immediate draws a frame); the frame does not change. C3 stays the faster config (busy 15.6-27.2 ms).
+
+## Step 2 of the revised plan: `gxfifo` (2026-11-27)
+
+Design: docs/PORT_3DS_GX_NATIVE.md, "Step 2 of the revised plan as built: `gxfifo`". Commit `56f59f76` on port3ds `6850a415`. C1 = defaults (`gxthread=0`), C3 = C1 + `gxthread=2 gxpipeline=1`, K = C1 + `gxone=1 gxchunk=1`.
+
+### Code size (release ELF, `nm -S`)
+
+| | base `6850a415` | `gxfifo` build |
+|---|---|---|
+| all `GXSet*`/`GXLoad*`/`GXClear*` incl. LTO clones | 421 700 B (121 functions, 57 of them clones, 195 768 B) | 97 040 B (70, 6 clones) + old bodies 143 196 B (37, `.text.unlikely`) = 240 236 B |
+| the 36 hot setters (what `gxfifo=1` runs) | about 150 KB of the above | 8.1 KB (84-736 B each) |
+
+The old bodies still inline the record path (C3 runs them); taking it out of line is the inlining trap above (+5 ms in C3), so the setter total stays at 240 KB, not tens of KB, until the record path goes (option B).
+
+### Hot-path instructions (release, objdump, straight line; unchanged = the compare's early return, changed = up to the return after the stores)
+
+| Setter | unchanged | changed | | Setter | unchanged | changed |
+|---|---|---|---|---|---|---|
+| `GXSetNumChans` (and the other one-byte setters) | 8 | 18 | | `GXSetTevColorIn`/`AlphaIn` | 25 | 35 |
+| `GXSetTevColorOp`/`AlphaOp` | 29 | 40 | | `GXSetTevOrder` | 23 | 37 |
+| `GXSetTevKColorSel`/`KAlphaSel` | 17 | 27 | | `GXSetTevSwapMode` | 21 | 33 |
+| `GXSetBlendMode` | 16 | 25 | | `GXSetAlphaCompare` | 19 | 29 |
+| `GXSetVtxDesc` | 15 | 28 | | `GXSetVtxAttrFmt` | 29 | 47 |
+| `GXSetArray` | 20 | 24 | | `GXClearVtxDesc` | 19 | 40 |
+| `GXSetTexCoordGen2` | 34 | 47 | | `GXSetChanCtrl` (one channel / pair) | about 30 / 50 | 40 / 60 |
+| `GXSetCurrentMtx` | 11 | 21 | | `GXLoadPosMtxImm` (12-word compare) | 63 | 92 |
+
+### Gates (Azahar)
+
+- `gxfifo=2`, dev build, to frame 841: gor_01 4.70 M checks (to 781), pik_00 6.05 M, usu_00 3.14 M, battle 2.23 M, K (`gxone=1 gxchunk=1`) gor_01 6.05 M and pik_00 4.67 M: **0 mismatches**, no `gxfifo verify` line; about 22 K checks a frame, 22% of them changes. `gxdirty` and `gximmdirect` verify lines in the same runs 0 mismatches. `map_sweep.py --area tik --story 30 --switches "gxfifo=2"`: 22 of 22 maps ok, 23.6 M checks, 0 mismatches.
+- `determ_ab.py` shots 780-785, `gxfifo=0` against `1`, gor_01, pik_00, usu_00, battle: C1 24 of 24, C3 24 of 24 (cold record path), K 24 of 24 identical.
+- `gw_diff` 1600-frame padscript gor_01, `gxfifo=0` against `1`: C1 and K 160 of 160 records equal (32 fields).
+
+### Timing (release 3dsx, `gx_perf_ab --repeat 2`, windows 722-841, core-0 busy ms; C3: game / translator)
+
+| Scene | base C1 | C1 `gxfifo=0` | C1 `gxfifo=1` | K `gxfifo=0` | K `gxfifo=1` | base C3 | C3 `gxfifo=0` | C3 `gxfifo=1` |
+|---|---|---|---|---|---|---|---|---|
+| gor_01 | 29.5 | 30.7 | **27.7** | 34.0 | **31.2** | 22.3 / 13.2 | 23.3 / 13.2 | 23.3 / 13.2 |
+| pik_00 | 35.9 | 37.1 | **34.0** | 41.1 | **38.2** | 27.2 / 15.4 | 28.1 / 15.4 | 28.1 / 15.4 |
+| usu_00 | 27.9 | 28.7 | **26.6** | 31.4 | **29.2** | 18.6 / 13.3 | 19.6 / 13.4 | 19.6 / 13.4 |
+| battle | 21.5 | 21.8 | **20.8** | 23.1 | **21.9** | 15.1 / 21.0 | 15.4 / 21.5 | 15.6 / 21.1 |
+
+- `gxfifo=1` against `gxfifo=0` of the same build: C1 -3.0, -3.1, -2.1, -1.0 ms; K -2.8, -2.9, -2.2, -1.2 ms; C3 0 (the record path, as designed). Against the base build: C1 -1.8, -1.9, -1.3, -0.7 ms.
+- **Open: `gxfifo=0` costs +1.0..+1.2 ms (C1) and +0.7..+1.0 ms (C3 game) against the base build**, reproduced in a second pair of runs (base 29.5/35.9 twice, this build 30.6-30.7/37.1-37.3). A second layout (old body inline after the test, LTO clones kept, 437 KB of setters) gave the same numbers (C1 30.6/37.3, C3 23.1/27.9) and a worse pik_00 with `gxfifo=1` (34.6), so it was dropped: the cost is not the out-of-line call. Cause not found; the dispatch alone is 4-7 instructions on about 20 K calls (est. 0.4-0.6 ms at Azahar's 4.5 ns an instruction). Disassembly and the new layout: "gxfifo: the cold-path cost" below.
+
+### gxfifo: the cold-path cost (2026-11-28, wip/gxfifo3, code only)
+
+Release-LTO ELFs built in Docker (devkitARM image, `--no-cia`, no ccache): base `6850a415`, first gxfifo `56f59f76`, the WIP layout `da0a7b69`, new `cd5f1096`. Counts from `objdump -d` by `tools/port3ds/gxfifo_paths/` (`table.py dis-base dis-56f59f76 dis-new`; `fastpre.py dis-new`). A path count runs from the setter's entry with the word fixed (record path: `w`/word 1, not on the translator) to the end of the record test (`cmp word, #1; bne`), where the inlined `gx_rec_call` starts; `t` = a taken branch. One count per LTO clone (`.constprop.N`), the plain symbol first.
+
+Findings in `56f59f76` against base (cause of the C3 and `gxfifo=0` cost, from the disassembly; not timed):
+- **LTO's constant-argument clones were gone.** Base has 87 hot-setter symbols (GXSetVtxDesc 6, GXSetArray 5, GXSetTevOrder 4, GXSetBlendMode 4, GXSetNumTevStages 4, GXSetTexCoordGen2 4, ...); `56f59f76` has 36 (`noinline, noclone` on the public setter and on `X_old`). The clones fold the constant arguments into the inlined `gx_rec_call` (stores of immediates in place of packing).
+- **The record path ran through a dispatch first:** `ldr, ldr, cmp, bne` (taken), `cmp #2, beq, b X_old` (taken), then `X_old` with its own prologue and the `w` test: 23-33 instructions with 2-4 taken branches against base's 15-26 with 0-2 (table). `gxfifo=0` (C1) takes the same dispatch into `X_old`.
+- `gx_rec_call`/`dd_same` were still inlined into every `X_old` (the inlining trap did not fire); the old bodies' register saves match base. `.text.unlikely` placement and literal-pool distance have no effect on the instruction count; they were not separated from the above.
+
+The WIP layout (`da0a7b69`: `fifo < 0` test first, then the old body inline on the same word) brought the clones back (82 symbols) but kept one more branch on the record path (`blt` before the push; GXSetNumChans.constprop.0 16 against base 15).
+
+New layout (`cd5f1096`): one load of `gx_rec_fast.fifo`; `> 0` (the record cases) runs the old body inline with its record test on the same word, `ble` in place of base's `beq`, and `__builtin_expect` on the translator test keeps the record path falling through as in base; `< 0` tail-calls `X_fast`; `0` tail-calls `X_apply` (the old body's apply part only, `w` is 0 there). 77 hot-setter symbols.
+
+| setter | base: clones, record path | 56f59f76: record path | new: clones, record path | new: fast-path prefix (entry to X_fast; P push) |
+|---|---|---|---|---|
+| GXClearVtxDesc | 1: 18tt | 25tttt | 1: 18 | 10P |
+| GXLoadNrmMtxImm | 1: 17 | 24tt | 1: 18 | 11P |
+| GXLoadPosMtxImm | 2: 17,16t | 24tt | 2: 17,16 | 10P 7 |
+| GXLoadTexMtxImm | 3: 26tt,19tt,20tt | 33tttt | 3: 26,19,19 | 10P 11P 11P |
+| GXSetAlphaCompare | 3: 19,16,15 | 10t (pop) | 3: 20,15,18 | 12P 27P!? 25P!? |
+| GXSetAlphaUpdate | 2: 16,15 | 23tt | 1: 16 | 6 |
+| GXSetArray | 5: 21tt,20tt,20tt,20tt,20tt | 28tttt | 4: 22,20,20,19 | 10P 13P 13P 13P |
+| GXSetBlendMode | 4: 18,18,17,15 | 25tt | 3: 19,17,16 | 10P 9 10 |
+| GXSetChanAmbColor | 1: 20 | 11t (pop) | 1: 22 | 11P |
+| GXSetChanCtrl | 2: 22,20 | 11t (pop) | 2: 23,20 | 15P 92P!? |
+| GXSetChanMatColor | 2: 20,18 | 11t (pop) | 2: 22,18 | 11P 13P |
+| GXSetColorUpdate | 2: 16,15 | 23tt | 1: 16 | 6 |
+| GXSetCullMode | 2: 16,15 | 23tt | 2: 16,14 | 6 7 |
+| GXSetCurrentMtx | 2: 19tt,18tt | 26tttt | 2: 19,18 | 10P 7 |
+| GXSetNumChans | 3: 16,15,15 | 23tt | 3: 16,14,14 | 6 7 7 |
+| GXSetNumIndStages | 1: 16 | 23tt | 1: 16 | 6 |
+| GXSetNumTevStages | 4: 16,15,15,15 | 23tt | 2: 16,14 | 6 7 |
+| GXSetNumTexGens | 3: 16,15,15 | 23tt | 3: 16,14,14 | 6 7 7 |
+| GXSetTevAlphaIn | 2: 19,18 | 9t (pop) | 2: 20,19 | 11P 31P!? |
+| GXSetTevAlphaOp | 2: 20,18 | 11t (pop) | 2: 21,19 | 13P 36P!? |
+| GXSetTevColor | 3: 23,22,22 | 11t (pop) | 3: 23,22,21 | 12P 13P 13P |
+| GXSetTevColorIn | 1: 19 | 9t (pop) | 1: 20 | 11P |
+| GXSetTevColorOp | 3: 20,18,17 | 11t (pop) | 3: 21,19,17 | 13P 37P!? 31P!? |
+| GXSetTevDirect | 1: 16 | 23tt | 1: 16 | 6 |
+| GXSetTevKAlphaSel | 1: 17 | 24tt | 1: 17 | 11P |
+| GXSetTevKColor | 1: 17 | 27tt (stop) | 1: 18 | 11P |
+| GXSetTevKColorSel | 1: 17 | 24tt | 1: 17 | 11P |
+| GXSetTevOrder | 4: 18,18,17,18 | 25tt | 4: 19,18,16,18 | 10P 14P 9 11P |
+| GXSetTevSwapMode | 2: 18,17 | 25tt | 2: 18,17 | 10P 13P |
+| GXSetTevSwapModeTable | 1: 19 | 9t (pop) | 1: 20 | 11P |
+| GXSetTexCoordGen2 | 4: 20,18,18,18 | 11t (pop) | 4: 22,17,17,18 | 14P 36P!? 40P!? 38P!? |
+| GXSetVtxAttrFmt | 3: 22tt,21tt,21tt | 10t (pop) | 2: 22,21 | 12P 25P!? |
+| GXSetVtxDesc | 6: 20tt,19tt,19tt,19tt,19tt,19tt | 27tttt | 4: 19,19,19,19 | 10P 12P 12P 12P |
+| GXSetZCompLoc | 2: 16,15 | 23tt | 2: 16,14 | 6 7 |
+| GXSetZMode | 3: 18,16,17 | 25tt | 3: 18,17,15 | 10P 8 9 |
+| GXLoadTexObj | 4: 12t,11t,11t,10 | 22ttt (stop) | 3: 17tt,12t,12t | 7 8 8 |
+
+`(pop)` in the `56f59f76` column: the walk stops at the dispatch's `pop` before `b X_old` (setters that push first), so the count is a lower bound without `X_old`'s own test.
+
+Fast-path prefix: instructions from the entry to the jump into `X_fast`. `P` = a push on the way: GCC moves the prologue below the test only for the one-byte setters. `!?` = a setter with 5+ arguments that calls `X_fast` with `bl` because of the stack argument, so the walker stops there. `56f59f76` reached its fast body after 4 instructions (`ldr, ldr, cmp, bne`), with no push for most setters. Variants tried and dropped: the fast body inlined after the test (`always_inline`: GXSetChanAmbColor's record path 20 to 26, GXSetChanMatColor 20 to 26; fast prefix not shorter); the word loaded through an address hidden from CSE (`asm`) so that the push could move below it (GCC still pushed first, 1 more instruction everywhere).
+
+Summary: the record path (C3 game thread, and `gxfifo=0` with a display list or a primitive open) is base's code within -1..+2 instructions per setter and clone, with no extra taken branch (base's GXSetVtxDesc, GXSetArray, GXSetCurrentMtx, GXLoadTexMtxImm had 2 taken branches; new has 0). Costs moved elsewhere: `gxfifo=1`'s prefix is 6-15 instructions against 4 (push/pop on most setters), and `gxfifo=0` with nothing recorded (C1) runs a tail call into `X_apply` (no inline apply, about +5-8 instructions against base). With `gxfifo=1` the default, that path only runs with `gxdirty=0` or `gxstatededup=1`.
+
+Not measured (no emulator in this session). Runs for later: `gxfifo=2` verify on the 4 scenes plus `map_sweep.py --area tik --story 30 --switches "gxfifo=2"`; `determ_ab.py` C1/C3/K `gxfifo` 0 against 1; `gw_diff` gor_01 `gxfifo` 0 against 1; `gx_perf_ab` base `6850a415` against `cd5f1096` in C1 (`gxfifo=0` and `1`) and C3. Expected: C3 equal to base; C1 `gxfifo=1` at most about 0.3-0.5 ms above `56f59f76`'s `gxfifo=1` (about 20 K calls, 2-11 more instructions each); C1 `gxfifo=0` still above base. Not explained by the disassembly: the earlier note that a layout with the old body inline and the clones kept gave the same +1 ms. If `gx_perf_ab` still shows C3 above base with this build, the instruction count is not the cause, and the next candidates are the image size (+134 KB of setter text; `X_old` copies) and the in-file callers that now inline setters (GXSetTevOp.constprop.0 0.8 to 4.3 KB, GXSetTevColorOp inlined).
 
 ## Heap margin (2026-11-27)
 

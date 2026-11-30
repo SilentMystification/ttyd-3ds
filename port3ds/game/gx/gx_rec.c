@@ -69,6 +69,13 @@ void gx_rec_fast_update(void) {
     if (gx_own_on) {
         gx_rec_fast.w |= GX_REC_FAST_OWN; /* switch gxown: the setters take the full test, which calls gx_own_set */
     }
+    /* after gxown's bit: gxown on makes `w` > 0, so the hot setters take their record-test body (gx_own_set) */
+    const int fifo_ok = gx_rec_fast.w == 0 && gx_opt_dirty != 0 && !gx_opt_statededup;
+    /* `w` when not 0 (the record path reads the same values); -1 gxfifo=1's fast body, 3 gxfifo=2's check, 0 */
+    gx_rec_fast.fifo = gx_rec_fast.w != 0                ? gx_rec_fast.w
+                       : fifo_ok && gx_opt_fifo == 1 ? (uintptr_t)-1
+                       : fifo_ok && gx_opt_fifo == 2 ? 3
+                                                     : 0;
 }
 
 static __thread int t_game; /* the thread that called GXInit */
@@ -2083,6 +2090,7 @@ void gx_rec_frame(void) {
     }
     gx_dirty_log(f);
     gx_ret_log(f); /* nmap */
+    gx_fifo_log(f);
     gx_immdirect_log(f);
     gx_nobj_log(f);
     if (gx_rec_mode == 3) {

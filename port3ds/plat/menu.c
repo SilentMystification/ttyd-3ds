@@ -494,7 +494,12 @@ static void v_supervisor(char* o, int n) {
     if (!s_sv_known) {
         sv_refresh();
     }
-    snprintf(o, (size_t)n, "%s", !s_sv.installed ? "not installed" : s_sv.running ? "running" : "installed");
+    /* boot safety (ctr-devkit "Supervisor: boot safety"): blocked after a start that never returned or a
+     * failed preflight; "no route" when only a NAND title (not used without sv_nand) or an SD file without
+     * Luma's external-modules option is there */
+    snprintf(o, (size_t)n, "%s",
+             s_sv.blocked ? "blocked" : s_sv.running ? "running" : s_sv.installed ? "installed"
+             : (s_sv.sd_cxi || s_sv.nand_installed) ? "no route" : "not installed");
 }
 static void a_supervisor(int dir) {
     if (dir != 0) {
@@ -503,7 +508,7 @@ static void a_supervisor(int dir) {
     CtrdkSvResult res;
     u64 tid = 0;
     sv_refresh();
-    int was = s_sv.installed;
+    int was = s_sv.installed || s_sv.sd_cxi || s_sv.nand_installed; /* remove also clears a block */
     APT_GetProgramID(&tid);
     if (was) {
         ctrdk_supervisor_uninstall(&res);
@@ -516,6 +521,28 @@ static void a_supervisor(int dir) {
     plat_options_menu_status(msg);
     PLOG_I("menu: supervisor %s", msg);
     sv_refresh();
+}
+/* The supervisor's power-on start (ctr-devkit "Power-on start": a Luma3DS ExHeader override of the HOME Menu;
+ * default off; escapes: SELECT at boot, L+R at boot, sdmc:/3ds/ctrdk/noautostart). */
+static int s_as_state = -2; /* -2 not read yet */
+static void v_autostart(char* o, int n) {
+    if (s_as_state == -2) {
+        char why[160];
+        s_as_state = plat_supervisor_link() ? ctrdk_supervisor_autostart(-1, why, sizeof(why)) : -1;
+    }
+    snprintf(o, (size_t)n, "< %s >", s_as_state == 1 ? "on" : s_as_state == 0 ? "off" : "n/a");
+}
+static void a_autostart(int dir) {
+    (void)dir;
+    if (!plat_supervisor_link()) {
+        return;
+    }
+    char why[200];
+    int want = s_as_state == 1 ? 0 : 1;
+    int r = ctrdk_supervisor_autostart(want, why, sizeof(why));
+    s_as_state = r < 0 ? ctrdk_supervisor_autostart(-1, why + 100, 100) : r;
+    plat_options_menu_status(r < 0 ? "autostart refused (see the log)" : want ? "autostart on" : "autostart off");
+    PLOG_I("menu: supervisor autostart %s: %d %s", want ? "on" : "off", r, why);
 }
 static void v_warpto(char* o, int n) {
     snprintf(o, (size_t)n, "%s", s_map_count ? s_maps[s_map_index] : "(no list yet)");
@@ -564,8 +591,13 @@ static const PlatSysRow k_debug_rows[] = {
      "Unattended access (devupdate, TCP 5050), kept in options.txt, so a HOME Menu start has it too.", v_devserver,
      a_devserver},
     {"Luma module",
-     "ctr-devkit supervisor. A: install from queue/ctrdk-supervisor.cia, or remove. Boot switch svinstall: install.",
+     "ctr-devkit supervisor (SD file, Luma external modules on). A: install from queue/ctrdk-supervisor.cia, or "
+     "remove (also clears a block). Boot switches svinstall, svuninstall, svclear.",
      v_supervisor, a_supervisor},
+    {"Luma module autostart",
+     "Start the supervisor at power-on (default off). Needs a HOME Menu ExHeader dump. Escapes: SELECT or L+R at "
+     "power-on, sdmc:/3ds/ctrdk/noautostart.",
+     v_autostart, a_autostart},
     {"Warp to", "The map for Warp now. Warping can break the story: not in a save you care about.", v_warpto,
      a_warpto},
     {"Warp now", "Goes to the map above at once.", NULL, a_warpnow},
@@ -584,6 +616,7 @@ const PlatSysRow* plat_sys_rows(int which, int* count) {
 void plat_sys_tab_entered(int which) {
     if (which == PLAT_SYS_DEBUG) {
         s_sv_known = 0; /* looked up again at the first draw */
+        s_as_state = -2;
     }
 }
 

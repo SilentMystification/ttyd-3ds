@@ -317,7 +317,7 @@ Other switches: `gpureset=0|1|2` (default 2), `launch=ns|pm` (default ns), `laun
 
 ### One-time console install (owner)
 
-Luma3DS needs no option change: the module is a NAND title (F1).
+**Superseded 2026-11-30** ("Supervisor: boot safety" below): the NAND route stopped the owner's console; the module now loads from the SD card, which needs Luma3DS's "Enable loading external FIRMs and modules" on. The steps below still apply with that option on; step 4's row installs the SD file.
 
 1. Build the supervisor: `tools/port3ds/build.sh libs/ctr-devkit/supervisor`. It gives `build/3ds/supervisor/ctrdk-supervisor.cia`.
 2. Push a game build that has the Select-menu row (this commit or later), as usual.
@@ -325,3 +325,104 @@ Luma3DS needs no option change: the module is a NAND title (F1).
 4. On the console: ZL+SELECT opens the Options menu at the Debug tab. Go to "Luma module: not installed" and press A. The status row then shows `install: ok 00000000`, the row `running`, and the log has `menu: supervisor install: ok 00000000`.
 5. From the PC: `devupdate.py --ip $N3DS_IP supervisor ping`. Expect: `pong supervisor ... state=running`.
 6. To remove it: the same row, A (it shows `off`).
+
+## Supervisor: boot safety (2026-11-30)
+
+**What happened.** Dev build #747 (a5373b9a) ran `svinstall`: AM installed the supervisor to NAND and `ctrdk_supervisor_install` started it through PM. The console stopped at once. After that, every TTYD launch stopped the console in its boot-time `ctrdk_supervisor_ensure()` (`PMAPP_LaunchTitle(0004013000FD8A02)`); the log ends at `boot: argc ...`, because the launch never returns.
+
+**Root cause (evidence).** Luma3DS's ARM11 dumps `crash_dump_00000023/24.dmp` (one per boot, both identical): process `loader`, undefined instruction, core 1, pc `14001900`, lr `14001e94`, r0 `e0c046f8`.
+
+| Evidence | What it shows | |
+|---|---|---|
+| The code dump ends with `e7f000f0` (`udf #0`) right after a function with loader's `lzss_decompress` loop; a build of loader from the Luma3DS snapshot here (`sysmodules/loader`, devkitARM) has the same bytes, with `panic()` (`__builtin_trap`, util.h) right after `lzss_decompress` | the trap is loader's `panic()`: an `assertSuccess`/`panic` in `loaderHandleCommands` (LoadProcess is inlined there) | V |
+| r6:r8 = `00040130`:`00fd8a02`, r7 = `00021000` (the code set's 0x21 pages), r11 = `0001dbb7` = text size `1cbb8` + 0xFFF, and the stack holds `00012d90`: the ExeFS `.code` size of the module built at 16:06 (exactly those sizes) | the panic is inside `LoadProcessImpl`/`loadCode` for the supervisor, after `IFile_GetSize` of `.code` returned its size | V |
+| r0 = `e0c046f8`: level 28 (usage), summary 6, module 17 (FS), description 760 | the failing call is an FS call. Every later failure in `LoadProcessImpl` (`svcCreateCodeSet`, `svcCreateProcess`) has a kernel result (module 1), so the call is `assertSuccess(IFile_Read(.code))` of the NAND title's ExeFS (`ARCHIVE_SAVEDATA_AND_CONTENT2`, loader.c loadCode) | V (registers); A (which FS call) |
+| Why FS refuses the read is not known. The game CIA (an SD title) has the same NCCH flags (`...0007`: FixedCryptoKey, NoMountRomFs, NoCrypto) and loads; the supervisor is a NAND *system* title. One candidate: FS's handling of FixedCryptoKey for a system title ID | | T |
+
+**Fix.**
+1. **SD route (default).** The module comes from `sdmc:/luma/sysmodules/0004013000FD8A02.cxi`. With Luma3DS's option "Enable loading external FIRMs and modules" on, loader's `RegisterProgram` takes that file for this title and reads `.code` itself with `readSysmoduleCxiCode` (patcher.c): no title database, no FS content archive, no NCCH crypto (F1, V source). The install writes the CIA's NCCH content to that file (`.tmp`, then rename); the supervisor's own `self-update` does the same. The NAND title is used only when `sdmc:/3ds/ctrdk/sv_nand` exists (an experiment switch). Owner, once: SELECT at power-on, turn the option on.
+2. **Guarded starts** (`supervisor/client.c guarded_start`, the only call of `PMAPP_LaunchTitle`): a kill switch `sdmc:/3ds/ctrdk/nosupervisor` (TTYD also `sdmc:/3ds/ttyd/nosupervisor`, which also stops the heartbeat thread's `ensure()`); the marker `sdmc:/3ds/ctrdk/sv_launch.pending` is written (closed, so on the card) before PM is asked and removed when PM answers, so after a console stop the next boot sees it and starts nothing (blocked until an install, an uninstall, the switch `svclear` or `ctrdk_supervisor_clear_block()`); a preflight first. SD route: the file as loader reads it (NCCH, program ID, NoCrypto, ExeFS and `.code` inside the file, a memory-region kernel descriptor, the LZSS footer's decompressed size against the code set's pages: the checks whose failure is a `panic()` in loader). NAND route: one `FSFILE_Read` of the whole `.code` through the title-content archive, the call that failed. A preflight failure goes to `sdmc:/3ds/ctrdk/sv_launch.failed` and nothing is started.
+3. **TTYD glue** (`port3ds/plat/boot.c`): the boot log line `boot: supervisor route R (sd file, luma external modules, nand title) block B <why>`; switches `svuninstall` (removes the SD file and the NAND title before anything starts), `svclear`, `svinstall` (always installs: the update path). The Debug-tab row shows `blocked` / `no route`; A on it uninstalls whatever is there.
+4. **PC.** `svcheck.py` (`devupdate.py supervisor check FILE`) runs the same checks plus loader's own LZSS algorithm (ported; the result equals the ELF's `.text` byte for byte, a host test), and `supervisor push`/`self-update` of the module refuse a file that fails. `devupdate.py luma-dumps` reads `sdmc:/luma/dumps/arm11|arm9` through the read-only `@luma/` root (devupdate's `files` and the supervisor's) and parses them (`lumadump.py`: process, title, exception type, fault status, registers; pc, lr and stack words symbolized for the ELF's process). The unattended runner collects new dumps and snapshots with each entry.
+
+**Recovering the owner's console** (the installed build #747 still starts the NAND title at boot): delete title `0004013000FD8A02` in FBI (Titles, NAND), or start the bootstrap from the Homebrew Launcher and push a build of this branch (`devupdate.py bootstrap --cia ...`): it never starts the NAND title without `sv_nand`. Then `devupdate.py restart "svuninstall"`.
+
+## Supervisor: phase 2 additions and power-on start (2026-11-30)
+
+**Commands added** (`supervisor/server.c`, `devupdate.py supervisor ...`): `0x107 title <tid> [switches]` ends the game (and the last other title) and launches another title through NS (ftpd; back with `launch` or `title <game>`); `files` also serves `@luma/...` (Luma3DS's dumps) read-only; `0x10A autostart on|off|status`. Terminate (0x102, GPU reset), launch (0x103), push (2; the module's own CIA: SD route), files (6) and reboot (0x105) were built in phase 2.
+
+**Power-on start (default off).** Luma3DS starts no extra module at boot (F2). The one verified hook: with "Enable game patching" on, loader takes `/luma/titles/<TID>/exheader.bin` for a non-sysmodule title (loader.c GetProgramInfoImpl, patcher.c loadTitleExheaderInfo: 0x400 or 0x800 bytes), and PM loads every dependency in that ExHeader before the title (pm launch.c loadWithDependencies; a loaded dependency is AUTOLOADED and lives as long as the title). So "on" writes the HOME Menu's ExHeader with the supervisor in a free dependency slot; "off" deletes it (`supervisor/autostart.c`, client `ctrdk_supervisor_autostart`, Debug-tab row "Luma module autostart", command 0x10A).
+- The HOME Menu's ExHeader is not in any archive an app can open. **Owner, once:** dump it with GodMode9 (the HOME Menu title's NCCH, `exheader.bin`) to `sdmc:/3ds/ctrdk/autostart_base_exheader.bin`. "on" refuses a base that is not `00040030...`.
+- "on" is refused unless: no `noautostart` file; Luma's external-modules and game-patching options on (SD boot); the module runs now from the SD route (it has loaded and started at least once).
+- **Escapes:** hold SELECT at power-on and turn off "Enable game patching" (no override is read) or external modules (no SD module is loaded): Luma's own menu, verified in source; hold **L+R** at power-on: the module, started within 90 s of power-on, reads HID and ends before it does anything; `sdmc:/3ds/ctrdk/noautostart`: the same.
+- **Risks (T):** if loader cannot load the module at boot, its `panic()` stops the console before the HOME Menu (escape: SELECT); if PM's dependency start fails, the HOME Menu does not start (same escape); after a system update the dumped ExHeader is stale: turn autostart off before updating, dump again after. Not run on hardware.
+
+## Debugger (2026-11-30)
+
+**Owner goal.** A debugger on the console for unattended development, without the Rosalina menu: real thread contexts and backtraces for hangs (the in-app watchdog's `svcGetThreadContext` fails with `f8c007f4` for every thread: SVC 0x3B is a stub in the kernel), crashes at boot, scripted gdb sessions, all from the PC.
+
+### Facts
+
+Sources as for the supervisor (the Luma3DS master snapshot at `~/Documents/GitHub/ftpd/_examples/Luma3DS-master`, libctru headers). **V** verified in source or by a run here; **K** known, not verified; **T** console test.
+
+| # | Fact | |
+|---|---|---|
+| D1 | Rosalina's GDB server is started only from its menu (Debugger options > Enable debugger, `menus/debugger.c`). Rosalina registers one service, `plg:ldr` (main.c), with no debugger command; `config.ini` has no debugger key (arm9 `config.c`). So Rosalina's stub cannot be turned on without the menu, once per boot | V |
+| D2 | Rosalina binds ports 4000-4002 (a free context per connection; extended-remote attach by PID) and 4003 for "Force-debug next application" (`gdb/server.c` GDB_RunServer, `menus/debugger.c`); at most 3 debuggees. Stop replies: SIGILL undefined instruction, SIGSEGV prefetch/data abort/unaligned, SIGSYS undefined SVC, SIGTRAP stop points (`swbreak`), SIGINT user/debugger break (`gdb/debug.c`). Its process list and screenshots are menu features | V |
+| D3 | Luma3DS patches the kernel's svcDebugActiveProcess so any process may debug any process (arm9 `patches.c` patchKernel11: `tst r1,#1` -> `movs r1,#1`) | V |
+| D4 | The kernel extension dispatches every SVC without the caller's SVC mask (F6); the debug SVCs 0x60-0x6D are the official ones (`k11_extension svc.c` buildAlteredSvcTable). The supervisor needs no new rights; `supervisor.rsf` lists them for makerom and clarity | V |
+| D5 | After svcDebugActiveProcess the process is stopped while a blocking debug event waits for svcContinueDebugEvent ("only 1 blocking event can be enqueued at a time: they preempt all the other threads", Rosalina `gdb/debug.c`); an attach gives ATTACH_PROCESS, ATTACH_THREAD per thread, then EXCEPTION/ATTACH_BREAK (Rosalina `gdb.c`). svcGetDebugThreadContext works on a stopped thread (libctru svc.h). Continuing every event and closing the handle detaches | V (source); T |
+| D6 | Software breakpoints are `svc 0xFF` (ARM `EF0000FF`, Thumb `DFFF`); on a debugged process the kernel extension reports them as STOPPOINT_SVC_FF, and Rosalina reports the pc unchanged. svcWriteProcessMemory keeps the caches coherent (Rosalina writes breakpoints with it alone) | V (Rosalina source); K (the pc value) |
+| D7 | The kernel has no single step; Rosalina answers `vCont?` with `c;C`, and devkitARM's gdb 14 has no software single step for this target (`maint print architecture`: software_single_step 0). So the stub does `s` itself with temporary breakpoints at the decoded next instruction(s) | V |
+| D8 | pm:dbg has 2 sessions; Rosalina holds one (main.c pmDbgInit), so one is free for a short call. 0x101 DebugNextApplicationByForce queues the next application PM launches; 3 RunQueuedProcess debugs and starts it (pm `pmdbg.c`, `launch.c`). With an NS launch between them, the game is under the debugger before its first instruction | V (source); T |
+| D9 | Thumb undefined-instruction exceptions report pc 2 short (Rosalina's "kernel bugfix for thumb mode") | V (source) |
+| D10 | With DBG_SIGNAL_FAULT_EXCEPTION_EVENTS a debugged process's faults go to the debugger; DBG_INHIBIT_USER_CPU_EXCEPTION_HANDLERS keeps the app's own handler out; with neither the fault reaches the app's handler (libctru DebugFlags; Rosalina's defaults) | V (headers); T |
+| D11 | svcOutputDebugString in a debugged process is a debug event that stops it until continued (Rosalina auto-continues and forwards them as `O` packets) | V (source) |
+
+**Ways without the menu, ranked** (owner requirement): (1) the supervisor debugs the game itself (D3, D4) and serves its own GDB stub and snapshot command: no menu, no Rosalina state: chosen; (2) turning Rosalina's server on programmatically: no IPC, no config key, no hook (D1): not possible; (3) a boot setting: none (D1). A patched Rosalina from `/luma/sysmodules` would be GPL code changed here and kept in step with Luma: rejected. Only Rosalina has its `monitor` commands (handles, MMU, svc catching), HIO file access, several debuggees at once, and the menu's process list; none is needed here.
+
+### Design
+
+| Piece | Where | Does |
+|---|---|---|
+| `supervisor/gdbstub.c` | plain C (module and host test) | the GDB remote protocol over an abstract target: `?` `g` `G` `p` `P` `m` `M` `qSupported` `qXfer:features:read` (Rosalina's register layout: r0-pc, cpsr as 25, d0-d15, fpscr, fpexc) `qC` `qfThreadInfo` `qThreadExtraInfo` (priority, core) `H` `T` `c` `s` `vCont` `Z0`/`z0` `D` `k`, ^C, `O` packets, QStartNoAckMode; `s` with temporary breakpoints (`gdbstub_next_pcs`: ARM B/BL/BLX/BX/LDM pc/LDR pc/MOV pc with conditions, Thumb B/Bcc/BX/BLX/POP pc/BL pairs); breakpoints removed at every exit |
+| `supervisor/dbg.c` | the module | the target over the kernel's debug SVCs (D3-D11); `sv_dbg_snapshot` (attach; registers, priority, core and stack top per thread as text lines and to `sdmc:/3ds/ctrdk/snap/snap_NNN.txt`, 16 kept; detach); launch under the debugger (D8) |
+| `0x108 snap [stack=N] [nosave]` | server.c, port 5051 | the snapshot lines to the PC |
+| `0x109 gdb [launch [switches]] [pid=N]` | server.c, port 5051 | attach (or terminate, GPU reset, launch under the debugger), a `gdb rsp` line, then RSP on the same socket until gdb detaches or the socket closes; the game is detached (running) in every case, and the watchdog's timer restarts |
+| watchdog | server.c | a snapshot before each relaunch (`snap_on_hang=1`, the default) |
+| service `ctrdk:sv` command 2 | hb.c; client `ctrdk_supervisor_snapshot` | the app asks for a snapshot of itself (its PID by IPC_Desc_CurProcessId); reply: result, snap number, (tid, pc, lr, sp) for up to 14 threads |
+| `CrashConfig.remote_threads` | crash module | a hang report whose own thread dump failed asks for the remote threads and prints `[CRASH] thread <name> (stuck): tid= pc= lr= sp= (remote)` (names from the registered threads' IDs); the stuck thread's pc, lr and sp then drive the stack scan |
+| `devupdate.py debug ...`, `ctrdk_dbg.py`, `gdb/*.gdb` | PC | `snap` (symbolized: pc, lr, and stack words whose previous instruction is a BL/BLX in the ELF), `snaps` (fetch `@sv/snap`), `symbolize`, `pipe` (gdb: `target remote | devupdate.py debug pipe`), `serve --listen 2345` (any RSP client, e.g. `pc_sample.py`), `gdb` (batch: `--hang`, `--crash`, `--launch`, `--read SYM[:N]`, `--break 'LOC if COND' --hits N`, `--script F`, `--gdb-timeout`; or `--interactive`). The ELF: `--elf`, or `--build 747` in `build/elfs/<build>_<commit>.elf` |
+| `debug=0` | supervisor.cfg | every debugger command answers `error 25`; no snapshot on hang; command 2 refused |
+
+**Master switch.** On the game side every piece runs only with the supervisor link (dev build, Debug mode on, no kill switch: `plat_supervisor_link()`). The module exists only on a development console the owner set up. Nothing runs until the PC or the app's hang report asks; the stub runs on the server thread (no extra thread or port).
+
+**Flows.**
+- *Hang (supervisor watchdog):* no heartbeat change for N s -> snapshot -> terminate, GPU reset, relaunch. The PC's loop collects `snap/` with the entry; `debug symbolize` names the frames.
+- *Hang (in-app watchdog):* the report's thread dump fails (`f8c007f4`) -> `remote_threads` -> the supervisor attaches, reads, detaches, answers -> real PCs in `crash.txt`.
+- *Interactive or scripted:* `debug gdb --hang` (or `--read`, `--break`); a gdb that ends or times out closes the link, and the supervisor detaches.
+- *Boot crash:* `debug gdb --launch --crash --switches "..."`: the game starts under the debugger at its entry, runs to the fault, gdb reports it and every thread, then detaches; the fault happens again without the debugger and the app's own crash handler writes its report.
+
+### State (2026-11-30)
+
+- **Verified on the PC:** `libs/ctr-devkit/devupdate/test_ctrdk_dbg.py`, 12 tests: devkitARM's gdb 14 against the stub through `devupdate.py debug gdb` -> a mock supervisor (CDU1 header, `gdb rsp`) -> `gdbstub_host` (the same `gdbstub.c`, a mock target): target.xml accepted, two threads with their extra info, backtraces through CFI over the stub's memory, registers, a symbol read, a breakpoint hit with commands, `stepi` through the stub's `s`, debug strings as `O` packets, detach; 12 next-pc cases; snapshot parsing and the return-address scan; Luma dump parsing; svcheck on the built module, the LZSS port equal to the ELF's `.text`, broken copies refused. `devupdate.py selftest` 80 of 80. Builds: the module and the dev game.
+- **Not run:** everything on the console (D5, the pc value of D6, D8, D10; the snapshot's stop time; the NS launch under the debugger; the SD route; autostart). Order: below.
+
+### Console test order (lowest risk first)
+
+Prerequisites: `export N3DS_IP=192.168.8.221`; this branch's dev CIA and module built (`tools/port3ds/build.sh --dev`, `tools/port3ds/build.sh libs/ctr-devkit/supervisor`); `B=<build>` (the number build.sh prints). Every command is `libs/ctr-devkit/devupdate/devupdate.py ...`.
+
+1. Recover (owner): FBI > Titles > NAND > `0004013000FD8A02` > Delete Title; or Homebrew Launcher, Y, `devupdate.py bootstrap --cia build/3ds/game-dev/ttyd.cia`. Otherwise `devupdate.py push build/3ds/game-dev/ttyd.cia`.
+2. `devupdate.py ping`; `devupdate.py log | grep "supervisor route"`: `route 0 ... block 0`.
+3. `devupdate.py restart "svuninstall"`; `devupdate.py log | grep svuninstall`: `ok`.
+4. `devupdate.py luma-dumps --last 4` (read-only; the two loader dumps parse as above).
+5. Owner, once: power-on holding SELECT, enable "Enable loading external FIRMs and modules", save. `devupdate.py restart ""`; the log line says `luma external modules 1`.
+6. `devupdate.py supervisor check build/3ds/supervisor/ctrdk-supervisor.cia` (`loads`), `devupdate.py files put build/3ds/supervisor/ctrdk-supervisor.cia`, `devupdate.py restart "svinstall"`, `devupdate.py log | grep -E "svinstall|route"`, `devupdate.py supervisor ping`. If the console stops: power-cycle (the marker blocks every start), `devupdate.py log` (`block 2`), `devupdate.py luma-dumps --last 2`, report.
+7. `devupdate.py supervisor status`; `devupdate.py supervisor files ls @luma/arm11`; `devupdate.py supervisor title <ftpd title ID>`, then `devupdate.py supervisor launch`.
+8. With the game running: `devupdate.py debug snap --build $B`, then `devupdate.py ping` (the game goes on); note `stopped_ms`.
+9. `devupdate.py debug gdb --hang --build $B -o build/dbg_hang.txt`; `devupdate.py debug gdb --read <a global>:4 --build $B`.
+10. `devupdate.py debug gdb --break '<a per-frame function>' --hits 3 --build $B`; then `devupdate.py ping`.
+11. Watchdog snapshot: `devupdate.py supervisor watch 20`, `devupdate.py supervisor launch "crashtest=hang crashframe=600 wdog=0"`; after the relaunch `devupdate.py debug snaps --build $B`.
+12. In-app hang report: `devupdate.py restart "crashtest=hang crashframe=600"`; `devupdate.py log --crash | grep remote`: `[CRASH] thread ... (stuck): ... (remote)`.
+13. Boot crash: `devupdate.py debug gdb --launch --crash --switches "crashtest=segv crashframe=1" --build $B -o build/dbg_crash.txt`: SIGSEGV with the faulting pc, then the app's own crash report.
+14. Last, autostart (owner): GodMode9 dump of the HOME Menu ExHeader to `sdmc:/3ds/ctrdk/autostart_base_exheader.bin`; Luma "Enable game patching" on; `devupdate.py supervisor autostart on`; power-cycle and, without starting TTYD, `devupdate.py supervisor ping`. Each escape once: power-on holding L+R (`supervisor ping` fails, the HOME Menu is normal); `sdmc:/3ds/ctrdk/noautostart` present (the same); SELECT menu, game patching off (the same). Then `devupdate.py supervisor autostart off`.

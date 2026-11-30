@@ -306,22 +306,20 @@ int gx_ret_why_not(void) {
     return GX_RET_R_NONE;
 }
 
+static void ret_mark(uint32_t w) { gx_mark_word(w); } /* gxsplit: the words the delta changed */
+
 void gx_ret_apply(const GxRetState* s) {
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0)); /* as the first setter would */
     }
-    if (gxrd_apply((u32*)&gx, s->d, s->nw)) {
+    if (gxrd_apply_m((u32*)&gx, s->d, s->nw, ret_mark)) {
         gx.version++;
         gx_dirty |= s->dirty;
-        if (s->dirty & GXD_TEX) {
-            gx_tex_marks = ~0u; /* gxsplit: the delta's texture words are not tracked by chunk */
-        }
         if (s->fx & FX_VTX) {
             gx_vtx_version++;
         }
         if (s->fx & FX_XF) {
             gx_xf_version++;
-            gx_xf_rows = ~0ull; /* gxsplit: the delta's matrix words are not tracked by slot */
         }
         if (s->fx & FX_VDESC) {
             gx_vdesc_ver[0]++;

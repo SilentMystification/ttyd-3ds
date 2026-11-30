@@ -162,6 +162,7 @@ static inline void touch(u32 cls) {
 u32 gx_xf_version;
 u64 gx_xf_rows;
 u32 gx_tex_marks;
+u32 gx_cmarks[GX_CM_WORDS];
 _Static_assert(offsetof(GxState, alpha_comp0) - offsetof(GxState, tex_map) <= 32u * 16u, "gxsplit: TEX chunks fit gx_tex_marks");
 
 static inline void touch_xf(u32 cls) {
@@ -470,6 +471,7 @@ static FIFO_BODY void vtx_desc_body(const int hot, GXAttr attr, GXAttrType type)
     GX_CLOSE_PRIMITIVE_F(hot);
     RECF(hot, vtx_desc, (attr, type), SetVtxDesc, attr, type);
     vtx_desc_set(&gx, (u32)attr, (u32)type);
+    gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
     gx_vtx_version++;
 }
 static FIFO_COLD void vtx_desc_old(GXAttr attr, GXAttrType type) { vtx_desc_body(0, attr, type); }
@@ -490,6 +492,7 @@ static FIFO_FAST void vtx_desc_fast(GXAttr attr, GXAttrType type) {
         return;
     }
     d[a] = (u8)t;
+    gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
     gx_vdesc_ver[0]++;
     gx_vtx_version++;
 }
@@ -543,6 +546,7 @@ static FIFO_BODY void clear_vtx_desc_body(const int hot) {
     GX_CLOSE_PRIMITIVE_F(hot);
     REC0F(hot, clear_vtx_desc, (), ClearVtxDesc);
     vtx_desc_clear(&gx);
+    gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
     gx_vtx_version++;
 }
 static FIFO_COLD void clear_vtx_desc_old(void) { clear_vtx_desc_body(0); }
@@ -557,6 +561,7 @@ static FIFO_FAST void clear_vtx_desc_fast(void) {
         return;
     }
     vtx_desc_clear(&gx);
+    gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
     gx_vtx_version++;
 }
 FIFO_VER(clear_vtx_desc, (void), (), gx.vtx_desc, sizeof(gx.vtx_desc), NULL, 0)
@@ -571,6 +576,9 @@ static FIFO_BODY void vtx_attr_fmt_body(const int hot, GXVtxFmt vtxfmt, GXAttr a
     GX_CLOSE_PRIMITIVE_F(hot);
     RECF(hot, vtx_attr_fmt, (vtxfmt, attr, cnt, type, frac), SetVtxAttrFmt, vtxfmt, attr, cnt, type, frac);
     vat_set(&gx, (u32)vtxfmt, (u32)attr, (u32)cnt, (u32)type, frac);
+    if ((u32)vtxfmt < GX_MAX_VTXFMT) {
+        gx_cmark(gx.vat[vtxfmt], sizeof(gx.vat[0]));
+    }
     gx_vtx_version++;
 }
 static FIFO_COLD void vtx_attr_fmt_old(GXVtxFmt vtxfmt, GXAttr attr, GXCompCnt cnt, GXCompType type, u8 frac) {
@@ -599,6 +607,7 @@ static FIFO_FAST void vtx_attr_fmt_fast(GXVtxFmt vtxfmt, GXAttr attr, GXCompCnt 
     p[0] = (u8)c;
     p[1] = (u8)type;
     p[2] = frac;
+    gx_cmark(p, 3);
     gx_vdesc_ver[0]++;
     gx_vtx_version++;
 }
@@ -628,6 +637,8 @@ static FIFO_BODY void set_array_body(const int hot, GXAttr attr, void* base_ptr,
         gx.array_base[attr] = base_ptr;
         gx_vtx_version++;
         gx.array_stride[attr] = stride;
+        gx_cmark(&gx.array_base[attr], sizeof(gx.array_base[0]));
+        gx_cmark(&gx.array_stride[attr], 1);
     }
 }
 static FIFO_COLD void set_array_old(GXAttr attr, void* base_ptr, u8 stride) {
@@ -643,6 +654,8 @@ static FIFO_FAST void set_array_fast(GXAttr attr, void* base_ptr, u8 stride) {
     }
     gx.array_base[a] = base_ptr;
     gx.array_stride[a] = stride;
+    gx_cmark(&gx.array_base[a], sizeof(gx.array_base[0]));
+    gx_cmark(&gx.array_stride[a], 1);
     gx_vtx_version++;
 }
 static inline u32 array_slot(GXAttr attr) { return (u32)attr == GX_VA_NBT ? (u32)GX_VA_NRM : (u32)attr; }
@@ -845,6 +858,7 @@ static FIFO_BODY void set_current_mtx_body(const int hot, u32 id) {
     RECF(hot, set_current_mtx, (id), SetCurrentMtx, id);
     SAME(gx.cur_pnmtx == id / 3);
     gx.cur_pnmtx = id / 3;
+    gx_cmark(&gx.cur_pnmtx, sizeof(gx.cur_pnmtx));
     gx_vtx_version++;
     gx_xf_version++;
 }
@@ -856,6 +870,7 @@ static FIFO_FAST void set_current_mtx_fast(u32 id) {
         return;
     }
     gx.cur_pnmtx = i;
+    gx_cmark(&gx.cur_pnmtx, sizeof(gx.cur_pnmtx));
     gx_vtx_version++;
     gx_xf_version++;
 }
@@ -882,6 +897,7 @@ void GXSetProjection(const f32 mtx[4][4], GXProjectionType type) {
     REC(SetProjection, F2U(p[0]), F2U(p[1]), F2U(p[2]), F2U(p[3]), F2U(p[4]), F2U(p[5]), F2U(p[6]));
     SAME(gx_mem_equal(gx.proj, p, sizeof(gx.proj)));
     memcpy(gx.proj, p, sizeof(gx.proj));
+    gx_cmark(gx.proj, sizeof(gx.proj));
     touch_xf(GXD_CLIP);
 }
 
@@ -890,6 +906,7 @@ void GXSetProjectionv(const f32* ptr) {
     RECT(SetProjection, F2U(ptr[0]), F2U(ptr[1]), F2U(ptr[2]), F2U(ptr[3]), F2U(ptr[4]), F2U(ptr[5]), F2U(ptr[6]));
     SAME(gx_mem_equal(gx.proj, ptr, sizeof(gx.proj)));
     memcpy(gx.proj, ptr, sizeof(gx.proj));
+    gx_cmark(gx.proj, sizeof(gx.proj));
     touch_xf(GXD_CLIP);
 }
 
@@ -908,6 +925,7 @@ void GXSetViewport(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {
     gx.vp[3] = ht;
     gx.vp[4] = nearz;
     gx.vp[5] = farz;
+    gx_cmark(gx.vp, sizeof(gx.vp));
     touch(GXD_SCI);
 }
 
@@ -930,6 +948,7 @@ void GXSetZScaleOffset(f32 scale, f32 offset) {
     SAME(F2U(gx.zscale) == F2U(scale) && F2U(gx.zoffset) == F2U(offset));
     gx.zscale = scale;
     gx.zoffset = offset;
+    gx_cmark(&gx.zscale, 2 * sizeof(f32));
     touch_xf(0);
 }
 
@@ -983,7 +1002,9 @@ static FIFO_BODY void tex_coord_gen_body(const int hot, GXTexCoordID dst_coord, 
     gx.texgen[dst_coord].normalize = normalize;
     gx.texgen[dst_coord].pt_mtx = pt_texmtx;
     gx.cur_texmtx[dst_coord] = (u8)mtx;
+    gx_cmark(&gx.cur_texmtx[dst_coord], 1);
     gx_vtx_version++;
+    gx_cmark(&gx.texgen[dst_coord], sizeof(gx.texgen[0]));
     touch(GXD_CHAN);
 }
 static FIFO_COLD void tex_coord_gen_old(GXTexCoordID dst_coord, GXTexGenType func, GXTexGenSrc src_param, u32 mtx,
@@ -1014,7 +1035,9 @@ static FIFO_FAST void tex_coord_gen_fast(GXTexCoordID dst_coord, GXTexGenType fu
     tg->normalize = normalize;
     tg->pt_mtx = pt_texmtx;
     gx.cur_texmtx[d] = (u8)mtx;
+    gx_cmark(&gx.cur_texmtx[d], 1);
     gx_vtx_version++;
+    gx_cmark(tg, sizeof(*tg));
     fifo_touch(GXD_CHAN);
 }
 FIFO_VER(tex_coord_gen,
@@ -1028,12 +1051,16 @@ void GXSetTexCoordGen2(GXTexCoordID dst_coord, GXTexGenType func, GXTexGenSrc sr
 }
 
 /* the one-byte setters: compare, store, the class bit */
+#define GX_MARK_GXD_CHAN(p) gx_cmark((p), 1)
+#define GX_MARK_GXD_TEV(p) gx_cmark((p), 1)
+#define GX_MARK_GXD_PIX(p) ((void)(p))
 #define FIFO_BYTE_SETTER(pub, name, rec_id, T, field, cls)                    \
     static FIFO_FAST void name##_fast(T v) {                                  \
         if (gx.field == FB(v)) {                                              \
             return;                                                           \
         }                                                                     \
         gx.field = (u8)v;                                                     \
+        GX_MARK_##cls(&gx.field);                                             \
         fifo_touch(cls);                                                      \
     }                                                                         \
     static void name##_ver(T v);                                              \
@@ -1041,6 +1068,7 @@ void GXSetTexCoordGen2(GXTexCoordID dst_coord, GXTexGenType func, GXTexGenSrc sr
         RECF(hot, name, (v), rec_id, v);                                      \
         SAME(gx.field == (u8)v);                                              \
         gx.field = (u8)v;                                                     \
+        GX_MARK_##cls(&gx.field);                                             \
         touch(cls);                                                           \
     }                                                                         \
     static FIFO_COLD void name##_old(T v) { name##_body(0, v); }              \
@@ -1094,6 +1122,7 @@ static FIFO_BODY void chan_ctrl_body(const int hot, GXChannelID chan, GXBool ena
             break;
         }
     }
+    gx_cmark(gx.chan, sizeof(gx.chan));
     touch(GXD_CHAN);
 }
 static FIFO_COLD void chan_ctrl_old(GXChannelID chan, GXBool enable, GXColorSrc amb_src, GXColorSrc mat_src,
@@ -1142,6 +1171,7 @@ static FIFO_FAST void chan_ctrl_fast(GXChannelID chan, GXBool enable, GXColorSrc
     } else {
         return;
     }
+    gx_cmark(gx.chan, sizeof(gx.chan));
     fifo_touch(GXD_CHAN);
 }
 FIFO_VER(chan_ctrl,
@@ -1173,6 +1203,7 @@ static FIFO_BODY void chan_amb_body(const int hot, GXChannelID chan, GXColor amb
     set_chan_color(t, chan, amb_color);
     SAME(c2u(t[0]) == c2u(gx.amb[0]) && c2u(t[1]) == c2u(gx.amb[1]));
     set_chan_color(gx.amb, chan, amb_color);
+    gx_cmark(gx.amb, sizeof(gx.amb));
     touch(GXD_CHAN);
 }
 static FIFO_COLD void chan_amb_old(GXChannelID chan, GXColor amb_color) { chan_amb_body(0, chan, amb_color); }
@@ -1186,6 +1217,7 @@ static inline void chan_color_fast(GXColor* dst, GXChannelID chan, GXColor c) {
     }
     dst[0] = t[0];
     dst[1] = t[1];
+    gx_cmark(dst, 2 * sizeof(GXColor));
     fifo_touch(GXD_CHAN);
 }
 static FIFO_FAST void chan_amb_fast(GXChannelID chan, GXColor c) { chan_color_fast(gx.amb, chan, c); }
@@ -1202,6 +1234,7 @@ static FIFO_BODY void chan_mat_body(const int hot, GXChannelID chan, GXColor mat
     set_chan_color(t, chan, mat_color);
     SAME(c2u(t[0]) == c2u(gx.mat[0]) && c2u(t[1]) == c2u(gx.mat[1]));
     set_chan_color(gx.mat, chan, mat_color);
+    gx_cmark(gx.mat, sizeof(gx.mat));
     touch(GXD_CHAN);
 }
 static FIFO_COLD void chan_mat_old(GXChannelID chan, GXColor mat_color) { chan_mat_body(0, chan, mat_color); }
@@ -1347,6 +1380,7 @@ void GXLoadLightObjImm(const GXLightObj* lt_obj, GXLightID light) {
     if (idx >= 0 && idx < GX_MAX_LIGHT) {
         SAME(gx_mem_equal(&gx.light[idx], l, sizeof(*l)));
         gx.light[idx] = *l;
+        gx_cmark(&gx.light[idx], sizeof(gx.light[0]));
         touch(GXD_CHAN);
     }
 }
@@ -1367,6 +1401,7 @@ static inline int tev_put(u32 stage, u32 off, u32 n, u32 lo, u32 hi) {
     for (u32 k = 0; k < n; k++) {
         p[k] = (u8)((k < 4 ? lo >> (8 * k) : hi >> (8 * (k - 4))) & 0xFF);
     }
+    gx_cmark(p, n);
     fifo_touch(GXD_TEV);
     return 1;
 }
@@ -1391,6 +1426,7 @@ static FIFO_BODY void tev_order_body(const int hot, GXTevStageID stage, GXTexCoo
     gx.tev[stage].coord = (u8)coord;
     gx.tev[stage].map = map8;
     gx.tev[stage].color = (u8)color;
+    gx_cmark(&gx.tev[stage], sizeof(gx.tev[0]));
     touch(GXD_TEV);
 }
 static FIFO_COLD void tev_order_old(GXTevStageID stage, GXTexCoordID coord, GXTexMapID map, GXChannelID color) {
@@ -1426,6 +1462,7 @@ static FIFO_BODY void tev_color_in_body(const int hot, GXTevStageID stage, GXTev
     gx.tev[stage].c_in[1] = (u8)b;
     gx.tev[stage].c_in[2] = (u8)c;
     gx.tev[stage].c_in[3] = (u8)d;
+    gx_cmark(&gx.tev[stage], sizeof(gx.tev[0]));
     touch(GXD_TEV);
 }
 static FIFO_COLD void tev_color_in_old(GXTevStageID stage, GXTevColorArg a, GXTevColorArg b, GXTevColorArg c,
@@ -1462,6 +1499,7 @@ static FIFO_BODY void tev_alpha_in_body(const int hot, GXTevStageID stage, GXTev
     gx.tev[stage].a_in[1] = (u8)b;
     gx.tev[stage].a_in[2] = (u8)c;
     gx.tev[stage].a_in[3] = (u8)d;
+    gx_cmark(&gx.tev[stage], sizeof(gx.tev[0]));
     touch(GXD_TEV);
 }
 static FIFO_COLD void tev_alpha_in_old(GXTevStageID stage, GXTevAlphaArg a, GXTevAlphaArg b, GXTevAlphaArg c,
@@ -1500,6 +1538,7 @@ static FIFO_BODY void tev_color_op_body(const int hot, GXTevStageID stage, GXTev
     gx.tev[stage].c_scale = (u8)scale;
     gx.tev[stage].c_clamp = clamp;
     gx.tev[stage].c_out = (u8)out_reg;
+    gx_cmark(&gx.tev[stage], sizeof(gx.tev[0]));
     touch(GXD_TEV);
 }
 static FIFO_COLD void tev_color_op_old(GXTevStageID stage, GXTevOp op, GXTevBias bias, GXTevScale scale, GXBool clamp,
@@ -1538,6 +1577,7 @@ static FIFO_BODY void tev_alpha_op_body(const int hot, GXTevStageID stage, GXTev
     gx.tev[stage].a_scale = (u8)scale;
     gx.tev[stage].a_clamp = clamp;
     gx.tev[stage].a_out = (u8)out_reg;
+    gx_cmark(&gx.tev[stage], sizeof(gx.tev[0]));
     touch(GXD_TEV);
 }
 static FIFO_COLD void tev_alpha_op_old(GXTevStageID stage, GXTevOp op, GXTevBias bias, GXTevScale scale, GXBool clamp,
@@ -1598,6 +1638,7 @@ static FIFO_BODY void tev_color_body(const int hot, GXTevRegID id, GXColor color
         SAME(gx.tev_reg[id].r == color.r && gx.tev_reg[id].g == color.g && gx.tev_reg[id].b == color.b &&
              gx.tev_reg[id].a == color.a);
         gx.tev_reg[id] = (GXColorS10){color.r, color.g, color.b, color.a};
+        gx_cmark(&gx.tev_reg[id], sizeof(gx.tev_reg[0]));
         touch(GXD_TEV);
     }
 }
@@ -1615,6 +1656,7 @@ static FIFO_FAST void tev_color_fast(GXTevRegID id, GXColor color) {
     }
     st32(p, lo);
     st32(p + 4, hi);
+    gx_cmark(&gx.tev_reg[id], sizeof(gx.tev_reg[0]));
     fifo_touch(GXD_TEV);
 }
 FIFO_VER(tev_color, (GXTevRegID id, GXColor color), (id, color), (u32)id < 4 ? (void*)&gx.tev_reg[id] : NULL,
@@ -1629,6 +1671,7 @@ void GXSetTevColorS10(GXTevRegID id, GXColorS10 color) {
         SAME(gx.tev_reg[id].r == color.r && gx.tev_reg[id].g == color.g && gx.tev_reg[id].b == color.b &&
              gx.tev_reg[id].a == color.a);
         gx.tev_reg[id] = color;
+        gx_cmark(&gx.tev_reg[id], sizeof(gx.tev_reg[0]));
         touch(GXD_TEV);
     }
 }
@@ -1640,6 +1683,7 @@ static FIFO_BODY void tev_kcolor_body(const int hot, GXTevKColorID id, GXColor c
     if ((u32)id < 4) {
         SAME(c2u(gx.tev_kcolor[id]) == c2u(color));
         gx.tev_kcolor[id] = color;
+        gx_cmark(&gx.tev_kcolor[id], sizeof(gx.tev_kcolor[0]));
         touch(GXD_TEV);
     }
 }
@@ -1650,6 +1694,7 @@ static FIFO_FAST void tev_kcolor_fast(GXTevKColorID id, GXColor color) {
         return;
     }
     gx.tev_kcolor[id] = color;
+    gx_cmark(&gx.tev_kcolor[id], sizeof(gx.tev_kcolor[0]));
     fifo_touch(GXD_TEV);
 }
 FIFO_VER(tev_kcolor, (GXTevKColorID id, GXColor color), (id, color), (u32)id < 4 ? (void*)&gx.tev_kcolor[id] : NULL,
@@ -1665,6 +1710,7 @@ static FIFO_BODY void tev_ksel_body(const int hot, GXTevStageID stage, GXTevKCol
     if ((u32)stage < GX_MAX_TEV) {
         SAME(gx.tev[stage].kc_sel == (u8)sel);
         gx.tev[stage].kc_sel = (u8)sel;
+        gx_cmark(&gx.tev[stage], sizeof(gx.tev[0]));
         touch(GXD_TEV);
     }
 }
@@ -1683,6 +1729,7 @@ static FIFO_BODY void tev_kasel_body(const int hot, GXTevStageID stage, GXTevKAl
     if ((u32)stage < GX_MAX_TEV) {
         SAME(gx.tev[stage].ka_sel == (u8)sel);
         gx.tev[stage].ka_sel = (u8)sel;
+        gx_cmark(&gx.tev[stage], sizeof(gx.tev[0]));
         touch(GXD_TEV);
     }
 }
@@ -1702,6 +1749,7 @@ static FIFO_BODY void tev_swap_body(const int hot, GXTevStageID stage, GXTevSwap
         SAME(gx.tev[stage].ras_swap == (u8)ras_sel && gx.tev[stage].tex_swap == (u8)tex_sel);
         gx.tev[stage].ras_swap = (u8)ras_sel;
         gx.tev[stage].tex_swap = (u8)tex_sel;
+        gx_cmark(&gx.tev[stage], sizeof(gx.tev[0]));
         touch(GXD_TEV);
     }
 }
@@ -1734,6 +1782,7 @@ static FIFO_BODY void tev_swap_table_body(const int hot, GXTevSwapSel table, GXT
         gx.swap_table[table][1] = (u8)green;
         gx.swap_table[table][2] = (u8)blue;
         gx.swap_table[table][3] = (u8)alpha;
+        gx_cmark(gx.swap_table[table], 4);
         touch(GXD_TEV);
     }
 }
@@ -1754,6 +1803,7 @@ static FIFO_FAST void tev_swap_table_fast(GXTevSwapSel table, GXTevColorChan red
         return;
     }
     st32(gx.swap_table[table], v);
+    gx_cmark(gx.swap_table[table], 4);
     fifo_touch(GXD_TEV);
 }
 FIFO_VER(tev_swap_table,
@@ -1772,6 +1822,7 @@ static FIFO_BODY void tev_direct_body(const int hot, GXTevStageID tev_stage) {
     if ((u32)tev_stage < GX_MAX_TEV) {
         SAME(gx.tev[tev_stage].ind_enabled == 0);
         gx.tev[tev_stage].ind_enabled = 0;
+        gx_cmark(&gx.tev[tev_stage], sizeof(gx.tev[0]));
         touch(GXD_TEV);
     }
 }
@@ -1802,6 +1853,7 @@ void GXSetTevIndWarp(GXTevStageID tev_stage, GXIndTexStageID ind_stage, u8 signe
     gx.tev[tev_stage].ind_wrap_s = replace_mode ? 6 /* GX_ITW_0 */ : 0;
     gx.tev[tev_stage].ind_wrap_t = replace_mode ? 6 : 0;
     gx.tev[tev_stage].ind_add_prev = 0;
+    gx_cmark(&gx.tev[tev_stage], sizeof(gx.tev[0]));
     touch(GXD_TEV);
 }
 
@@ -1814,6 +1866,7 @@ void GXSetIndTexOrder(GXIndTexStageID ind_stage, GXTexCoordID tex_coord, GXTexMa
         SAME(gx.ind[ind_stage].coord == (u8)tex_coord && gx.ind[ind_stage].map == (u8)tex_map);
         gx.ind[ind_stage].coord = (u8)tex_coord;
         gx.ind[ind_stage].map = (u8)tex_map;
+        gx_cmark(&gx.ind[ind_stage], sizeof(gx.ind[0]));
         touch(GXD_TEV);
     }
 }
@@ -1825,6 +1878,7 @@ void GXSetIndTexCoordScale(GXIndTexStageID ind_state, GXIndTexScale scale_s, GXI
         SAME(gx.ind[ind_state].scale_s == (u8)scale_s && gx.ind[ind_state].scale_t == (u8)scale_t);
         gx.ind[ind_state].scale_s = (u8)scale_s;
         gx.ind[ind_state].scale_t = (u8)scale_t;
+        gx_cmark(&gx.ind[ind_state], sizeof(gx.ind[0]));
         touch(GXD_TEV);
     }
 }
@@ -1838,6 +1892,8 @@ void GXSetIndTexMtx(GXIndTexMtxID mtx_id, const f32 offset[2][3], s8 scale_exp) 
         SAME(gx_mem_equal(gx.ind_mtx[i], offset, sizeof(gx.ind_mtx[i])) && gx.ind_mtx_scale[i] == scale_exp);
         memcpy(gx.ind_mtx[i], offset, sizeof(gx.ind_mtx[i]));
         gx.ind_mtx_scale[i] = scale_exp;
+        gx_cmark(gx.ind_mtx[i], sizeof(gx.ind_mtx[i]));
+        gx_cmark(&gx.ind_mtx_scale[i], 1);
         touch(GXD_TEV);
     }
 }

@@ -854,7 +854,7 @@ static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
     int k;
     if (gx_opt_immfl) {
         /* gximmfl: routed, converted and written into the frame list in one pass (GXI_SHADER: drawn) */
-        k = gx_split_mode != 0 ? gx_split_imm(prim, fmt, sl, n) : gx_draw_imm_fl(prim, fmt, sl, n);
+        k = gx_split_mode != 0 ? gx_split_imm(prim, fmt, sl, n, sl == s_pipe ? (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe) : 0u) : gx_draw_imm_fl(prim, fmt, sl, n);
         if (k == GXI_SHADER) {
             s_id.shader++;
             return 1;

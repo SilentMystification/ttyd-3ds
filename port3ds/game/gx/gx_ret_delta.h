@@ -93,6 +93,25 @@ static inline uint32_t gxrd_apply(uint32_t* st, const uint32_t* d, uint32_t nw) 
     return ch;
 }
 
+/* gxrd_apply, calling mark(word index) for each word that changed (gxsplit's chunk marks). */
+static inline uint32_t gxrd_apply_m(uint32_t* st, const uint32_t* d, uint32_t nw, void (*mark)(uint32_t)) {
+    const uint32_t* e = d + nw;
+    uint32_t ch = 0;
+    while (d < e) {
+        uint32_t h = *d++;
+        uint32_t* p = st + (h >> 16);
+        for (uint32_t c = h & 0xFFFFu; c != 0; c--, p++, d += 2) {
+            uint32_t o = *p, n = (o & ~d[0]) | d[1];
+            if (n != o) {
+                *p = n;
+                mark((uint32_t)(p - st));
+                ch = 1;
+            }
+        }
+    }
+    return ch;
+}
+
 /* The bytes the delta writes (for the verify's compare): sets mark[i] = 1 for each. */
 static inline void gxrd_mark(const uint32_t* d, uint32_t nw, uint8_t* mark) {
     const uint32_t* e = d + nw;

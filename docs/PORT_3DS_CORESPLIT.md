@@ -494,3 +494,52 @@ compared at every matrix change, plus tick timers that are SVCs in Azahar); the 
 it to +2.5. This is the event cost that S6 keeps on core 0 for the immediate draws (est. at S1: 1-2 ms for the whole
 frame); more of it can go with per-class marks for TEV/CHAN, a smaller slot (4 bytes, not 8), and no plan lookup on the
 game side (the slot count from the pipe write pointer).
+
+## S4b result (2026-12-01): cutting the event cost (branch `cs_s4b`)
+
+**What changed.** The state event no longer compares anything against a mirror. Every setter marks the 16-byte chunks of
+`GxState` it wrote and the event copies only the marked chunks: `gx_cmarks` (all chunks below the texture block: vertex
+description, formats, arrays, current matrix, projection, viewport, texgens, channels, lights, TEV, indirect; marks added to
+about 40 setter sites in `gx_state.c` and `apply_layout` in `gx_memo.c`), plus the existing matrix-slot and texture marks. An
+nmap delta marks the words it changes (`gxrd_apply_m`). The pixel-engine block is copied when its class is dirty; the copy
+fields only with copy events and the first event; the state version travels in the event header. A marked chunk that came back
+to its old value is sent again (rare). Pipe slots are copied as 4 bytes (the converter reads at most 4 bytes of a slot) and
+rebuilt to 8-byte slots at decode (scratch buffer of 8192 slots; larger events take the direct route). The slot count comes from
+the pipe write pointer (`imm_direct`), so the game side makes no plan lookup. New Debug tool `gxsplitabl` (with
+`ablate=gxwords`): 1 no state event work, 2 no slot copy, 4 marks taken only, 8 chunks copied but nothing sent.
+
+**Finding.** In Azahar the cost scales with memory accesses, not with words compared: the first S4 version cost 10 us per
+state event for 87 words compared (ablation, gor_01, words side off: B 18.7 ms, +gxsplit=2 21.0, compare skipped 19.1,
+copy and slots skipped 20.9). The cut therefore removes the mirror (half the loads), the per-chunk counters and the whole-range
+compares (vdesc 9 K, arrays 7.9 K, xft 4.4 K, tail 3.5 K words per frame in gor_01).
+
+**Gates (dev build, B = gxone gxchunk gximmfl nmap nanim nspr gxfifo nmapfast npcmemo hitfast gxsubmit).**
+- determ B vs B+gxsplit=2, shots 780-785: gor_01 6/6, pik_00 6/6, battle 6/6 identical.
+- Register compare (`gxchunk=2 gximmfl=2`, no gxsubmit, gxsplit=2, to frame 900): gxchunk verify draws 29782 / 29236 / 13734 differ 0
+  (gor_01 / pik_00 / battle); gximmfl front-end checks 58471 / 38153 / 59656, route differ 0, index differ 0.
+  (Note: `gxchunk=1` earlier in the string wins over a later `gxchunk=2`; with gxsubmit=1 the verify does not run.)
+- `gxsplit=3` mismatches 0: gor_01, pik_00, battle, pause, usu_00 (the check now ignores the copy fields on draw events,
+  the bounding box always).
+
+**PERF** (LTO non-retail, `gx_perf_ab --repeat 2 --to 960`, `gxthreadstats=60`, core-0 busy ms):
+
+| Scene | B | B + gxsplit=2 | delta now | delta S4 |
+|---|---|---|---|---|
+| gor_01 | 31.0 | 32.3 | +1.3 | +2.5 |
+| pik_00 | 32.0 | 32.8 | +0.8 | +1.5 |
+| walk | 33.0 | 34.6 | +1.6 | +2.9 |
+| battle | 14.7 | 15.2 | +0.5 | +0.7 |
+
+Per event, gor_01 (window ending 901, dev build): S4 440 events (220 state), 87 words compared and 14 written per event;
+now 392 events (196 state, a state event is skipped when nothing changed), 29 state words and 8 slot words written per
+event, none compared. Core-0 cost 5.7 us per event (S4) -> 3.3 us per event, 6.7 us per immediate draw (now). pik_00 about 4.7 us
+per event. **The target of 3 us per event is not reached** (gor_01 close, pik_00 not); the rest was not split further
+(the ablation was not re-run after the cut). With 745 boundaries and 5035 list calls per frame the full conversion would still
+cost more than it pays on core 0 unless the remaining per-event work (ring reserve and commit, `gx_draw_imm_old`, `gx_batch_flush`,
+header words, the marks scan of 5 words) is cut again or lists become one event per call batch.
+
+**gx_wp indirection with gxsplit=0** (B, base 1f40ddb3 before the S4 merge against this branch, same LTO flags): busy gor_01 30.3 ->
+30.9, pik_00 31.4 -> 32.0, walk 32.4 -> 33.0, battle 14.4 -> 14.7: **+0.6 ms (+0.3 battle), over the 0.2 limit.** Not fixed with a flag:
+a flag still loads a global at every use. The indirection exists only while the switch exists. If gxsplit wins, the words side
+reads the fixed `gx_split_w` (an address constant, no pointer load) and `gx_wp`, `GXWD` and the `gx_split_dec` tests go away; if it
+loses, S4 is deleted. Either way the 0.6 ms is temporary; it also counts against the S4/S4b delta above only for gxsplit=0 runs.

@@ -1257,9 +1257,13 @@ static u32 tex_alloc_slot(void) {
  * released (C3D_RenderTargetDelete panics inside a frame). */
 static int s_copy_full = 1; /* switch copyfull: a copy fills its whole power-of-two texture (e31fb632) */
 static int s_gx_entries; /* GX queue entries the strip copies of this record use (the queue holds 32) */
+static int s_scratch_pending; /* a strip's TextureCopy that reads the scratch target is queued and not yet drained */
+
+int plat_gpu_copy_fills_target(void) { return s_copy_full; }
 
 static void reap_targets(void) {
     s_gx_entries = 0;
+    s_scratch_pending = 0; /* the record's C3D_FrameBegin waited for the queue */
     RPHASE(4);
     LightLock_Lock(&s_tex_lock);
     for (u32 i = 1; i < MAX_TEX; i++) {
@@ -1772,35 +1776,47 @@ uint32_t plat_gpu_tex_read(uint32_t handle, void* rgba8, uint32_t width, uint32_
     u32 tw = tex->width, th = tex->height;
     if (width > tw) width = tw;
     if (height > th) height = th;
-    if (tex->fmt != GPU_RGBA8) {
-        PLOG_W("gpu: read of a texture in format %d (only RGBA8 copy targets are read)", (int)tex->fmt);
+    if (tex->fmt != GPU_RGBA8 && tex->fmt != GPU_RGB565) {
+        PLOG_W("gpu: read of a texture in format %d (only RGBA8 and RGB565 copy targets are read)", (int)tex->fmt);
         return 0;
     }
+    const int is565 = tex->fmt == GPU_RGB565;
+    const u32 bpp = is565 ? 2u : 4u;
+    const u32 xf = is565 ? GX_TRANSFER_FMT_RGB565 : GX_TRANSFER_FMT_RGBA8;
     /* The GPU wrote this texture: a display transfer copies it to linear
      * memory and untiles it, and the CPU reads that after invalidating its
      * cache (a direct read could see stale cache lines on the console, and
-     * VRAM is not kept current in Azahar). */
-    u32* src = (u32*)linearAlloc(tw * th * 4);
+     * VRAM is not kept current in Azahar). plat_gpu_sync above waited for the GPU (gpufence) and the render
+     * thread is idle, outside a frame, so C3D_SyncDisplayTransfer runs the transfer now and waits for it. */
+    u8* src = (u8*)linearAlloc(tw * th * bpp);
     if (src == NULL) {
         PLOG_W("gpu: no linear memory to read a %lux%lu texture", (unsigned long)tw, (unsigned long)th);
         return 0;
     }
-    GSPGPU_InvalidateDataCache(src, tw * th * 4);
-    C3D_SyncDisplayTransfer((u32*)tex->data, GX_BUFFER_DIM(tw, th), src, GX_BUFFER_DIM(tw, th),
+    GSPGPU_InvalidateDataCache(src, tw * th * bpp);
+    C3D_SyncDisplayTransfer((u32*)tex->data, GX_BUFFER_DIM(tw, th), (u32*)src, GX_BUFFER_DIM(tw, th),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
-    GSPGPU_InvalidateDataCache(src, tw * th * 4);
+                                GX_TRANSFER_IN_FORMAT(xf) | GX_TRANSFER_OUT_FORMAT(xf) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    GSPGPU_InvalidateDataCache(src, tw * th * bpp);
     u8* out = rgba8;
     for (u32 y = 0; y < height; y++) {
+        u32 my = th - 1 - y;
         for (u32 x = 0; x < width; x++) {
-            u32 my = th - 1 - y;
-            u32 v = src[my * tw + x];
             u8* p = out + (y * width + x) * 4;
-            p[0] = (u8)(v >> 24);
-            p[1] = (u8)(v >> 16);
-            p[2] = (u8)(v >> 8);
-            p[3] = (u8)v;
+            if (is565) {
+                u32 v = ((const u16*)src)[my * tw + x];
+                p[0] = (u8)((v >> 11) * 255u / 31u);
+                p[1] = (u8)((v >> 5 & 63u) * 255u / 63u);
+                p[2] = (u8)((v & 31u) * 255u / 31u);
+                p[3] = 255;
+            } else {
+                u32 v = ((const u32*)src)[my * tw + x];
+                p[0] = (u8)(v >> 24);
+                p[1] = (u8)(v >> 16);
+                p[2] = (u8)(v >> 8);
+                p[3] = (u8)v;
+            }
         }
     }
     linearFree(src);
@@ -2098,6 +2114,37 @@ static Scratch* scratch_get(u32 width, u32 fmt) {
     return sc;
 }
 
+/* Render thread, inside a record's C3D frame: runs the GX queue so far to its end (C3D_FrameEnd queues it,
+ * C3D_FrameBegin waits until every entry's completion interrupt came) and opens the frame again. It never presents:
+ * the screen targets are unlinked around it, so C3D_FrameEnd transfers and swaps nothing (in the stereo right eye's
+ * tail the left eye's target was already drawn this frame and was shown half done), and linked again with their
+ * `used` flag kept for the record's own C3D_FrameEnd. */
+static C3D_RenderTarget* s_screen; /* (defined with present below) */
+static void mid_frame_drain(void) {
+    C3D_RenderTarget* t[2] = {s_screen, stereo_eye_target(1)};
+    int was[2];
+    for (int i = 0; i < 2; i++) {
+        was[i] = t[i] != NULL && t[i]->linked && (i == 0 || t[1] != t[0]);
+        if (was[i]) {
+            C3D_RenderTargetSetOutput(NULL, t[i]->screen, t[i]->side, 0);
+        }
+    }
+    RPHASE(7);
+    gpudump_note();
+    frame_end();
+    RPHASE(1);
+    C3D_FrameBegin(0);
+    for (int i = 0; i < 2; i++) {
+        if (was[i]) {
+            C3D_RenderTargetSetOutput(t[i], t[i]->screen, t[i]->side, t[i]->transferFlags);
+        }
+    }
+    C3D_BindProgram(&s_prog);
+    C3D_SetAttrInfo(&s_attr);
+    s_gx_entries = 0;
+    s_scratch_pending = 0;
+}
+
 static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u32 dst_h) {
     if (handle == 0 || handle >= MAX_TEX) {
         return;
@@ -2135,21 +2182,16 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
         u32 rowbytes = slot->tex.width * 8 * bpp; /* one tile row */
         for (u32 r0 = 0; r0 < lmax; r0 += sc->rows) {
             u32 n = lmax - r0 < sc->rows ? lmax - r0 : sc->rows;
-            if (s_gx_entries + 2 > 24) {
-                /* The GX queue (32 entries) only runs at C3D_FrameEnd: finish the frame so far, and open a new one
-                 * (C3D_FrameBegin waits until the queue is empty). The strips so far are in memory by then. */
-                PLOG_I("gpu: copy target %lu (%lux%lu) needs %lu strips: GX queue full at strip row %lu, new frame",
-                       (unsigned long)handle, (unsigned long)slot->tex.width, (unsigned long)th, (unsigned long)nstrips,
-                       (unsigned long)r0);
-                RPHASE(7);
-                gpudump_note();
-                frame_end();
-                RPHASE(1);
-                C3D_FrameBegin(0);
+            if (s_scratch_pending || s_gx_entries + 2 > 24) {
+                /* The scratch is drawn again only after the last strip's TextureCopy has read it, and the GX queue
+                 * (32 entries) has room: the queue so far runs to its end first (mid_frame_drain). */
+                if (s_gx_entries + 2 > 24) {
+                    PLOG_I("gpu: copy target %lu (%lux%lu) needs %lu strips: GX queue full at strip row %lu, drained",
+                           (unsigned long)handle, (unsigned long)slot->tex.width, (unsigned long)th,
+                           (unsigned long)nstrips, (unsigned long)r0);
+                }
+                mid_frame_drain();
                 RPHASE(6);
-                C3D_BindProgram(&s_prog);
-                C3D_SetAttrInfo(&s_attr);
-                s_gx_entries = 0;
             }
             copy_pass(sc->target, slot->tex.width, sc->rows, r0, x, y, w, h, dst_w, dst_h);
             C3D_FrameSplit(GX_CMDLIST_FLUSH);
@@ -2158,6 +2200,7 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
             u32 bytes = (n / 8) * rowbytes;
             GX_TextureCopy((u32*)src, GX_BUFFER_DIM(bytes, 0), (u32*)dst, GX_BUFFER_DIM(bytes, 0), bytes, 8);
             s_gx_entries += 2;
+            s_scratch_pending = 1;
         }
         C3D_FrameDrawOn(s_efb);
         return;

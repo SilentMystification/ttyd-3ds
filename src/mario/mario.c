@@ -1,5 +1,10 @@
 // Mario's work (MarioWork): init, per-frame main, the key/control locks, pose and paper changes, display and
 // shadow, and the per-map start-up hooks.
+#ifdef TARGET_PORT
+#include "port3ds/gamepar.h" // GT2: game-time census timers (Debug mode)
+#else
+#define GT2(id, call) call
+#endif
 #include "mario/mario.h"
 #include "driver/animdrv.h"
 #include "driver/hitdrv.h"
@@ -1272,11 +1277,11 @@ void marioMain(void) {
         }
     }
     if (wp->currMotionId == MARIO_MOTION_DOKAN) {
-        marioMotion();
+        GT2(GT2_M_MARIOMOTION, marioMotion());
         mp->hitobjStandOn = marioSearchGround(&a, &b, &c, 0.0f, 0.0f);
-        marioPreDisp();
-        partyMain();
-        marioCamMain();
+        GT2(GT2_M_MARIOPREDISP, marioPreDisp());
+        GT2(GT2_M_PARTYMAIN, partyMain());
+        GT2(GT2_M_MARIOCAMMAIN, marioCamMain());
         wp = mp;
         if ((wp->frameCounter & 1) && (wp->dispFlags & MARIO_DISP_FLAG_BLUR)) {
             blurPos[blurPosId] = wp->position;
@@ -1284,7 +1289,7 @@ void marioMain(void) {
                 blurPosId -= 8;
             }
         }
-        marioMainEnd(wp);
+        GT2(GT2_M_MARIOMAINEND, marioMainEnd(wp));
         return;
     }
     if (wp->flags & MARIO_FLAG_CTRL_OFF) {
@@ -1294,11 +1299,11 @@ void marioMain(void) {
     } else {
         marioUpdateKeyData();
         marioGetStick(&wp->controlStickAngle, &wp->controlStickSensitivity);
-        marioUseParty();
-        marioMotion();
+        GT2(GT2_M_MARIOUSEPARTY, marioUseParty());
+        GT2(GT2_M_MARIOMOTION, marioMotion());
         if (wp->characterId == 2) {
             kpaMain();
-            marioMainEnd(mp);
+            GT2(GT2_M_MARIOMAINEND, marioMainEnd(mp));
             return;
         }
         if (wp->characterId == 1) {
@@ -1307,95 +1312,95 @@ void marioMain(void) {
         }
         if (wp->currMotionId == MARIO_MOTION_PLANE || wp->currMotionId == MARIO_MOTION_DAMAGE || wp->currMotionId == MARIO_MOTION_DAMAGE_TOGE || wp->currMotionId == MARIO_MOTION_BOTTOMLESS) {
             marioSearchUnder();
-            marioPreDisp();
-            marioBottomless();
-            partyMain();
-            marioCamMain();
+            GT2(GT2_M_MARIOPREDISP, marioPreDisp());
+            GT2(GT2_M_MARIOBOTTOMLESS, marioBottomless());
+            GT2(GT2_M_PARTYMAIN, partyMain());
+            GT2(GT2_M_MARIOCAMMAIN, marioCamMain());
             wp->hitobjHead = NULL;
             wp->hitobjFront = NULL;
             wp->hitobjFrontA = NULL;
             wp->hitobjPush = NULL;
             wp->hitobjWall = NULL;
-            marioMainEnd(mp);
+            GT2(GT2_M_MARIOMAINEND, marioMainEnd(mp));
             return;
         }
         if (wp->currMotionId == MARIO_MOTION_VIVIAN) {
 #if VERSION <= VERSION_DEMO_JP
-            marioMove();
+            GT2(GT2_M_MARIOMOVE, marioMove());
 #else
-            marioChkGnd();
+            GT2(GT2_M_MARIOCHKGND, marioChkGnd());
 #endif
-            marioChkToge();
-            marioPreDisp();
-            marioBalloonMain();
-            marioBottomless();
-            partyMain();
-            marioCamMain();
-            marioMainEnd(mp);
+            GT2(GT2_M_MARIOCHKTOGE, marioChkToge());
+            GT2(GT2_M_MARIOPREDISP, marioPreDisp());
+            GT2(GT2_M_MARIOBALLOONMAIN, marioBalloonMain());
+            GT2(GT2_M_MARIOBOTTOMLESS, marioBottomless());
+            GT2(GT2_M_PARTYMAIN, partyMain());
+            GT2(GT2_M_MARIOCAMMAIN, marioCamMain());
+            GT2(GT2_M_MARIOMAINEND, marioMainEnd(mp));
             return;
         }
         if (wp->currMotionId == MARIO_MOTION_JABARA) {
-            marioMove();
-            marioChkToge();
-            marioPreDisp();
-            marioBalloonMain();
-            marioBottomless();
-            partyMain();
-            marioCamMain();
-            marioMainEnd(mp);
+            GT2(GT2_M_MARIOMOVE, marioMove());
+            GT2(GT2_M_MARIOCHKTOGE, marioChkToge());
+            GT2(GT2_M_MARIOPREDISP, marioPreDisp());
+            GT2(GT2_M_MARIOBALLOONMAIN, marioBalloonMain());
+            GT2(GT2_M_MARIOBOTTOMLESS, marioBottomless());
+            GT2(GT2_M_PARTYMAIN, partyMain());
+            GT2(GT2_M_MARIOCAMMAIN, marioCamMain());
+            GT2(GT2_M_MARIOMAINEND, marioMainEnd(mp));
             return;
         }
         if (wp->currMotionId == MARIO_MOTION_YOSHI) {
-            marioChkToge();
-            marioBottomless();
-            marioPreDisp();
-            marioBalloonMain();
+            GT2(GT2_M_MARIOCHKTOGE, marioChkToge());
+            GT2(GT2_M_MARIOBOTTOMLESS, marioBottomless());
+            GT2(GT2_M_MARIOPREDISP, marioPreDisp());
+            GT2(GT2_M_MARIOBALLOONMAIN, marioBalloonMain());
             mario_kemuri();
-            partyMain();
-            marioCamMain();
-            marioMainEnd(mp);
+            GT2(GT2_M_PARTYMAIN, partyMain());
+            GT2(GT2_M_MARIOCAMMAIN, marioCamMain());
+            GT2(GT2_M_MARIOMAINEND, marioMainEnd(mp));
             return;
         }
         if (wp->currMotionId == MARIO_MOTION_JUMP_3) {
-            marioBottomless();
-            marioPreDisp();
-            marioBalloonMain();
+            GT2(GT2_M_MARIOBOTTOMLESS, marioBottomless());
+            GT2(GT2_M_MARIOPREDISP, marioPreDisp());
+            GT2(GT2_M_MARIOBALLOONMAIN, marioBalloonMain());
             mario_kemuri();
-            partyMain();
-            marioCamMain();
+            GT2(GT2_M_PARTYMAIN, partyMain());
+            GT2(GT2_M_MARIOCAMMAIN, marioCamMain());
             marioMainBlur(wp);
-            marioMainEnd(mp);
+            GT2(GT2_M_MARIOMAINEND, marioMainEnd(mp));
             return;
         }
         flags = wp->flags;
         if (flags & MARIO_FLAG_IS_STEPPING) {
-            marioMove();
-            marioChkOverhead();
+            GT2(GT2_M_MARIOMOVE, marioMove());
+            GT2(GT2_M_MARIOCHKOVERHEAD, marioChkOverhead());
             if (wp->airTimer > 100) {
                 marioChgMot(MARIO_MOTION_FALL);
                 marioSetFallPara();
             }
         } else if (flags & MARIO_FLAG_IS_JUMPING) {
             marioJump();
-            marioChkOverhead();
-            marioMove();
+            GT2(GT2_M_MARIOCHKOVERHEAD, marioChkOverhead());
+            GT2(GT2_M_MARIOMOVE, marioMove());
 #if VERSION <= VERSION_DEMO_JP
             if (wp->airTimer > 5) {
 #else
             if (!marioChkRollMot2() && wp->airTimer > 5) {
 #endif
-                marioChkGnd2();
+                GT2(GT2_M_MARIOCHKGND2, marioChkGnd2());
             }
         } else if (flags & MARIO_FLAG_IS_FALLING) {
             if (wp->currMotionId != MARIO_MOTION_SHIP) {
-                marioMove();
+                GT2(GT2_M_MARIOMOVE, marioMove());
                 if (wp->currMotionId == MARIO_MOTION_HIP) {
                     y = marioChkOverhead();
                     if (wp->hitobjHead) {
                         wp->position.y = y;
                     }
                 } else {
-                    marioChkOverhead();
+                    GT2(GT2_M_MARIOCHKOVERHEAD, marioChkOverhead());
                 }
                 marioFall();
                 if (wp->currMotionId != MARIO_MOTION_HIP && wp->currMotionId != MARIO_MOTION_HIP_2) {
@@ -1404,28 +1409,28 @@ void marioMain(void) {
 #else
                     if (!marioChkRollMot2() && wp->airTimer > 5) {
 #endif
-                        marioChkGnd2();
+                        GT2(GT2_M_MARIOCHKGND2, marioChkGnd2());
                     }
                 } else {
-                    marioChkGnd2();
+                    GT2(GT2_M_MARIOCHKGND2, marioChkGnd2());
                 }
             }
         } else {
-            marioMove();
-            marioChkOverhead();
-            marioChkGnd();
+            GT2(GT2_M_MARIOMOVE, marioMove());
+            GT2(GT2_M_MARIOCHKOVERHEAD, marioChkOverhead());
+            GT2(GT2_M_MARIOCHKGND, marioChkGnd());
         }
         marioBoots();
     }
-    marioForceMoveMain();
-    marioBottomless();
-    marioPreDisp();
-    marioBalloonMain();
+    GT2(GT2_M_MARIOFORCEMOVEMAIN, marioForceMoveMain());
+    GT2(GT2_M_MARIOBOTTOMLESS, marioBottomless());
+    GT2(GT2_M_MARIOPREDISP, marioPreDisp());
+    GT2(GT2_M_MARIOBALLOONMAIN, marioBalloonMain());
     mario_kemuri();
-    partyMain();
-    marioCamMain();
+    GT2(GT2_M_PARTYMAIN, partyMain());
+    GT2(GT2_M_MARIOCAMMAIN, marioCamMain());
     marioMainBlur(wp);
-    marioMainEnd(mp);
+    GT2(GT2_M_MARIOMAINEND, marioMainEnd(mp));
 }
 
 /** TRUE while Mario rolls as a paper tube. */

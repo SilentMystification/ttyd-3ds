@@ -81,4 +81,34 @@ void portAnimPreBegin(int where); /* 0 camDraw start, 1 marioStMain start */
 void portAnimPreEnd(void);        /* camDraw end */
 void portAnimPreFrame(u32 frame); /* [ANIMPREJOB] totals every 120 frames */
 
+/* ---- Game-time census (Debug mode only; gxthreadstats=N): per-subsystem timers on the game thread ----
+ * port3ds/game/gametime.c. marioStMain marks the time since the previous mark to the subsystem it just ran
+ * (PORT_GT); camDraw (marioStDisp) is one more slot. Every N frames (gxthreadstats) a [GAMETIME] block: ms per frame
+ * per subsystem, their sum, the frame's busy time (frame start to the frame hooks, minus the retrace wait) and
+ * "other" = busy - sum. Off: one load and branch per mark. No effect on game state. */
+enum {
+    GT_PRE, GT_SEQ, GT_CARD, GT_BG, GT_SHADOW, GT_ANIM, GT_BATTLE, GT_CAM, GT_WINDOW, GT_MAP, GT_HIT, GT_EVT, GT_MAPDISP,
+    GT_MARIO, GT_MOBJ, GT_NPC, GT_FADE, GT_IMG, GT_LIGHT, GT_OFFSCREEN, GT_ITEM, GT_CASE, GT_ICON, GT_EXT, GT_PSND,
+    GT_WIN, GT_STATUSWIN, GT_ENV, GT_COUNTDOWN, GT_NAMEENT, GT_WINMGR, GT_EFF, GT_TAIL, GT_CAMDRAW, GT_NSLOT
+};
+/* second level: totals of callees, inside the slots above (camDraw, marioMain, evtmgrMain) */
+enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_ANIMPREEND, GT2_DISPREINIT, GT2_M_MARIOUSEPARTY, GT2_M_MARIOMOTION, GT2_M_MARIOMOVE, GT2_M_MARIOCHKOVERHEAD, GT2_M_MARIOCHKGND, GT2_M_MARIOCHKGND2, GT2_M_MARIOCHKTOGE, GT2_M_MARIOPREDISP, GT2_M_MARIOBALLOONMAIN, GT2_M_MARIOBOTTOMLESS, GT2_M_MARIOFORCEMOVEMAIN, GT2_M_PARTYMAIN, GT2_M_MARIOCAMMAIN, GT2_M_MARIOMAINEND, GT2_NSLOT };
+u64 port_gt_t0(void);
+/* A second-level timer around a call (Debug mode, census on; gametime2=1 adds the per-event-command one). */
+#define GT2(id, call)                              \
+    do {                                           \
+        u64 gt2_t0 = port_gt_on > 0 ? port_gt_t0() : 0; \
+        call;                                      \
+        if (port_gt_on > 0)                        \
+            port_gt_add2(id, gt2_t0);              \
+    } while (0)
+extern int port_gt_on;  /* -1 unread, 0 off, 1 on */
+extern int port_gt_sub; /* second level on (switch gametime2=1, with gxthreadstats): adds a tick pair per evtmgrCmd */
+int port_gt_probe(void);
+void port_gt_begin(void);   /* start of marioStMain: the clock starts, nothing is charged */
+void port_gt_mark(int slot); /* charge the time since the last mark to slot */
+void port_gt_add2(int id, u64 t0); /* second level: charge the time since t0 */
+void port_gt_frame(u64 busy_ticks); /* frame hooks, once per game frame */
+static inline int port_gt_active(void) { return port_gt_on > 0 || (port_gt_on < 0 && port_gt_probe() > 0); }
+
 #endif

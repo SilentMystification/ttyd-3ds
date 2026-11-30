@@ -1,6 +1,10 @@
 // Event manager: the event (script) entries: creating, ordering by priority, running each frame,
 // pausing and deleting them, and their child/brother relations.
 
+#ifdef TARGET_PORT
+#include "plat/plat.h"
+#include "port3ds/gamepar.h"
+#endif
 #include "manager/evtmgr.h"
 #include "evt/evt_msg.h"
 #include "mario/mariost.h"
@@ -503,6 +507,13 @@ void evtmgrMain(void) {
                         break;
                     }
                     entry->commandsLeft -= 1.0f;
+#ifdef TARGET_PORT
+                    if (port_gt_on > 0 && port_gt_sub) { // game-time census, second level (gametime2=1)
+                        u64 gt0 = plat_ticks();
+                        ret = evtmgrCmd(entry);
+                        port_gt_add2(GT2_EVTCMD, gt0);
+                    } else
+#endif
                     ret = evtmgrCmd(entry);
                     if (ret == 1) {
                         finished = TRUE;

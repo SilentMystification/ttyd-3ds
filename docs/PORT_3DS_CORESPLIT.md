@@ -427,3 +427,45 @@ Hit rate = hits / animPoseMain calls inside an open window (new counter `calls`)
 
 No gain on B in Azahar; busy rises 0.1 to 1.5 ms. The job worker load is not logged. The hit rate caps the saving (about a third of the 7.7 ms poseeval bound,
 less the backup, restore and settle costs). Result: animprejob verifies (0 mismatches) but does not pay on B in Azahar; keep PENDING-CONSOLE or drop it.
+
+## Downstream of pose evaluation (2026-12-01, branch `posedown`)
+
+Question: `ablate=poseeval` saves 7.7 ms (gor_01) and 8.2 ms (walk) of core-0 busy, but `animPoseMain` costs 0.25 ms in the window (0.75 ms for all 20 calls). What else disappears? Data only; no optimisation.
+
+Method: Azahar, LTO non-retail build 954, Debug mode, config B (`gxone gxchunk gximmfl nmap nanim nspr gxfifo nmapfast npcmemo hitfast gxsubmit`), windows ending 842-961, `gx_perf_ab` run function, minimum of 2 runs, `gxthreadstats=60` only. New Debug tools (default off, one load and branch per site): `posecnt=1` (per-frame counts and tick sums, `[POSECOST]` lines every 60 frames; `port3ds/game/posecost.c`, `port3ds/include/port3ds/posecost.h`), and `ablate=pc_disp,pc_mtx,pc_mat,pc_nat,pc_idx,pc_flush`. The `posecnt` timers cost a lot (about 14 timer pairs per shape draw): gor_01 busy 36.5 ms with them against 30.7 clean. Use the counts from `posecnt`, and the clean ablation deltas for ms; the timer figures only rank the blocks.
+
+### What disappears (counts per frame, gor_01 / walk, no ablation -> `poseeval`)
+
+| Count | gor_01 | walk |
+|---|---|---|
+| `_animPoseDrawMtx` calls | 18 -> 18 | 18 -> 18 |
+| `animPoseMain` calls in camDraw | 14 -> 0 (20 -> 6 in all) | 14 -> 0 |
+| dispProc groups visible | 341 -> 86 | 364 -> 107 |
+| renderProc shape draws | 227 -> 54 | 248 -> 73 |
+| native (nanim) draws | 46 -> 46 | 61 -> 61 |
+| draws through GX fan loops (all "paper" fallback) | 181 -> 8 | 187 -> 12 |
+| fans / GX vertices of the fans | 345 / 1316 -> 172 / 624 | 769 / 3029 -> 594 / 2329 |
+
+The pose is not skipped by the draw: all 18 poses are still drawn. Without evaluation the group visibility flags that `animPoseMain` sets stay clear for the paper-type poses, so **their whole draw goes**: about 175 shape draws per frame that nanim refuses (fallback reason `paper`, 173 per frame), each with its node matrix push, matrix block, material block, vertex layout and GX fan loop. The 46 / 61 nanim draws (624 / 2329 unique vertices) are unchanged. So the 7.7 / 8.2 ms is **not** vertex skinning or conversion; it is the per-shape-draw GX state work of the paper poses.
+
+### Ablation deltas (core-0 busy ms, clean; delta = B - B+ablation, upper bound)
+
+| Block (ablation) | gor_01 busy | delta | walk busy | delta | calls or vertices per frame (gor_01 / walk) | Pure vertex math core 2 could do? |
+|---|---|---|---|---|---|---|
+| B | 30.71 | - | 32.68 | - | - | - |
+| all pose evaluation in camDraw (`poseeval`) | 22.80 | 7.9 | 24.58 | 8.1 | 14 poses evaluated; 175 shape draws vanish | no (see rows below) |
+| the whole draw walk (`pc_disp`: dispProc, all 18 poses) | 20.55 | 10.2 | 21.35 | 11.3 | 341 / 364 groups, 227 / 248 shape draws | no: GX state and matrices |
+| all vertex emission (`pc_nat`: nanim + GX fan loops dropped) | 25.42 | 5.3 | 26.58 | 6.1 | 46 + 181 / 61 + 187 draws; 624 + 1316 / 2329 + 3029 verts | partly (nanim part only) |
+| nanim vertex convert, commit and index list (`pc_idx`) | 29.97 | 0.7 | 31.53 | 1.2 | 46 / 61 draws, 624 / 2329 unique verts, 840 / 3424 indices | **yes**: reads pos/nrm arrays, writes GPU vertex buffer |
+| matrix block of renderProc (`pc_mtx`: view concat, inverse-transpose, two GXLoad*Mtx) | 29.04 | 1.7 | 31.50 | 1.2 | 231 / 248 shape draws | matrix math on node matrices + camera; GXLoad goes to the ring (CLIP class) |
+| material block of renderProc (`pc_mat`: light, texture, TEV, fog setters) | 26.33 | 4.4 | 27.92 | 4.8 | 227 / 248 per frame | no: GX state calls (PICA state side, already S5 words) |
+| DCFlushRange + GXInvalidateVtxCache (`pc_flush`) | 30.81 | -0.1 | 32.74 | -0.1 | 18 | no, 0 |
+
+Timer figures (`posecnt`, inflated; gor_01, ms): `_animPoseDrawMtx` 15.4 of which dispProc 15.2, node matrix push 1.1, renderProc 13.0 (matrix block 4.1, material 3.5, layout 0.6, nanimDraw 2.1 with `nobj_draw` 1.7, `widen` 0.12, `gx_draw_indexed_fl` 1.36, `gx_imm_convert_plan` 0.33, GX fan loops 0.44, remainder about 2.2). Walk: pose 17.4, renderProc 14.9, `gx_imm_convert_plan` 0.93, widen 0.27, indexed 2.3. Per-frame `animPoseMain` evaluation in the window: 0.25 ms in both.
+
+### Reading for S5
+
+- The `poseeval` bound is the draw of the paper-pose shape draws, mostly GX state calls (material 4.4-4.8 ms and matrix block 1.2-1.7 ms for all draws) that the words side of gxsplit already covers (S1 gxwords 11.9 / 13.4 ms). It is not extra movable vertex work; `animprejob` on a hit saves only the 0.25 ms of evaluation plus the visibility flags, which the earlier measurement already showed.
+- The only pure vertex math (inputs pose output arrays and the baked mesh; output GPU vertex buffer) is the nanim conversion: `gx_imm_convert_plan`, `widen` and the index fill, `pc_idx` 0.7 ms (gor_01) and 1.2 ms (walk), 624 / 2329 unique vertices per frame. That is the most S5 can move for characters: under 1.2 ms. The ratio scales with vertices (walk has 3.7 times the vertices of gor_01 but the delta is 1.7 times).
+- The 175-187 paper-pose draws through GX fan loops cost 0.44 ms of fan loops in the timer run; the rest of their cost is the matrix and material work. Making nanim take paper poses (fallback `paper` 173 per frame) would remove those loops only; the state work stays.
+- The matrix block (view x model concat, inverse-transpose) is per shape draw, 1.2-1.7 ms; it could move to core 2 if the event carried the model matrix and the camera view (inputs: `g_modeling_mtx`, camera view; output: two matrix loads). It is a candidate for S5 beside the conversion: together about 2-3 ms.

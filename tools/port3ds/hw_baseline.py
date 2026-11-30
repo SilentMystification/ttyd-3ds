@@ -77,6 +77,9 @@ CONFIGS = {
     # pacing A/B (docs/PORT_3DS_SWITCHES.md, switch pacing): P against D, KP against K
     "P": "pacing=1",
     "KP": "gxone=1 gxchunk=1 pacing=1",
+    # gxsubmit A/B (docs/PORT_3DS_SWITCHES.md, switch gxsubmit): KS against K, IS against I
+    "KS": "gxone=1 gxchunk=1 gxsubmit=1",
+    "IS": "gxone=1 gxchunk=1 gximmfl=1 gxsubmit=1",
     # group configs (docs/PORT_3DS_SWITCHES.md, "Proposed group configs"): one console pair against D per group
     "front0": "gxfogcache=0 gxunlit=0 gxstatedelta=0 gxurow=0 gxmerge=0 gxflushrender=0",
     "vsh0": "gxvshlit=0 gxvshtg=0 gxvshbbox=0 gxvshs16=0 gxvshimm=0",

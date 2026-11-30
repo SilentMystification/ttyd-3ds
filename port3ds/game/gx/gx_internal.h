@@ -25,13 +25,20 @@
 enum { GOE_LIST, GOE_COPY, GOE_GET, GOE_BBOX, GOE_FENCE, GOE_COUNT };
 #define GX_REC_FAST_OWN 4u
 void gx_own_init(void);
-void gx_own_set(unsigned id, const void* ra);  /* a setter (REC_* id) called by the game */
+void gx_own_set(unsigned id, const void* ra, const u32* w, unsigned n); /* a setter (REC_* id) called by the game, with its words */
 void gx_own_ev(unsigned ev, const void* ra);   /* a GOE_* event */
 void gx_own_prim(const void* ra, unsigned nverts, unsigned slots); /* GXEnd (or an open primitive closed) */
 void gx_own_list_end(unsigned kind, unsigned fused); /* gx_call_list returned: s_list_kind, gxsdl took a run */
 void gx_own_lprim(unsigned nverts);                  /* a primitive decoded inside a list */
 void gx_own_frame(void);                             /* GXCopyDisp */
 extern unsigned gx_stat_cpu_draws;                   /* CPU-path draws (gx_draw.c), part of gx_stat_draws */
+/* a setter hook with the call's words (the census reads them: redundancy, material signatures) */
+#define GX_OWN_SET_W(id, ...)                                                                \
+    do {                                                                                     \
+        const u32 ow_[] = {__VA_ARGS__};                                                     \
+        gx_own_set(REC_##id, __builtin_return_address(0), ow_, sizeof(ow_) / sizeof(ow_[0])); \
+    } while (0)
+#define GX_OWN_SET_0(id) gx_own_set(REC_##id, __builtin_return_address(0), NULL, 0)
 #define GX_OWN_EV(ev)                                                  \
     do {                                                               \
         if (__builtin_expect(gx_own_on, 0)) {                          \
@@ -397,6 +404,7 @@ void gx_rec_state_list(const void* list, u32 nbytes); /* a list the game built h
 extern int gx_opt_statecache;
 extern int gx_opt_statededup; /* switch gxstatededup (default 0): the early return of unchanged state calls */
 int gx_dd_apply_same(u32 id, const u32* w, u32 n);
+int gx_dd_probe(u32 id, const u32* w, u32 n); /* gxown census: same / changed / no slot (1 / 0 / -1) */
 void gx_dd_apply_forget(void); /* `gx` was changed behind the setters (gx_state_init) */
 void gx_tev_memo_log(u32 frames);
 

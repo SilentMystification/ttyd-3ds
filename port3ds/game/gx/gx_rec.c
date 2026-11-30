@@ -954,6 +954,18 @@ int gx_dd_apply_same(u32 id, const u32* w, u32 n) {
     return 0;
 }
 
+/* gxown census (Debug only): 1 the dedup table already holds call `id` with these words, 0 it did not (they are
+ * noted now), -1 the table has no slot for the call. The same table the setters use with gxstatededup: with the
+ * switch off, only the census feeds it. */
+int gx_dd_probe(u32 id, const u32* w, u32 n) {
+    if (s_dda == NULL) {
+        return -1;
+    }
+    int sl = n != 0 && n <= DD_WORDS ? dd_slot(id, w) : -1;
+    int same = dd_same(s_dda, s_dda_gen, id, w, n);
+    return sl < 0 ? -1 : same;
+}
+
 void gx_dd_apply_forget(void) {
     if (s_dda != NULL && ++s_dda_gen == 0) {
         memset(s_dda, 0, DD_SLOTS * sizeof(DdSlot));

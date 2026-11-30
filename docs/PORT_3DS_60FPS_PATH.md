@@ -409,3 +409,239 @@ Census run: frames 120, frame 34.41 ms, callbacks 9.18 ms; checks ok 0 BAD 0. Wi
 Caveats: dev build, one run per cell, census hooks distort the ranking toward setter-heavy owners, battle is one `btlauto` sequence (the window 901-1021 is mid-fight, not the intro), `marioGetScale` and `partyCountActive` in the raw reports are
 the nearest symbol names of the mario and party draw callbacks (addr2line on a function without its own symbol). Raw reports: `build/cen-gor_01`, `build/cen-pik_00`, `build/cen-battle`
 (`report.md`, `game_log.txt`); clean runs `build/perf-N-<scene>`, `build/perf-K-<scene>`.
+
+
+## NPC setter census
+
+Data only; the optimisation is not built. Branch `npcset` (from `port3ds`), dev build (`tools/port3ds/build.sh --dev --no-cia`, no LTO), Azahar, mono, 2026-12-01.
+Config N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1`, `gxthread=0 gxown=60 gxthreadstats=60`, scenes `map=gor_01 story=30` and
+`map=pik_00 story=30`, frames up to 1021; the tables sum the 4 windows that end at frames 840, 900, 960 and 1020 (240 frames; the scene is steady from frame about 780).
+Tool: `tools/port3ds/gxown_setters.py --log build/azahar-<scene>/game_log.txt --elf build/3ds/game-dev/ttyd.elf`. Counter code: `port3ds/game/gx/gx_own.c`
+(the gxown census; no new switch; Debug mode only, as `gxown` was before), `gx_dd_probe` in `gx_rec.c`, and the setter macros in `gx_state.c`, which now pass the call's words to the hook.
+Determ: base `port3ds` (1895d7ad) and `npcset`, config N, gor_01 shots 780-785: 6 of 6 identical. (The counters run only with `gxown` set.)
+
+### What the counters hold (per owner, all `[GXOWN] det/fn/sig/sigtop/site` lines)
+
+- Per GX function: calls per frame; **redundant** = the call sets the words the dedup table (`gx_dd_probe`, the table `gxstatededup` uses: the words last applied to that piece of
+  state, also fed by the setters inside display lists) already holds; "no slot" = the table has no slot for the call (ClearVtxDesc).
+- **Gap** ticks per function: `plat_ticks` from the call's hook to the next hook of the same owner. The gap holds the call's own work **and the game code that runs until the next GX call**
+  (argument set-up, loops). The hook's own work is not in it. Each gap still holds one `plat_ticks` call of 354 ticks (1.32 us, measured at start-up), which the report takes off ("net gap").
+  Net gap is Azahar emulated time with the census's **old setter bodies** (see "Limits").
+- Per draw: the setters since the last draw (histogram, mean), and three hashes of that setter sequence: **A** (all words except matrix loads and the projection), **C** (also without colours and without `SetArray` bases: the material alone),
+  **B** (every word). Per frame distinct; per 60-frame window distinct; the share of draws whose hash was already seen in the previous frame.
+- Per call site (return address of the setter call, 64 busiest per owner and window; the port's inlined frames are walked out with `addr2line -i`): calls, redundant, gap.
+
+### Rogueport (gor_01), owners by setter calls per frame
+
+| Owner (symbol of the callback address) | setters/frame | non-redundant (of the setters that preceded a draw) | draws/frame (GX level) | setters/draw | draws with 0 setters |
+|---|---|---|---|---|---|
+| npc (`npcDisp`) | 5,607 | 1,343 (26 %) | 157 | 32.9 | 41 |
+| map group (`mapDispMapGrp`) | 1,105 | 363 (33 %) | 2,010 | 0.5 | 1,923 |
+| status window (`statusWinDisp`) | 691 | 149 (22 %) | 20 | 33.0 | 0 |
+| mario (`marioGetScale`: LTO alias of the mario callback) | 630 | 164 (26 %) | 14 | 44.2 | 0 |
+| mobj (`mobjDisp`) | 624 | 168 (30 %) | 9 | 62.2 | 0 |
+| shadows (`shadowDisp`) | 606 | 239 (61 %) | 176 | 2.2 | 131 |
+| party (`partyCountActive`: alias) | 498 | 129 (26 %) | 11 | 44.3 | 0 |
+
+#### Rogueport, npc owner (the 8.9 ms line)
+
+setters/draw histogram (draws/frame): 0: 41, 1-4: 0, 5-9: 0, 10-19: 0, 20-39: 0, 40+: 116; orphan setters (no draw before the callback ended): 445/frame
+
+| GX function | calls/frame | redundant/frame | red % | no slot/frame | net gap ms/frame | net gap us/call | net gap ms/frame of redundant calls (est.) |
+|---|---|---|---|---|---|---|---|
+| Prim | 116 | 0 | 0% | 0 | 3.189 | 27.46 | 0.000 |
+| SetArray | 506 | 232 | 46% | 0 | 0.814 | 1.61 | 0.374 |
+| SetCullMode | 126 | 122 | 96% | 0 | 0.380 | 3.00 | 0.366 |
+| SetChanCtrl | 253 | 0 | 0% | 0 | 0.260 | 1.03 | 0.000 |
+| SetVtxDesc | 506 | 0 | 0% | 0 | 0.233 | 0.46 | 0.000 |
+| SetVtxAttrFmt | 506 | 497 | 98% | 0 | 0.231 | 0.46 | 0.227 |
+| SetFog | 253 | 253 | 100% | 0 | 0.143 | 0.57 | 0.143 |
+| SetTevOrder | 253 | 253 | 100% | 0 | 0.129 | 0.51 | 0.129 |
+| LoadTexObj | 126 | 26 | 20% | 0 | 0.128 | 1.01 | 0.026 |
+| SetAlphaCompare | 10 | 10 | 100% | 0 | 0.127 | 12.29 | 0.127 |
+| LoadTexMtx | 126 | 126 | 100% | 0 | 0.127 | 1.00 | 0.127 |
+| SetTevColorOp | 253 | 253 | 100% | 0 | 0.123 | 0.49 | 0.123 |
+| SetTevAlphaOp | 253 | 253 | 100% | 0 | 0.118 | 0.47 | 0.118 |
+| LoadPosMtx | 126 | 36 | 29% | 0 | 0.117 | 0.93 | 0.033 |
+| SetTevColorIn | 253 | 252 | 100% | 0 | 0.117 | 0.46 | 0.117 |
+| SetTevAlphaIn | 253 | 252 | 100% | 0 | 0.117 | 0.46 | 0.116 |
+| SetTevSwapMode | 253 | 253 | 100% | 0 | 0.108 | 0.43 | 0.108 |
+| SetChanAmbColor | 126 | 126 | 100% | 0 | 0.078 | 0.62 | 0.078 |
+| SetTexCoordGen2 | 126 | 120 | 95% | 0 | 0.073 | 0.58 | 0.069 |
+| SetTevKColor | 126 | 126 | 100% | 0 | 0.071 | 0.56 | 0.071 |
+| LoadNrmMtx | 126 | 62 | 49% | 0 | 0.070 | 0.55 | 0.034 |
+| SetNumIndStages | 126 | 126 | 100% | 0 | 0.065 | 0.52 | 0.065 |
+| SetCurrentMtx | 126 | 126 | 100% | 0 | 0.055 | 0.44 | 0.055 |
+| ClearVtxDesc | 126 | 0 | 0% | 126 | 0.053 | 0.42 | 0.000 |
+| SetTevKAlphaSel | 126 | 126 | 100% | 0 | 0.051 | 0.41 | 0.051 |
+| SetNumChans | 126 | 126 | 100% | 0 | 0.047 | 0.37 | 0.047 |
+| SetTevKColorSel | 126 | 126 | 100% | 0 | 0.046 | 0.36 | 0.046 |
+| SetNumTexGens | 126 | 126 | 100% | 0 | 0.042 | 0.34 | 0.042 |
+| SetNumTevStages | 126 | 126 | 100% | 0 | 0.042 | 0.33 | 0.042 |
+| SetZCompLoc | 10 | 10 | 100% | 0 | 0.006 | 0.55 | 0.006 |
+| SetBlendMode | 10 | 0 | 0% | 0 | 0.005 | 0.49 | 0.000 |
+| SetZMode | 10 | 10 | 100% | 0 | 0.004 | 0.40 | 0.004 |
+| all | 5724 | 4160 | 73% | 126 | 7.172 | | 2.748 |
+
+| Signature set | draws/frame | distinct per frame | distinct per window (60 frames) | draws whose signature was in the previous frame |
+|---|---|---|---|---|
+| A: sequence without matrix words | 116 | 116.2 | 162 | 98% |
+| C: also without colours and array bases (the material alone) | 116 | 84.4 | 119 | 71% |
+| B: every word | 116 | 76.2 | 4096 | 20% |
+
+Callers of the setters (return addresses logged per call site; the 64 busiest sites of each window are summed, so the shares below are lower bounds):
+
+| Caller function | file | setters/frame | redundant/frame | net gap ms/frame | busiest call lines (line: GX function, calls/frame) |
+|---|---|---|---|---|---|
+| renderProc | src/driver/animdrv.c | 2404 | 1329 | 2.107 | 6676: SetArray 126, 6675: SetVtxAttrFmt 126, 6674: SetVtxDesc 126, 6671: SetArray 126 |
+| mapSetMaterialTev | src/driver/mapdrv.c | 1644 | 1643 | 0.718 | 4386: SetNumIndStages 126, 4385: SetNumTevStages 126, 4384: SetNumTexGens 126, 3984: SetTevSwapMode 126 |
+| mapSetMaterialLight | src/driver/mapdrv.c | 632 | 380 | 0.446 | 4809: SetChanCtrl 126, 4808: SetChanCtrl 126, 4802: SetChanAmbColor 126, 4801: SetNumChans 126 |
+| GXSetTevOp | port3ds/game/gx/gx_state.c | 506 | 506 | 0.242 | 1575: SetTevAlphaOp 126, 1574: SetTevColorOp 126, 1562: SetTevAlphaIn 126, 1561: SetTevColorIn 126 |
+| animSetMaterial_Texture | src/driver/animdrv.c | 380 | 272 | 0.328 | 6082: LoadTexMtx 126, 6081: SetTexCoordGen2 126, 6005: LoadTexObj 126 |
+| _animPoseDrawMtx | src/driver/animdrv.c | 41 | 31 | 0.142 | 6960: SetAlphaCompare 10, 6959: SetZCompLoc 10, 6958: SetBlendMode 10, 6957: SetZMode 10 |
+
+### Petal Meadows (pik_00), owners by setter calls per frame
+
+| Owner | setters/frame | non-redundant | draws/frame | setters/draw | draws with 0 setters |
+|---|---|---|---|---|---|
+| map objects (`mapDispMapObj`) | 2,454 | 346 (23 %) | 4,345 | 0.3 | 4,097 |
+| mobj | 1,404 | 347 (26 %) | 27 | 49.5 | 0 |
+| npc | 1,230 | 308 (27 %) | 30 | 37.8 | 3 |
+| mario | 840 | 219 (26 %) | 19 | 44.2 | 0 |
+| status window | 693 | 150 (22 %) | 20 | 33.0 | 0 |
+| shadows | 525 | 142 (59 %) | 93 | 2.6 | 69 |
+| party | 498 | 134 (27 %) | 11 | 44.3 | 0 |
+
+#### Petal Meadows, npc owner (first 12 functions)
+
+setters/draw histogram (draws/frame): 0: 3, 1-4: 2, 5-9: 0, 10-19: 0, 20-39: 0, 40+: 26; orphan setters (no draw before the callback ended): 97/frame
+
+| GX function | calls/frame | redundant/frame | red % | no slot/frame | net gap ms/frame | net gap us/call | net gap ms/frame of redundant calls (est.) |
+|---|---|---|---|---|---|---|---|
+| Prim | 30 | 0 | 0% | 0 | 0.773 | 25.77 | 0.000 |
+| SetArray | 111 | 51 | 46% | 0 | 0.182 | 1.64 | 0.084 |
+| SetCullMode | 28 | 26 | 95% | 0 | 0.083 | 2.98 | 0.079 |
+| SetChanCtrl | 56 | 0 | 0% | 0 | 0.056 | 1.02 | 0.000 |
+| SetVtxAttrFmt | 111 | 109 | 98% | 0 | 0.051 | 0.46 | 0.050 |
+| SetVtxDesc | 111 | 0 | 0% | 0 | 0.051 | 0.46 | 0.000 |
+| SetFog | 56 | 56 | 100% | 0 | 0.032 | 0.58 | 0.032 |
+| SetTevOrder | 56 | 54 | 97% | 0 | 0.030 | 0.55 | 0.029 |
+| LoadTexMtx | 28 | 28 | 100% | 0 | 0.028 | 1.02 | 0.028 |
+| SetTevColorOp | 56 | 56 | 100% | 0 | 0.028 | 0.50 | 0.028 |
+| LoadTexObj | 28 | 0 | 0% | 0 | 0.027 | 0.99 | 0.000 |
+| SetTevColorIn | 56 | 54 | 97% | 0 | 0.027 | 0.49 | 0.027 |
+| all | 1260 | 898 | 71% | 28 | 1.653 | | 0.597 |
+
+| Signature set | draws/frame | distinct per frame | distinct per window (60 frames) | draws whose signature was in the previous frame |
+|---|---|---|---|---|
+| A: sequence without matrix words | 27 | 26.2 | 35 | 96% |
+| C: also without colours and array bases (the material alone) | 27 | 26.2 | 35 | 96% |
+| B: every word | 27 | 27.0 | 1539 | 27% |
+
+Callers of the setters (return addresses logged per call site; the 64 busiest sites of each window are summed, so the shares below are lower bounds):
+
+| Caller function | file | setters/frame | redundant/frame | net gap ms/frame | busiest call lines (line: GX function, calls/frame) |
+|---|---|---|---|---|---|
+| renderProc | src/driver/animdrv.c | 527 | 290 | 0.468 | 6676: SetArray 28, 6675: SetVtxAttrFmt 28, 6674: SetVtxDesc 28, 6671: SetArray 28 |
+| mapSetMaterialTev | src/driver/mapdrv.c | 361 | 357 | 0.163 | 4386: SetNumIndStages 28, 4385: SetNumTevStages 28, 4384: SetNumTexGens 28, 3984: SetTevSwapMode 28 |
+| mapSetMaterialLight | src/driver/mapdrv.c | 139 | 83 | 0.097 | 4809: SetChanCtrl 28, 4808: SetChanCtrl 28, 4802: SetChanAmbColor 28, 4801: SetNumChans 28 |
+| GXSetTevOp | port3ds/game/gx/gx_state.c | 111 | 108 | 0.055 | 1575: SetTevAlphaOp 28, 1574: SetTevColorOp 28, 1562: SetTevAlphaIn 28, 1561: SetTevColorIn 28 |
+| animSetMaterial_Texture | src/driver/animdrv.c | 83 | 54 | 0.072 | 6082: LoadTexMtx 28, 6081: SetTexCoordGen2 28, 6005: LoadTexObj 28 |
+| _animPoseDrawMtx | src/driver/animdrv.c | 9 | 7 | 0.025 | 6960: SetAlphaCompare 2, 6959: SetZCompLoc 2, 6958: SetBlendMode 2, 6957: SetZMode 2 |
+
+#### Petal Meadows, mobj owner (first 8 functions)
+
+setters/draw histogram (draws/frame): 0: 0, 1-4: 0, 5-9: 0, 10-19: 0, 20-39: 3, 40+: 24; orphan setters (no draw before the callback ended): 68/frame
+
+| GX function | calls/frame | redundant/frame | red % | no slot/frame | net gap ms/frame | net gap us/call | net gap ms/frame of redundant calls (est.) |
+|---|---|---|---|---|---|---|---|
+| SetArray | 122 | 68 | 56% | 0 | 1.868 | 15.38 | 1.038 |
+| SetCullMode | 27 | 25 | 92% | 0 | 0.080 | 2.98 | 0.074 |
+| SetChanCtrl | 66 | 0 | 0% | 0 | 0.061 | 0.93 | 0.000 |
+| SetVtxAttrFmt | 122 | 119 | 98% | 0 | 0.055 | 0.45 | 0.054 |
+| SetVtxDesc | 122 | 0 | 0% | 0 | 0.055 | 0.45 | 0.000 |
+| LoadPosMtx | 36 | 25 | 69% | 0 | 0.040 | 1.12 | 0.028 |
+| SetCurrentMtx | 36 | 36 | 100% | 0 | 0.036 | 1.01 | 0.036 |
+| SetFog | 66 | 66 | 100% | 0 | 0.036 | 0.54 | 0.036 |
+| all | 1404 | 1035 | 74% | 33 | 2.647 | | 1.629 |
+
+| Signature set | draws/frame | distinct per frame | distinct per window (60 frames) | draws whose signature was in the previous frame |
+|---|---|---|---|---|
+| A: sequence without matrix words | 27 | 27.0 | 36 | 98% |
+| C: also without colours and array bases (the material alone) | 27 | 7.5 | 10 | 27% |
+| B: every word | 27 | 27.0 | 449 | 79% |
+
+Callers of the setters (return addresses logged per call site; the 64 busiest sites of each window are summed, so the shares below are lower bounds):
+
+| Caller function | file | setters/frame | redundant/frame | net gap ms/frame | busiest call lines (line: GX function, calls/frame) |
+|---|---|---|---|---|---|
+| renderProc | src/driver/animdrv.c | 598 | 369 | 2.207 | 6522: SetCurrentMtx 36, 6520: LoadNrmMtx 36, 6518: LoadPosMtx 36, 6671: SetArray 33 |
+| mapSetMaterialTev | src/driver/mapdrv.c | 471 | 419 | 0.205 | 4386: SetNumIndStages 33, 4385: SetNumTevStages 33, 4384: SetNumTexGens 33, 3984: SetTevSwapMode 33 |
+| mapSetMaterialLight | src/driver/mapdrv.c | 165 | 99 | 0.108 | 4809: SetChanCtrl 33, 4808: SetChanCtrl 33, 4802: SetChanAmbColor 33, 4801: SetNumChans 33 |
+| GXSetTevOp | port3ds/game/gx/gx_state.c | 90 | 76 | 0.043 | 1575: SetTevAlphaOp 22, 1574: SetTevColorOp 22, 1562: SetTevAlphaIn 22, 1561: SetTevColorIn 22 |
+| animSetMaterial_Texture | src/driver/animdrv.c | 68 | 62 | 0.058 | 6082: LoadTexMtx 22, 6081: SetTexCoordGen2 22, 6005: LoadTexObj 22 |
+| _animPoseDrawMtx | src/driver/animdrv.c | 12 | 10 | 0.026 | 6960: SetAlphaCompare 2, 6959: SetZCompLoc 2, 6958: SetBlendMode 2, 6957: SetZMode 2 |
+
+### Comparison of the character owners (net gap = all functions of the owner, census ms per frame)
+
+| Scene / owner | calls | redundant | net gap ms | of that Prim (vertex emission) | A distinct per frame / draws | C (material alone) distinct per frame |
+|---|---|---|---|---|---|---|
+| gor_01 npc | 5,724 | 4,160 (73 %) | 7.17 | 3.19 | 116.2 / 116 | 84.4 |
+| gor_01 mario | 630 | 466 (74 %) | 0.85 | 0 | 14.2 / 14 | 10.5 |
+| gor_01 mobj | 624 | 435 (70 %) | 0.71 | 0 | 9.0 / 9 | 5.2 |
+| pik_00 npc | 1,260 | 898 (71 %) | 1.65 | 0.77 | 26.2 / 27 | 26.2 |
+| pik_00 mobj | 1,404 | 1,035 (74 %) | 2.65 | 0 | 27.0 / 27 | 7.5 |
+| pik_00 mario | 840 | 621 (74 %) | 1.13 | 0 | 19.0 / 19 | 14.0 |
+
+### What the 5,607 setter events of the npc owner are (gor_01)
+
+1. **126 draws a frame, about 45 setters each** (5,724 calls with the 116 prims). The same 28 GX functions run for every draw (126 calls each; the TEV functions 253 = 2 stages).
+   The sequence of one draw is fixed game code (callers below).
+2. **73 % of the calls are redundant** (4,160 of 5,724): they set what the previous draw set. Only these change a lot: `SetArray` (54 % changing: the vertex arrays of each shape), `LoadTexObj` (80 % changing),
+   `LoadPosMtx` (71 %), `LoadNrmMtx` (51 %). `SetChanCtrl` and `SetVtxDesc` show 0 % redundant only because the table cannot see them: `SetChanCtrl` is called twice (colour, alpha channel) and the table keeps one slot for
+   overlapping channels; `ClearVtxDesc` empties the vertex slots each time, so each `SetVtxDesc` is new to the table. Counted by sequence (mapSetMaterialLight 380 of 632, renderProc 1,329 of 2,404), the redundancy is higher.
+3. **Callers** (top 5 by setter count, gor_01 npc; lines are the game's call lines):
+
+| # | Caller function | file:line of its setter calls | setters/frame | redundant | net gap ms |
+|---|---|---|---|---|---|
+| 1 | `renderProc` | `src/driver/animdrv.c`:6662-6676 (vertex description: `GXClearVtxDesc`, 4 x `GXSetVtxDesc`, `GXSetVtxAttrFmt`, `GXSetArray`; 6671 colour array), 6518-6522 (pos, normal matrix, current matrix) | 2,404 | 1,329 | 2.11 |
+| 2 | `mapSetMaterialTev` | `src/driver/mapdrv.c`:3972-4386 (TEV stages: order, in, op, swap, KColor sel, `GXSetNumTexGens`/`NumTevStages`/`NumIndStages` at 4384-4386) | 1,644 | 1,643 | 0.72 |
+| 3 | `mapSetMaterialLight` | `src/driver/mapdrv.c`:4801-4809 (`SetNumChans`, `SetChanAmbColor`, 2 x `SetChanCtrl`) | 632 | 380 | 0.45 |
+| 4 | `GXSetTevOp` (called from `mapSetMaterialTev`, `src/driver/mapdrv.c`:3718) | `port3ds/game/gx/gx_state.c`:1561-1575 (TEV colour/alpha in and op) | 506 | 506 | 0.24 |
+| 5 | `animSetMaterial_Texture` | `src/driver/animdrv.c`:6005 (`LoadTexObj`), 6081 (`SetTexCoordGen2`), 6082 (`LoadTexMtx`) | 380 | 272 | 0.33 |
+| | `_animPoseDrawMtx` (6th) | `src/driver/animdrv.c`:6957-6960 (blend, z mode, alpha compare), once per npc pose | 41 | 31 | 0.14 |
+
+   The sum of the six callers is 5,607, the same as the owner's setter count. The same functions are the top callers of mario, mobj and party (animPoseDraw path); map and shadow owners have their own (mapdrv.c:2758-2800 `_mapDispMapObj`, `nmapDrawParts`, `shadowdrv.c`:1369-1450).
+4. **Signatures.** In gor_01 npc every draw has its own sequence A (116.2 distinct per frame for 116 draws; the arrays and texture differ per shape), but the same 116 come back: 98 % of the draws had their sequence in
+   the previous frame (162 distinct in 60 frames). Without colours and array bases (C) there are 84 distinct materials per frame for 116 draws (71 % seen in the previous frame). B (every word, with matrices) filled the 4,096 table: the matrices change every frame.
+   So the setter run of a draw is a function of (shape, material) and not of time: it repeats exactly across frames, which is what a state record needs.
+5. **Where the time is** (net gap, census units): of 7.17 ms/frame, Prim (the 116 GXBegin/GXEnd primitives a frame, with the game's vertex writes; the census does not tell whether nanim emits them natively) 3.19, `SetArray` 0.81, `SetCullMode` 0.38, `SetChanCtrl` 0.26, `SetVtxDesc` 0.23, `SetVtxAttrFmt` 0.23, the
+   rest (about 22 setters) 0.05 to 0.15 each; **setter calls total about 4.0 ms (0.7 us per call including the game code between them)**. The redundant calls' share of that is 2.75 ms (all functions).
+   In mario, mobj and pik_00 `SetArray` has a gap of 7 to 15 us per call (npc gor_01: 1.6): the gap there holds the game's per-shape vertex work between the layout calls and the draw, not GX.
+
+### Limits of these numbers
+
+- The census makes the setters take their old bodies (`GX_REC_FAST_OWN` in the mode word): **in config N, with `gxfifo=1`, the redundant calls take the fast body** (word compares and a return; every hot setter of the tables has a FIFO body in `gx_state.c`, `SetFog` excepted: it keeps its `SAME` compare). So the "redundant" ms above
+  are an upper bound of what a GX-layer skip could save, and in N that skip is already done. What stays in N for a redundant call is the game code that makes the call plus the call and the compare.
+- Gap holds game code. Skipping a call at the GX layer removes the GX part only; skipping it at the game's call site (or replaying a record) removes the game part too.
+- Azahar time, no LTO; the ratio between functions is more reliable than the absolute ms. The earlier census gives 8.94 ms (clean estimate) for this owner; the net gaps here sum to 7.17 ms: take the ms below x1.25 for the clean scale (and +-40 %).
+- The 7,503 events of the earlier table are not reproduced: this run counts 5,607 setter calls and 116 prims in the `npcDisp` callback row. (The old row sums events of the callbacks grouped as "npc" by source file; not reconciled.)
+- The dedup table sees only calls that go through the setters (list-internal setters are fed too); a list that sets state through another path would make later calls look redundant that are not. In the npc owner there is no such list.
+- 4 windows of 60 frames each, one run per scene.
+
+### The two cheapest identity-safe options (not built)
+
+Both keep the GX state byte-identical (verify mode in the style of `nanim=2`: run the game's calls into a scratch state and compare), and both act at the game's call sites in `animdrv.c` and `mapdrv.c`, because GX-layer skipping of identical calls is
+already in N (`gxfifo=1`). The ms are the net gaps of the calls removed (census units), and the same x1.25 for the clean scale.
+
+1. **Material memo: skip `mapSetMaterialTev`, `mapSetMaterialLight`, `GXSetTevOp` and `animSetMaterial_Texture` when their inputs equal the last call's and the GX state they write is untouched since.**
+   `mapSetMaterialTev` called 126 times a frame with 99.9 % redundant calls; the other three 60 to 100 %. This is the "TEV id memo keyed by `mapSetMaterialTev`'s inputs" of `PORT_3DS_NATIVE_RENDER.md`, taken to the call site: the key is (material pointer, flags, texture id) and the guard is the GX version words
+   (`gx.version`, `gx_xf_version`) not changed by a foreign setter between. The four callers carry 0.72 + 0.45 + 0.24 + 0.33 = 1.74 ms of 7.17; 
+   texture and `TexMtx` calls of `animSetMaterial_Texture` change per shape (`LoadTexObj` 80 %), so its share is only real when the texture is the same as the previous draw's (26 of 126): take 0.1 of its 0.33 for the sure part: option 1 saves **about 1.5 ms of 7.17 (21 %), about 1.9 ms clean**; mario, mobj and party (14 to 20 draws each) about 0.2 ms each.
+2. **Vertex layout record in `renderProc` (animdrv.c:6662-6676): one record per shape in place of `ClearVtxDesc`, 4 x `SetVtxDesc`, 4 x `SetVtxAttrFmt`, 4 x `SetArray` (13 calls per draw, 1,638 a frame).** The sequence repeats exactly every frame (signature A 98 % seen in the previous frame; per shape the bases are fixed), so it can be
+   recorded once per shape at `animPoseEntry` (nanim already builds per-shape data) and replayed as one state block, as nmap does for its layout block. Saves `SetArray` 0.81 + `SetVtxDesc` 0.23 + `SetVtxAttrFmt` 0.23 + `ClearVtxDesc` 0.05 = **1.3 ms of 7.17 (18 %)**, about **1.6 ms clean**; in pik_00 mobj (122 `SetArray` calls a frame) `SetArray` alone shows 1.87 ms of its 2.65 ms net gap, but most of that gap is game code at `SetArray` (see 5 above), which the record would skip only if the loop around the call is skipped too.
+
+Not worth it: **batching the matrix loads** (`LoadPosMtx` + `LoadNrmMtx` + `LoadTexMtx` + `SetCurrentMtx` = 0.37 ms for the npc owner, 5 % of its net gap; the matrices change per draw, so nothing is skippable, only the call count). **Skipping redundant setters at the GX layer** is already done in N (above).
+Together options 1 and 2 remove about 2.8 ms of the 7.17 (39 %): the npc owner would fall from about 8.9 to about 5.4 ms clean in gor_01. What is left is the vertex emission (Prim 3.2 ms: nanim does not take these 116 prims; their share is the next target) and the matrix loads.
+
+Raw logs: `build/azahar-gor/game_log.txt`, `build/azahar-pik/game_log.txt` (not committed).

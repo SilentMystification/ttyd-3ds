@@ -34,6 +34,56 @@ void nobj_note_fallback(int reason) {
     }
 }
 
+/* gxsplit (S5): the words side of a mesh draw. Args: format, unique vertices, indices, ident, slots per vertex, span
+ * words; then the tuples (u16, packed), the triangle list (u16, packed) and the span records of the arrays the tuples
+ * index (copied on the game side: the shared skinning buffers may change before the words side reads them). */
+static u32 w_nanim(const u32* a) {
+    const u32 n = a[1], nidx = a[2], ns = n * a[4], spw = a[5];
+    const u32 tw = (ns + 1u) / 2u, iw = (nidx + 1u) / 2u;
+    const u16* t = (const u16*)(a + 6);
+    const u16* idx = (const u16*)(a + 6 + tw);
+    if (spw != 0) {
+        gx_split_span_apply(a + 6 + tw + iw, spw);
+    }
+    u32 why;
+    const int k = gx_draw_indexed_fl((u8)a[0], widen(t, ns, s_exp), n, idx, nidx, (const void*)a[3], &why);
+    if (spw != 0) {
+        gx_split_span_restore();
+    }
+    return (u32)k;
+}
+
+static int split_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
+    const u32 ns = m->nverts * m->slots, tw = (ns + 1u) / 2u, iw = (m->nidx + 1u) / 2u;
+    const u32 spmax = gx_imm_spans_any() ? GX_SPLIT_SPAN_MAX_W : 0u;
+    gx_batch_flush(); /* gx_draw_indexed_fl's first step */
+    u32* a = gx_split_call_open(w_nanim, 6u + tw + iw + spmax, 0);
+    if (a == NULL) {
+        return -1;
+    }
+    a[0] = vtxfmt;
+    a[1] = m->nverts;
+    a[2] = m->nidx;
+    a[3] = (u32)ident;
+    a[4] = m->slots;
+    a[tw + 5] = 0; /* the pad half of an odd tuple count */
+    memcpy(a + 6, m->tuples, ns * 2u);
+    if (iw != 0) {
+        a[6 + tw + iw - 1] = 0;
+    }
+    memcpy(a + 6 + tw, m->idx, m->nidx * 2u);
+    u32 spw = 0;
+    if (spmax != 0) {
+        spw = gx_imm_spans(vtxfmt, m->tuples, 2u, m->nverts, a + 6 + tw + iw, spmax);
+        if (spw == ~0u) {
+            gx_split_call_abort();
+            return -1;
+        }
+    }
+    a[5] = spw;
+    return (int)gx_split_call_close(6u + tw + iw + spw);
+}
+
 int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
     if (!gx_pipe_native_begin(ident)) {
         s_ns.fb[NOBJ_F_PIPE]++;
@@ -47,14 +97,17 @@ int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
         }
     }
     u32 why;
-    const uint64_t pc_t0 = PC_T();
-    const PPCWGPipe* pc_sl = widen(m->tuples, m->nverts * m->slots, s_exp);
-    PC_ADD(PC_WIDEN, pc_t0);
-    PC_N(PCN_NVERTS, m->nverts);
-    PC_N(PCN_NIDX, m->nidx);
-    const uint64_t pc_t1 = PC_T();
-    int k = gx_draw_indexed_fl(vtxfmt, pc_sl, m->nverts, m->idx, m->nidx, ident, &why);
-    PC_ADD(PC_IDXFL, pc_t1);
+    int k = gx_split_game() ? split_draw(m, vtxfmt, ident) : -1;
+    if (k < 0) {
+        const uint64_t pc_t0 = PC_T();
+        const PPCWGPipe* pc_sl = widen(m->tuples, m->nverts * m->slots, s_exp);
+        PC_ADD(PC_WIDEN, pc_t0);
+        PC_N(PCN_NVERTS, m->nverts);
+        PC_N(PCN_NIDX, m->nidx);
+        const uint64_t pc_t1 = PC_T();
+        k = gx_draw_indexed_fl(vtxfmt, pc_sl, m->nverts, m->idx, m->nidx, ident, &why);
+        PC_ADD(PC_IDXFL, pc_t1);
+    }
     if (k == GXI_SHADER) {
         s_ns.draws++;
         s_ns.verts += m->nverts;

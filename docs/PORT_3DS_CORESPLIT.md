@@ -587,3 +587,78 @@ header words, the marks scan of 5 words) is cut again or lists become one event 
 a flag still loads a global at every use. The indirection exists only while the switch exists. If gxsplit wins, the words side
 reads the fixed `gx_split_w` (an address constant, no pointer load) and `gx_wp`, `GXWD` and the `gx_split_dec` tests go away; if it
 loses, S4 is deleted. Either way the 0.6 ms is temporary; it also counts against the S4/S4b delta above only for gxsplit=0 runs.
+
+## S5 result (2026-12-01): every draw through the ring, inline (branch `cs_s5`)
+
+**Converted** (gxsplit=2/3; code in `gx_split.c`, hooks in `gx_dlcache.c`, `gx_draw.c`, `gx_ret.c`, `gx_nobj.c`, `gx_pipe.c`):
+- Generic call event `EV_CALL` (state event, then a words-side function and its words) and `EV_CALLNS` (no state event).
+- Display lists: a cached hit is one call event (`w_hit`): the words side draws the stream, or replays the vertices on the
+  CPU path when the route says so (the replay moved word-side). Uncached / dynamic list decodes and the GxVertex path:
+  every `gx_draw_vertices` draw is an `EV_VERTS` event with the decoded vertices copied (oversize: direct).
+- Batches (dlcache and nmap meshes): the open's words part (`gx_draw_batch_begin`) is a call event; the close's draw
+  part (`bat_close_w`: chunk draw, per-draw records, chunk build, counts) a no-state event. The game side keeps the
+  batch table, validation and forming.
+- nmap: `gx_ret_ctx`, `gx_ret_classes`, `gx_ret_ctx_after` are marks, not events: the after step and the context run
+  before the next ring entry (header flags), the classes at the end of the next state event (forced when nothing
+  changed); the context id stays word-side. Counter "nmap classes late" (a GX change between the classes call and its
+  state event): 0. The `nmap=2` class check is a call event.
+- nanim: one call event per mesh with the tuples (u16), the triangle list and the span copies of the arrays the tuples
+  index (pos/nrm of the shared skinning buffers); widen and conversion on the words side.
+- Immediate draws: the CPU path (`GXI_CPU`, and `GXI_OLD` met at decode) is decided and drawn by the words side from the
+  slots (`gx_imm_cpu_w`); the game side gets `GXI_DONE`. Indexed attributes: the array spans the plan's indexed steps
+  read are copied on the game side (`gx_imm_spans`, at most 8192 words an event; more: direct) and the decode points
+  `gx_split_w.array_base` at the copies for that draw.
+- Counter: draw boundaries outside an event (`ensure_state`, `bat_close_w`) = "direct-route draws", first 8 sites
+  logged. Debug timing tools: `gxsplitabl=16` (draws not decoded from frame 800, every answer "drawn"), `+32` (state
+  events not decoded either).
+
+**Direct-route draws per frame: 0** in the steady windows of gor_01, pik_00, battle, usu_00, pause (walk not counted; no site logged
+except battle: 113 oversize immediate events in the battle intro, frames about 720-783, span copies over 32 KB; one
+direct site logged at frame 783; 0 after).
+
+**Left for S6** (answers the game side still reads at once; correct only inline): a list hit's "shader drew it" bit
+(batch forming reads `gx_vsh_last`), a batch open's result (and `gx_vsh_rec_decided`/`gx_vsh_dec_epoch`, `b->chunk`
+read in `bat_open`), a nanim draw's GXI_* (its GX-path fallback). Words-side globals the game side still sets for the
+decode: `gx_vsh_rec_hint`, `gx_bbx_hint`, `gx_vsh_noted`, list identity (`gx_pipe_in_list`/`cur_list`), `gx_bbox_active`.
+Pointers carried by reference (stable until the decode only inline): dlcache entries (blob, `e_verts` expansion buffer),
+batches, nmap class records and arenas. Words-side buffers shared with the game side: `s_verts` (CPU path), nobj
+`s_exp`. Colour 1 indexed reads of the CPU path are not in the span copy.
+
+**Gates (dev build, Azahar):**
+- determ B vs B+gxsplit=2, shots 780-785: gor_01 6/6, pik_00 6/6, battle 6/6 identical; walk shots 900-905 (walking)
+  6/6 identical.
+- Register compare (`gxone=1 gxchunk=2 gximmfl=2 ... gxsplit=2`, no gxsubmit, to frame 900): gxchunk verify draws 29782 /
+  29356 / 13616 differ 0 (gor_01 / pik_00 / battle); gximmfl front-end checks 58657 / 38211 / 59644, route differ 0,
+  index differ 0.
+- `gxsplit=3` mismatches 0: gor_01 (184564 checks), pik_00 (198065), battle (122910), usu_00 (126489), pause (176380).
+- `nmap=2` + gxsplit=2: state differ 0, class differ 0 (gor_01 13740 checks, pik_00 18820); batch differ 0 / 18, the 18
+  also without gxsplit (same build).
+- GameCube build: no `src/` change.
+
+**Ring traffic** (dev build, gxsplit=3 runs, window ending 901, per frame): gor_01 1706 entries (state 746, imm 197,
+call 516, no-state 244), 234 KB (state 145 KB, imm 47 KB, spans 28 KB); pik_00 1771 entries, 318 KB (call 150 KB:
+nanim tuples and spans); battle 847, 129 KB; usu_00 1108, 201 KB. The 256 KB ring wraps (drained) a few times a frame
+inline; a threaded S6 ring must hold one frame: 512 KB (pik_00 318 KB).
+
+**PERF** (one LTO non-retail build, `gx_perf_ab --repeat 2 --to 960`, `gxthreadstats=60` only), core-0 busy ms:
+
+| Scene | B | B+gxsplit=2 | delta | B+gxsplit=2 `gxsplitabl=48` (game side alone) | B `ablate=gxwords` | event cost (game side alone - gxwords) | decode (B+gxsplit=2 - game side alone) |
+|---|---|---|---|---|---|---|---|
+| gor_01 | 31.1 | 35.9 | +4.8 | 25.9 | 19.2 | 6.7 | 10.0 |
+| pik_00 | 32.2 | 37.3 | +5.1 | 27.2 | 20.2 | 7.0 | 10.1 |
+| walk | 33.2 | 38.4 | +5.2 | 27.3 | 19.8 | 7.5 | 11.1 |
+| battle | 14.7 | 17.2 | +2.5 | (17.4, invalid: no batch opened in the window) | 8.6 | - | - |
+
+Event cost: about 3.9 us per ring entry in gor_01 (6.7 ms / 1706) and pik_00 (7.0 / 1771): **over the 3 us target**, and
+the entry count is 2.3 times S1's 745 boundaries (state events 746: a state event before nearly every draw). Split of the
+gor_01 event cost (earlier build, same design): state events about 4.2 ms (746 events, 27.6 K words copied), the rest
+(ring writes, slot/tuple/span copies, the split branches) about 2.5 ms. Merging nmap's 5 events per part into 2 entries
+and copying chunk runs in one loop did not move busy (36.1 -> 36.0, 36.1): the cost is the state volume, not the entry
+count.
+
+**Core 0 after S6 (estimate)** = game side alone (`gxsplitabl=48`: events written, nothing decoded) plus the hand-off:
+gor_01 about 25.9 ms, pik_00 27.2, walk 27.3 (B: 31.1 / 32.2 / 33.2), so -5.2 / -5.0 / -5.9 ms; battle not measured
+(the ablated run is invalid). Core 2 would take the decode, about 10-11 ms in the field scenes, plus render and job
+worker 0. This is about half the S1 bound (gxwords 11.9-13.4 ms): the event cost eats 6.7-7.5 ms of it. Before S6 pays,
+the state traffic must shrink: per-class marks for the pixel block, a compact matrix delta (the CLIP class was 55 KB a
+frame at S1), and no state event for draws whose classes did not change.

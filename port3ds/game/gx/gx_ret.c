@@ -91,8 +91,8 @@ static void ctx_fields(u8* k, u8* sel) {
     u32 p = 0;
 #define CF(f, n)                                                                                                       \
     do {                                                                                                               \
-        if (k != NULL) {                                                                                               \
-            memcpy(k + p, &(f), (n));                                                                                  \
+        if (k != NULL) { /* the words side's state (gxsplit: the events' copy) */                                    \
+            memcpy(k + p, (const u8*)&GXW + ((const u8*)&(f) - (const u8*)&gx), (n));                                 \
         } else {                                                                                                       \
             memset(sel + ((const u8*)&(f) - (const u8*)&gx), 1, (n));                                                  \
         }                                                                                                              \
@@ -371,7 +371,51 @@ void gx_ret_draw_mesh(GxRetMesh* m) {
 
 /* ---- Classes (stage 1b) ---- */
 
+/* gxsplit (S5): the item's context, classes and after step run on the words side, as marks on the ring's entries
+ * (gx_split_nmap_*: no event of their own); the class check (nmap=2) as an event. The context id stays on the words
+ * side (s_wctx): the game side gets 0 and the classes take the words side's id. */
+static u32 s_wctx;
+static u32 ret_ctx(void);
+static void ret_classes(GxRetCls* cls, u32 ctx);
+static void ret_after(int touched);
+
+void gx_ret_w_ctx(void) { s_wctx = ret_ctx(); }
+void gx_ret_w_cls(void* cls) { ret_classes((GxRetCls*)cls, s_wctx); }
+void gx_ret_w_after(int touched) { ret_after(touched); }
+
+static int ret_touched(const GxRetState* a, const GxRetState* b) { return (a != NULL && a->ctx) || (b != NULL && b->ctx); }
+
+static u32 w_vcls(const u32* a) {
+    gx_ret_vclasses(a[0]);
+    return 0;
+}
+
 u32 gx_ret_ctx(void) {
+    if (gx_split_mode != 0 && !gx_split_dec) {
+        gx_split_nmap_ctx();
+        return 0;
+    }
+    return ret_ctx();
+}
+
+void gx_ret_classes(GxRetCls* cls, u32 ctx) {
+    if (gx_split_mode != 0 && !gx_split_dec) {
+        gx_batch_close_open(); /* the install would close it first (a run being collected ends on the words side) */
+        gx_split_nmap_cls(cls);
+        return;
+    }
+    ret_classes(cls, ctx);
+}
+
+void gx_ret_ctx_after(const GxRetState* a, const GxRetState* b) {
+    if (gx_split_mode != 0 && !gx_split_dec) {
+        gx_split_nmap_after(ret_touched(a, b)); /* reads the words side's dirty word and build serial only */
+        return;
+    }
+    ret_after(ret_touched(a, b));
+}
+
+static u32 ret_ctx(void) {
     if (__builtin_expect(gx_split_dbg & 1, 0)) {
         return 0; /* ablate=gxwords: no class interning */
     }
@@ -390,7 +434,7 @@ u32 gx_ret_ctx(void) {
     return id;
 }
 
-void gx_ret_classes(GxRetCls* cls, u32 ctx) {
+static void ret_classes(GxRetCls* cls, u32 ctx) {
     if (__builtin_expect(gx_split_dbg != 0, 0)) {
         if (gx_split_dbg & 2) {
             gx_sc.cls_calls++;
@@ -403,7 +447,7 @@ void gx_ret_classes(GxRetCls* cls, u32 ctx) {
     }
     GxrcSlots* sl = (GxrcSlots*)cls;
     u32 kc;
-    memcpy(&kc, &gx.tev_kcolor[0], 4);
+    memcpy(&kc, &GXW.tev_kcolor[0], 4);
     if (s_cls_ok) {
         GxClsRec* r = gxrc_find(sl, ctx, kc, gx_cls_epoch);
         u32 d_ = GXWD & GXD_STATE;
@@ -427,8 +471,8 @@ void gx_ret_classes(GxRetCls* cls, u32 ctx) {
     s_after_bs = gx_build_serial;
 }
 
-void gx_ret_ctx_after(const GxRetState* a, const GxRetState* b) {
-    if ((a != NULL && a->ctx) || (b != NULL && b->ctx)) {
+static void ret_after(int touched) {
+    if (touched) {
         s_ctx_ok = 0; /* the item wrote a context word: looked up again at the next item */
         s_cs.after_touch++;
     } else if (gx_build_serial == s_after_bs && (GXWD & GXD_STATE) == 0) {
@@ -438,6 +482,15 @@ void gx_ret_ctx_after(const GxRetState* a, const GxRetState* b) {
 }
 
 void gx_ret_vclasses(u32 tag) {
+    if (gx_split_mode != 0 && !gx_split_dec) {
+        gx_batch_flush(); /* gx_cls_verify's own flush, before its event */
+        u32* sa = gx_split_call_open(w_vcls, 1, 0);
+        if (sa != NULL) {
+            sa[0] = tag;
+            gx_split_call_close(1);
+            return;
+        }
+    }
     u32 ncmp, where;
     u32 bad = gx_cls_verify(&ncmp, &where);
     s_cs.vchecks++;

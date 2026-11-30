@@ -2157,6 +2157,7 @@ static u32 s_vsh_dirty = GXD_ALL; /* the classes the uniform block has not seen 
 
 static inline __attribute__((always_inline)) void ensure_state_body(void);
 static void ensure_state(void) {
+    gx_split_direct(__builtin_return_address(0)); /* gxsplit: a draw boundary outside an event */
     if (__builtin_expect(gx_split_dbg != 0, 0)) {
         u32 d = GXWD & GXD_STATE;
         if (gx_split_dbg & 2) {
@@ -3771,6 +3772,9 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
 void gx_draw_vertices(u8 prim, const GxVertex* v, u32 n) {
     if (n == 0) {
         return;
+    }
+    if (gx_split_game() && gx_split_verts(prim, v, n)) {
+        return; /* gxsplit: the vertices (copied) through the ring */
     }
     gx_batch_flush(); /* an open batch's draws come before this one */
     ensure_state();

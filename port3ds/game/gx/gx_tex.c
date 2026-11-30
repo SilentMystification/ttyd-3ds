@@ -130,7 +130,8 @@ static Census* s_cen; /* heap, only with texcensus */
  * the destination address gets the target. So an entry is the only copy of those pixels, and it must live as long
  * as the game can sample the address (texlife, docs in gx_tex_mem_event below):
  *   - no age eviction (switch copyevict: 0 default; 1 the old one, copies over 128x128 unused 120 frames are
- *     dropped; 2 test aid: every copy unused 120 frames is read back into game memory and dropped);
+ *     dropped; 2 test aid: every copy unused 120 frames is read back into game memory and dropped; 3 test aid:
+ *     every copy is read back and dropped at the end of the first frame that sampled it);
  *   - the memory reports end or move an entry: a fill (disc data over it) drops it; a release (the heap freed the
  *     block or gave it to a new owner) marks it released, and a later write or fill over a released entry drops it
  *     (a write over a live entry is the heap's own flush, kept); a released entry not sampled for 120 frames is
@@ -2351,7 +2352,7 @@ void gx_tex_frame_end(void) {
             copy_drop(c, 1); /* copyevict=1: the old age eviction (the miss decodes stale memory) */
             s_cs.aged++;
             env = 1;
-        } else if (s_copy_evict == 2 && idle > EVICT_FRAMES) {
+        } else if ((s_copy_evict == 2 && idle > EVICT_FRAMES) || (s_copy_evict == 3 && c->samp_fmt != 0xFF)) {
             copy_evict(c); /* copyevict=2 (test aid): the read-back path */
             s_cs.aged++;
             env = 1;

@@ -1,0 +1,16 @@
+TTYD 3DS hardware probe
+model        : New 3DS
+speedup      : requested
+APPLICATION  : 126976 KiB used of 126976 KiB region
+linear free  : 31193 KiB
+core1 limit  : 0%
+GetSystemTick: 0.297 us per call
+QTM query    : base 0x10003000 size 0xEBFD000 perm 0 state 0
+QTM          : not mapped
+memcpy heap->heap  : 446.8 MB/s
+memcpy heap->linear: 465.4 MB/s
+core1 limit  : set 80% -> 0x00000000, now 80%
+core 0       : ran on 0, 10M LCG steps in 112.1 ms
+core 1       : ran on 1, 10M LCG steps in 141.5 ms
+core 2       : ran on 2, 10M LCG steps in 112.0 ms
+PROBE DONE

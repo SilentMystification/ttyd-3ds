@@ -1,0 +1,16 @@
+seq=888
+part=0
+frame=887
+words=93430
+cmdbuf=14249c00
+verts=14869d00-1486d21c
+idx=14060000-14083808
+linear=14000000-16000000
+vram=18000000-18600000
+verts_phys=20869d00
+idx_phys=20060000
+linear_phys=20000000
+waiting_for=888
+done=887
+game_frame=888
+gpu: render phase 1 rec 889 busy 1 done 887 game frame 888 last gpu call frame_end

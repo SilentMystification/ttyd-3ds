@@ -1,0 +1,63 @@
+#0 options: read 3 values from options.txt
+#1 TTYD 3DS v0.1.0-dev+4f6e13f1 build #560 4f6e13f1, switches "gpuprobe probefresh probeselftest"
+#2 boot: argc 0 argv[0] "(null)" 3dslink_host 0x00000000 netload 0
+#3 cpu limit: before this process 0%
+#4 cpu limit: process maximum 0% result 00000000
+#5 cpu limit: core 1 set 80% result 00000000, now 80%
+#6 sd: worker thread on core 1
+#7 [MEM] placed gx record   1048576 bytes in QTM
+#8 [MEM] placed gx state     131072 bytes in QTM
+#9 [MEM] placed audio state  131072 bytes in QTM
+#10 [MEM] placed log          327680 bytes in QTM
+#11 [MEM] placed gx index     786432 bytes in LINEAR
+#12 [MEM] QTM mapped at 1e800000, 1638400 of 2097152 bytes placed
+#13 log: writer thread on core 1
+#14 watchdog: 10 s, monitor thread started
+#15 devupdate: launch args "gpuprobe probefresh probeselftest" (relaunched by devupdate)
+#16 devupdate: listening on 192.168.8.221:5050, title 000400000fd88600 (cia), am:net ok, recovery ready
+#17 [MEM] gx record         0 of 1048576 bytes (QTM)
+#18 [MEM] gx state          0 of  131072 bytes (QTM)
+#19 [MEM] audio state       0 of  131072 bytes (QTM)
+#20 [MEM] log          270336 of  327680 bytes (QTM)
+#21 [MEM] gx index          0 of  786432 bytes (LINEAR)
+#22 memory: APPLICATION region 126976 KiB, heap 83236 KiB, linear heap 32768 KiB
+#23 RELs: 29 static, 4171008 bytes of data snapshots
+#24 OSInit: arena 0x80eece0..0x94a3560 (20662400 bytes)
+#25 disc: sdmc:/3ds/ttyd/game.iso, 1459978240 bytes
+#26 DVD: G8ME01 image, 3557 FST entries, main.dol at 00020300
+#27 disc data: 670 arrays read from the image
+#28 options: GC a <- 3DS A
+#29 options: GC b <- 3DS B
+#30 options: GC x <- 3DS X
+#31 options: GC y <- 3DS Y
+#32 options: GC z <- 3DS ZR
+#33 options: GC l <- 3DS L
+#34 options: GC r <- 3DS R
+#35 options: GC start <- 3DS START
+#36 texfilter: linear, lod bias 0/100
+#37 gpu: VRAM after the EFB, the screen and a 256 KB copy scratch: 1510 KB free, largest block 1024 KB
+#38 gpu: gpusyncall 0 gpufence 1 gxflushrender 1 gxstatedelta 1 gxurow 1 gxsync 0
+#39 gpu: EFB 512x1024 (rotated), render thread on core 2, rot 0, draw merge 1
+#40 gxstatecache=1: unchanged state calls return early, compiled TEV setups are reused
+#41 gx: statever 0 fogcache 1 unlit 1 dirty 0
+#42 gxvsh: on, hysteresis 30 frames, s16 1, decal links 1, segments up to 6144 KB
+#43 GXInit: FIFO 0x820bd40 (409600 bytes)
+#44 GX: GXCopyDisp from 0x31f91c with nothing drawn since the last one
+#45 audio: NDSP, 32000 Hz stereo, 5 buffers of 320 frames
+#46 options: master volume 100%
+#47 memory now: heap 52724 KiB in use of 83236 (arena 52760), linear 17018 KiB free of 32768
+#48 memory now: heap 52724 KiB in use of 83236 (arena 52760), linear 16890 KiB free of 32768
+#49 tst: first map change at frame 3973
+#50 OSLink dmo (data 8800, bss 560)
+#51 jobs: worker on core 2, priority 0x30, 64 slots
+#52 gor_01: chunk "curve_table" left as it is (no reader in the game)
+#53 map: - -> dmo_00 (entrance -)
+#54 gxcache: on, budget 8192 KB, 16384 entries, trust 1
+#55 gxbatch: on, 2048 slots, 512 KB of indices in linear memory
+#56 options: menu open (game paused)
+#57 pause: top screen greyed (1 eye)
+#58 cpu limit: 30% (HOME pressed, early, vblank 10891) result 00000000
+#59 gpu: suspend: render idle, frame closed
+#60 cpu limit: HOME menu opens (30% already set early)
+#61 shutdown: the system asked the app to close
+#62 cpu limit: original 0%, nothing to restore

@@ -1097,3 +1097,91 @@ switch it reads. Numbers in the sections above that were taken with `gxthreadsta
 busy/frame since the merges of `gametime` and `mapcost` are contaminated (see "LTO ablation bounds").
 
 Clean busy of config N after the split (build 940 `27035641`, LTO, `gxthreadstats=60` only, `--repeat 2`): gor_01 32.4, pik_00 32.2, battle 13.2 ms; no bisect was needed, the cost was the timers.
+
+## Azahar LTO, best config (clean, 2026-12-01)
+
+Question: busy, work, wait gpu, gpu and frame of the switch configs, in the clean LTO build, on four scenes. Azahar is a ratio only; the console decides.
+
+**Build and method.** Branch `bestcfg` (`port3ds` merged, `62d0b972`), LTO build 942 (`tools/port3ds/build.sh --no-cia`), Debug mode on, mono, `gxthreadstats=60` only (no timer switches), `gxthread=0`. Driver: `build/bestcfg/sweep.py` (not committed), 2 runs per cell, run with the lowest busy kept, windows ending 842-961 (frames 841-960). Scenes: `gor_01`, `pik_00` (story=30, standing), `battle` (`gon_02 battle=1 btlauto=perfect`), `walk` (`gor_01`, padscript `wait*790` then `cr*50,cl*50` four times, so Mario walks in the window).
+N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1`; K = `gxone=1 gxchunk=1`; B = N + `nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1`. All ms per frame (core-0 busy, work, wait for GPU, GPU, whole frame period).
+
+### gor_01
+
+| Config | busy | work | wait gpu | gpu | frame |
+|---|---|---|---|---|---|
+| D | 35.1 | 34.5 | 0.5 | 0.5 | 49.9 |
+| K | 39.2 | 38.7 | 0.5 | 0.8 | 50.2 |
+| N | 32.3 | 31.9 | 0.5 | 0.9 | 35.1 |
+| N+nmapfast | 31.2 | 30.7 | 0.5 | 0.8 | 33.7 |
+| N+hitfast | 31.3 | 30.8 | 0.6 | 0.8 | 33.9 |
+| N+npcmemo | 32.6 | 32.0 | 0.6 | 0.9 | 37.3 |
+| N+gxsubmit | 32.8 | 32.0 | 0.8 | 0.8 | 41.9 |
+| B | 30.5 | 29.7 | 0.8 | 0.8 | 34.3 |
+| B+gpuclean | 30.4 | 29.8 | 0.6 | 0.8 | 33.9 |
+| B+pacing | 30.5 | 29.7 | 0.9 | 0.8 | 33.6 |
+| B+vramtable | 30.6 | 29.8 | 0.8 | 0.8 | 34.1 |
+
+### pik_00
+
+| Config | busy | work | wait gpu | gpu | frame |
+|---|---|---|---|---|---|
+| D | 42.7 | 42.2 | 0.6 | 0.6 | 50.2 |
+| K | 47.0 | 46.4 | 0.6 | 0.8 | 50.2 |
+| N | 32.3 | 31.7 | 0.6 | 0.9 | 35.0 |
+| N+nmapfast | 31.0 | 30.5 | 0.5 | 0.9 | 33.4 |
+| N+hitfast | 32.3 | 31.7 | 0.5 | 0.8 | 34.8 |
+| N+npcmemo | 32.4 | 31.8 | 0.6 | 0.9 | 34.4 |
+| N+gxsubmit | 32.5 | 31.6 | 0.8 | 0.8 | 36.0 |
+| B | 31.4 | 30.6 | 0.8 | 0.8 | 34.3 |
+| B+gpuclean | 31.1 | 30.6 | 0.5 | 0.8 | 33.4 |
+| B+pacing | 31.3 | 30.5 | 0.8 | 0.8 | 33.6 |
+| B+vramtable | 31.3 | 30.5 | 0.8 | 0.8 | 33.6 |
+
+### battle (gon_02)
+
+| Config | busy | work | wait gpu | gpu | frame |
+|---|---|---|---|---|---|
+| D | 15.2 | 14.7 | 0.5 | 0.6 | 21.6 |
+| K | 17.6 | 17.1 | 0.5 | 0.9 | 27.5 |
+| N | 13.2 | 12.7 | 0.5 | 0.8 | 17.3 |
+| N+nmapfast | 12.7 | 12.1 | 0.6 | 0.8 | 17.4 |
+| N+hitfast | 13.1 | 12.7 | 0.4 | 0.7 | 17.3 |
+| N+npcmemo | 13.2 | 12.8 | 0.4 | 0.8 | 17.4 |
+| N+gxsubmit | 13.4 | 12.7 | 0.8 | 0.7 | 17.6 |
+| B | 13.0 | 12.2 | 0.8 | 0.7 | 17.3 |
+| B+gpuclean | 12.8 | 12.1 | 0.6 | 0.7 | 17.4 |
+| B+pacing | 13.0 | 12.3 | 0.7 | 0.8 | 17.3 |
+| B+vramtable | 13.0 | 12.2 | 0.7 | 0.8 | 17.3 |
+
+### walking gor_01
+
+| Config | busy | work | wait gpu | gpu | frame |
+|---|---|---|---|---|---|
+| D | 39.5 | 38.9 | 0.6 | 0.7 | 50.2 |
+| K | 43.7 | 43.1 | 0.5 | 1.0 | 52.8 |
+| N | 34.5 | 33.9 | 0.5 | 0.9 | 46.2 |
+| N+nmapfast | 33.3 | 32.7 | 0.6 | 1.0 | 40.4 |
+| N+hitfast | 33.5 | 32.9 | 0.5 | 0.9 | 41.4 |
+| N+npcmemo | 34.6 | 34.1 | 0.5 | 0.9 | 46.6 |
+| N+gxsubmit | 34.7 | 33.9 | 0.8 | 0.8 | 47.9 |
+| B | 32.6 | 31.8 | 0.8 | 0.8 | 39.0 |
+| B+gpuclean | 32.4 | 31.8 | 0.6 | 0.8 | 38.4 |
+| B+pacing | 32.6 | 31.9 | 0.7 | 0.9 | 38.3 |
+| B+vramtable | 32.6 | 31.8 | 0.7 | 0.9 | 38.7 |
+
+### Reading
+
+Noise is about 0.3 ms busy. The `frame` column is the Azahar frame period (capped near 50 ms in the unlimited scenes); it is noisy and does not decide anything.
+- K to N (the rest of the N set): 6.9 (gor_01), 14.7 (pik_00), 4.4 (battle), 9.2 (walk) ms busy, the large step; K alone is slower than D. D to N is 2.8 (gor_01), 10.4 (pik_00), 2.0 (battle), 5.0 (walk) ms.
+- `nmapfast`: gain beyond noise everywhere: gor_01 -1.1, pik_00 -1.3, battle -0.5, walk -1.2 ms.
+- `hitfast`: gor_01 -1.0 and walk -1.0 ms (the active-list walk scenes); pik_00 0.0 and battle -0.1 (Azahar does not model the box cost; the console decides).
+- `npcmemo`: no gain on its own (+0.3, +0.1, 0.0, +0.1); it works only in B, where it is hidden in the noise.
+- `gxsubmit`: no busy gain (+0.5, +0.2, +0.2, +0.2); wait gpu rises 0.2 to 0.3 ms. No gain in Azahar.
+- B against N: gor_01 -1.8, pik_00 -0.9, battle -0.2, walk -1.9 ms. The sum of single gains (nmapfast + hitfast) is about the gain of B, so `npcmemo` and `gxsubmit` add nothing measurable.
+- `gpuclean`, `pacing`, `vramtable` on B: all within 0.3 ms of B on busy (battle `gpuclean` -0.2, pik_00 `gpuclean` -0.3); no gain. Their effect is on GPU/pacing paths that Azahar does not model.
+- Core-0 busy of B: 30.5 / 31.4 / 13.0 / 32.6 ms (gor_01 / pik_00 / battle / walk). Core 0 is still far from 16.7 ms in the map scenes; this table does not change the ranking of the remaining work in the sections above.
+
+### Checks
+
+- determ_ab (build 942, shots 780-785): D against B and N against B, gor_01 and pik_00: 6 of 6 identical in all four runs (D against B shown with 36k and 22k colours, not blank shots).
+- GameCube build (`configure.py --version G8ME01`, `ninja`): 100 %.

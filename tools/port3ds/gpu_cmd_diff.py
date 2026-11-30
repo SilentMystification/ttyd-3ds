@@ -35,6 +35,13 @@ Rules at each draw trigger (see rule_checks), tagged in the output:
                 other than 3 words, an immediate-mode submission of partial vertices, a non-finite float uniform
                 or fixed attribute. Not confirmed as hangs; states the PICA has no defined behaviour for.
 
+Hardware pitfall rules (docs/PORT_3DS_60FPS_PATH.md item 1.5): [structure] an attribute buffer whose CONFIG2 stride
+differs from the sum of its attribute sizes (padding entries included), two MOVA in a row, a command list over the 2 MiB
+buffer, a GX_MemoryFill in the hang .txt's GX ring (gx lines) that fills only a depth buffer; [documented] a vertex
+shader output component not written exactly once on every path (IFU / IFC arms, JMPC / JMPU, CALLs; a write in a LOOP is
+reported). The shader rules need the shader code: the list's own upload, --shader LIST, or --shbin FILE.shbin.
+Source lint of the fill / clear callers: tools/port3ds/lint_pica.py.
+
 Memory dump (gpudump.c writes <stem>.mem and <stem>.txt beside <stem>.bin; both are found automatically, or named
 with --mem / --txt): with it every draw is also checked against the bytes the GPU reads.
   [data]   a vertex index (or first + count of a DRAWARRAYS) that reaches past the end of an attribute buffer (stride x
@@ -381,6 +388,129 @@ def shader_output_writes(code, opdescs, entry=0):
     return out
 
 
+OP_MOVA = 0x12
+OP_FLOW = {0x24: "CALL", 0x25: "CALLC", 0x26: "CALLU", 0x27: "IFU", 0x28: "IFC", 0x29: "LOOP", 0x2C: "JMPC", 0x2D: "JMPU"}
+DEST_MAD = set(range(0x30, 0x40))  # MADI and MAD: dest in bits 24-28
+PATH_BUDGET = 200000
+
+
+def _write_mask(w, opdescs):
+    """(output register, component mask bit 0 = x) written by instruction w, or None."""
+    op = w >> 26
+    if op in DEST_21:
+        dest, desc = (w >> 21) & 0x1F, w & 0x7F
+    elif op in DEST_MAD:
+        dest, desc = (w >> 24) & 0x1F, w & 0x1F
+    else:
+        return None
+    if dest >= 0x10 or desc >= len(opdescs):
+        return None
+    dm = opdescs[desc] & 0xF
+    return dest, ((dm >> 3) & 1) | ((dm >> 2) & 1) << 1 | ((dm >> 1) & 1) << 2 | (dm & 1) << 3
+
+
+def shader_path_counts(code, opdescs, entry=0):
+    """Walks every path of the shader (both arms of IFU / IFC, taken and not taken JMPC / JMPU, CALLs inlined, a LOOP
+    body once) from the entry point and returns (finals, loop_writes, complete). finals is a set of tuples: for each
+    path that ends (END, or the end of the code) the number of writes (capped at 2) of every output component, index
+    4 * register + component. loop_writes lists the (register, component mask) written inside a LOOP body, where the
+    write count depends on the loop count. complete is False when the walk gave up (too many paths)."""
+    finals = set()
+    loop_writes = []
+    budget = [PATH_BUDGET]
+    n = len(code)
+
+    def run(states, pc, stop, in_loop):
+        # states: set of count tuples; returns the set that reaches `stop` (END ends a path: it goes to finals)
+        while pc < stop and pc < n and states:
+            budget[0] -= 1
+            if budget[0] < 0:
+                return set()
+            w = code[pc]
+            op = w >> 26
+            if op == OP_END:
+                finals.update(states)
+                return set()
+            wm = _write_mask(w, opdescs)
+            if wm is not None:
+                reg, mask = wm
+                if in_loop and mask:
+                    loop_writes.append((reg, mask))
+                new = set()
+                for st in states:
+                    l = list(st)
+                    for c in range(4):
+                        if mask >> c & 1:
+                            l[4 * reg + c] = min(2, l[4 * reg + c] + 1)
+                    new.add(tuple(l))
+                states = new
+            elif op in OP_FLOW:
+                dst, num = (w >> 10) & 0xFFF, w & 0xFF
+                name = OP_FLOW[op]
+                if name in ("IFU", "IFC"):
+                    then = run(states, pc + 1, dst, in_loop)
+                    other = run(states, dst, dst + num, in_loop)
+                    states = then | other
+                    pc = dst + num
+                    continue
+                if name == "LOOP":
+                    states = run(states, pc + 1, dst + 1, True)
+                    pc = dst + 1
+                    continue
+                if name in ("CALL", "CALLC", "CALLU"):
+                    sub = run(states, dst, dst + num, in_loop)
+                    states = sub if name == "CALL" else (sub | states)
+                elif name in ("JMPC", "JMPU") and dst > pc:
+                    # taken: continue at dst; not taken: fall through
+                    taken = run(states, dst, stop, in_loop)
+                    return taken | run(states, pc + 1, stop, in_loop)
+            pc += 1
+        return states
+
+    start = tuple([0] * 64)
+    rest = run({start}, entry, n, False)
+    finals.update(rest)
+    return finals, loop_writes, budget[0] >= 0
+
+
+def shader_checks(code, opdescs, entry, used_outputs, pos):
+    """Shader rules over the uploaded binary (hardware pitfalls of docs/PORT_3DS_60FPS_PATH.md item 1.5):
+    [documented] every output register component written exactly once on every path (a component never written on
+    some path, or written twice, hangs the GPU; Azahar accepts both);
+    [structure] two MOVA instructions in a row."""
+    out = []
+    S = "[structure] "
+    D = "[documented] "
+    for i in range(entry, len(code) - 1):
+        if code[i] >> 26 == OP_END:
+            break
+        if code[i] >> 26 == OP_MOVA and code[i + 1] >> 26 == OP_MOVA:
+            out.append((pos, S + "vertex shader has two MOVA instructions in a row (words %d and %d)" % (i, i + 1)))
+    finals, loop_writes, complete = shader_path_counts(code, opdescs, entry)
+    if not complete:
+        out.append((pos, D + "vertex shader has too many paths to check (gave up after %d steps)" % PATH_BUDGET))
+        return out
+    for reg, mask in sorted(set(loop_writes)):
+        out.append((pos, D + "vertex shader writes output o%d (.%s) inside a LOOP: the write count depends on the loop count"
+                    % (reg, comp_str(mask))))
+    if not finals:
+        return out
+    regs = set(used_outputs)
+    for st in finals:
+        for k, v in enumerate(st):
+            if v:
+                regs.add(k // 4)
+    for reg in sorted(regs):
+        for c in range(4):
+            counts = {st[4 * reg + c] for st in finals}
+            comp = "o%d.%s" % (reg, "xyzw"[c])
+            if 0 in counts and len(finals) > 1 and counts != {0}:
+                out.append((pos, D + "vertex shader output %s is written on some paths only" % comp))
+            if 2 in counts:
+                out.append((pos, D + "vertex shader output %s is written more than once on a path" % comp))
+    return out
+
+
 def comp_str(m):
     return "".join(c for i, c in enumerate("xyzw") if m >> i & 1) or "none"
 
@@ -645,6 +775,10 @@ def structure_checks(state, pos, elements):
             out.append((pos, S + "VSH_NUM_ATTR says %d, ATTRIBBUFFERS_FORMAT_HIGH %d attributes"
                         % ((state[0x242] & 0xF) + 1, nattr)))
         loaded = {}
+        for b, start, stride, extent in attr_buffers(state):
+            if stride and stride != extent:
+                out.append((pos, S + "attribute buffer %d: ATTRIBBUFFER%d_CONFIG2 stride %d differs from the sum of its attribute "
+                            "sizes %d (per its permutation, padding entries included)" % (b, b, stride, extent)))
         for b, stride, items, end in bufs:
             if stride == 0:
                 out.append((pos, S + "attribute buffer %d: stride 0" % b))
@@ -789,6 +923,98 @@ def probe_rules(state, shader, pos):
     return out
 
 
+CMDLIST_MAX_BYTES = 2 << 20  # the command buffer the port allocates
+
+
+def size_checks(cmds):
+    """[structure] the command list must fit the 2 MiB command buffer: 4 bytes per word, padding included."""
+    if not cmds:
+        return []
+    end = max(c.pos + 2 + max(len(c.params) - 1, 0) + ((len(c.params) - 1) & 1) for c in cmds if c.reg >= 0)
+    nbytes = 4 * end
+    if nbytes > CMDLIST_MAX_BYTES:
+        return [(cmds[0].pos, "[structure] command list is %d words (%d bytes), over the 2 MiB command buffer (%d bytes)"
+                 % (end, nbytes, CMDLIST_MAX_BYTES))]
+    return []
+
+
+def gx_ring_fills(txt_path):
+    """[(call number, [8 hex args])] of the MemoryFill lines of the hang .txt's GX ring (plat/gpudump.c gxr_dump)."""
+    out = []
+    for line in open(txt_path):
+        if line.startswith("gx") and " MemoryFill " in line and ":" in line:
+            head, args = line.rsplit(":", 1)
+            try:
+                a = [int(x, 16) for x in args.split()]
+                n = int(head.split()[0][2:])
+            except ValueError:
+                continue
+            if len(a) == 8:
+                out.append((n, a))
+    return out
+
+
+def fill_checks(cmds, txt_path):
+    """[structure] a GX_MemoryFill that fills only the depth buffer (a depth-only fill hangs the GPU). The GX ring of
+    the hang .txt gives the fill addresses (CPU virtual); the list gives the colour and depth buffer addresses."""
+    if not txt_path or not os.path.exists(txt_path):
+        return []
+    fills = gx_ring_fills(txt_path)
+    if not fills:
+        return []
+    txt = {}
+    for line in open(txt_path):
+        if "=" in line and " " not in line.split("=", 1)[0]:
+            k, v = line.strip().split("=", 1)
+            txt[k] = v
+    lin_phys = int(txt.get("linear_phys", "20000000"), 16)
+    lin_virt = int(txt["linear"].split("-")[0], 16) if "linear" in txt else 0x14000000
+
+    def phys(v):
+        if 0x1F000000 <= v < 0x1F600000:
+            return v - 0x1F000000 + 0x18000000
+        if lin_virt <= v < lin_virt + 0x10000000:
+            return v - lin_virt + lin_phys
+        return None
+
+    color, depth = set(), set()
+    for c in cmds:
+        if c.reg < 0 or c.mask == 0:
+            continue
+        for k, v in enumerate(c.params):
+            r = c.reg + (k if c.consec else 0)
+            if r == REG["COLORBUFFER_LOC"] and v:
+                color.add(v << 3 & 0xFFFFFFFF)
+            elif r == REG["DEPTHBUFFER_LOC"] and v:
+                depth.add(v << 3 & 0xFFFFFFFF)
+    out = []
+    for n, a in fills:
+        used = [phys(s) for s, e in ((a[0], a[2]), (a[4], a[6])) if s]
+        if not used:
+            continue
+        kinds = {"depth" if p in depth else "colour" if p in color else "other" for p in used}
+        if kinds == {"depth"}:
+            out.append((0, "[structure] gx%d MemoryFill fills only a depth buffer (%s): a depth-only memory fill hangs the GPU "
+                        "(fill the colour buffer in the same call)" % (n, ", ".join("%08X" % p for p in used))))
+    return out
+
+
+def load_shbin(path):
+    """The vertex shader code and operand descriptors of a picasso .shbin (DVLB / DVLP / DVLE). Returns a shader dict
+    with "entry", the main procedure's word offset (DVLE 0), too."""
+    d = open(path, "rb").read()
+    if d[:4] != b"DVLB":
+        raise ValueError("%s: not a DVLB file" % path)
+    n = struct.unpack_from("<I", d, 4)[0]
+    offs = struct.unpack_from("<%dI" % n, d, 8)
+    dvlp = 8 + 4 * n
+    code_off, ncode, opd_off, nopd = struct.unpack_from("<4I", d, dvlp + 8)
+    code = list(struct.unpack_from("<%dI" % ncode, d, dvlp + code_off))
+    opdescs = [struct.unpack_from("<I", d, dvlp + opd_off + 8 * i)[0] for i in range(nopd)]
+    entry = struct.unpack_from("<I", d, offs[0] + 8)[0] if n else 0
+    return {"code": code, "opdescs": opdescs, "entry": entry}
+
+
 def collect_shader(cmds):
     """The vertex shader code and operand descriptors a list uploads (citro3d uploads a shader binary once, so most
     lists of a run carry no code: take it from the list that does)."""
@@ -875,6 +1101,13 @@ def check(cmds, shader=None, collect_only=False, mem=None, draws=None, data=True
                     findings.append((c.pos, "INDEXBUFFER_CONFIG = %08X: odd offset for 8-bit indices is fine, for 16-bit not (format bit 31 is 0)" % v))
     if not collect_only:
         findings.extend(list_checks(cmds))
+        findings.extend(size_checks(cmds))
+        if shader.get("code"):
+            used = state.get(REG["SH_OUTMAP_TOTAL"], 0) & 0xF
+            used_regs = [i for i in range(min(used, len(R_OUTMAP_O))) if state.get(R_OUTMAP_O[i], 0x1F1F1F1F) != 0x1F1F1F1F]
+            end_pos = cmds[-1].pos if cmds else 0
+            entry = state[R_VSH_ENTRY] & 0xFFFF if R_VSH_ENTRY in state else shader.get("entry", 0)
+            findings.extend(shader_checks(shader["code"], shader["opdescs"], entry, used_regs, end_pos))
     return findings
 
 
@@ -978,12 +1211,61 @@ def self_test():
     un = lambda w: enc(0x2C0, [0x80000000]) + enc(0x2C1, w)
     expect("uniform finite (good)", un([0x3F800000, 0, 0, 0]) + nv(3) + draw, "")
     expect("uniform NaN", un([0x7FC00000, 0, 0, 0]) + nv(3) + draw, "float uniform is not finite")
+    # --- hardware pitfall rules (docs/PORT_3DS_60FPS_PATH.md item 1.5)
+    expect("stride = sum of sizes (good)", attrs(stride=16) + nv(3) + draw, "")
+    expect("stride larger than the sum", attrs(stride=20) + nv(3) + draw, "stride 20 differs from the sum of its attribute sizes 16")
+    expect("stride smaller than the sum", attrs(stride=12) + nv(3) + draw, "stride 12 differs from the sum of its attribute sizes 16")
+    # padding entry (0xD = 8 bytes) in the permutation counts into the sum
+    expect("stride with padding (good)", attrs(perm=0xD10, count=3, stride=24) + nv(3) + draw, "")
+    expect("stride ignores padding", attrs(perm=0xD10, count=3, stride=16) + nv(3) + draw, "stride 16 differs from the sum of its attribute sizes 24")
+
+    def code(words, opds=(0xF,)):
+        """Uploads shader words and operand descriptors (destination mask in bits 0-3, bit 3 = x)."""
+        return (enc(N["VSH_CODETRANSFER_CONFIG"], [0]) + enc(N["VSH_CODETRANSFER_DATA"], list(words)) +
+                enc(N["VSH_OPDESCS_CONFIG"], [0]) + enc(N["VSH_OPDESCS_DATA"], list(opds)))
+
+    mov = lambda dest, desc=0: 0x13 << 26 | dest << 21 | desc
+    mova = 0x12 << 26
+    end = 0x22 << 26
+    ifu = lambda dst, num: 0x27 << 26 | dst << 10 | num
+    jmpu = lambda dst: 0x2D << 26 | dst << 10 | 1
+    expect("output written once (good)", code([mov(1), mov(2), end]) + nv(3) + draw, "")
+    expect("output written twice", code([mov(1), mov(1), end]) + nv(3) + draw, "o1.x is written more than once on a path")
+    expect("write in only one arm of IFU", code([ifu(2, 0), mov(1), end]) + nv(3) + draw, "o1.x is written on some paths only")
+    expect("write in both arms of IFU (good)", code([ifu(2, 1), mov(1), mov(1), end]) + nv(3) + draw, "")
+    expect("IFU arm writes, then a write after", code([ifu(2, 1), mov(1), mov(1), mov(1), end]) + nv(3) + draw, "written more than once")
+    expect("early JMPU skips the write", code([jmpu(3), mov(1), end, end]) + nv(3) + draw, "written on some paths only")
+    expect("write inside a LOOP", code([0x29 << 26 | 1 << 10, mov(1), end]) + nv(3) + draw, "inside a LOOP")
+    expect("two MOVA in a row", code([mova, mova, mov(1), end]) + nv(3) + draw, "two MOVA instructions in a row")
+    expect("MOVA, MOV, MOVA (good)", code([mova, mov(1), mova, end]) + nv(3) + draw, "")
+    big = []
+    for i in range(262145):  # 2 words each: 524290 words = 2 MiB + 8 bytes
+        big += enc(N["VIEWPORT_WIDTH"], [0x440000])
+    expect("command list over 2 MiB", big + nv(3) + draw, "over the 2 MiB command buffer")
+    expect("command list of 1000 words (good)", big[:1000] + nv(3) + draw, "")
+
+    # depth-only memory fill in the GX ring of a hang .txt
+    import tempfile
+    cl = decode(enc(N["COLORBUFFER_LOC"], [0x20100000 >> 3]) + enc(N["DEPTHBUFFER_LOC"], [0x20200000 >> 3]))
+    ring = "linear=14000000-16000000\nlinear_phys=20000000\ngxring_calls=1\n"
+    fill = "gx0 t=1.000 ms rec=5 MemoryFill buf0,val0,end0,ctl0,buf1,val1,end1,ctl1: %08x 00000000 %08x 00000201 %08x 00000000 %08x 00000201\n"
+    for name, line, want in (("depth-only fill (buf1 empty)", fill % (0x14200000, 0x14300000, 0, 0), True),
+                             ("depth-only fill (buf0 empty)", fill % (0, 0, 0x14200000, 0x14300000), True),
+                             ("colour + depth fill (good)", fill % (0x14100000, 0x14200000, 0x14200000, 0x14300000), False),
+                             ("colour-only fill (good)", fill % (0x14100000, 0x14200000, 0, 0), False)):
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as t:
+            t.write(ring + line)
+        got = fill_checks(cl, t.name)
+        os.unlink(t.name)
+        ok = bool(got) == want and (not want or "fills only a depth buffer" in got[0][1])
+        print("  %-34s %s%s" % (name, "ok" if ok else "FAIL", "" if ok else "  got %r" % got))
+        n_fail += not ok
     print("gpu_cmd_diff self-test: %s" % ("FAILED (%d)" % n_fail if n_fail else "ok"))
     return 1 if n_fail else 0
 
 
 def copy_shader(s):
-    return None if s is None else {"code": list(s["code"]), "opdescs": list(s["opdescs"])}
+    return None if s is None else {"code": list(s["code"]), "opdescs": list(s["opdescs"]), "entry": s.get("entry", 0)}
 
 
 def probe_dir(path):
@@ -1024,6 +1306,7 @@ def main():
     ap.add_argument("--draws", action="store_true", help="print one line per draw trigger")
     ap.add_argument("--shader", help="a list that uploads the vertex shader (citro3d uploads it once, so a hang dump "
                                      "has no code); the shader output rule reads the code from it")
+    ap.add_argument("--shbin", help="a picasso .shbin vertex shader (the built gx.shbin): the shader rules read its code")
     ap.add_argument("-n", type=int, default=20, help="differences to print")
     ap.add_argument("--full", action="store_true")
     ap.add_argument("--addr", action="store_true", help="compare address registers too")
@@ -1035,7 +1318,7 @@ def main():
     if not args.a:
         ap.error("a dump file, --self-test or --probe-dir is needed")
     rc = 0
-    shader_src = collect_shader(decode(load(args.shader))) if args.shader else None
+    shader_src = collect_shader(decode(load(args.shader))) if args.shader else load_shbin(args.shbin) if args.shbin else None
     lists = []
     for path in [p for p in (args.a, args.b) if p]:
         words = load(path)
@@ -1053,6 +1336,8 @@ def main():
             print("   no memory dump (%s): index/attribute/texture data checks are skipped" % mem_path)
         draws = []
         fs = check(cmds, copy_shader(shader_src), mem=mem, draws=draws)
+        if os.path.exists(txt_path):
+            fs.extend(fill_checks(cmds, txt_path))
         if args.draws:
             print_draws(draws)
         if fs:

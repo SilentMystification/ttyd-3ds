@@ -245,3 +245,46 @@ Follow `docs/PORT_3DS_NATIVE_RENDER.md` (steps 1-5) with these additions:
    items 1.3, 2.1, 3.1 and 4.1 in the same session?
 2. Item 6: if the GPU stays over budget after items 2-4, is a lower EFB resolution or 16-bit colour acceptable?
    (Today's rule: keep the GameCube resolution.)
+
+## Census for gxsubmit (item 2.2)
+
+Measured in Azahar (dev build, `tools/port3ds/build.sh --dev --no-cia`), config `gxone=1 gxchunk=1 gximmfl=1` (hw_baseline `I`;
+`K` in CONFIGS is `gxone=1 gxchunk=1`, and `gximmfl` only changes the immediate draws inside the list, not the citro3d
+commands counted here), `gxthreadstats=60`, mono (3D slider off), one record per frame. Counters are Debug-stats only: the
+`s_cen` struct in `port3ds/plat/gpu.c`, printed on the `c3dcensus frame N, per frame:` line next to the `gxdirect frame` line, no switch.
+Values are per frame, from the windows after the warp scene has loaded (the windows right after the warp show load work:
+gor_01 frame 660 had 13 CPU-path draws, battle frame 720 had 41; later windows are constant). Scene logs: gor_01 and pik_00 ran
+to log frame 2580 and 2160, battle to 3060; every steady window was identical except as noted.
+
+### Per scene (steady frame)
+
+| Scene | draws in list (`gxchunk uses`) | C3D_FrameBegin / End | clears | copies (strips, TextureCopy) | CPU-path draws | present | stereo warps | `c3d flushes` | state re-sends (`repath`) |
+|---|---|---|---|---|---|---|---|---|---|
+| gor_01 | 247 | 1 / 1 | 1 | 0 | 0 | 1 | 0 | 1 | 0 (1 in some windows) |
+| pik_00 | 367 | 1 / 1 | 1 | 0 | 0 | 1 | 0 | 1 | 0 |
+| battle (gon_02, battle=1, btlauto) | 141 | 1 / 1 | 1 | 0 | 0 (1 in one window) | 1 | 0 | 1 | 0 (1 in one window) |
+
+No scene had a mid-frame drain (`drains 0`), a C3D_FrameSplit from a copy (`splits 0`), or a GX_TextureCopy (`tcopies 0`).
+`c3d flushes` is the log's `c3d flushes` = the `CMD_OH_FLUSH` site (flush by site: ohflush 1, capture/ohcap/vshdraw/stmark 0).
+
+### What still goes through citro3d, by site (gpu.c line numbers are of this commit's parent plus the counters)
+
+| Command | Site | Per steady frame | citro3d calls | Fixed PICA block in a native list? |
+|---|---|---|---|---|
+| Frame open | `render_record` (`C3D_FrameBegin(0)`, `gpu_done_publish`) | 1 | `C3D_FrameBegin` (waits for the queue = the fence), `C3D_FrameSync` only with `pacing=0` | Not a command. Replaced by the sequence fence of 2.4. |
+| Frame set-up | `render_record`, after FrameBegin | 1 | `C3D_FrameDrawOn(s_efb)` (framebuffer config: colour/depth address, dimensions, format), `C3D_BindProgram`, `C3D_SetAttrInfo`, `rot_uniforms` (2 `C3D_FVUnifSet`), `BufInfo_Init/Add`, `C3D_SetBufInfo` | Yes. EFB framebuffer block and the shader-program/uniform block are constant per frame: 1 prebuilt block (FB: `GPUREG_FRAMEBUFFER_*`, depth/colour buffer addresses, `GPUREG_VIEWPORT`; program: shader entry + rot uniforms). Vertex buffer base address changes per record (one word block). |
+| Clear (`CMD_CLEAR`) | `render_record` `case CMD_CLEAR` -> `draw_rect_quad` (gpu.c 2326) | 1 (the frame's EFB clear) | `C3D_GetTexEnv(0..5)`, `C3D_TexEnvInit/Src/Func`, `C3D_AlphaTest`, `C3D_AlphaBlend`, `C3D_FogGasMode`, `C3D_DepthTest`, `C3D_DepthMap`, `C3D_SetViewport`, `C3D_SetScissor`, `C3D_ImmDrawBegin/SendAttrib x20/ImmDrawEnd`; then `LEAVE_VSH` -> `c3d_flush` (= `C3Di_UpdateContext`), and afterwards `C3D_SetAttrInfo`, `C3D_SetBufInfo` to restore | Yes. State: texenv stage 0 = constant colour replace (colour from the clear word), stages 1..5 off; blend off; alpha test off; depth test always with write mask colour/depth per the clear flags; depth map scale -1, offset 0; viewport = the rect (EFB to target rect); scissor off; fog off; shader vsh-bool off (fixed path); 4 immediate vertices (strip) at depth z. Variable inputs: 1 colour word, 1 depth word, 2 mask bits, rect (4 numbers), 4 vertex positions: a block of about 60 words with 8 patched values. Alternative: GX memory fill (`GX_MemoryFill`) for full-target clears; `AGENT_RULES`/1.5 forbids a depth-only fill, so the quad stays for partial and depth-only clears. |
+| Vsh enter / leave | `LEAVE_VSH` (leaves 1/frame), `CMD_OH_FLUSH` | 1 | `C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, false/true)`, `C3D_SetAttrInfo`, `C3D_SetBufInfo`, `C3D_CullFace`, `c3d_flush` | Yes: the geometry-shader/vsh-bool word, attribute-buffer config block and cull word are already part of the gximmfl/gxchunk words after the first flush; it is the one `c3d flushes` per frame, caused only by the clear's citro3d state (see above). With the clear as a block the flush disappears. |
+| Draws | `CMD_OH_WORDS` (gxchunk lists), `CMD_VSH_DRAW(P)` | 141 to 367 | none in K: words go into the chunk lists (`ck_submit`) | Already native. |
+| CPU-path draw (`CMD_DRAW`) | `render_record` `case CMD_DRAW` -> `C3D_DrawArrays` | 0 (steady); 9 to 41 only in the load window after a warp | `apply_state` (TEV, 3 textures, pix), `C3D_DrawArrays` | Not in the steady frame. Load-time only (screens drawn while a map loads); can take the old path. |
+| Copy (EFB to texture) | `CMD_COPY` -> `copy_to_texture` (2506) -> `copy_pass`, strip loop | 0 in all three scenes | per strip: `C3D_FrameDrawOn(scratch)`, 6 `C3D_TexEnv*`, `C3D_TexSetFilter`, `C3D_TexBind`, alpha/blend/depth/fog setters, `C3D_SetViewport`, `C3D_SetScissor`, 2 `C3D_FVUnifSet`, `C3D_ImmDraw*` (20 attribs), `C3D_FrameSplit(GX_CMDLIST_FLUSH)`, `GX_TextureCopy`; `mid_frame_drain` (`C3D_FrameEnd` + `C3D_FrameBegin`) when the 32-entry GX queue is near full; efbpack adds `C3D_RenderTargetClear(s_screen)` | Yes in principle, but a copy is a render of the EFB texture into the scratch/target and needs a render-target switch, a draw and a GX transfer between lists, so it splits the list: state = texenv0 texture0 replace, texture 0 = EFB colour (linear filter), blend/depth/alpha off, viewport = vp_w x vp_h (strip), scissor off, rot uniforms identity, 4 vertices with computed u/v, frame buffer = the copy target. Any frame with a copy takes the old path in 2.4. Not exercised here: copies occur in scenes with screen effects (pause, fades, transitions); a census of one such scene is still open. |
+| Present | `render_record` end -> `present(s_screen)` (2612) | 1 | `C3D_FrameDrawOn(screen)`, 6 `C3D_TexEnv*`, `C3D_TexSetFilter`, `C3D_TexBind(0, EFB tex)`, `C3D_AlphaTest`, `C3D_AlphaBlend`, `C3D_DepthTest`, `C3D_FogGasMode`, `C3D_SetViewport(0,0,240,400)`, `C3D_SetScissor`, 2 `C3D_FVUnifSet`, `C3D_ImmDraw*` (20 attribs), `rot_uniforms`; then `C3D_FrameEnd` (list flush, display transfer, swap) | Yes. Constant block: screen framebuffer config (address changes with the swap index: patch 1 word per buffer, or prebuild 2 blocks), texenv0 = texture0 replace, EFB texture unit 0 (address, size, format, linear filter), blend/depth/alpha/fog off, viewport 240x400, scissor (efbpack: fixed rect), the 4 quad vertices (constant u/v from REGION/TARGET sizes), shader rot rows. All inputs are constants per run (efbpack/efb608/rotation) apart from the framebuffer address. The display transfer plus swap become a `gxCmdQueue_s` entry (2.4). |
+| Frame close | `frame_end` -> `C3D_FrameEnd(0)` | 1 | `C3D_FrameEnd`: `C3Di_FinalizeFrame`-like list end (`GPUCMD_Finalize`), `GX_ProcessCommandList`, display transfer per linked target, `gspPresentBuffer` | Replaced by 2.4's submit. |
+| Stereo (3D slider on) | `STEREO_SPLIT`, `stereo_warp(0/1)`, `stereo_snapshot`, second `present`, `CMD_OH_MARK` | 0 here (mono); in stereo 2 warps + 2 presents + the mark flush | `stereo_warp`: render-target switch, shader, imm draw, setters as present; `CMD_OH_MARK`: `oh_apply_unif`, `c3d_flush` | Not measured (Azahar run in mono). Each is a quad of the same kind as present, so the same fixed-block approach applies, but the 2D tail is replayed twice with citro3d state set between: take the old path in 2.4's first version. |
+
+### What this means for 2.4
+
+- A steady mono frame under K has exactly three citro3d-built parts: the frame open/set-up, the clear (one quad, one forced `c3d flushes`), and the present with `C3D_FrameEnd`. There are no CPU-path draws, no copies, no drains and no state re-sends in gor_01, pik_00 and battle.
+- All three have fixed state; the clear's 8 variable values can be patched into a prebuilt block. Doing the clear and the present as blocks removes every `C3Di_UpdateContext` from the steady frame (the only flush is the one the clear causes).
+- Unmeasured and left on the old path: frames with a copy (the strip path is the expensive one: `FrameSplit` + `TextureCopy` + possible drain), frames with a CPU-path draw (load windows), stereo. A census of a scene with a fade, pause menu or screen effect is needed before 2.6 can delete `copy_to_texture`/`CMD_DRAW` replays.
+- Raw lines are in `build/cen-<scene>/game_log.txt` (`c3dcensus frame`).

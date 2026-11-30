@@ -915,6 +915,16 @@ static void tex_clean(C3D_Tex* tex) {
     }
 }
 
+/* Census of what a record still sends through citro3d (docs/PORT_3DS_60FPS_PATH.md, item 2.2): counted on the render
+ * thread, printed with the gxdirect stats line (gxthreadstats=N), cleared with it. */
+static struct {
+    u32 records, drains, begins, ends;                    /* records replayed, mid-frame drains, C3D_FrameBegin / End calls */
+    u32 clears, copies, copy_passes, splits, tcopies;     /* CMD_CLEAR, CMD_COPY, copy_pass, C3D_FrameSplit, GX_TextureCopy */
+    u32 cpu_draws, presents, warps, repath, leaves;       /* CMD_DRAW, present(), stereo_warp, C3D_PATH state re-send, vsh leave */
+    u32 fl[6];                                            /* c3d_flush that ran, by site */
+} s_cen;
+static u32 s_cen_site;
+
 static u64 s_clean_ticks; /* gpuclean: ticks in the heap stores since the last stats line (render thread) */
 static u32 s_clean_n;
 
@@ -929,6 +939,7 @@ static void frame_end(void) {
     } else {
         C3D_FrameEnd(0);
     }
+    s_cen.ends++;
 }
 
 /* Written streams are flushed from the CPU cache once, before the record
@@ -2373,6 +2384,7 @@ static C3D_Tex s_efb_tex;
  * a copy target in VRAM; a strip for the scratch target). */
 static void copy_pass(C3D_RenderTarget* target, u32 vp_w, u32 vp_h, u32 r0, u16 x, u16 y, u16 w, u16 h, u32 dst_w,
                       u32 dst_h) {
+    s_cen.copy_passes++;
     C3D_FrameDrawOn(target);
     C3D_TexEnv* env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
@@ -2491,6 +2503,8 @@ static void mid_frame_drain(void) {
     frame_end();
     RPHASE(1);
     C3D_FrameBegin(0);
+    s_cen.begins++;
+    s_cen.drains++;
     hangloc_begin(0);
     for (int i = 0; i < 2; i++) {
         if (was[i]) {
@@ -2556,12 +2570,14 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
             {
                 u16 nb = ((const gxCmdQueue_s*)(const void*)__C3D_Context)->numEntries;
                 C3D_FrameSplit(GX_CMDLIST_FLUSH);
+                s_cen.splits++;
                 hangloc_split_note(nb);
             }
             u8* src = (u8*)sc->tex.data + ((sc->rows - n) / 8) * rowbytes;
             u8* dst = (u8*)slot->tex.data + ((th - r0 - n) / 8) * rowbytes;
             u32 bytes = (n / 8) * rowbytes;
             GX_TextureCopy((u32*)src, GX_BUFFER_DIM(bytes, 0), (u32*)dst, GX_BUFFER_DIM(bytes, 0), bytes, 8);
+            s_cen.tcopies++;
             s_gx_entries += 2;
             s_scratch_pending = 1;
         }
@@ -2610,6 +2626,7 @@ static void efb_point(float x, float y, float* tx, float* ty) {
  * transfer of the EFB into a linear buffer followed by a TextureCopy into
  * the framebuffer came out with only its first quarter in Azahar.) */
 static void present(C3D_RenderTarget* screen) {
+    s_cen.presents++;
     C3D_FrameDrawOn(screen);
     C3D_TexEnv* env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
@@ -3167,6 +3184,7 @@ static void c3d_flush(void) {
     C3Di_UpdateContext();
     s_c3d_unif = 0;
     s_dst.flushes++;
+    s_cen.fl[s_cen_site]++;
 }
 
 /* The words C3Di_UpdateContext emits for what the setters since the last flush dirtied. A fog LUT bound while fog
@@ -3196,6 +3214,7 @@ static void direct_block(int c, const u32* key, void (*apply)(const void*), cons
         return;
     }
     RPHASE(8);
+    s_cen_site = 0;
     c3d_flush(); /* nothing is pending here (the draw flushed first); kept for safety */
     apply(arg);
     u32 n = c3d_capture(s_cap, sizeof(s_cap) / 4);
@@ -3530,6 +3549,17 @@ static void direct_log(void) {
            (unsigned long)s_frame_counter, (unsigned long)(s_dst.fl_calls / n), (unsigned long)(s_dst.fl_ranges / n),
            (unsigned long)(s_dst.fl_bytes / n), s_gpustore ? "svc store" : "GSP flush", (unsigned long)s_clean_n,
            (unsigned long)(s_clean_n ? s_clean_ticks / (SYSCLOCK_ARM11 / 1000000u) / s_clean_n : 0));
+    PLOG_I("c3dcensus frame %lu, per frame: records %lu drains %lu begins %lu ends %lu | clears %lu copies %lu (passes %lu "
+           "splits %lu tcopies %lu) cpu draws %lu presents %lu warps %lu | repath %lu leaves %lu | flushes by site "
+           "capture %lu ohcap %lu vshdraw %lu ohflush %lu stmark %lu",
+           (unsigned long)s_frame_counter, (unsigned long)(s_cen.records / n), (unsigned long)(s_cen.drains / n),
+           (unsigned long)(s_cen.begins / n), (unsigned long)(s_cen.ends / n), (unsigned long)(s_cen.clears / n),
+           (unsigned long)(s_cen.copies / n), (unsigned long)(s_cen.copy_passes / n), (unsigned long)(s_cen.splits / n),
+           (unsigned long)(s_cen.tcopies / n), (unsigned long)(s_cen.cpu_draws / n), (unsigned long)(s_cen.presents / n),
+           (unsigned long)(s_cen.warps / n), (unsigned long)(s_cen.repath / n), (unsigned long)(s_cen.leaves / n),
+           (unsigned long)(s_cen.fl[0] / n), (unsigned long)(s_cen.fl[1] / n), (unsigned long)(s_cen.fl[2] / n),
+           (unsigned long)(s_cen.fl[3] / n), (unsigned long)(s_cen.fl[4] / n));
+    memset(&s_cen, 0, sizeof(s_cen));
     s_clean_ticks = 0;
     s_clean_n = 0;
     memset(&s_dst, 0, sizeof(s_dst));
@@ -4309,6 +4339,7 @@ static void oh_capture(OhCap* b) {
         return;
     }
     RPHASE(8);
+    s_cen_site = 1;
     c3d_flush();
     PlatGpuState st;
     memset(&st, 0, sizeof(st));
@@ -6637,6 +6668,8 @@ static void render_record(Record* r) {
                (unsigned long)((svcGetSystemTick() - tw) / (SYSCLOCK_ARM11 / 1000u)));
     }
     s_begin_records++;
+    s_cen.begins++;
+    s_cen.records++;
     hangloc_begin(1);
     if (stereo) {
         stereo_prepare();
@@ -6714,6 +6747,7 @@ static void render_record(Record* r) {
         if (s_direct) {                                                     \
             if (cur_state != NULL && (s_shadow_stale || s_state_pending)) { \
                 apply_state(cur_state);                                     \
+                s_cen.repath++;                                             \
                 s_state_pending = 0;                                        \
                 restore = 0;                                                \
                 v_cull = 0;                                                 \
@@ -6729,6 +6763,7 @@ static void render_record(Record* r) {
         C3D_PATH();                                                \
         if (vsh_mode) {                                            \
             vsh_mode = 0;                                          \
+            s_cen.leaves++;                                        \
             C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, false); \
             C3D_SetAttrInfo(&s_attr);                              \
             C3D_SetBufInfo(&bi);                                   \
@@ -6762,6 +6797,7 @@ static void render_record(Record* r) {
         st_t = svcGetSystemTick();           \
         stereo_snapshot();                   \
         stereo_warp(0);                      \
+        s_cen.warps++;                       \
         C3D_SetAttrInfo(&s_attr);            \
         C3D_SetBufInfo(&bi);                 \
         rot_uniforms();                      \
@@ -6848,6 +6884,7 @@ eye_again:
                 /* gxonehop=1: the recording thread asked the filter (one count with the shader draws) */
                 if (s_onehop == 1 ? !(d[1] & CMD_DRAW_DROP) : plat_gpudump_draw_filter(r->frame, r->seq, gdraw++)) {
                     C3D_DrawArrays(GPU_TRIANGLES, (int)d[0], (int)(dn - dn % 3));
+                    s_cen.cpu_draws++;
                 }
                 n_draw++;
                 after_last_draw = 0;
@@ -6901,6 +6938,7 @@ eye_again:
                     s_c3d_unif = 1;
                     v_stream = NULL;
                 }
+                s_cen_site = 2;
                 c3d_flush(); /* citro3d's pending words first: the words below must not be overwritten by them */
                 if (restore || s_state_pending || s_gpu_valid != 7) {
                     if (direct_state(cur_state)) {
@@ -6999,6 +7037,7 @@ eye_again:
                 C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, true);
                 s_c3d_unif = 1;
             }
+            s_cen_site = 3;
             c3d_flush();
             break;
         case CMD_OH_UNIF:
@@ -7026,6 +7065,7 @@ eye_again:
                         C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, true);
                         s_c3d_unif = 1;
                     }
+                    s_cen_site = 4;
                     c3d_flush();
                 }
                 if (m->n > m->n1) {
@@ -7052,6 +7092,7 @@ eye_again:
         case CMD_CLEAR: {
             const u32* d = (const u32*)body;
             LEAVE_VSH();
+            s_cen.clears++;
             draw_rect_quad(r, (u16)d[0], (u16)(d[0] >> 16), (u16)d[1], (u16)(d[1] >> 16), d[2], d[3] & 0xFFFFFF,
                            (d[3] >> 24) & 1, (d[3] >> 25) & 1);
             n_clear++;
@@ -7065,6 +7106,7 @@ eye_again:
             const u32* d = (const u32*)body;
             LEAVE_VSH();
             RPHASE(6);
+            s_cen.copies++;
             copy_to_texture((u16)d[0], (u16)(d[0] >> 16), (u16)d[1], (u16)(d[1] >> 16), d[3], d[4] & 0xFFFF,
                             d[4] >> 16);
             RPHASE(3);
@@ -7090,6 +7132,7 @@ eye_again:
             eye = 1;
             st_t = svcGetSystemTick();
             stereo_warp(1);
+            s_cen.warps++;
             C3D_SetAttrInfo(&s_attr);
             C3D_SetBufInfo(&bi);
             rot_uniforms();

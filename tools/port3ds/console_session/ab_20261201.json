@@ -20,7 +20,9 @@
     "release": "build/3ds/game/ttyd.cia"
   },
   "vars": {},
-  "extra_configs": {},
+  "extra_configs": {
+    "vstrideold": "vstrideold=1"
+  },
   "steps": [
     {
       "id": "H0",
@@ -145,6 +147,37 @@
         "gxvsh0#3",
         "gxvsh0#4",
         "gxvsh0#5"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "extra": "gpuhangloc=32 gpudump=820",
+      "retries": 0
+    },
+    {
+      "id": "HS",
+      "phase": "H",
+      "title": "hang: pik_00 five runs of D (short4 position, stride = sum) vs vstrideold=1 with gpuhangloc=32 gpudump=820",
+      "type": "baseline",
+      "scenes": "pik_00",
+      "configs": [
+        "D",
+        "D#2",
+        "D#3",
+        "D#4",
+        "D#5",
+        "vstrideold",
+        "vstrideold#2",
+        "vstrideold#3",
+        "vstrideold#4",
+        "vstrideold#5"
       ],
       "settle": 1081,
       "windows": 3,

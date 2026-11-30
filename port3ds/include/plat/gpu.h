@@ -248,6 +248,12 @@ typedef struct {
 #define PLAT_VSH_NRM 0x40u /* float x3 normal (v5) */
 #define PLAT_VSH_STRIDE(l) (((l) >> 8) & 0xFFu)
 
+/* Switch vstrideold=1 (temporary): the s16 position is 3 components, 6 bytes, and the stride is rounded up past the
+ * attribute sum (the old layout). Default 0: the s16 position is 4 components (w = 1), 8 bytes, so the stride always
+ * equals the sum of the attribute sizes (a mismatch can hang the PICA). Set once in plat_gpu_init. */
+extern int plat_vsh_stride_old;
+#define PLAT_VSH_POS_S16_BYTES (plat_vsh_stride_old ? 6u : 8u)
+
 /* Byte offsets of position, colour, slots 0..2 and the normal (-1: none); returns the stride. */
 static inline uint32_t plat_vsh_layout_n(uint32_t pos_s16, uint32_t nslots, uint32_t slot_s16_mask, uint32_t nrm,
                                          int32_t off[6]) {
@@ -255,7 +261,7 @@ static inline uint32_t plat_vsh_layout_n(uint32_t pos_s16, uint32_t nslots, uint
     for (int pass = 0; pass < 2; pass++) { /* 0: floats, 1: s16 */
         if ((pos_s16 != 0) == (pass == 1)) {
             off[0] = (int32_t)o;
-            o += pass ? 6u : 12u;
+            o += pass ? PLAT_VSH_POS_S16_BYTES : 12u;
         }
         for (uint32_t i = 0; i < 3; i++) {
             if (i >= nslots) {

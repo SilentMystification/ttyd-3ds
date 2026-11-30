@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Same-build A/B of GX switches over a set of scenes, in Azahar.
 
-    tools/port3ds/gx_perf_ab.py --a "" --b "gxbatch=1" --scenes gor_01,hei_01
+    tools/port3ds/gx_perf_ab.py --a "" --b "gxone=1 gxchunk=1" --scenes gor_01,hei_01
     tools/port3ds/gx_perf_ab.py --a "gxone=1 gxchunk=1" --b "gxone=1 gxchunk=1 gximmfl=1"
 
 Base every A/B on today's defaults (D). Do not carry a `gxthread=2 gxpipeline=1` (C3) A/B over to the console:

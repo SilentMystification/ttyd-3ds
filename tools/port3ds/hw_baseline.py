@@ -48,7 +48,8 @@ C3 = "gxthread=2 gxpipeline=1"
 PAR = "jobw1=1 mapnameidx=1 mapdispjob=1"
 # The A/B configurations of docs/PORT_3DS_CONSOLE_RUNBOOK.md (step D) and docs/PORT_3DS_SWITCHES.md. D is today's
 # defaults: the switches that were once explicit (gxdirty, gxdirect, gximmdirect, gxsdl, gxrecfuse, gxreclgroup, texasync,
-# texfast) are default on; "old" turns them all off again (dlspread is 0 by default, so "old" leaves it alone). Every
+# texfast) are default on; "old" turns those still read off again (gxdirty, gximmdirect and gxsdl have no off
+# path since batch R1; dlspread is 0 by default, so "old" leaves it alone). Every
 # config is D plus its switches. Names are case-insensitive on the command line.
 CONFIGS = {
     "D": "",                                   # the defaults (gxthread=0)
@@ -58,7 +59,7 @@ CONFIGS = {
     "kg1": "gxone=1 gxchunk=1 gpucore=1",      # K + render thread on core 1
     "parD": PAR,                               # D + job worker 1, map name index, mapDisp job
     "allD": f"gpucore=1 {PAR}",                # g1 + parD
-    "old": "gxdirty=0 gxdirect=0 gximmdirect=0 gxsdl=0 gxrecfuse=0 gxreclgroup=0 texasync=0 texfast=0 tex16=1",
+    "old": "gxdirect=0 gxrecfuse=0 gxreclgroup=0 texasync=0 texfast=0 tex16=1",
     "noqtm": "noqtm",                          # QTM question 2 (PORT_3DS_QTM.md section 9)
     "recheap": "place=gx_record:heap",         # QTM question 3
     "vramtex": "vramtex=1 vramstats=60",       # QTM tests 5-7

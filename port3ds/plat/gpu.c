@@ -7247,6 +7247,13 @@ static void gpu_abort(void) {
     GX_BindQueue(NULL);
 }
 
+static volatile int s_fini_done;
+static void gpu_fini_main(void* arg) {
+    (void)arg;
+    C3D_Fini();
+    __atomic_store_n(&s_fini_done, 1, __ATOMIC_RELEASE);
+}
+
 static void gpu_shutdown(void) {
     s_apt_discard = 1; /* a record parked by suspend or exit is dropped, not waited for */
     /* A hung GPU (the fence is overdue, or the render thread is still busy after 3 s) never lets C3D_Fini's
@@ -7262,9 +7269,29 @@ static void gpu_shutdown(void) {
         gpu_abort();
         return;
     }
-    wait_idle();
+    wait_idle(); /* the render thread has queued its last record */
     s_apt_off = 1;
-    C3D_Fini();
+    /* The vblank thread (pacing counters: gspIsPresentPending) must be gone before gspExit unmaps GSP shared
+     * memory (exit-to-HOME data abort, build #797). The render thread is idle now, so nothing waits on it. */
+    plat_vblank_stop();
+    /* No GPU frame in flight at gspExit (3dbrew GPU/Pitfalls, "GPU taken away with a frame in flight"):
+     * C3D_Fini waits for the whole GX queue, so the last P3D (command list) and PPF (display transfer) have
+     * completed when it returns. It runs on a helper thread and is waited for at most 4 s; a GPU that does not
+     * finish leaves the stack as it is (no gfxExit), as the hung-GPU path above does. */
+    s_fini_done = 0;
+    Thread t = threadCreate(gpu_fini_main, NULL, 32 * 1024, 0x30, -2, false);
+    if (t == NULL) {
+        gpu_fini_main(NULL);
+    } else {
+        u64 t1 = svcGetSystemTick();
+        while (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE) && svcGetSystemTick() - t1 < 4ull * SYSCLOCK_ARM11) {
+            svcSleepThread(5000000LL);
+        }
+    }
+    if (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE)) {
+        PLOG_W("gpu: C3D_Fini did not finish in 4 s (a frame is still in flight): no gfxExit");
+        return;
+    }
     gfxExit();
 }
 

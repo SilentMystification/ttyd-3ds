@@ -792,6 +792,8 @@ int gx_imm_convert(const GxState* g, u8 fmt, const PPCWGPipe* sl, u32 n, u8* out
 /* gximmfl (gx_draw_imm_fl, the game thread with gxthread=0): the plan of gx's vertex class for format fmt, and its
  * eligibility bits (GXV_R_* of the vertex description, computed once when the plan is built). The plan set of the
  * thread that does not translate: no TLS read. */
+u32 gx_imm_plan_slots(void* plan) { return ((ImmPlan*)plan)->vs; }
+
 void* gx_imm_plan(u8 fmt, u32* vwhy) {
     imm_layout_c();
     ImmPlan* pl = imm_plan_get(&gx, fmt, 0);

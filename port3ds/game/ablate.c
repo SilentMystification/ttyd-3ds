@@ -1,6 +1,6 @@
 /* Ablation switch (Debug mode only): ablate=a,b,c leaves the named blocks of the game thread out, to bound what they
  * cost in a build (docs/PORT_3DS_60FPS_PATH.md, "LTO ablation bounds"). Measurement runs only: game state and the
- * picture change. Names are in port3ds/include/port3ds/gamepar.h. */
+ * picture change. Names are in port3ds/include/port3ds/gamepar.h. gxwords and poseeval are the core-split S1 bounds. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +12,8 @@ extern const char* const port_gt_name[GT_NSLOT];
 extern const char* const port_gt_name2[GT2_NSLOT];
 
 int port_abl_on = -1;
+int port_abl_gxw;  /* ablate=gxwords: the GX words side returns early (docs/PORT_3DS_CORESPLIT.md, S1) */
+int port_abl_pose; /* ablate=poseeval: animPoseMain does nothing inside the camDraw window */
 static u64 s_gt;
 static u64 s_gt2;
 static int s_cball;
@@ -28,6 +30,10 @@ int port_abl_probe(void) {
         int hit = 0;
         if (strcmp(tok, "cball") == 0) {
             s_cball = hit = 1;
+        } else if (strcmp(tok, "gxwords") == 0) {
+            port_abl_gxw = hit = 1;
+        } else if (strcmp(tok, "poseeval") == 0) {
+            port_abl_pose = hit = 1;
         } else if (strncmp(tok, "cb:", 3) == 0 && s_ncb < 16) {
             s_cb[s_ncb++] = (u32)strtoul(tok + 3, NULL, 16) & ~1u; /* thumb bit */
             hit = 1;

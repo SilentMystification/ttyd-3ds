@@ -101,7 +101,12 @@ enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_
  * Switch ablate=a,b,c: the named blocks are not run (measurement runs only: game state and picture change).
  * Names: a marioStMain slot (the names of gametime.c: npc, mario, evtmgr, ...), a second-level name (partyMain,
  * marioMove, dispDraw, ...), cb:<hex> (a dispDraw callback by address), cball (every dispDraw callback; the
- * per-entry GX state set-up stays). Off: one load and branch per site. */
+ * per-entry GX state set-up stays), gxwords (the GX words side returns early at every draw boundary: PICA state build,
+ * uniform rows, conversion, frame-list emission; the GX state machine, display-list batches and the route bookkeeping
+ * run), poseeval (animPoseMain returns at once inside the camDraw window). docs/PORT_3DS_CORESPLIT.md, S1.
+ * Off: one load and branch per site. */
+extern int port_abl_gxw;
+extern int port_abl_pose;
 extern int port_abl_on; /* -1 unread, 0 off, 1 on */
 int port_abl_probe(void);
 int port_abl_test(int kind, int id); /* kind 0: GT slot, 1: GT2 id */

@@ -370,6 +370,9 @@ void gx_ret_draw_mesh(GxRetMesh* m) {
 /* ---- Classes (stage 1b) ---- */
 
 u32 gx_ret_ctx(void) {
+    if (__builtin_expect(gx_split_dbg & 1, 0)) {
+        return 0; /* ablate=gxwords: no class interning */
+    }
     if (__builtin_expect(s_ctx_ok && (gx_dirty & GXD_STATE) == 0 && s_ctx_bs == gx_build_serial, 1)) {
         s_cs.kept++;
         return s_ctx_id;
@@ -386,12 +389,26 @@ u32 gx_ret_ctx(void) {
 }
 
 void gx_ret_classes(GxRetCls* cls, u32 ctx) {
+    if (__builtin_expect(gx_split_dbg != 0, 0)) {
+        if (gx_split_dbg & 2) {
+            gx_sc.cls_calls++;
+        }
+        if (gx_split_dbg & 1) { /* the dirty bits are read and cleared, no class goes to the back end */
+            gx_dirty &= ~GXD_STATE;
+            s_after_bs = gx_build_serial;
+            return;
+        }
+    }
     GxrcSlots* sl = (GxrcSlots*)cls;
     u32 kc;
     memcpy(&kc, &gx.tev_kcolor[0], 4);
     if (s_cls_ok) {
         GxClsRec* r = gxrc_find(sl, ctx, kc, gx_cls_epoch);
+        u32 d_ = gx_dirty & GXD_STATE;
         if (r != NULL && gx_cls_install(r)) {
+            if (__builtin_expect(gx_split_dbg & 2, 0)) {
+                gx_split_note_dirty(d_); /* a record put in force: the dirty classes the build would have read */
+            }
             s_cs.hit++;
             s_after_bs = gx_build_serial;
             return;

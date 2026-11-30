@@ -1384,8 +1384,8 @@ static inline __attribute__((always_inline)) void bat_close_body(void) {
     const BatMember* m = b_members(b);
     const BatDraw* d = b_draws(b);
     u32 idx_end = m[p - 1].idx_end;
-    int drawn = 0;
-    if (s_chunk_on && b->chunk != 0 && b->chunk != PLAT_GPU_CHUNK_NEVER) {
+    int drawn = gx_split_dbg & 1; /* ablate=gxwords: the batch's draws are not recorded */
+    if (!drawn && s_chunk_on && b->chunk != 0 && b->chunk != PLAT_GPU_CHUNK_NEVER) {
         /* gxchunk: the prebuilt chunk, its first k draws (the last of them cut at the members called) */
         u32 k = 1;
         while (k < b->ndraws && d[k].idx_first < idx_end) {
@@ -1702,6 +1702,9 @@ static void bat_verify_member(const GxState* st, const Batch* b, u32 k, const vo
 }
 
 int gx_dlcache_call(const GxState* st, const void* list, u32 nbytes) {
+    if (__builtin_expect(gx_split_dbg & 2, 0)) {
+        gx_sc.list_calls++;
+    }
     if (!s_bat_on) {
         return call_slow(st, list, nbytes) != CALL_MISS;
     }
@@ -1817,6 +1820,9 @@ int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u3
     }
     s_act_pos = n;
     s_st.calls += n;
+    if (__builtin_expect(gx_split_dbg & 2, 0)) {
+        gx_sc.list_calls += n;
+    }
     bat_close();
     gx_batch_pending = 0;
     MCRL(MC_B_REST);

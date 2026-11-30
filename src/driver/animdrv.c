@@ -4794,7 +4794,12 @@ static int portAnimPreTake(s32 poseId) {
 }
 
 // The poses the last window evaluated, evaluated early on the worker. where: 0 camDraw, 1 marioStMain.
+static int s_in_camdraw; // ablate=poseeval: between portAnimPreBegin(0) and portAnimPreEnd (camDraw)
+
 void portAnimPreBegin(int where) {
+    if (where == 0) {
+        s_in_camdraw = 1;
+    }
     if (s_apj < 0) {
         s_apj = plat_switch_int("animprejob", 0);
         s_apj_win = plat_switch_int("animprewin", 0);
@@ -4885,6 +4890,7 @@ void portAnimPreBegin(int where) {
 
 // End of camDraw: the poses the game did not evaluate are restored.
 void portAnimPreEnd(void) {
+    s_in_camdraw = 0;
     if (!s_apj_open) {
         return;
     }
@@ -4933,6 +4939,9 @@ void portAnimPreFrame(u32 frame) {
 void animPoseMain(s32 poseId) {
     if (port_gamecnt_on()) {
         port_cnt_animpose();
+    }
+    if (port_abl_pose && s_in_camdraw) {
+        return; // ablate=poseeval (Debug mode, measurement): no pose evaluation inside camDraw
     }
     if (s_apj_open) {
         portAnimPreRecord(poseId);

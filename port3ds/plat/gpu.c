@@ -7151,7 +7151,8 @@ static void capture_efb(const Record* r, const char* path) {
         buf = (u32*)linearAlloc(bytes);
         if (buf == NULL) {
             free(out);
-            PLOG_W("shot %s: no linear memory", path);
+            PLOG_W("shot %s: no linear memory for %lu KiB (linear free %lu KiB)", path, (unsigned long)(bytes >> 10),
+                   (unsigned long)(linearSpaceFree() >> 10));
             return;
         }
     }

@@ -367,8 +367,12 @@ target_link_options(ttyd PRIVATE -Wl,--gc-sections -Wl,--wrap=svcBreak -Wl,--wra
 if(TTYD_LTO)
     target_link_options(ttyd PRIVATE -flto=auto -O2)
 endif()
+# linear heap statistics (plat/port_linstat.c): Debug-mode log lines, not in a retail build.
 # libm call counter (plat/port_mathcount.c; docs/PORT_3DS_SINCOS.md): Debug-mode statistics, not in a retail build.
 if(NOT TTYD_RETAIL)
+    foreach(_fn linearAlloc linearMemAlign linearFree)
+        target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
+    endforeach()
     foreach(_fn sin cos sinf cosf tan tanf atan atan2 atan2f acos asin hypot pow log sqrt PSMTXRotRad)
         target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
     endforeach()

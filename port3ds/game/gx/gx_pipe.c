@@ -18,10 +18,12 @@
  * Array data (GXSetArray) is native-endian on the port: the game writes
  * its own arrays natively and the disc loaders swap file arrays at load.
  */
+#include <stdlib.h>
 #include <string.h>
 
 #include "gx_bigmem.h"
 #include "gx_internal.h"
+#include "gx_nspr_run.h"
 #include "plat/memstable.h"
 #include "plat/plat.h"
 
@@ -1133,7 +1135,11 @@ static void run_pending_raw(void);
  * (debug level). */
 int gx_prim_open;
 
-void gx_end_open_primitive(const void* caller) {
+static void nspr_flush(int why);
+static NsprRun s_run; /* switch nspr: the sprites not drawn yet (gx_nspr_run.h); gx_prim_open is 1 while q > 0 */
+
+/* A primitive left open (no GXEnd) is closed by the next GX call; a pending sprite run is drawn by it too. */
+static void close_unended(const void* caller) {
     static const void* s_seen[16];
     int known = 0;
     for (int i = 0; i < 16 && s_seen[i] != NULL; i++) {
@@ -1151,12 +1157,24 @@ void gx_end_open_primitive(const void* caller) {
     GXEnd();
 }
 
+void gx_end_open_primitive(const void* caller) {
+    if (s_in_begin) {
+        close_unended(caller);
+    }
+    if (s_run.q != 0) {
+        nspr_flush(NSPR_E_STATE); /* the call that closes it may change what the run's sprites draw with */
+    }
+}
+
 void* gx_begin_caller; /* the code that began the primitive being drawn (the translator's), for diagnostics */
 static void* s_begin_ra; /* the game thread's: the code that began the open primitive */
 
 void GXBegin(GXPrimitive type, GXVtxFmt vtxfmt, u16 nverts) {
     if (s_in_begin) {
-        gx_end_open_primitive(__builtin_return_address(0));
+        close_unended(__builtin_return_address(0)); /* a sprite joins the pending run here (GXEnd) */
+    }
+    if (s_run.q != 0 && (type != GX_QUADS || nverts != 4 || port_gx_wg_ptr != s_pipe)) {
+        nspr_flush(port_gx_wg_ptr != s_pipe ? NSPR_E_RAW : NSPR_E_PRIM); /* before its raw commands and its draw */
     }
     run_pending_raw();
     s_begin_ra = __builtin_return_address(0);
@@ -1230,6 +1248,108 @@ static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
     }
 }
 
+/* ---- Sprite runs (switch nspr; gx_nspr_run.h has the rule, gx_nspr.c the switch, counters, verify and log) ----
+ * A sprite (GX_QUADS, 4 vertices, game thread, gxthread=0) is not drawn at its GXEnd: its pipe writes are copied to
+ * the run and gx_prim_open stays 1, so the next GX call that is not the next sprite's GXBegin draws the run first
+ * (gx_end_open_primitive, as for a primitive the game never closed). The run is drawn as one GX_QUADS primitive of
+ * 4 x q vertices through the immediate path: the same route, conversion and triangle order as q separate draws. */
+int gx_nspr_mode;
+static PPCWGPipe* s_run_sl; /* NSPR_RUN_SLOTS, heap, on first use */
+
+/* -1: the sprite just ended (w writes) may start a run; else NSPR_X_* (it is drawn alone). Asked only for a sprite
+ * that does not join the pending run: the vertex description and formats cannot change inside a run (a setter ends
+ * it), so a sprite that joins passes as the run's first did. */
+static int nspr_sprite_starts(u32 w) {
+    if (gx_rec_on() || gx_tls_translator) {
+        return NSPR_X_REC;
+    }
+    if (gx_dl_recording() || gx_dlc_capturing) {
+        return NSPR_X_DLREC;
+    }
+    if (w > NSPR_MAX_QUAD_SLOTS) {
+        return NSPR_X_BIG;
+    }
+    const u8* d = gx.vtx_desc;
+    for (u32 a = 0; a < GX_VA_MAX_ATTR; a++) {
+        if (d[a] == GX_INDEX8 || d[a] == GX_INDEX16) {
+            return NSPR_X_INDEX;
+        }
+    }
+    u32 vw;
+    return nspr_run_starts(w, ((const ImmPlan*)gx_imm_plan(s_fmt, &vw))->vs);
+}
+
+/* The sprite in s_pipe (w writes) joins the run: 1; 0: draw it alone (the run, if any, is drawn first by the caller). */
+static int nspr_add(u32 w) {
+    int e = s_run.q != 0 ? nspr_run_join(&s_run, s_fmt, w, s_begin_ra) : -1;
+    if (s_run.q == 0 || e >= 0) {
+        int x = nspr_sprite_starts(w);
+        if (x >= 0) {
+            gx_nspr_note_alone(x);
+            return 0;
+        }
+        if (s_run_sl == NULL) {
+            s_run_sl = malloc(NSPR_RUN_SLOTS * sizeof(PPCWGPipe));
+            if (s_run_sl == NULL) {
+                gx_nspr_mode = 0;
+                return 0;
+            }
+        }
+        if (e >= 0) {
+            nspr_flush(e);
+        }
+        gx_nspr_run_start(); /* nspr=2: the state the run draws with */
+    }
+    memcpy(s_run_sl + s_run.slots, s_pipe, w * sizeof(PPCWGPipe));
+    nspr_run_add(&s_run, s_fmt, w, s_begin_ra);
+    gx_prim_open = 1;
+    gx_rec_fast_update();
+    return 1;
+}
+
+static void nspr_flush(int why) {
+    const NsprRun run = s_run;
+    s_run.q = 0;
+    s_run.slots = 0;
+    if (!s_in_begin) {
+        gx_prim_open = 0;
+        gx_rec_fast_update();
+    }
+    gx_begin_caller = (void*)run.ra;
+    u64 t0 = GX_PERF_T();
+    gx_nspr_note_run(why, run.q, run.ra);
+    if (gx_nspr_mode == 2) {
+        u32 vw;
+        /* compares; the sprites' own draws below draw the picture */
+        gx_nspr_verify(gx_imm_plan(run.fmt, &vw), s_run_sl, run.q, run.w);
+    }
+    if (gx_nspr_mode == 1) {
+        Reader r = {s_run_sl, NULL, NULL}; /* 4 q whole vertices (nspr_sprite_starts) */
+        draw_from_reader(&r, GX_QUADS, run.fmt, 4u * run.q);
+        if (gx_perf_on > 0) {
+            gx_perf.imm_prims++;
+        }
+    } else {
+        for (u32 i = 0; i < run.q; i++) {
+            Reader r = {s_run_sl + i * run.w, NULL, NULL};
+            draw_from_reader(&r, GX_QUADS, run.fmt, 4u);
+        }
+        if (gx_perf_on > 0) {
+            gx_perf.imm_prims += run.q;
+        }
+    }
+    if (gx_perf_on > 0) {
+        gx_perf.t_imm += plat_ticks() - t0;
+    }
+}
+
+/* A pending run drawn now (nmap's bake, gxown's callback boundaries, a frame's end). */
+void gx_nspr_flush(void) {
+    if (s_run.q != 0) {
+        nspr_flush(NSPR_E_STATE);
+    }
+}
+
 void GXEnd(void) {
     if (!s_in_begin) {
         plat_fatal("GXEnd without GXBegin");
@@ -1239,6 +1359,14 @@ void GXEnd(void) {
     gx_rec_fast_update();
     if (__builtin_expect(gx_own_on, 0)) {
         gx_own_prim(s_begin_ra, s_nverts, (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe)); /* switch gxown */
+    }
+    if (gx_nspr_mode != 0 && s_prim == GX_QUADS && s_nverts == 4 &&
+        nspr_add((u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe))) {
+        port_gx_wg_ptr = s_pipe;
+        return; /* drawn with its run */
+    }
+    if (s_run.q != 0) {
+        nspr_flush(NSPR_E_PRIM); /* the run's sprites come before this primitive */
     }
     Reader r = {s_pipe, NULL, NULL};
     if (gx_dl_recording()) {
@@ -1291,7 +1419,7 @@ void GXEnd(void) {
  * pending raw writes run). 0: the draw must go through GXBegin (no gximmfl, a display list recording or caching, the
  * record ring on). */
 int gx_pipe_native_begin(const void* ident) {
-    if (s_in_begin) {
+    if (s_in_begin || s_run.q != 0) {
         gx_end_open_primitive(ident);
     }
     if (!gx_opt_immdirect || !gx_opt_immfl || gx_dl_recording() || gx_rec_on() || gx_dlc_capturing) {
@@ -1464,6 +1592,9 @@ static void run_pending_raw(void) {
     if (s_in_begin || port_gx_wg_ptr == s_pipe) {
         return;
     }
+    if (s_run.q != 0) {
+        nspr_flush(NSPR_E_RAW); /* the raw commands come after the run's sprites */
+    }
     if (gx_rec_on() && !gx_dl_recording()) {
         gx_rec_raw(s_pipe, (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe));
         port_gx_wg_ptr = s_pipe;
@@ -1578,6 +1709,7 @@ void gx_call_list(const void* list, u32 nbytes, const void* caller) {
 }
 
 void GXBeginDisplayList(void* list, u32 size) {
+    gx_nspr_flush();
     run_pending_raw();
     if (gx_dl_recording()) {
         plat_fatal("GXBeginDisplayList twice");

@@ -2093,6 +2093,7 @@ void gx_rec_frame(void) {
     gx_fifo_log(f);
     gx_immdirect_log(f);
     gx_nobj_log(f);
+    gx_nspr_log(f);
     if (gx_rec_mode == 3) {
         u32 gm = 0;
         for (int i = 0; i < GXG_COUNT; i++) {

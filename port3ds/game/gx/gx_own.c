@@ -225,6 +225,7 @@ int gx_own_enter(const void* callback) {
     if (!gx_own_on) {
         return 1;
     }
+    gx_nspr_flush(); /* switch nspr: the previous owner's pending sprites are its draws */
     if (s_mode == 2 && gx_prim_is_open()) {
         s_v_open++; /* an open primitive closes inside the callback: counted there */
     }
@@ -246,6 +247,7 @@ void gx_own_leave(void) {
     if (!gx_own_on) {
         return;
     }
+    gx_nspr_flush(); /* switch nspr: this owner's pending sprites */
     if (s_t_enter != 0) {
         s_tk[s_cb_row] += plat_ticks() - s_t_enter;
         s_t_enter = 0;

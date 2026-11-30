@@ -147,6 +147,7 @@ void gx_opts_init(void) {
            gx_opt_fogcache, gx_opt_unlit, gx_opt_dirty, gx_opt_immdirect, gx_opt_one, gx_opt_immfl, gx_opt_fifo);
     gx_vsh_init();
     gx_own_init(); /* switch gxown (gx_own.c): last, it reads gx_rec_mode */
+    gx_nspr_init(); /* switch nspr (gx_nspr.c): reads gx_rec_mode too */
 }
 
 /* ---- State ---- */

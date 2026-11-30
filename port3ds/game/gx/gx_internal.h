@@ -745,6 +745,17 @@ void gx_imm_convert_plan(void* plan, const PPCWGPipe* sl, u32 n, u8* out, u8 att
 int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident, u32* why);
 int gx_pipe_native_begin(const void* ident);
 void gx_nobj_log(u32 frames);          /* the gxthreadstats nobj line */
+/* Sprite runs (switch nspr, gx_nspr.c; the run itself in gx_pipe.c, the rule in gx_nspr_run.h): 0 off, 1 consecutive
+ * GX_QUADS sprites drawn as one primitive, 2 verify (each run compared with its sprites' separate draws, which draw
+ * the picture). Needs gxthread=0. */
+extern int gx_nspr_mode;
+void gx_nspr_init(void);
+void gx_nspr_flush(void);              /* a pending run drawn now */
+void gx_nspr_note_alone(int why);      /* a sprite drawn alone (NSPR_X_*) */
+void gx_nspr_note_run(int why, u32 q, const void* ra); /* a run drawn (NSPR_E_* ended it) */
+void gx_nspr_run_start(void);          /* nspr=2: a run starts (the state it must draw with) */
+void gx_nspr_verify(void* plan, const PPCWGPipe* sl, u32 q, u32 w);
+void gx_nspr_log(u32 frames);          /* the gxthreadstats nspr line */
 u32 gx_vsh_imm_vtx_reasons(const u8* vtx_desc); /* GXV_R_* of a vertex description (part of gx_vsh_imm_reasons) */
 u32 gx_vsh_imm_nidx(u8 prim, u32 n);            /* triangle indices of a primitive (0: none), no divide */
 /* gximmfl: the n vertices at gx_vsh_imm_dst are a draw (gx_vsh_imm_done without its index list): the chunk base,

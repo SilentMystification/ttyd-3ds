@@ -4052,6 +4052,20 @@ uint32_t plat_gpu_one_block(int cls, const PlatGpuState* st) {
     return s->gen << 16 | (i + 1);
 }
 
+uint32_t plat_gpu_one_words(int cls, uint32_t id, uint32_t* dst) {
+    if (!s_one || (u32)cls >= ONE_CLS) {
+        return 0;
+    }
+    OneStore* s = &s_one_st[cls];
+    u32 i = (id & 0xFFFFu) - 1;
+    if (id == 0 || id >> 16 != s->gen || i >= s->used || (cls == DC_TEX && s->ep[i] != tex_epoch())) {
+        return 0;
+    }
+    u32 n = s->meta[i] & 0xFFu;
+    memcpy(dst, s->mem + (size_t)i * s->stride, n * 4);
+    return n;
+}
+
 void plat_gpu_one_reset(int cls) {
     if (!s_one || (u32)cls >= ONE_CLS) {
         return;

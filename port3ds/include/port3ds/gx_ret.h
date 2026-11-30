@@ -42,6 +42,11 @@ enum {
 
 enum { GX_RET_EX_LIGHTS = 1u << 0 }; /* bake_state: leave the light objects out of the delta */
 
+/* Class records per item (stage 1b): a few (context, konst colour 0) -> record entries; zeroed storage is empty. */
+typedef struct {
+    uint32_t w[17];
+} GxRetCls;
+
 extern int gx_ret_mode; /* -1 until the first gx_ret_on, then the switch's value in force */
 int gx_ret_init(void);
 static inline int gx_ret_on(void) { return gx_ret_mode >= 0 ? gx_ret_mode : gx_ret_init(); }
@@ -62,12 +67,27 @@ void gx_ret_apply(const GxRetState* s);
 void gx_ret_draw_mesh(GxRetMesh* m);
 void gx_ret_count(int reason); /* GX_RET_R_NONE: drawn native */
 
+/* Class ids without looking at the GX state (stage 1b). Per native item:
+ *   ctx = gx_ret_ctx() at its start, before any GX call of its own: the id of the GX state around it (pixel engine,
+ *     fog, scissor, viewport, TEV registers, konst colours 1-3, swap tables, second colour channel). Looked up again
+ *     only when that state may have changed (a class marked dirty, another draw built the state, the last item's
+ *     deltas wrote such a word); else the id in force, with no look at the state.
+ *   its own GX calls (konst colour 0, texture coordinates), its deltas (gx_ret_apply), then
+ *   gx_ret_classes(cls, ctx): the record kept for (ctx, konst colour 0) goes in force (the ids to the back end, which
+ *     compares only them); without one, the state is built from the GX state and its record kept;
+ *   the mesh (gx_ret_draw_mesh); then gx_ret_ctx_after(the item's deltas). */
+uint32_t gx_ret_ctx(void);
+void gx_ret_classes(GxRetCls* cls, uint32_t ctx);
+void gx_ret_ctx_after(const GxRetState* a, const GxRetState* b);
+
 /* nmap=2, around one item: begin (before its state), mid (after the native apply: keeps its result and puts the
  * state back), end (after the GX path's state calls: compares the two). */
 void gx_ret_vbegin(void);
 void gx_ret_vmid(void);
 void gx_ret_vend(uint32_t tag);
 void gx_ret_vmesh(GxRetMesh* m); /* draws the mesh by the GX path; the batch it used against the learned one */
+/* after gx_ret_classes: the state it put in force against a full build from the GX state (blocks, kept state, units) */
+void gx_ret_vclasses(uint32_t tag);
 
 void gx_ret_log(uint32_t frames);
 

@@ -109,4 +109,23 @@ static inline void gxrd_mark(const uint32_t* d, uint32_t nw, uint8_t* mark) {
     }
 }
 
+/* 1 when the delta writes any byte i with sel[i] != 0 (sel: one byte per state byte). */
+static inline uint32_t gxrd_touches(const uint32_t* d, uint32_t nw, const uint8_t* sel) {
+    const uint32_t* e = d + nw;
+    while (d < e) {
+        uint32_t h = *d++;
+        uint32_t w = h >> 16;
+        for (uint32_t c = h & 0xFFFFu; c != 0; c--, w++, d += 2) {
+            uint8_t mb[4];
+            memcpy(mb, &d[0], 4);
+            for (uint32_t k = 0; k < 4; k++) {
+                if (mb[k] != 0 && sel[w * 4 + k] != 0) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 #endif

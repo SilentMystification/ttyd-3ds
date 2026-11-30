@@ -1607,6 +1607,15 @@ u32 gx_dlcache_open_tok(const void* const* lists, const u32* sizes, u32 n) {
     return BIDX(b);
 }
 
+/* 1 when gx_dlcache_run_lists would accept tok for these lists as far as the batch goes (live, same members). */
+int gx_dlcache_tok_valid(u32 tok, const void* const* lists, const u32* sizes, u32 n) {
+    if (tok == 0 || tok > BAT_SLOTS) {
+        return 0;
+    }
+    const Batch* b = B(tok);
+    return b->live && bat_is_lists(b, lists, sizes, n);
+}
+
 /* What the n GXCallDisplayList calls do when the first opens batch `tok` and the others continue it, with the close
  * the next call or flush would make done at once (nothing between them records words: the draws keep their place). */
 int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u32 n) {

@@ -9,11 +9,17 @@
  * Mesh: the packed lists' batch (gx_dlcache.c) is learned from a GX-path draw and then opened, filled and closed in
  * one call, which draws its gxchunk chunk (COPY mode) as the list calls would.
  *
+ * Classes (stage 1b): the PICA state build_one makes for an item depends on its own state (the deltas, konst colour
+ * 0) and the state around it (gx_ret_cls.h: the context). Per (context id, konst colour 0) the item keeps the record
+ * of that build (gx_draw.c's class records) and puts it in force from then on: no interning by content, no look at
+ * the GX state while the context id stands.
+ *
  * Game thread only; gxthread=0 (gxone implies it), so `gx` is the only GX state. */
 #include <stdlib.h>
 #include <string.h>
 
 #include "gx_internal.h"
+#include "gx_ret_cls.h"
 #include "gx_ret_delta.h"
 #include "plat/gpu.h"
 #include "plat/plat.h"
@@ -28,6 +34,7 @@ _Static_assert(sizeof(GxState) / 4 < 65536, "delta word index in 16 bits");
 enum { FX_VTX = 1, FX_XF = 2, FX_VDESC = 4 };
 struct GxRetState {
     u32 nw;    /* delta words */
+    u32 ctx;   /* 1: it writes a word of the class context (gx_ret_ctx) */
     u32 dirty; /* gx_dirty bits the calls set */
     u32 fx;    /* FX_*: versions the calls bumped */
     u32 d[];
@@ -60,10 +67,61 @@ static struct {
     u32 bakes, bake_dep, bake_room, bake_draw, bake_empty;
     u32 mesh_hit, mesh_learn, mesh_miss;
     u32 applied, unchanged;
-    u32 vchecks, vdiff, vtok, vtokdiff;
+    u32 vchecks, vdiff, vtok, vtokdiff, vtokre;
     u32 frames;
 } s_st;
 static u32 s_vlogged, s_deplogged;
+
+/* ---- class context (stage 1b) ---- */
+_Static_assert(sizeof(GxrcSlots) <= sizeof(GxRetCls), "GxRetCls holds the slots");
+static GxrcCtxTab* s_ctx;
+static u8* s_ctxsel;   /* GXS_BYTES: the context's bytes */
+static int s_cls_ok;   /* records usable (gx_cls_on) */
+static int s_ctx_ok;   /* s_ctx_id names the context in force while no build ran since s_ctx_bs and no class is dirty */
+static u32 s_ctx_id, s_ctx_bs, s_after_bs;
+static struct {
+    u32 kept, interned, resets, hit, miss, after_kept, after_touch;
+    u32 vchecks, vblocks, vdiff;
+} s_cs;
+static u32 s_cvlogged;
+
+/* the context's fields: copied into key (k != NULL) or marked in sel */
+static void ctx_fields(u8* k, u8* sel) {
+    u32 p = 0;
+#define CF(f, n)                                                                                                       \
+    do {                                                                                                               \
+        if (k != NULL) {                                                                                               \
+            memcpy(k + p, &(f), (n));                                                                                  \
+        } else {                                                                                                       \
+            memset(sel + ((const u8*)&(f) - (const u8*)&gx), 1, (n));                                                  \
+        }                                                                                                              \
+        p += (n);                                                                                                      \
+    } while (0)
+    CF(gx.alpha_comp0, 5); /* alpha_comp0 alpha_ref0 alpha_op alpha_comp1 alpha_ref1 */
+    CF(gx.blend_type, 4);  /* blend_type blend_src blend_dst blend_logic */
+    CF(gx.z_enable, 3);    /* z_enable z_func z_update */
+    CF(gx.color_update, 2);
+    CF(gx.pixel_fmt, 3);  /* pixel_fmt z_fmt fog_type */
+    CF(gx.fog_start, 16); /* fog_start fog_end fog_near fog_far */
+    CF(gx.fog_color, 4);
+    CF(gx.ztex_op, 2);
+    CF(gx.ztex_bias, 4);
+    CF(gx.scissor, 16);
+    CF(gx.scissor_off, 8);
+    CF(gx.efb_w, 2);
+    CF(gx.efb_h, 2);
+    CF(gx.vp, 24);
+    CF(gx.tev_reg, 32);
+    CF(gx.tev_kcolor[1], 12); /* konst colour 0 is the item's own (its slot key) */
+    CF(gx.swap_table, 16);
+    CF(gx.chan[1].enable, 5); /* enable amb_src mat_src diff_fn attn_fn: the channel the items do not set */
+    CF(gx.chan[1].light_mask, 4);
+    CF(gx.chan[3].enable, 5);
+    CF(gx.chan[3].light_mask, 4);
+#undef CF
+    (void)p;
+}
+_Static_assert(173 <= GXRC_CTX_W * 4, "context key");
 
 int gx_ret_init(void) {
     int m = plat_switch_int("nmap", 0);
@@ -84,14 +142,18 @@ int gx_ret_init(void) {
             why = "needs gxcache and gxbatch";
         }
         if (why == NULL && s_save == NULL) {
+            s_ctx = calloc(1, sizeof(GxrcCtxTab));
+            s_ctxsel = calloc(GXS_BYTES, 1);
             s_save = malloc(GXS_BYTES);
             s_post_a = malloc(GXS_BYTES);
             s_skip = calloc(GXS_BYTES, 1);
             s_skip_l = calloc(GXS_BYTES, 1);
             s_dtmp = malloc(DTMP_WORDS * 4);
-            if (s_save == NULL || s_post_a == NULL || s_skip == NULL || s_skip_l == NULL || s_dtmp == NULL) {
+            if (s_save == NULL || s_post_a == NULL || s_skip == NULL || s_skip_l == NULL || s_dtmp == NULL ||
+                s_ctx == NULL || s_ctxsel == NULL) {
                 why = "no memory";
             } else {
+                ctx_fields(NULL, s_ctxsel);
                 memset(s_skip + offsetof(GxState, version), 1, sizeof(gx.version));
                 memcpy(s_skip_l, s_skip, GXS_BYTES);
                 memset(s_skip_l + offsetof(GxState, light), 1, sizeof(gx.light));
@@ -102,8 +164,9 @@ int gx_ret_init(void) {
             m = 0;
         } else {
             s_budget = (u32)plat_switch_int("nmapkb", 1024) * 1024u;
-            PLOG_I("nmap=%d: retained map parts%s, arena budget %lu KB", m, m == 2 ? " (verify)" : "",
-                   (unsigned long)(s_budget >> 10));
+            s_cls_ok = gx_cls_on();
+            PLOG_I("nmap=%d: retained map parts%s, arena budget %lu KB, class records %s", m, m == 2 ? " (verify)" : "",
+                   (unsigned long)(s_budget >> 10), s_cls_ok ? "on" : "off (needs gxdirty=1 and gxfogcache)");
         }
     }
     gx_ret_mode = m;
@@ -219,6 +282,7 @@ __attribute__((noinline, cold)) GxRetState* gx_ret_bake_state(GxRetArena* a, voi
         return NULL;
     }
     s->nw = nw;
+    s->ctx = gxrd_touches(s_dtmp, nw, s_ctxsel);
     s->dirty = dirty;
     s->fx = fx;
     memcpy(s->d, s_dtmp, nw * 4);
@@ -296,6 +360,72 @@ void gx_ret_draw_mesh(GxRetMesh* m) {
     s_st.mesh_learn += m->tok != 0;
 }
 
+/* ---- Classes (stage 1b) ---- */
+
+u32 gx_ret_ctx(void) {
+    if (__builtin_expect(s_ctx_ok && (gx_dirty & GXD_STATE) == 0 && s_ctx_bs == gx_build_serial, 1)) {
+        s_cs.kept++;
+        return s_ctx_id;
+    }
+    u32 key[GXRC_CTX_W];
+    memset(key, 0, sizeof(key));
+    ctx_fields((u8*)key, NULL);
+    u32 id = gxrc_ctx_id(s_ctx, key);
+    s_cs.interned++;
+    s_ctx_id = id;
+    s_ctx_ok = 1;
+    s_ctx_bs = gx_build_serial;
+    return id;
+}
+
+void gx_ret_classes(GxRetCls* cls, u32 ctx) {
+    GxrcSlots* sl = (GxrcSlots*)cls;
+    u32 kc;
+    memcpy(&kc, &gx.tev_kcolor[0], 4);
+    if (s_cls_ok) {
+        GxClsRec* r = gxrc_find(sl, ctx, kc, gx_cls_epoch);
+        if (r != NULL && gx_cls_install(r)) {
+            s_cs.hit++;
+            s_after_bs = gx_build_serial;
+            return;
+        }
+    }
+    gx_cls_build(); /* build_one from the GX state, as the batch's open would */
+    if (s_cls_ok) {
+        GxClsRec* r = gx_cls_capture();
+        if (r != NULL) {
+            gxrc_put(sl, ctx, kc, gx_cls_epoch, r);
+        }
+        s_cs.miss++;
+    }
+    s_after_bs = gx_build_serial;
+}
+
+void gx_ret_ctx_after(const GxRetState* a, const GxRetState* b) {
+    if ((a != NULL && a->ctx) || (b != NULL && b->ctx)) {
+        s_ctx_ok = 0; /* the item wrote a context word: looked up again at the next item */
+        s_cs.after_touch++;
+    } else if (gx_build_serial == s_after_bs && (gx_dirty & GXD_STATE) == 0) {
+        s_ctx_bs = gx_build_serial; /* the item's own build changed no GX state: the context id stands */
+        s_cs.after_kept++;
+    }
+}
+
+void gx_ret_vclasses(u32 tag) {
+    u32 ncmp, where;
+    u32 bad = gx_cls_verify(&ncmp, &where);
+    s_cs.vchecks++;
+    s_cs.vblocks += ncmp;
+    if (bad != 0) {
+        s_cs.vdiff++;
+        if (s_cvlogged++ < 16) {
+            PLOG_E("nmap verify: item %08lx: classes differ 0x%02lx (1 tev, 2 tex, 4 pix block, 8 kept state, 16 units "
+                   "and flags); first block word %lu of class %lu",
+                   (unsigned long)tag, (unsigned long)bad, (unsigned long)(where & 0xFFFFu), (unsigned long)(where >> 16));
+        }
+    }
+}
+
 void gx_ret_count(int reason) {
     if (reason == GX_RET_R_NONE) {
         s_st.native++;
@@ -337,7 +467,17 @@ void gx_ret_vmesh(GxRetMesh* m) {
     u32 t = gx_dlcache_open_tok((const void* const*)m->lists, m->sizes, m->n);
     if (m->tok != 0) {
         s_st.vtok++;
-        s_st.vtokdiff += t != m->tok;
+        if (t != m->tok) {
+            /* A batch the cache killed or re-formed (evicted, a member's entry gone) gets a new slot: the native path
+             * finds the old token dead (gx_dlcache_run_lists refuses it) and learns again, which is correct. Only a
+             * token the native path would still use, while the GX path opened another batch (or none), is a
+             * difference. */
+            if (gx_dlcache_tok_valid(m->tok, (const void* const*)m->lists, m->sizes, m->n)) {
+                s_st.vtokdiff++;
+            } else {
+                s_st.vtokre++;
+            }
+        }
     }
     m->tok = t;
 }
@@ -360,9 +500,24 @@ void gx_ret_log(u32 frames) {
            (unsigned long)s_st.bake_draw, (unsigned long)s_st.bake_empty, (unsigned long)s_st.applied,
            (unsigned long)s_st.unchanged, (unsigned long)s_st.mesh_hit, (unsigned long)s_st.mesh_learn,
            (unsigned long)s_st.mesh_miss, (unsigned long)(s_in_use >> 10));
+    PLOG_I("nmap classes: hit %lu miss %lu (records new %lu shared %lu) installed %lu same %lu | tex checks %lu refused "
+           "%lu, lut gone %lu | context kept %lu looked up %lu (replaced %lu), after kept %lu touched %lu | pool resets "
+           "%lu, epoch %lu",
+           (unsigned long)s_cs.hit, (unsigned long)s_cs.miss, (unsigned long)gx_cls_st.captured,
+           (unsigned long)gx_cls_st.shared, (unsigned long)gx_cls_st.installed, (unsigned long)gx_cls_st.same,
+           (unsigned long)gx_cls_st.texchecks, (unsigned long)gx_cls_st.texbad, (unsigned long)gx_cls_st.lutgone,
+           (unsigned long)s_cs.kept, (unsigned long)s_cs.interned, (unsigned long)(s_ctx->replaced - s_cs.resets),
+           (unsigned long)s_cs.after_kept, (unsigned long)s_cs.after_touch, (unsigned long)gx_cls_st.pool_resets,
+           (unsigned long)gx_cls_epoch);
     if (gx_ret_mode == 2) {
-        PLOG_I("nmap verify: state checks %lu differ %lu | batch checks %lu differ %lu", (unsigned long)s_st.vchecks,
-               (unsigned long)s_st.vdiff, (unsigned long)s_st.vtok, (unsigned long)s_st.vtokdiff);
+        PLOG_I("nmap verify: state checks %lu differ %lu | batch checks %lu differ %lu | batch relearns %lu | class checks %lu differ %lu "
+               "(blocks compared %lu)",
+               (unsigned long)s_st.vchecks, (unsigned long)s_st.vdiff, (unsigned long)s_st.vtok,
+               (unsigned long)s_st.vtokdiff, (unsigned long)s_st.vtokre, (unsigned long)s_cs.vchecks, (unsigned long)s_cs.vdiff,
+               (unsigned long)s_cs.vblocks);
     }
     memset(&s_st, 0, sizeof(s_st));
+    memset(&s_cs, 0, sizeof(s_cs));
+    s_cs.resets = s_ctx->replaced; /* the replaced count at the window's start */
+    memset(&gx_cls_st, 0, sizeof(gx_cls_st));
 }

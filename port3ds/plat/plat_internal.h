@@ -87,8 +87,10 @@ void plat_pause_begin(void);        /* a menu pauses the game thread: hold the w
 void plat_pause_end(void);           /* ...and undo it, counting the time for plat_paused_ticks */
 void plat_pause_add_ticks(uint64_t ticks);
 void plat_pause_dump(int tick);      /* test aid: the frozen top screen as shots/pNNNNN.ppm */
-void plat_updater_screen(int on);    /* the updater screen (devupdate) replaces the bottom screen (on) or the previous screen returns (off) */
-void plat_updater_draw(const char* title, const char* build, const char* line, int percent); /* title row, build line, one status line, progress bar; the log below keeps scrolling */
+void plat_updater_screen(int on);    /* the updater screen (devupdate) takes the whole bottom screen (on: cleared, the log and HUD go to their buffers only) or the previous screen returns (off) */
+/* rows lines of 40 characters (+NUL each) with a colour kind per row (DevUpdateLineKind), drawn by the CPU (fbtext).
+ * recovery: after a crash, no console lock, no screen-up check (the crash screen owns the bottom). */
+void plat_updater_lines(const char* lines, const uint8_t* kinds, int rows, int recovery);
 void plat_console_menu_mode(int on); /* on: a menu covers the whole screen and the log goes to a buffer only; off: HUD and log are repainted from the buffers. Caller holds the console lock */
 void plat_console_log(const char* s, size_t n); /* the console writer's text, under the console lock: buffered, and shown unless a menu covers the screen */
 void plat_menu_shot_tick(void);      /* switch shotbottom=N: bottom screen to shots/bNNNNN.ppm */

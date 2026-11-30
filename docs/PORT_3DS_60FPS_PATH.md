@@ -861,3 +861,94 @@ Not worth it: **batching the matrix loads** (`LoadPosMtx` + `LoadNrmMtx` + `Load
 Together options 1 and 2 remove about 2.8 ms of the 7.17 (39 %): the npc owner would fall from about 8.9 to about 5.4 ms clean in gor_01. What is left is the vertex emission (Prim 3.2 ms: nanim does not take these 116 prims; their share is the next target) and the matrix loads.
 
 Raw logs: `build/azahar-gor/game_log.txt`, `build/azahar-pik/game_log.txt` (not committed).
+
+## Mario and partner hot spots
+
+Question: `marioMain` is 2.65 ms (gor_01) and 4.45 ms (pik_00) in the census of item 5.4; `partyMain` and `marioMove` are 77 to 84 % of it. Where inside them is the time, and which collision work repeats?
+
+**Method.** Azahar, dev build (`tools/port3ds/build.sh --dev --no-cia`, no LTO), mono, 2026-12-01, config N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1`, `gxthreadstats=60`, `story=30`, one run per scene, game frames 1-1090.
+Mario walks: `padscript=wait*790,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50` (the circle pad pushed right and left, 50 frames each, from frame 790); the partner follows. Table values are the mean of the 4 windows ending at frames 901 to 1081.
+"Standing" uses the 2 windows ending at 721 and 781 (no input; Mario and partner stand).
+
+Debug-only timers (no switch; nothing runs with Debug mode off):
+- `GT2_SCOPE(id)` (`port3ds/include/port3ds/gamepar.h`): one line at the top of a function; a cleanup attribute charges the time at every return. Third-level slots in `src/mario/mario.c` (`marioMoveMain`, `marioMove_screenPos`), `src/mario/mario_hit.c` (`marioCheckWall`, `searchFrontWall`, `marioChkWallAround`, `dou10_yoko_yari`, `marioSearchFrontWall_staying`, `marioSearchUnder`, `marioSearchGround`, `marioChkFrontStep`) and `src/party.c` (`driveParty`; the partner's `marioUsePartyMain`, move function and `partyPreDisp` through `GT2`).
+  Times are inclusive: slots nest (`marioChkWallAround` runs inside `marioCheckWall` and, for the partner, inside the partner's move function).
+- `hitCheckVecFilter` (`src/driver/hitdrv.c`, TARGET_PORT only; the game's body is renamed `hitCheckVecFilter_body` and a wrapper times it): per call the ticks, the active-list entries visited, the entries that pass the filter callback, the entries inside the bounding sphere, their triangles, and the triangles that reach the ray test (back-face culled ones excluded).
+  Each call is charged to the innermost slot running, to the outermost `GT2` slot and to the caller (its return address, resolved with the ELF symbols). A hash of the query (position, direction, distance, filter) counts "same query earlier this frame" (dupF) and "same query in the previous frame" (dupP). `hitCheckSphereFilter` and `hitCheckVecHitObjXZ` are counted too: **Mario and the partner never call them** (0 in all windows).
+- The timers cost ticks: about 60 hit calls and 12 scopes a frame, 2 `plat_ticks` each. The totals here (gor_01 3.49 ms, pik_00 4.52 ms) are above the census (2.65, 4.45): the timers, Mario walking and other Azahar runs on the host. Use the ratios; take absolute ms as +-25 %.
+- No partner functions carry scopes. A scope in `party_hit.c` / `party_move.c` changed the stack and made the partner crash (see "Found on the way"); the partner is split by the caller address of each ray instead.
+- determ: `determ_ab.py`, base (`port3ds`) against this branch, gor_01, config N: frames 780-785 6 of 6 identical; with `gxthreadstats=60` and the walking padscript, frames 900-905 6 of 6 identical. GameCube build (`configure.py --version G8ME01`, `ninja`): 100 %.
+
+### gor_01 (Mario walking; per frame, Azahar)
+
+| Function | ms | calls/f | us/call | rays/f | entries walked/f | sphere-pass entries/f | triangles in range / tested per f |
+|---|---|---|---|---|---|---|---|
+| `marioMain` (all) | 3.49 | 1 | | | | | |
+| `partyMain` | 1.54 | 1 | 1544 | 26.6 | 3615 | 142 | 1062 / 333 |
+| - move function (`driveParty`) | 1.46 | 1 | 1460 | 15.9 | 2164 | 88 | 700 / 312 |
+| - `marioChkWallAround` (Mario 16 rays + partner about 10.7 rays, 2 calls) | 1.39 | 2 | 697 | 26.7 | 3626 | 135 | 932 / 64 |
+| `marioMove` | 1.06 | 1 | 1061 | 20.0 | 2720 | 102 | 709 / 52 |
+| - `marioCheckWall` | 1.05 | 1 | 1047 | 20.0 | 2720 | 102 | 709 / 52 |
+| - `searchFrontWall` (xz rays) | 0.21 | 1 | 206 | 4.0 | 544 | 20 | 140 / 9 |
+| `marioChkGnd` | 0.49 | 1 | 488 | 7.0 down | 952 | 58 | 674 / 314 |
+| - `marioSearchGround` (5 down rays) | 0.31 | 1 | 310 | 5.0 | 680 | 25 | 170 / 150 |
+| - `marioSearchUnder` (1 down ray) | 0.11 | 1 | 106 | 1.0 | 136 | 28 | 469 / 134 |
+| - `marioChkFrontStep` (1 down ray) | 0.06 | 1 | 64 | 1.0 | 136 | 5 | 35 / 30 |
+| `marioChkOverhead` (5 up rays, `marioSearchHead`) | 0.23 | 1 | 227 | 5.0 up | 680 | 30 | 235 / 13 |
+| `marioPreDisp` | 0.12 | 1 | 119 | 0 | | | |
+| `marioMotion`, `marioBalloonMain`, `marioMainEnd`, rest | < 0.02 each | | | | | | |
+| Not in `marioMain`: `shadowDisp` (in `dispDraw`) | 0.54 | 7.6 rays | 70 per ray | 7.6 down | 1035 | 86 | 974 / 344 |
+
+Ray cost: 1.25 ms (partyMain) + 0.91 (marioMove) + 0.42 (marioChkGnd) + 0.19 (marioChkOverhead) = **2.8 ms of the 3.49 ms (80 %) is `hitCheckVecFilter`**, 59 rays a frame, 45 us a ray on average. Most of it is the walk of the active list: **136 entries a ray, 5 pass the sphere, 35 triangles in range, 2.4 reach the ray test** (xz rays).
+A fit over the slots (0.3 us an entry, 0.5 us a triangle tested, 0.05 us a triangle in range) gives 2.4 ms for the entry walk and 0.4 ms for the triangle tests in `marioMain`.
+
+Standing: `marioMove` 1.24 ms (`marioSearchFrontWall_staying` 1.22 ms, 32 xz rays through `marioChkWallAround`), `partyMain` 1.50, `marioChkGnd` 0.47, `marioMain` 3.52. **dupPrev is 86 to 100 % in every slot**: the rays of a still frame equal the rays of the frame before.
+Walking: dupPrev is 0 % for Mario (his position moves) and 40 % for the partner (it waits part of the time).
+
+### pik_00 (Mario walking; per frame, Azahar)
+
+| Function | ms | calls/f | us/call | rays/f | entries walked/f | sphere-pass entries/f | triangles in range / tested per f |
+|---|---|---|---|---|---|---|---|
+| `marioMain` (all) | 4.52 | 1 | | | | | |
+| `partyMain` | 2.00 | 1 | 1998 | 26.8 | 1529 | 286 | 8011 / 2338 |
+| - move function (`driveParty`) | 1.92 | 1 | 1924 | 15.9 | 906 | 175 | 5028 / 1454 |
+| - `marioChkWallAround` (2 calls) | 2.09 | 2 | 1046 | 26.9 | 1535 | 267 | 7250 / 2162 |
+| `marioMove` | 1.57 | 1 | 1571 | 20.0 | 1140 | 196 | 5329 / 1591 |
+| - `marioCheckWall` | 1.56 | 1 | 1557 | 20.0 | 1140 | 196 | 5329 / 1591 |
+| - `searchFrontWall` | 0.30 | 1 | 298 | 4.0 | 228 | 38 | 1061 / 312 |
+| `marioChkGnd` | 0.53 | 1 | 533 | 7.0 down | 399 | 80 | 2225 / 897 |
+| - `marioSearchGround` | 0.34 | 1 | 336 | 5.0 | 285 | 47 | 1298 / 562 |
+| - `marioSearchUnder` (2 calls) | 0.22 | 2 | 109 | 2.0 | 114 | 46 | 1244 / 414 |
+| - `marioChkFrontStep` | 0.08 | 1 | 78 | 1.0 | 57 | 10 | 304 / 126 |
+| `marioChkOverhead` | 0.24 | 1 | 244 | 5.0 up | 285 | 60 | 1846 / 202 |
+| `marioPreDisp` | 0.12 | 1 | 121 | 0 | | | |
+| Not in `marioMain`: `shadowDisp` | 0.56 | 8.0 rays | 70 per ray | 8.0 down | 454 | 76 | 2205 / 809 |
+
+Ray cost: 1.70 + 1.41 + 0.46 + 0.21 + 0.10 = **3.9 ms of 4.52 ms (86 %) is `hitCheckVecFilter`**, 60 rays a frame, 66 us a ray. Here the list is short (57 entries a ray) and the triangles are many: **270 in range, 80 reach the ray test**. By the same fit the ray time of `marioMain` is: entry walk 1.0 ms, triangle tests 2.6 ms, in-range loop 0.4 ms.
+Standing: `marioMain` 5.10 ms, `marioMove` 2.08 (`marioSearchFrontWall_staying` 2.06 ms), `partyMain` 2.13; dupPrev 100 % in all slots.
+
+### What the numbers say
+
+- Both scenes: **the cost of Mario and the partner is the collision ray, not the game logic around it** (80 to 86 %). The rays a frame come from the code and are fixed: Mario walking 20 xz (16 in `marioChkWallAround`, 4 in `searchFrontWall`) + 7 down + 5 up; standing 32 + 8 xz + 7 down + 5 up. The partner adds 26 to 27 (11 to 16 of them in its move function: `partyChkWall`, `partyChkGnd` and the motions).
+- gor_01 is bound by the active-list walk (136 entries a ray; 5 pass the sphere test; the filter callback `chkfilterVec` runs on each of the 136 before the sphere test, and `PSVECDistance` does a square root per entry). pik_00 is bound by triangles (80 a ray reach the exact test).
+- `hitCheckSphereFilter` and `hitCheckVecHitObjXZ` are not used by Mario or the partner. Name lookups (`hitNameToPtr`) are not in these slots.
+- Not asked, found on the way: `shadowDisp` casts 7.6 to 8 down rays a frame inside `dispDraw`: 0.54 to 0.56 ms, 70 us a ray (the same primitive; dupPrev 79 to 100 %).
+
+### The two best identity-safe options (not built)
+
+Both keep the ray result byte-identical: the same arithmetic on the same triangles, the same entry order (the first closest hit wins a tie), the same filter calls with the same result. Verify mode in the style of `nanim=2`: run the new and the old path on each ray and compare the `HitCheckQuery` and the returned entry.
+
+1. **Cheap reject first in the entry walk (a spatial pre-filter for `hitCheckVecFilter`).** Today each active entry gets the filter callback, then `PSVECDistance(endPos, centerWorld)` (a square root on the VFP) against `reach + radius`. Do the cheap test first: a squared-distance compare with a small safety margin (reject only when clearly out of reach; entries inside the margin go on to the old exact test), then the callback (the callbacks are pure: no state is written; `chkfilterVec` does 3 `strcmp` on map-object entries).
+   A per-batch candidate list is the same idea at a larger scale: `marioChkWallAround`, `marioSearchGround` and `marioSearchHead` fire 16 or 5 rays from one spot, so one pass of the active list per batch (a sphere around the batch, in list order) leaves about 5 to 10 candidates for the rays of that batch.
+   Estimated saving, from the fit above (0.3 us an entry; about 90 % of the entry walk removed): **gor_01 about 2.1 ms of 3.49 (60 %), pik_00 about 0.9 ms of 4.52 (20 %)**, in the units of this run; for census units take x0.76 (gor_01) and x1.0 (pik_00). No new memory for the pre-filter; the candidate list is a stack array.
+2. **Triangle bounding-box reject before the exact test (`tempfunc`, `checkTriVec_xz`, `tempfunc3`).** In pik_00 80 triangles of 270 in range reach the ray test and 1 or 2 are the answer. Keep a small axis-aligned box per `HitVector` (computed where `hitCalcVtxPosition` fills the triangle, once per matrix change) and skip the exact test when the ray segment (position, direction x distance, grown by a margin of 0.01) cannot touch the box. A "maybe" still goes to the old test, so the result is identical.
+   Estimated saving: 80 to 90 % fewer exact tests; **pik_00 about 2.2 ms of 4.52 (49 %), gor_01 about 0.3 ms of 3.49 (9 %)**. Memory: 24 bytes a triangle (min and max as f32; check the total triangle count of the loaded maps first, `HitVector` is 0x54 bytes). The two options together: pik_00 about 3.0 ms, gor_01 about 2.4 ms (option 2 works on the triangles that option 1 leaves).
+- Not in the top 2 (conditional): **a frame-to-frame ray cache** keyed on the exact query and a "collision world unchanged" counter (`hitMain`, `hitObjFlag*`, `hitObjAttr*`, entry add and delete). dupPrev is 86 to 100 % while Mario and the partner stand and 0 to 40 % while they walk. It would remove nearly all of the 2.8 ms (gor_01) / 3.9 ms (pik_00) at idle, and about 0.5 ms while walking (the partner). Idle frames are not the frames that miss 60 fps, so it does not help the worst case.
+- Float math in the hot loops (owner rule): `tempfunc*` and `checkTriVec_xz` use single-precision VFP; the divide `-dotProduct / denom` runs twice for each accepted triangle and the sphere test does a square root per entry. `marioSearchGround` and `marioChkWallAround` call `sin` and `cos` (double) once per call, not per ray. None of that is hot (under 0.05 ms).
+
+### Found on the way (bug, not fixed)
+
+`partyChkGnd` (`src/party/party_hit.c`) reads `a` (the step-up height) after `partyChkFrontStep(party, 11.0f, &a, &b, &c)` even when that call finds no ground in front and does not write `a`. The test `a - party->position.y >= 5.0f` then reads a stack leftover. In the port the leftover depends on the stack depth of earlier calls: a one-line scope timer in the partner's collision functions changed it, the partner started a step-up motion (`partyChgMot(party, 6)`), and `party_move_mode_walk` then read a wild `hitobjStandOn` (Azahar "unmapped Read32" in `party_move_mode_walk`, then the emulator exited with status 132). With the base build the leftover is harmless. On hardware this could be a data abort. Not changed here (the GC build must keep its code); in the port an initialised `a` (a value below `position.y`) would remove the dependence.
+This also means: debug timers in the partner's code can change game state. The `hitCheckVecFilter` wrapper and the Mario scopes did not (determ identical, above).
+
+Raw logs: `build/azahar-mp-gor/game_log.txt`, `build/azahar-mp-pik/game_log.txt` (not committed).

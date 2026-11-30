@@ -1,6 +1,9 @@
 // Mario's collision: ground, walls, ceiling and landing checks (marioChkLandon, marioChkOverhead,
 // marioChkWallAround), slopes, steps and the hit objects he stands on or pushes.
 #include "mario/mario.h"
+#ifdef TARGET_PORT
+#include "port3ds/gamepar.h" // GT2_SCOPE: game-time census timers (Debug mode)
+#endif
 #include "driver/hitdrv.h"
 #include "driver/mobjdrv.h"
 #include "party/party_vivian.h"
@@ -497,6 +500,9 @@ static inline void marioChkGndRoll(MarioWork* mario) {
  * Returns the floor hit, which callers keep in hitobjUnder.
  */
 HitEntry* marioSearchUnder(void) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_SEARCHUNDER);
+#endif
     Vec pos, outPos, outNrm;
     f32 d = 1000.0f;
     HitEntry* hit;
@@ -774,6 +780,9 @@ void marioChkGnd2(void) {
  * and takes the first ground it finds.
  */
 HitEntry* marioSearchGround(f32* y, f32* b, f32* c, f32 spd, f32 h) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_SEARCHGROUND);
+#endif
     f32 dist;
     f32 yl, sx, sz, x0, y0, z0, a;
     f32 x, z;
@@ -884,6 +893,9 @@ HitEntry* marioSearchGround(f32* y, f32* b, f32* c, f32 spd, f32 h) {
  * returns the floor hit or NULL.
  */
 HitEntry* marioSearchGround(f32* y, f32* b, f32* c, f32 spd, f32 h) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_SEARCHGROUND);
+#endif
     f32 dist;
     f32 best, yl, sx, sz, x0, y0, z0, a;
     f32 x, z;
@@ -2240,6 +2252,9 @@ HitEntry* marioSearchHead_jabara(Vec* pos, f32* h, s32* side, f32 d) {
  * from the US release on). Ends with marioChkWallAround and the Pirate's Grotto spear check (dou10_yoko_yari).
  */
 void marioCheckWall(f32 dx, f32 dz) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_CHKWALL);
+#endif
     Vec pos;
     f32 h;
     HitEntry* hit;
@@ -2321,6 +2336,9 @@ void marioCheckWall(f32 dx, f32 dz) {
  * then pushes him out of nearby walls with marioChkWallAround.
  */
 void marioSearchFrontWall_staying(f32 dz) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_STAYWALL);
+#endif
     Vec pos;
     f32 h;
     f32 h2;
@@ -2575,6 +2593,9 @@ static inline void sfwVecSetNested(Vec* d, Vec v) {
  * pos just moves with no wall check.
  */
 static HitEntry* searchFrontWall(Vec* pos, f32* h, f32 dx, f32 dz, f32 w) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_SEARCHFRONTWALL);
+#endif
     Vec p;
     Vec dir;
     Vec hp;
@@ -2746,6 +2767,9 @@ static HitEntry* searchFrontWall(Vec* pos, f32* h, f32 dx, f32 dz, f32 w) {
  * a spike becomes hitobjFront with *out = 0.8, so marioChkToge hurts him.
  */
 HitEntry* dou10_yoko_yari(f32* out) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_DOU10);
+#endif
     Vec pos, pos2, outPos, outNrm;
     f32 h;
     f32 d;
@@ -2932,6 +2956,9 @@ static inline BOOL marioHitCheckVecChk(Vec* p, Vec* d, Vec* op, Vec* on, f32* di
  * which marioChkGnd uses to climb 5-11 unit steps; a lower floor gives the drop in *h and its direction in *ang.
  */
 static HitEntry* marioChkFrontStep(f32* y, f32* h, f32* ang) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_CHKFRONTSTEP);
+#endif
     Vec outPos;
     Vec outNrm;
     f32 x0;
@@ -3031,6 +3058,9 @@ static inline void wallCopy(Vec* out, Vec* in) {
 #if VERSION <= VERSION_DEMO_JP
 /** The demo has no mode argument: the push is always limited to 1/8 of the width. */
 BOOL marioChkWallAround(Vec* pos, f32 unused, f32 dir, f32 w, f32 h) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_WALLAROUND);
+#endif
 #else
 /**
  * Pushes pos out of walls closer than half of w:
@@ -3039,6 +3069,9 @@ BOOL marioChkWallAround(Vec* pos, f32 unused, f32 dir, f32 w, f32 h) {
  * push back. Returns TRUE if any wall was near. Called after each wall move and from npcdrv.c.
  */
 BOOL marioChkWallAround(Vec* pos, s32 mode, f32 unused, f32 dir, f32 w, f32 h) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_M_WALLAROUND);
+#endif
 #endif
     Vec hi;
     Vec lo;

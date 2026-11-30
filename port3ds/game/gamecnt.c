@@ -162,6 +162,7 @@ void port_gamepar_frame(u32 frame) {
     portMapDispJobFrame(frame);
     portSortJobFrame(frame);
     portMapMtxJobFrame(frame);
+    portAnimPreFrame(frame);
     if (!port_gamecnt_on()) {
         return;
     }

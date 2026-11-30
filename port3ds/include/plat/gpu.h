@@ -396,6 +396,9 @@ typedef struct {
      * in C3D_FrameBegin's vblank wait over them (included in render_us) */
     uint32_t records, begin_wait_us;
     uint32_t syncs; /* plat_gpu_sync calls since boot (each ends a record mid-frame) */
+    /* cumulative since boot (wrap-safe: take differences), plat_gpu_stats only: us the game thread waited in submit()
+     * for the render thread (wait_idle) and for the GPU (gpu_fence_wait); sum of the GPU drawing time of the presents */
+    uint32_t submit_idle_us, submit_fence_us, gpu_sum_us;
 } PlatGpuStats;
 void plat_gpu_stats(PlatGpuStats* out);
 uint32_t plat_gpu_present_count(void); /* frames presented so far (the shot number) */

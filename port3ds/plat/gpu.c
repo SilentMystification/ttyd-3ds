@@ -208,6 +208,7 @@ typedef struct {
     u8 pending_free;
     u8 via_scratch; /* a copy target in linear memory, filled through the VRAM scratch target */
     u8 dt_busy;     /* texdt: transfer jobs (queued, in flight or being verified) that use this memory: not freed meanwhile */
+    u8 pooled;      /* the data is the big-texture pool (tex_init_lin), not citro3d's allocation */
     u32 free_after_frame;
     C3D_RenderTarget* target;
 } TexSlot;
@@ -1223,6 +1224,87 @@ void plat_gpu_stats(PlatGpuStats* out) { *out = s_stats; }
 
 /* ---- Textures (any thread; citro3d's TexInit only allocates) ---- */
 
+/* ---- Big-texture pool (switch bigtexpool=KB, default 2048; 0 off) ----
+ * A texture of 512 KB or more needs one contiguous block of linear memory, which a fragmented heap does not have
+ * once a map runs (console build #790: a 608x480 picture, 1024x512 RGBA8 = 2 MB, failed every frame with 4.9 MB
+ * free). One block taken at start-up holds one such texture when citro3d's own allocation fails. It is a
+ * citro3d texture of its own (s_pool_tex), so a pooled texture copies its sampler defaults. */
+static C3D_Tex s_pool_tex;
+static int s_pool_on, s_pool_busy;
+static u32 s_pool_uses, s_pool_fails;
+
+static u32 c3d_fmt_bits(u32 f) {
+    switch (f) {
+    case GPU_RGBA8: return 32;
+    case GPU_RGB8: return 24;
+    case GPU_RGBA5551:
+    case GPU_RGB565:
+    case GPU_RGBA4:
+    case GPU_LA8:
+    case GPU_HILO8: return 16;
+    case GPU_L8:
+    case GPU_A8:
+    case GPU_LA4:
+    case GPU_ETC1A4: return 8;
+    default: return 4;
+    }
+}
+
+static void pool_init(void) {
+    u32 kb = (u32)plat_switch_int("bigtexpool", 2048);
+    if (kb == 0) {
+        return;
+    }
+    u32 w = 1024, h = (kb << 10) / (1024u * 4u); /* RGBA8 rows of 1024 */
+    h = h >= 512 ? 512 : h >= 256 ? 256 : 0;
+    if (h != 0 && C3D_TexInit(&s_pool_tex, (u16)w, (u16)h, GPU_RGBA8)) {
+        s_pool_on = 1;
+        PLOG_I("gpu: big-texture pool %lu KB (bigtexpool)", (unsigned long)(s_pool_tex.size >> 10));
+    } else {
+        PLOG_W("gpu: no linear memory for the big-texture pool (%lu KB)", (unsigned long)kb);
+    }
+}
+
+/* C3D_TexInit, else (a big texture) the pool. Caller holds the slot. */
+static bool tex_init_lin(TexSlot* t, u32 width, u32 height, u32 fmt) {
+    if (C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
+        return true;
+    }
+    u32 bytes = width * height * c3d_fmt_bits(fmt) / 8u;
+    if (!s_pool_on || bytes < (512u << 10)) {
+        return false;
+    }
+    LightLock_Lock(&s_tex_lock);
+    int ok = !s_pool_busy && bytes <= s_pool_tex.size;
+    if (ok) {
+        s_pool_busy = 1;
+    }
+    LightLock_Unlock(&s_tex_lock);
+    if (!ok) {
+        s_pool_fails++;
+        return false;
+    }
+    t->tex = s_pool_tex;
+    t->tex.fmt = (GPU_TEXCOLOR)fmt;
+    t->tex.size = bytes;
+    t->tex.width = (u16)width;
+    t->tex.height = (u16)height;
+    t->pooled = 1;
+    s_pool_uses++;
+    PLOG_I("gpu: a %lux%lu texture (format %lu, %lu KB) in the big-texture pool (use %lu)", (unsigned long)width,
+           (unsigned long)height, (unsigned long)fmt, (unsigned long)(bytes >> 10), (unsigned long)s_pool_uses);
+    return true;
+}
+
+/* C3D_TexDelete, or the pool back. s_tex_lock held. */
+static void tex_delete_locked(TexSlot* t) {
+    if (t->pooled) {
+        s_pool_busy = 0;
+    } else {
+        C3D_TexDelete(&t->tex);
+    }
+}
+
 static u32 tex_alloc_slot(void) {
     LightLock_Lock(&s_tex_lock);
     /* Release every texture whose last use has left the GPU first, so its
@@ -1233,7 +1315,7 @@ static u32 tex_alloc_slot(void) {
          * (reap_targets): citro3d deletes targets only outside a frame */
         if (t->pending_free && t->target == NULL && s_frame_counter >= t->free_after_frame &&
             __atomic_load_n(&t->dt_busy, __ATOMIC_ACQUIRE) == 0) {
-            C3D_TexDelete(&t->tex);
+            tex_delete_locked(t);
             memset(t, 0, sizeof(*t));
         }
     }
@@ -1290,7 +1372,7 @@ uint32_t plat_gpu_tex_create(uint32_t width, uint32_t height, uint32_t fmt, cons
         return 0;
     }
     TexSlot* t = &s_tex[h];
-    if (!C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
+    if (!tex_init_lin(t, width, height, fmt)) {
         t->live = 0;
         return 0;
     }
@@ -1311,7 +1393,7 @@ uint32_t plat_gpu_tex_create_begin(uint32_t width, uint32_t height, uint32_t fmt
         return 0;
     }
     TexSlot* t = &s_tex[h];
-    if (!C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
+    if (!tex_init_lin(t, width, height, fmt)) {
         t->live = 0;
         return 0;
     }
@@ -1558,8 +1640,12 @@ uint32_t plat_gpu_tex_create_xfer(uint32_t width, uint32_t height, uint32_t fmt,
         return 0;
     }
     TexSlot* t = &s_tex[h];
-    if (!C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt) || t->tex.size != bytes) {
-        if (t->tex.data != NULL) {
+    if (!tex_init_lin(t, width, height, fmt) || t->tex.size != bytes) {
+        if (t->pooled) {
+            LightLock_Lock(&s_tex_lock);
+            tex_delete_locked(t);
+            LightLock_Unlock(&s_tex_lock);
+        } else if (t->tex.data != NULL) {
             C3D_TexDelete(&t->tex);
         }
         memset(t, 0, sizeof(*t));
@@ -1760,7 +1846,7 @@ void plat_gpu_tex_reclaim(void) {
         TexSlot* t = &s_tex[i];
         /* copy targets are released by the render thread (reap_targets) */
         if (t->pending_free && t->target == NULL && __atomic_load_n(&t->dt_busy, __ATOMIC_ACQUIRE) == 0) {
-            C3D_TexDelete(&t->tex);
+            tex_delete_locked(t);
             memset(t, 0, sizeof(*t));
         }
     }
@@ -6416,6 +6502,7 @@ void plat_gpu_init(void) {
     plat_set_gpu_shutdown(gpu_shutdown);
     plat_set_gpu_abort(gpu_abort);
     plat_gpudump_init();
+    pool_init(); /* before the heap fragments */
     s_rot = plat_switch_int("rot", 0) & 3;
     s_merge = plat_switch_int("gxmerge", 1) != 0;
     s_copy_full = plat_switch_int("copyfull", 1) != 0;

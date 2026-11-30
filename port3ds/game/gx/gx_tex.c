@@ -1153,10 +1153,29 @@ static u32 hash_bytes_raw(const u8* p, u32 n) {
     return h;
 }
 
+/* ---- Upload failures (no texture memory): back-off ----
+ * A texture that could not be made is not tried again (decode, conversion, allocation, and the purge with its GPU
+ * sync below) until the textures freed since then add up to its size, or 300 frames passed. Before, every frame
+ * decoded it again, failed, freed every texture not used in that frame and synced with the GPU, and the next frame
+ * converted all of those again (console build #790: a 608x480 CMPR picture, 2 MB as RGBA8, linear memory with no
+ * 2 MB block). */
+#define FAIL_SLOTS 8
+static struct {
+    const void* image;
+    u16 w, h;
+    u8 fmt;
+    u32 frame, freed_kb, need_kb;
+} s_fail[FAIL_SLOTS];
+static u32 s_freed_kb; /* texture memory freed so far (KB) */
+static struct {
+    unsigned fails, skipped, purges;
+} s_tfail;
+
 static void entry_free(CacheEntry* e) {
     if (e->handle != 0) {
         plat_gpu_tex_free(e->handle);
         CacheExtra* x = &s_x[e - s_cache];
+        s_freed_kb += (x->bytes0 + x->bytes_mip) >> 10;
         s_live_n--;
         s_live_bytes -= x->bytes0 + x->bytes_mip;
         s_live_mip -= x->bytes_mip;
@@ -2009,6 +2028,17 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
             return e->handle;
         }
     }
+    for (u32 i = 0; i < FAIL_SLOTS; i++) {
+        if (s_fail[i].image == t->image && s_fail[i].w == t->width && s_fail[i].h == t->height &&
+            s_fail[i].fmt == t->format) {
+            if (s_frame - s_fail[i].frame < 300 && s_freed_kb - s_fail[i].freed_kb < s_fail[i].need_kb) {
+                s_tfail.skipped++;
+                return 0; /* drawn without it, as when it failed */
+            }
+            s_fail[i].image = NULL; /* try again */
+            break;
+        }
+    }
     if (free_e == NULL) {
         /* evict the least recently used of the probe window */
         CacheEntry* lru = &s_cache[slot];
@@ -2051,11 +2081,13 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
         s_tf.t_conv += plat_ticks() - tu0;
     }
     if (e->handle == 0) {
-        /* texture memory full: free everything not used this frame, retry. At most once per frame: a second
-         * miss in the same frame would free nothing new and repeat the full GPU sync every state rebuild. */
-        static u32 s_reclaim_frame = ~0u;
-        if (s_reclaim_frame != (u32)s_frame) {
-            s_reclaim_frame = (u32)s_frame;
+        /* texture memory full: free everything not used this frame, retry. At most once in 120 frames: a purge
+         * costs a full GPU sync and the conversion of every texture it freed again (the failed texture itself is
+         * not tried again until memory was freed: s_fail). */
+        static u32 s_reclaim_frame;
+        if (s_reclaim_frame == 0 || s_frame - s_reclaim_frame >= 120) {
+            s_reclaim_frame = s_frame;
+            s_tfail.purges++;
             for (int i = 0; i < CACHE_SIZE; i++) {
                 if (s_cache[i].handle && s_cache[i].last_frame != s_frame) {
                     entry_free(&s_cache[i]);
@@ -2069,11 +2101,24 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
         if (e->handle == 0) {
             /* A texture that cannot be made is not worth a crash (hardware build #461: a 608x480 texture in the
              * opening demo with linear memory fragmented): the draw goes without it. */
-            static u32 s_fail_logged;
+            static u32 s_fail_logged, s_fail_next;
+            s_tfail.fails++;
             if (s_fail_logged++ < 8) {
                 PLOG_E("GX: no texture memory for a %ux%u texture (image %p, fmt %u): drawn without it",
                        t->width, t->height, t->image, (unsigned)t->format);
+            } else if (s_frame >= s_fail_next) {
+                s_fail_next = s_frame + 600;
+                PLOG_W("GX: texture uploads failed %u times so far (retries held back %u, purges %u)", s_tfail.fails,
+                       s_tfail.skipped, s_tfail.purges);
             }
+            u32 fi = s_tfail.fails % FAIL_SLOTS;
+            s_fail[fi].image = t->image;
+            s_fail[fi].w = t->width;
+            s_fail[fi].h = t->height;
+            s_fail[fi].fmt = (u8)t->format;
+            s_fail[fi].frame = s_frame;
+            s_fail[fi].freed_kb = s_freed_kb;
+            s_fail[fi].need_kb = (pow2(t->width) * pow2(t->height) * 4u) >> 10;
             memset(e, 0, sizeof(*e));
             memset(xe, 0, sizeof(*xe));
             s_last.levels = 0;
@@ -2323,10 +2368,11 @@ void gx_tex_frame_end(void) {
         }
         PLOG_I("texlife: frame %u copies %u (released %u) | hits %u made %u recycled %u | misses after a drop %u | "
                "read-backs %u (failed %u) | invalidations fill %u write %u overwritten %u released+idle %u aged %u | "
-               "releases %u writes kept %u moves %u queued %u",
+               "releases %u writes kept %u moves %u queued %u | uploads failed %u held back %u purges %u",
                (unsigned)s_frame, live, rel, s_cs.hits, s_cs.made, s_cs.recycled, s_cs.miss_gone, s_cs.readbacks,
                s_cs.readback_fail, s_cs.inval_fill, s_cs.inval_write, s_cs.inval_new, s_cs.inval_rel_aged, s_cs.aged,
-               s_cs.releases, s_cs.write_kept, s_cs.moved, s_cs.queued);
+               s_cs.releases, s_cs.write_kept, s_cs.moved, s_cs.queued, s_tfail.fails, s_tfail.skipped,
+               s_tfail.purges);
     }
     s_uploads = 0;
 }

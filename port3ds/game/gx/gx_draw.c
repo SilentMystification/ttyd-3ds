@@ -24,6 +24,92 @@
 #include "plat/plat.h"
 #include "port3ds/mapcost.h"
 
+int gx_split_dbg;
+GxSplitCnt gx_sc;
+
+/* Core-split S1 counters (gxsplitcnt=1): the bytes a draw-boundary event would carry for the dirty classes d (GXD_*
+ * bits, the GX state in force; used stages and maps only), and the log line. */
+void gx_split_note_dirty(u32 d) {
+    for (u32 k = 0; k < 7; k++) {
+        if (!(d >> k & 1)) {
+            continue;
+        }
+        u32 b = 0;
+        switch (k) {
+        case 0: /* TEV: stages in use, registers, konst colours, swap tables, indirect */
+            b = gx.num_tev * (u32)sizeof(gx.tev[0]) + (u32)(sizeof(gx.tev_reg) + sizeof(gx.tev_kcolor) + sizeof(gx.swap_table)) +
+                gx.num_ind * (u32)sizeof(gx.ind[0]) + 4u;
+            break;
+        case 1: /* TEX: the valid maps */
+            for (int m = 0; m < GX_MAX_TEXMAP; m++) {
+                b += gx.tex_map_valid[m] ? (u32)sizeof(GxTexObj) : 0u;
+            }
+            break;
+        case 2: b = (u32)(offsetof(GxState, point_size) + 1 - offsetof(GxState, alpha_comp0)); break;
+        case 3: b = (u32)(sizeof(gx.scissor) + sizeof(gx.scissor_off) + sizeof(gx.vp)); break;
+        case 4: { /* CHAN: channels, colours, the lights any channel names, texgens */
+            u32 lm = 0;
+            for (int c = 0; c < 4; c++) {
+                lm |= gx.chan[c].light_mask;
+            }
+            b = (u32)(sizeof(gx.chan) + sizeof(gx.amb) + sizeof(gx.mat)) + (u32)__builtin_popcount(lm & 0xFFu) * (u32)sizeof(GxLightObj) +
+                gx.num_texgens * (u32)sizeof(gx.texgen[0]) + 2u;
+            break;
+        }
+        case 5: b = (u32)(sizeof(gx.pos_mtx[0]) + sizeof(gx.nrm_mtx[0]) + sizeof(gx.proj)) + 4u; break;
+        default: b = gx.num_texgens * (u32)sizeof(gx.tex_mtx[0]); break; /* TEXROW */
+        }
+        gx_sc.d_n[k]++;
+        gx_sc.d_bytes[k] += b;
+    }
+}
+
+void gx_split_init(void) {
+    if (port_abl_on < 0) {
+        port_abl_probe();
+    }
+    int sc = plat_debug() && plat_switch_int("gxsplitcnt", 0) != 0;
+    gx_split_dbg = (port_abl_gxw ? 1 : 0) | (sc ? 2 : 0);
+    if (gx_split_dbg & 1) {
+        PLOG_I("ablate=gxwords: the GX words side is left out (measurement run: the picture is empty)");
+    }
+    if (sc) {
+        PLOG_I("gxsplitcnt=1: draw-boundary counters (docs/PORT_3DS_CORESPLIT.md, S1)");
+    }
+}
+
+void gx_splitcnt_log(u32 frames) {
+    if (!(gx_split_dbg & 2) || frames == 0) {
+        return;
+    }
+    static const char* const nm[7] = {"tev", "tex", "pix", "sci", "chan", "clip", "texrow"};
+    const u32 f = frames;
+    u32 dn = 0, db = 0;
+    for (int k = 0; k < 7; k++) {
+        dn += gx_sc.d_n[k];
+        db += gx_sc.d_bytes[k];
+    }
+    u32 bnd = gx_sc.b_list + gx_sc.b_batch + gx_sc.b_imm + gx_sc.b_idx + gx_sc.b_verts;
+    u32 hdr = (bnd + gx_sc.cls_calls) * 8u; /* an event header and a draw descriptor per boundary, est. */
+    u32 ring = db + hdr + gx_sc.imm_bytes + gx_sc.idx_bytes;
+    PLOG_I("gxsplitcnt frame %lu per frame: ensure_state %lu (%lu with a dirty class), class installs %lu | boundaries %lu "
+           "(list %lu, batch %lu, imm %lu, nanim %lu, vertices %lu) | list calls %lu",
+           (unsigned long)gx_perf_frame_no(), (unsigned long)(gx_sc.ens / f), (unsigned long)(gx_sc.ens_dirty / f),
+           (unsigned long)(gx_sc.cls_calls / f), (unsigned long)(bnd / f), (unsigned long)(gx_sc.b_list / f),
+           (unsigned long)(gx_sc.b_batch / f), (unsigned long)(gx_sc.b_imm / f), (unsigned long)(gx_sc.b_idx / f),
+           (unsigned long)(gx_sc.b_verts / f), (unsigned long)(gx_sc.list_calls / f));
+    PLOG_I("gxsplitcnt   imm %lu prims %lu verts %lu pipe bytes | nanim %lu draws %lu unique verts %lu pipe bytes %lu "
+           "indices | dirty class events %lu, est. %lu bytes | est. ring %lu bytes",
+           (unsigned long)(gx_sc.imm_prims / f), (unsigned long)(gx_sc.imm_verts / f), (unsigned long)(gx_sc.imm_bytes / f),
+           (unsigned long)(gx_sc.idx_draws / f), (unsigned long)(gx_sc.idx_verts / f), (unsigned long)(gx_sc.idx_bytes / f),
+           (unsigned long)(gx_sc.idx_idx / f), (unsigned long)(dn / f), (unsigned long)(db / f), (unsigned long)(ring / f));
+    for (int k = 0; k < 7; k++) {
+        PLOG_I("gxsplitcnt   class %s: %lu events, %lu bytes per frame", nm[k], (unsigned long)(gx_sc.d_n[k] / f),
+               (unsigned long)(gx_sc.d_bytes[k] / f));
+    }
+    memset(&gx_sc, 0, sizeof(gx_sc));
+}
+
 int gx_unit_of_map[GX_MAX_TEXMAP];
 int gx_unit_of_stage[GX_MAX_TEV]; /* the texture unit each TEV stage samples, -1 none */
 static int s_unit_coord[3];  /* GX texcoord each PICA unit samples with */
@@ -2069,6 +2155,21 @@ static u32 s_vsh_dirty = GXD_ALL; /* the classes the uniform block has not seen 
 
 static inline __attribute__((always_inline)) void ensure_state_body(void);
 static void ensure_state(void) {
+    if (__builtin_expect(gx_split_dbg != 0, 0)) {
+        u32 d = gx_dirty & GXD_STATE;
+        if (gx_split_dbg & 2) {
+            gx_sc.ens++;
+            if (d != 0) {
+                gx_sc.ens_dirty++;
+                gx_split_note_dirty(d);
+            }
+        }
+        if (gx_split_dbg & 1) { /* ablate=gxwords: the dirty bits are read and cleared, the PICA state is not built */
+            s_vsh_dirty |= d;
+            gx_dirty &= ~GXD_STATE;
+            return;
+        }
+    }
     int p_ = gx_ph_nested(GPH_T_STATE);
     ensure_state_body();
     gx_ph_leave(p_);
@@ -2101,6 +2202,9 @@ static inline __attribute__((always_inline)) void ensure_state_body(void) {
 }
 
 static int empty_target(void) {
+    if (__builtin_expect(gx_split_dbg & 1, 0)) {
+        return gx.vp[2] == 0.0f || gx.vp[3] == 0.0f; /* gxwords: s_state is not built */
+    }
     /* empty scissor or viewport: the PICA200 hangs on them */
     return s_state.scissor_x1 <= s_state.scissor_x0 || s_state.scissor_y1 <= s_state.scissor_y0 || gx.vp[2] == 0.0f ||
            gx.vp[3] == 0.0f;
@@ -2833,6 +2937,17 @@ static void vsh_state_dirty(void) {
 }
 
 static void vsh_state(void) {
+    if (__builtin_expect(gx_split_dbg != 0, 0)) {
+        if (gx_split_dbg & 2) {
+            u32 d = s_vsh_dirty | (gx_dirty & (GXD_CLIP | GXD_TEXROW));
+            gx_split_note_dirty(d & (GXD_CLIP | GXD_TEXROW));
+        }
+        if (gx_split_dbg & 1) { /* gxwords: no uniform rows */
+            s_vsh_dirty = 0;
+            gx_dirty &= ~(GXD_CLIP | GXD_TEXROW);
+            return;
+        }
+    }
     vsh_state_dirty();
     if (gx_opt_dirty == 2 && (s_vsh_ver != gx.version || s_vsh_xfv != gx_xf_version)) {
         s_vsh_ver = gx.version;
@@ -3314,7 +3429,7 @@ int gx_draw_imm_route(u8 prim, u32 n, const void* caller, int ring_given) {
     }
     gx_batch_flush(); /* an open batch's draws come before this one */
     ensure_state();
-    if (empty_target()) {
+    if (empty_target() || (gx_split_dbg & 1)) {
         return GXI_NONE;
     }
     vsh_state();
@@ -3368,12 +3483,18 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     }
     gx_batch_flush();
     ensure_state();
-    if (empty_target()) {
-        return GXI_NONE;
+    if (empty_target() || (gx_split_dbg & 1)) {
+        return GXI_NONE; /* gxwords: nothing past the draw boundary runs */
     }
     vsh_state();
     u32 vwhy;
     void* plan = gx_imm_plan(fmt, &vwhy);
+    if (gx_split_dbg & 2) {
+        gx_sc.b_imm++;
+        gx_sc.imm_prims++;
+        gx_sc.imm_verts += n;
+        gx_sc.imm_bytes += n * gx_imm_plan_slots(plan) * 4u;
+    }
     u32 nidx = n <= 4096u ? gx_vsh_imm_nidx(prim, n) : 0u;
     u32 why = gx_vsh_imm_on ? s_vsh_reasons | vwhy | (nidx == 0 ? GXV_R_PRIM : 0u) : GXV_R_IMM;
     if (gx_opt_immfl == 2) {
@@ -3451,12 +3572,19 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
     }
     gx_batch_flush();
     ensure_state();
-    if (empty_target()) {
-        return GXI_NONE;
+    if (empty_target() || (gx_split_dbg & 1)) {
+        return GXI_NONE; /* gxwords: the vertices were read by the caller, nothing past the boundary runs */
     }
     vsh_state();
     u32 vwhy;
     void* plan = gx_imm_plan(fmt, &vwhy);
+    if (gx_split_dbg & 2) {
+        gx_sc.b_idx++;
+        gx_sc.idx_draws++;
+        gx_sc.idx_verts += n;
+        gx_sc.idx_bytes += n * gx_imm_plan_slots(plan) * 4u;
+        gx_sc.idx_idx += nidx;
+    }
     u32 why = gx_vsh_imm_on ? s_vsh_reasons | vwhy : GXV_R_IMM;
     if (why == 0 && !gx_vsh_imm_room(n)) {
         why = GXV_R_POOL;
@@ -3512,6 +3640,16 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
     mc_lap_rl(MC_BB_ROUTE);
     if (g == NULL) {
         return 0;
+    }
+    if (__builtin_expect(gx_split_dbg != 0, 0)) {
+        if (gx_split_dbg & 2) {
+            gx_sc.b_batch++;
+        }
+        if (gx_split_dbg & 1) { /* gxwords: the route's bookkeeping ran; no uniform rows, no draws */
+            *group = g;
+            *cull = vsh_cull();
+            return 1;
+        }
     }
     if (s_vsh_lit) {
         plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
@@ -3575,6 +3713,19 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
     if (gx.cull == GX_CULL_ALL) {
         return 1; /* every triangle culled */
     }
+    if (__builtin_expect(gx_split_dbg != 0, 0)) {
+        if (gx_split_dbg & 2) {
+            gx_sc.b_list++;
+        }
+        if (gx_split_dbg & 1) { /* gxwords: routed and counted; no uniform rows, no draw */
+            gx_vsh_last = (GxVshLast){(u8)(!gx_bbox_active && !s_bref_on && !s_dump), {0, 0, 0}, NULL, s->layout, 0,
+                                      vsh_cull()};
+            gx_vsh_count_shader(nverts, s->nidx);
+            gx_stat_draws++;
+            fog_count(1);
+            return 1;
+        }
+    }
     u32 scales = s->posk;
     for (int u = 0; u < 3; u++) {
         u8 a = s_vsh_unit_attr[u];
@@ -3611,6 +3762,14 @@ void gx_draw_vertices(u8 prim, const GxVertex* v, u32 n) {
     }
     gx_batch_flush(); /* an open batch's draws come before this one */
     ensure_state();
+    if (__builtin_expect(gx_split_dbg != 0, 0)) {
+        if (gx_split_dbg & 2) {
+            gx_sc.b_verts++;
+        }
+        if (gx_split_dbg & 1) {
+            return; /* gxwords */
+        }
+    }
     if (gx_vsh_on && !gx_vsh_noted) {
         int in_list = gx_pipe_in_list();
         int pal = gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE;

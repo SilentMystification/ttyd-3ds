@@ -41,6 +41,8 @@ SCENES = {
     "usu_00": "map=usu_00 story=30",
     "pik_00": "map=pik_00 story=30",
     "win_00": "map=win_00 story=30",
+    # Mario walks in the measured window (docs/PORT_3DS_60FPS_PATH.md, "Mario and partner hot spots")
+    "walk": "map=gor_01 story=30 padscript=wait*790" + ",cr*50,cl*50" * 4,
     "pause": "map=gor_01 story=30 padscript=wait*700,start*3",
     # the new-game prologue on aaa_00 (room-to-map crossfade, page curl at ~3880-4120, logo/ocean ~4300-5100, ship ~6400-8300):
     # A from frame 1450, 3 frames of A every 60 (docs/PORT_3DS_TESTING.md, "Prologue scene")

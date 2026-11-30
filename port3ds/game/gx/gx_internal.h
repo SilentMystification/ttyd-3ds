@@ -798,6 +798,25 @@ void gx_imm_convert_plan(void* plan, const PPCWGPipe* sl, u32 n, u8* out, u8 att
 /* Retained objects (switch nanim, gx_nobj.c): a baked mesh drawn as one gximmfl draw (GXI_*), the pipe readied */
 int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident, u32* why);
 int gx_pipe_native_begin(const void* ident);
+/* Core-split S1 (docs/PORT_3DS_CORESPLIT.md; Debug mode only, port3ds/game/gx/gx_draw.c): gx_split_dbg bit 0 is
+ * ablate=gxwords (the words side returns early at the draw boundary), bit 1 is gxsplitcnt=1 (the counters). */
+extern int gx_split_dbg;
+extern int port_abl_gxw;
+extern int port_abl_on;
+int port_abl_probe(void);
+typedef struct {
+    u32 ens, ens_dirty, cls_calls;                /* ensure_state calls, those with a dirty class, gx_ret_classes calls */
+    u32 d_n[7], d_bytes[7];                       /* dirty classes (TEV TEX PIX SCI CHAN CLIP TEXROW): events, est. bytes */
+    u32 b_list, b_batch, b_imm, b_idx, b_verts;   /* draw boundaries by kind */
+    u32 list_calls;                               /* GXCallDisplayList calls (a batch's members count each) */
+    u32 imm_prims, imm_verts, imm_bytes;          /* immediate primitives, vertices, raw pipe bytes */
+    u32 idx_draws, idx_verts, idx_bytes, idx_idx; /* nanim draws, unique vertices, their pipe bytes, indices */
+} GxSplitCnt;
+extern GxSplitCnt gx_sc;
+void gx_split_init(void);
+void gx_splitcnt_log(u32 frames);
+void gx_split_note_dirty(u32 d); /* counters: the dirty classes d (GXD_* bits) */
+u32 gx_imm_plan_slots(void* plan); /* pipe slots per vertex of a plan gx_imm_plan gave */
 void gx_nobj_log(u32 frames);          /* the gxthreadstats nobj line */
 /* Sprite runs (switch nspr, gx_nspr.c; the run itself in gx_pipe.c, the rule in gx_nspr_run.h): 0 off, 1 consecutive
  * GX_QUADS sprites drawn as one primitive, 2 verify (each run compared with its sprites' separate draws, which draw

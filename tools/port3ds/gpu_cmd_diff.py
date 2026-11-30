@@ -26,13 +26,21 @@ Rules at each draw trigger (see rule_checks), tagged in the output:
                 project docs; Azahar accepts all of them.
   [probe]       rules confirmed on the New 3DS by the gpuprobe (docs/PORT_3DS_GPU_RULES.md). None yet: see
                 PROBE_RULES and TEX_ALIGN_PROBE.
+  [structure]   the loader and draw registers against each other and against citro3d's own sequences: input
+                counts (VSH_INPUTBUFFER_CONFIG, VSH_NUM_ATTR, ATTRIBBUFFERS_FORMAT_HIGH) that differ, a buffer
+                stride of 0 or smaller than its attributes laid out as the loader aligns them, an attribute loaded
+                twice, loaded and fixed, or neither, a draw trigger in configuration mode (START_DRAW_FUNC0), a
+                16-bit index buffer at an odd offset, a geometry-primitive draw without GEOSTAGE_CONFIG bit 8 or
+                with an index count not a multiple of 3, no VTX_FUNC between two draws, a fixed-attribute write of
+                other than 3 words, an immediate-mode submission of partial vertices, a non-finite float uniform
+                or fixed attribute. Not confirmed as hangs; states the PICA has no defined behaviour for.
 
 Memory dump (gpudump.c writes <stem>.mem and <stem>.txt beside <stem>.bin; both are found automatically, or named
 with --mem / --txt): with it every draw is also checked against the bytes the GPU reads.
   [data]   a vertex index (or first + count of a DRAWARRAYS) that reaches past the end of an attribute buffer (stride x
            vertices over the vertex arena size, or the linearGetSize of a stream segment), an attribute or index
            buffer in no dumped region, a vertex layout wider than its stride, NUMVERTICES not a multiple of 3 for a
-           triangle draw.
+           triangle draw, float attributes of the fetched vertices that are NaN or infinite.
   [limit]  texture size below 8 or above 1024, not a power of two, a texture (all its mip levels) that runs past the
            end of the linear heap or VRAM.
   [guess]  texture base not 128-byte aligned (any format; the real rule is unknown until the probe says).
@@ -481,6 +489,7 @@ def draw_analysis(state, mem, n, pos, elements, info=None):
     if nv and prim == 0 and nv % 3:
         out.append((pos, "[data] %sNUMVERTICES %d is not a multiple of 3 for a triangle draw" % (D, nv)))
     hi = first + nv - 1 if nv else None  # highest vertex fetched
+    idxs = None
     if elements:
         cfg = state.get(0x227, 0)
         u16 = cfg >> 31
@@ -532,6 +541,8 @@ def draw_analysis(state, mem, n, pos, elements, info=None):
                         % (D, unit, t["fmt"], t["w"], t["h"], t["levels"], a, e, lin_a, lin_b)))
         if a % 128:
             out.append((pos, "[guess] %stexture unit %d (%s) base %08X is not 128-byte aligned" % (D, unit, t["fmt"], a)))
+    if mem is not None and (idxs is not None or not elements):
+        out.extend(vertex_value_checks(state, mem, n, pos, idxs, first))
     return out
 
 
@@ -587,6 +598,182 @@ def rule_checks(state, shader, pos, tag_prefix=""):
             if state.get(R_OUTMAP_O[i], 0x1F1F1F1F) != 0x1F1F1F1F:
                 out.append((pos, "[documented] output map o%d is used but the vertex shader never writes it" % i))
     out.extend(probe_rules(state, shader, pos))
+    return out
+
+
+def attr_layout(state):
+    """The attribute loader setup at a draw: (attribute count, fixed mask, [(buffer, stride, [(attr, offset, bytes)],
+    end)]). Offsets as the vertex loader takes them: each attribute starts at a multiple of its element size
+    (Azahar's vertex loader does the same); padding entries 12-15 add 4/8/12/16 bytes."""
+    lo, hi = state.get(0x201, 0), state.get(0x202, 0)
+    nattr = (hi >> 28) + 1
+    fixed = (hi >> 16) & 0xFFF
+    bufs = []
+    for b in range(12):
+        c2 = state.get(0x205 + 3 * b, 0)
+        count = c2 >> 28
+        if count == 0:
+            continue
+        perm = state.get(0x204 + 3 * b, 0) | (c2 & 0xFFFF) << 32
+        off, items = 0, []
+        for k in range(count):
+            e = perm >> 4 * k & 0xF
+            if e >= 12:
+                off += PAD_BYTES[e]
+                continue
+            v = (lo >> 4 * e if e < 8 else hi >> 4 * (e - 8)) & 0xF
+            es, ne = ATTR_TYPE_SIZE[v & 3], (v >> 2) + 1
+            off = (off + es - 1) // es * es
+            items.append((e, off, es * ne))
+            off += es * ne
+        bufs.append((b, (c2 >> 16) & 0xFF, items, off))
+    return nattr, fixed, bufs
+
+
+def structure_checks(state, pos, elements):
+    """[structure] checks at a draw trigger: the loader and draw registers against each other and against the
+    sequences citro3d writes (C3D_DrawArrays / C3D_DrawElements / C3Di_UpdateContext). Not confirmed as hangs on
+    hardware; each is a state the PICA has no defined behaviour for. Registers a list never wrote are not checked."""
+    out = []
+    S = "[structure] "
+    if 0x202 in state:
+        nattr, fixed, bufs = attr_layout(state)
+        if 0x2B9 in state and (state[0x2B9] & 0xF) != nattr - 1:
+            out.append((pos, S + "VSH_INPUTBUFFER_CONFIG says %d inputs, ATTRIBBUFFERS_FORMAT_HIGH %d attributes"
+                        % ((state[0x2B9] & 0xF) + 1, nattr)))
+        if 0x242 in state and (state[0x242] & 0xF) != nattr - 1:
+            out.append((pos, S + "VSH_NUM_ATTR says %d, ATTRIBBUFFERS_FORMAT_HIGH %d attributes"
+                        % ((state[0x242] & 0xF) + 1, nattr)))
+        loaded = {}
+        for b, stride, items, end in bufs:
+            if stride == 0:
+                out.append((pos, S + "attribute buffer %d: stride 0" % b))
+            elif end > stride:
+                out.append((pos, S + "attribute buffer %d: its attributes end at byte %d (aligned as the loader does), "
+                            "past the stride %d" % (b, end, stride)))
+            for e, off, n in items:
+                if e >= nattr:
+                    out.append((pos, S + "attribute buffer %d loads attribute %d of %d" % (b, e, nattr)))
+                if fixed >> e & 1:
+                    out.append((pos, S + "attribute %d is both fixed and loaded by buffer %d" % (e, b)))
+                if e in loaded:
+                    out.append((pos, S + "attribute %d loaded by buffers %d and %d" % (e, loaded[e], b)))
+                loaded[e] = b
+        if bufs:
+            for e in range(nattr):
+                if not fixed >> e & 1 and e not in loaded:
+                    out.append((pos, S + "attribute %d is neither fixed nor loaded by a buffer" % e))
+    if 0x245 in state and state[0x245] & 1:
+        out.append((pos, S + "draw trigger in configuration mode (START_DRAW_FUNC0 bit 0 is 1)"))
+    if elements:
+        cfg = state.get(0x227, 0)
+        if cfg >> 31 and cfg & 1:
+            out.append((pos, S + "16-bit index buffer at an odd offset (INDEXBUFFER_CONFIG %08X)" % cfg))
+        prim = (state.get(0x25E, 0) >> 8) & 3
+        nv = state.get(R_NUMVERTICES, 0)
+        if prim == 3 and 0x229 in state:
+            if not state[0x229] & 0x100:
+                out.append((pos, S + "geometry-primitive draw without GEOSTAGE_CONFIG bit 8 (C3D_DrawElements sets it)"))
+            if nv % 3:
+                out.append((pos, S + "geometry-primitive (triangle) draw of %d indices, not a multiple of 3" % nv))
+    return out
+
+
+def list_checks(cmds):
+    """[structure] checks over the whole list: VTX_FUNC (post-vertex cache clear) between draws, fixed-attribute
+    writes of three words, immediate-mode vertices complete, and non-finite uniform / fixed-attribute values."""
+    out = []
+    S = "[structure] "
+    state = {}
+    vtx_func_since = True
+    ndraw = 0
+    fix = None  # [pos, words] of a fixed-attribute write (index 0..11)
+    imm = None  # [pos, words, inputs] of an immediate-mode vertex submission (index 0xF)
+    umode32, ubuf = True, []
+    for c in cmds:
+        if c.reg < 0:
+            continue
+        if c.reg in (R_DRAWARRAYS, R_DRAWELEMENTS):
+            if not vtx_func_since:
+                out.append((c.pos, S + "draw %d: no VTX_FUNC write since the draw before (citro3d writes one after each draw)" % ndraw))
+            vtx_func_since = False
+            ndraw += 1
+        if c.reg == 0x231:
+            vtx_func_since = True
+        if c.reg not in (0x232, 0x233, 0x234, 0x235):
+            if fix is not None and fix[1] != 3:
+                out.append((fix[0], S + "fixed attribute write of %d words (3 expected)" % fix[1]))
+            fix = None
+            if imm is not None:
+                if imm[1] % (3 * imm[2]):
+                    out.append((imm[0], S + "immediate-mode submission of %d words: not whole vertices of %d inputs" % (imm[1], imm[2])))
+                imm = None
+        for k, v in enumerate(c.params):
+            r = c.reg + (k if c.consec else 0)
+            if c.mask == 0:
+                continue
+            if r == 0x232:
+                if fix is not None and fix[1] != 3:
+                    out.append((fix[0], S + "fixed attribute write of %d words (3 expected)" % fix[1]))
+                if v & 0xF == 0xF:
+                    imm, fix = [c.pos, 0, (state.get(0x2B9, 0) & 0xF) + 1], None
+                else:
+                    fix = [c.pos, 0]
+                    if (v & 0xF) > 11:
+                        out.append((c.pos, S + "FIXEDATTRIB_INDEX %d (0..11 or 15)" % (v & 0xF)))
+            elif 0x233 <= r <= 0x235:
+                if imm is not None:
+                    imm[1] += 1
+                elif fix is not None:
+                    fix[1] += 1
+                    fix.append(v)
+                    if fix[1] == 3:
+                        a = fix[4] | fix[3] << 32 | fix[2] << 64  # first word holds the highest component (w)
+                        if any((a >> (24 * j) >> 16) & 0x7F == 0x7F for j in range(4)):
+                            out.append((c.pos, S + "fixed attribute value is not finite (float24 %024X)" % a))
+            elif r == 0x2C0:
+                umode32, ubuf = bool(v >> 31), []
+            elif 0x2C1 <= r <= 0x2C8:
+                ubuf.append(v)
+                if umode32 and len(ubuf) == 4:
+                    if any((w >> 23) & 0xFF == 0xFF for w in ubuf):
+                        out.append((c.pos, S + "vertex shader float uniform is not finite (%s)" % " ".join("%08X" % w for w in ubuf)))
+                    ubuf = []
+                elif not umode32 and len(ubuf) == 3:
+                    a = ubuf[0] | ubuf[1] << 32 | ubuf[2] << 64
+                    if any((a >> (24 * j) >> 16) & 0x7F == 0x7F for j in range(4)):
+                        out.append((c.pos, S + "vertex shader float24 uniform is not finite (%024X)" % a))
+                    ubuf = []
+            keep = sum(0xFF << (8 * b) for b in range(4) if not c.mask >> b & 1)
+            state[r] = (state.get(r, 0) & keep) | (v & ~keep & 0xFFFFFFFF)
+    return out
+
+
+def vertex_value_checks(state, mem, n, pos, idxs, first):
+    """[data] with a memory dump: float attributes of the fetched vertices that are NaN or infinite."""
+    out = []
+    if mem is None:
+        return out
+    nattr, fixed, bufs = attr_layout(state)
+    lo, hi = state.get(0x201, 0), state.get(0x202, 0)
+    base = (state.get(0x200, 0) << 3) & 0xFFFFFFFF
+    verts = sorted(set(first + i for i in idxs)) if idxs is not None else range(first, first + state.get(R_NUMVERTICES, 0))
+    for b, stride, items, end in bufs:
+        start = (base + state.get(0x203 + 3 * b, 0)) & 0xFFFFFFFF
+        for e, off, nbytes in items:
+            v = (lo >> 4 * e if e < 8 else hi >> 4 * (e - 8)) & 0xF
+            if v & 3 != 3:
+                continue
+            bad = 0
+            for vi in verts:
+                data = mem.read(start + vi * stride + off, nbytes)
+                if data is None:
+                    continue
+                for w in struct.unpack("<%dI" % (nbytes // 4), data):
+                    if (w >> 23) & 0xFF == 0xFF:
+                        bad += 1
+            if bad:
+                out.append((pos, "[data] draw %d: buffer %d attribute %d: %d float components are NaN or infinite" % (n, b, e, bad)))
     return out
 
 
@@ -647,6 +834,7 @@ def check(cmds, shader=None, collect_only=False, mem=None, draws=None, data=True
             continue
         if c.reg in (R_DRAWARRAYS, R_DRAWELEMENTS):
             findings.extend((p, "%s  (draw %d)" % (m, ndraw)) for p, m in rule_checks(state, shader, c.pos))
+            findings.extend((p, "%s  (draw %d)" % (m, ndraw)) for p, m in structure_checks(state, c.pos, c.reg == R_DRAWELEMENTS))
             info = {} if draws is not None else None
             if data:
                 findings.extend(draw_analysis(state, mem, ndraw, c.pos, c.reg == R_DRAWELEMENTS, info))
@@ -685,6 +873,8 @@ def check(cmds, shader=None, collect_only=False, mem=None, draws=None, data=True
                 off = v & 0x0FFFFFFF
                 if off & 1 and not (v >> 31):
                     findings.append((c.pos, "INDEXBUFFER_CONFIG = %08X: odd offset for 8-bit indices is fine, for 16-bit not (format bit 31 is 0)" % v))
+    if not collect_only:
+        findings.extend(list_checks(cmds))
     return findings
 
 
@@ -761,6 +951,33 @@ def self_test():
     expect("output written .xyzw (good)", shader(0xF) + nv(3) + draw, "")
     expect("output written .xyz only", shader(0xE) + nv(3) + draw, "[documented] vertex shader writes output o1 as .xyz only")
     expect("output written .xy only", shader(0xC) + nv(3) + draw, "as .xy only")
+    # attribute loader: 2 attributes (float3 position, ubyte4 colour) in buffer 0, stride 16; counts in 0x2B9 / 0x242
+    def attrs(n_in=1, stride=16, perm=0x10, count=2, fixed=0xFFC, n_attr=2):
+        return (enc(0x201, [0x0000000D << 4 | 0xB, (n_attr - 1) << 28 | fixed << 16], consec=True) +
+                enc(0x2B9, [0xA0000000 | n_in], mask=0xB) + enc(0x242, [n_in]) +
+                enc(0x203, [0, perm, count << 28 | stride << 16], consec=True))
+    expect("attributes float3+ubyte4 (good)", attrs() + nv(3) + draw, "")
+    expect("input count != attributes", attrs(n_in=2) + nv(3) + draw, "[structure] VSH_INPUTBUFFER_CONFIG says 3 inputs")
+    expect("stride smaller than attributes", attrs(stride=12) + nv(3) + draw, "past the stride 12")
+    expect("stride 0", attrs(stride=0) + nv(3) + draw, "[structure] attribute buffer 0: stride 0")
+    expect("attribute not loaded", attrs(perm=0x0, count=1) + nv(3) + draw, "attribute 1 is neither fixed nor loaded")
+    expect("attribute fixed and loaded", attrs(fixed=0xFFE) + nv(3) + draw, "attribute 1 is both fixed and loaded")
+    elem = enc(N["DRAWELEMENTS"], [1])
+    geo = enc(0x25E, [0x300], mask=2) + enc(0x229, [0x100], mask=2)
+    expect("triangles of 6 indices (good)", geo + nv(6) + elem, "")
+    expect("triangles of 4 indices", geo + nv(4) + elem, "not a multiple of 3")
+    expect("u16 indices at an odd offset", enc(0x227, [0x80000001]) + nv(3) + elem, "16-bit index buffer at an odd offset")
+    expect("draw in configuration mode", enc(0x245, [1], mask=1) + nv(3) + draw, "configuration mode")
+    vf = enc(0x231, [1])
+    expect("VTX_FUNC between draws (good)", nv(3) + draw + vf + draw + vf, "")
+    expect("no VTX_FUNC between draws", nv(3) + draw + draw, "no VTX_FUNC write since the draw before")
+    fx = lambda words: enc(0x232, [1]) + enc(0x233, words, consec=True)
+    expect("fixed attribute of 3 words (good)", fx([0x3F0000, 0, 0]) + nv(3) + draw, "")
+    expect("fixed attribute of 2 words", fx([0, 0]) + nv(3) + draw, "fixed attribute write of 2 words")
+    expect("fixed attribute NaN (w)", fx([0x7F000000, 0, 0]) + nv(3) + draw, "fixed attribute value is not finite")
+    un = lambda w: enc(0x2C0, [0x80000000]) + enc(0x2C1, w)
+    expect("uniform finite (good)", un([0x3F800000, 0, 0, 0]) + nv(3) + draw, "")
+    expect("uniform NaN", un([0x7FC00000, 0, 0, 0]) + nv(3) + draw, "float uniform is not finite")
     print("gpu_cmd_diff self-test: %s" % ("FAILED (%d)" % n_fail if n_fail else "ok"))
     return 1 if n_fail else 0
 

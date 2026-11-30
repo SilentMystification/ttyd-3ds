@@ -605,6 +605,14 @@ int plat_menu_input(uint32_t held, uint32_t down) {
     return plat_options_menu_is_open();
 }
 
+/* "up 1:23:45": time since the app started (svcGetSystemTick, plat_uptime_ms). For the HUD (refreshed twice a
+ * second, so no work of its own per frame) and the Options menu's title row. */
+void plat_uptime_text(char* out, int n) {
+    uint32_t s = plat_uptime_ms() / 1000u;
+    snprintf(out, (size_t)n, "up %lu:%02lu:%02lu", (unsigned long)(s / 3600u), (unsigned long)(s / 60u % 60u),
+             (unsigned long)(s % 60u));
+}
+
 void plat_hud_frame(const PlatHudStats* stats) {
     s_stats = *stats;
     plat_set_map_name(stats->map);
@@ -665,6 +673,14 @@ void plat_hud_frame(const PlatHudStats* stats) {
         }
         snprintf(l[3], sizeof(l[3]), "vram%5lu/%luK%3lu%% big %luK", vused, (unsigned long)VRAM_TOTAL_KB,
                  vused * 100 / VRAM_TOTAL_KB, s_big);
+    }
+    /* the uptime: the free row 2 with FPS only, after QTM on row 5 with full; not with the HUD off */
+    if (mode != PLAT_OPT_HUD_OFF) {
+        char up[24];
+        plat_uptime_text(up, (int)sizeof(up));
+        char* row = mode == PLAT_OPT_HUD_FULL ? l[4] : l[1];
+        size_t n = strlen(row);
+        snprintf(row + n, sizeof(l[0]) - n, "%s%s", n ? "  " : "", up);
     }
     /* the touch hint on row 1, where the line leaves room */
     if (strlen(l[0]) <= 30) {

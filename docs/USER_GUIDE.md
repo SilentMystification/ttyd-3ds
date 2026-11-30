@@ -99,7 +99,7 @@ a note such as **Debug mode applies after Reboot Game**.
 | Controls | C-stick is | C-stick nub (default), or D-pad. With the D-pad as the C-stick the D-pad no longer sends GameCube D-pad presses, and the C-stick nub does nothing |
 | Controls | Reset to defaults | puts the tab back to A, B, X, Y, ZR = Z, L, R, START and the C-stick nub |
 | Display | 3D effect | off or on (default on). Stereoscopic 3D is not in the port yet; the setting is stored for when it is |
-| Display | Bottom screen HUD | off, FPS only (first line only), or full (default; Debug mode only, else FPS only). Only the five HUD lines change; the separators, the log and the build row stay |
+| Display | Bottom screen HUD | off, FPS only (first line, and the time since the game started, "up 1:23:45", on the second), or full (default; Debug mode only, else FPS only; the uptime is then at the end of the fifth line). The menu shows the uptime on its second row too. Only the five HUD lines change; the separators, the log and the build row stay |
 | Display | Texture filter | game (default), linear, mip or nearest. game: the filtering the game itself asks for. linear: smooth (bilinear) textures everywhere. mip: smooth textures plus smaller pre-shrunk copies (mipmaps) of each texture, which calms the shimmer of distant floors and walls on the small top screen; uses about a third more texture memory and makes a texture's first appearance a little slower. nearest: sharp blocky texels, for comparison. Screen effects, text-sized strips and lookup textures always keep the game's own filtering |
 | Display | Quality | auto (default), high or fast. Stored only; later speed features will read it |
 | Sound | Master volume | 0 to 100 percent in steps of 10 (default 100) |

@@ -7,7 +7,7 @@
  * Bottom console rows (1-based, 40 columns; the menu covers the whole screen
  * while it is open, and the HUD and log come back on close, see plat/menu.c):
  *   1        the tab bar, the current tab in [brackets]
- *   2        the current tab's full title, [Close] button
+ *   2        the current tab's full title, the uptime ("up 1:23:45"), [Close] button
  *   3-24     the tab's rows (scrolls when there are more than 22)
  *   26-28    help for the selected row (platform rows)
  *   29       status: the result of the last action, else a pending-restart note
@@ -243,6 +243,9 @@ static void draw(const PlatOptMenu* m) {
     char buf[48];
     snprintf(buf, sizeof(buf), " %s", tab_title(m, s_tab));
     memcpy(line, buf, strlen(buf) < 30 ? strlen(buf) : 30);
+    plat_uptime_text(buf, (int)sizeof(buf));
+    size_t ul = strlen(buf) < 16 ? strlen(buf) : 16;
+    memcpy(line + 30 - ul, buf, ul); /* right-aligned before [ Close ] (tab titles are <= 12 characters) */
     memcpy(line + 31, "[ Close ]", 9);
     put(2, line);
     for (int r = 0; r < VISIBLE; r++) {
@@ -422,8 +425,8 @@ void plat_options_menu_run(void) {
             enter_tab(m, 0); /* Debug mode went off */
             s_redraw = 1;
         }
-        if (++polls % 60 == 0 && tab_page(m, s_tab) < 0) {
-            s_redraw = 1; /* the platform tabs show live states (server address, supervisor): once a second */
+        if (++polls % 60 == 0) {
+            s_redraw = 1; /* once a second: the uptime, and the platform tabs' live states (server address, supervisor) */
         }
         if (s_redraw) {
             draw(m);

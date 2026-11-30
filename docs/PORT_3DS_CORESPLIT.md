@@ -388,3 +388,42 @@ unablated ones (gor_01 243 batches, 4782 lists per frame), so the batch path sta
   decides whether 16.7 is the right line.
 - Core 2 would take about the removed 12-13 ms of words work plus ring decode, plus the render thread and job worker 0;
   the S1 numbers do not measure that side.
+
+## animprejob on B (2026-12-01)
+
+Config B = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1`. Azahar only; the console decides.
+
+**Verify (dev build, `animprejob=2`, frame 1100, cumulative since boot): mismatches 0 in gor_01, pik_00, walk, battle, for `animprewin` 0 and 1.**
+A first run showed mismatches (17 gor_01, 8 walk, 1 battle, all `rawFrame` off by about one frame). Cause: the verify re-run read `gp->renderFieldTime`
+after the vertical-retrace callback (`viPostCallback`) had advanced it; the worker result and the key were right. The verify now skips a hit whose clock
+moved since the key (counted as "clock moved (not compared)"). Normal `animprejob=1` is not affected: a hit needs the clock to equal the key at the call.
+
+Hit rate = hits / animPoseMain calls inside an open window (new counter `calls`):
+
+| scene | win 0 hits / calls | win 1 hits / calls |
+| --- | --- | --- |
+| gor_01 | 2074 / 5769 (36 %) | 2455 / 8354 (29 %) |
+| pik_00 | 1117 / 1322 (85 %) | 2129 / 3561 (60 %) |
+| walk | 2018 / 5829 (35 %) | 730 / 8414 (9 %) |
+| battle | 124 / 372 (33 %) | 159 / 2977 (5 %) |
+
+**Why the rest misses** (new `[ANIMPREJOB] why` and `settle site` log lines):
+- Most losses are not key misses. In gor_01 win 0: 3268 of 5739 submitted poses are settled by an access, all at one site: `animPoseDrawMtx` (the draw in camDraw
+  reads the pose before the game's animPoseMain of this frame, so the early result must be undone). Win 1 starts earlier and settles more (5428 of 8332).
+- Key misses: win 0 render time (the retrace callback moved the clock between window start and the call): gor_01 137, walk 683, battle 7.
+  Win 1: camera at/pos moved between marioStMain and camDraw: walk 1646, gor_01 4, pik_00 3, battle 5. Other key fields: 0.
+- No fix is small and identity-safe: the draw reads the previous state, so the early run would need its own output buffers (double buffering of the pose), not in-place. Not done.
+
+**determ_ab** B vs B+animprejob=1, and B vs B+animprejob=1 animprewin=1, shots 780-785: gor_01 6/6 identical, pik_00 6/6 identical (both variants).
+
+**PERF** (LTO, `gx_perf_ab --repeat 2 --to 960`, `gxthreadstats=60`, core-0 busy ms; animprewin=1 run is a separate A-only run):
+
+| scene | B | B+animprejob=1 | B+animprejob=1 animprewin=1 |
+| --- | --- | --- | --- |
+| gor_01 | 30.4 | 30.8 | 31.2 |
+| pik_00 | 31.4 | 31.5 | 31.9 |
+| walk | 32.4 | 32.9 | 33.9 |
+| battle | 14.4 | 14.4 | 15.2 |
+
+No gain on B in Azahar; busy rises 0.1 to 1.5 ms. The job worker load is not logged. The hit rate caps the saving (about a third of the 7.7 ms poseeval bound,
+less the backup, restore and settle costs). Result: animprejob verifies (0 mismatches) but does not pay on B in Azahar; keep PENDING-CONSOLE or drop it.

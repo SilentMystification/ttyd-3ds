@@ -1,6 +1,7 @@
 /* Vertical blank thread: the GameCube retrace interrupt on the 3DS. */
 #include "plat_internal.h"
 #include "ctrdk/crash.h"
+#include <string.h>
 
 static void (*s_handler)(void);
 static Thread s_thread;
@@ -10,15 +11,64 @@ static volatile uint32_t s_waiters; /* threads in plat_vblank_wait_past: the vbl
 
 uint32_t plat_vblank_count(void) { return s_count; }
 
+/* Retrace wake latency (Debug mode): the tick the vblank thread saw the event, against the tick a thread that
+ * slept for that retrace got running again. Per window: wakes, sum, max, wakes later than 1 ms. */
+static volatile u64 s_vb_tick;
+typedef struct { u32 n, late; u64 sum, max; } WakeAcc;
+static WakeAcc s_wake_game, s_wake_render;
+
+static void wake_note(WakeAcc* a, u64 now) {
+    u64 t = __atomic_load_n(&s_vb_tick, __ATOMIC_ACQUIRE);
+    if (t == 0 || now < t) {
+        return;
+    }
+    u64 d = now - t;
+    a->n++;
+    a->sum += d;
+    if (d > a->max) {
+        a->max = d;
+    }
+    if (d > SYSCLOCK_ARM11 / 1000u) {
+        a->late++;
+    }
+}
+
+/* The game thread, right after VIWaitForRetrace's wait slept and returned. */
+void plat_vblank_wake_game(uint64_t now) {
+    if (plat_debug()) {
+        wake_note(&s_wake_game, now);
+    }
+}
+
+/* The vblank thread, once per window (reads and clears; the writers are racy, for the log only). Times in us. */
+void plat_vblank_wake_take(PlatWake* game, PlatWake* render) {
+    const u32 us = SYSCLOCK_ARM11 / 1000000u;
+    WakeAcc* src[2] = {&s_wake_game, &s_wake_render};
+    PlatWake* dst[2] = {game, render};
+    for (int i = 0; i < 2; i++) {
+        WakeAcc a = *src[i];
+        memset(src[i], 0, sizeof(WakeAcc));
+        dst[i]->n = a.n;
+        dst[i]->late = a.late;
+        dst[i]->avg_us = a.n ? (u32)(a.sum / a.n / us) : 0;
+        dst[i]->max_us = (u32)(a.max / us);
+    }
+}
+
 void plat_vblank_wait_past(uint32_t count) {
     if (s_thread == NULL) {
         gspWaitForVBlank();
         return;
     }
     __atomic_add_fetch(&s_waiters, 1, __ATOMIC_SEQ_CST);
+    int slept = 0;
     /* WAIT_IF_LESS_THAN compares signed: s_count wraps after 2^31 vblanks (414 days) */
     while ((s32)(__atomic_load_n(&s_count, __ATOMIC_SEQ_CST) - count) <= 0) {
         syncArbitrateAddress((s32*)&s_count, ARBITRATION_WAIT_IF_LESS_THAN, (s32)(count + 1));
+        slept = 1;
+    }
+    if (slept && plat_debug()) {
+        wake_note(&s_wake_render, svcGetSystemTick());
     }
     __atomic_sub_fetch(&s_waiters, 1, __ATOMIC_SEQ_CST);
 }
@@ -41,6 +91,7 @@ static void vblank_thread(void* arg) {
                    (unsigned long)((nowt - last) / (SYSCLOCK_ARM11 / 1000u)), (unsigned long)(s_count + 1));
         }
         last = nowt;
+        __atomic_store_n(&s_vb_tick, nowt, __ATOMIC_RELEASE);
         __atomic_add_fetch(&s_count, 1, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&s_waiters, __ATOMIC_SEQ_CST) != 0) {
             syncArbitrateAddress((s32*)&s_count, ARBITRATION_SIGNAL, -1);

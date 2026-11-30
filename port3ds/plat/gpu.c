@@ -2919,7 +2919,8 @@ static void vsh_apply_layout(const void* stream, u32 layout, C3D_AttrInfo* ai, C
     for (int i = 0; i < n; i++) {
         int a = order[i];
         if (a == 0) {
-            AttrInfo_AddLoader(ai, 0, (layout & PLAT_VSH_POS_S16) ? GPU_SHORT : GPU_FLOAT, 3);
+            AttrInfo_AddLoader(ai, 0, (layout & PLAT_VSH_POS_S16) ? GPU_SHORT : GPU_FLOAT,
+                              (layout & PLAT_VSH_POS_S16) && !plat_vsh_stride_old ? 4 : 3);
         } else if (a == 1) {
             AttrInfo_AddLoader(ai, 1, GPU_UNSIGNED_BYTE, 4);
         } else if (a == 5) {
@@ -7777,7 +7778,10 @@ void plat_gpu_place_manifest(void) {
     }
 }
 
+int plat_vsh_stride_old; /* switch vstrideold, see gpu.h */
+
 void plat_gpu_init(void) {
+    plat_vsh_stride_old = plat_switch_int("vstrideold", 0) != 0;
     s_gpuclean = plat_switch_int("gpuclean", 0) != 0;
     s_gpustore = s_gpuclean || plat_switch_int("gpustore", 0) != 0;
     s_peekinval = plat_switch_int("peekinval", 0) != 0;

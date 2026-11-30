@@ -9,19 +9,23 @@
  * cache is keyed by image address, format, size and palette. Game code
  * rewrites some textures in place (fonts, generated images), so an entry is
  * re-validated by a hash of its texels the first time it is used in a
- * frame; entries unused for 120 frames are freed. Textures made by
- * GXCopyTex are GPU render targets and are used directly.
+ * frame; entries unused for 120 frames are freed (a miss converts again from
+ * game memory). Textures made by GXCopyTex are GPU render targets and are
+ * used directly; they are not aged out (CopyEntry).
  */
 #include <malloc.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "gx_internal.h"
+#include "gx_texenc.h"
 #include "plat/job.h"
 #include "plat/memstable.h"
 #include "plat/options.h"
 #include "plat/plat.h"
+#include "plat/thread.h"
 #include "gx_div.h"
 
 _Static_assert(sizeof(GxTexObj) <= sizeof(GXTexObj), "GxTexObj must fit GXTexObj");
@@ -52,7 +56,7 @@ typedef struct {
  * the generation is unchanged the per-frame hash is skipped. Memory the game writes without DCFlushRange is
  * not revoked by a report; texverify=1 hashes anyway and counts trust decisions the hash contradicts
  * (texstats "stale", must be 0). */
-static int s_trust_on = 1, s_verify, s_copy_evict = 1; /* switch copyevict: per-frame age eviction of copy slots */
+static int s_trust_on = 1, s_verify, s_copy_evict; /* switch copyevict: age eviction of copy slots (CopyEntry) */
 static unsigned s_st_trusted, s_st_stale, s_st_grants;
 
 /* Per cache entry, parallel to s_cache but on the heap (the exe's static data must stay under 16 MB). */
@@ -120,15 +124,61 @@ typedef struct {
 } Census;
 static Census* s_cen; /* heap, only with texcensus */
 
-/* Copies made by GXCopyTex: destination address -> render-target texture. */
+/* Copies made by GXCopyTex: destination address -> render-target texture.
+ *
+ * The port's GXCopyTex never writes game memory: the result stays in the PICA target, and a draw that samples
+ * the destination address gets the target. So an entry is the only copy of those pixels, and it must live as long
+ * as the game can sample the address (texlife, docs in gx_tex_mem_event below):
+ *   - no age eviction (switch copyevict: 0 default; 1 the old one, copies over 128x128 unused 120 frames are
+ *     dropped; 2 test aid: every copy unused 120 frames is read back into game memory and dropped; 3 test aid:
+ *     every copy is read back and dropped at the end of the first frame that sampled it);
+ *   - the memory reports end or move an entry: a fill (disc data over it) drops it; a release (the heap freed the
+ *     block or gave it to a new owner) marks it released, and a later write or fill over a released entry drops it
+ *     (a write over a live entry is the heap's own flush, kept); a released entry not sampled for 120 frames is
+ *     dropped; a move (heap compaction, plat_memstable_move) moves it with the bytes; a new copy over the bytes
+ *     of a released entry drops it (over a live one it is kept: a target cannot hold part of another copy, and
+ *     the older picture is closer than the stale bytes in game memory);
+ *   - when an entry must go while the game may still sample it (all slots in use, no memory for a new target),
+ *     it is read back (switch copyreadback, default 1): the target's pixels are written to the destination in the
+ *     GameCube layout, so the normal texture path decodes the same picture from game memory. */
 typedef struct {
     const void* addr;
     u32 handle;
-    u16 w, h;
-    u8 fmt;
+    u16 w, h;       /* the target (power of two) */
+    u16 gw, gh;     /* the GX copy size */
+    u32 bytes;      /* game memory the copy covers (its format's size, or the sampled format's when larger) */
+    u8 fmt;         /* GX copy format */
+    u8 samp_fmt;    /* GX format a draw last sampled the address as; 0xFF: not sampled yet */
+    u8 released;    /* the memory was released (memstable) since the copy */
     u32 last_frame; /* last frame the slot was made or sampled */
+    u32 rel_frame;  /* frame of the release */
 } CopyEntry;
-static CopyEntry s_copies[64];
+#define COPY_SLOTS 64
+static CopyEntry s_copies[COPY_SLOTS];
+static int s_copy_readback = 1;
+static int s_copy_stats; /* switch copystats=N: the registry counters every N frames */
+static struct {
+    unsigned hits, made, recycled, miss_gone, readbacks, readback_fail, inval_fill, inval_write, inval_new, inval_rel_aged,
+        releases, write_kept, moved, queued, aged;
+} s_cs;
+/* addresses of entries dropped while not released and not read back (a later lookup of one is a miss that may
+ * show stale memory: copystats counts it) */
+static const void* s_gone[16];
+static u32 s_gone_n;
+/* span of the registered copies (racy prefilter for the memory reports, any thread) */
+static uintptr_t s_env_lo = UINTPTR_MAX, s_env_hi;
+/* reports from other threads, applied by the translating side */
+typedef struct {
+    u8 kind;
+    uintptr_t a, src;
+    u32 n;
+} CopyEv;
+static CopyEv s_q[32];
+static u32 s_qn; /* atomic; under s_qlock */
+static int s_q_over;
+static uintptr_t s_q_over_lo, s_q_over_hi;
+static PlatMutex* s_qlock;
+static __thread int s_in_registry; /* the registry is being changed on this (translating) thread: own reports ignored */
 
 /* ---- texstats=N: measurement of the per-frame texture re-validation ----
  * Every N frames logs the hashes made, bytes hashed, cache lookups and hash
@@ -1104,10 +1154,29 @@ static u32 hash_bytes_raw(const u8* p, u32 n) {
     return h;
 }
 
+/* ---- Upload failures (no texture memory): back-off ----
+ * A texture that could not be made is not tried again (decode, conversion, allocation, and the purge with its GPU
+ * sync below) until the textures freed since then add up to its size, or 300 frames passed. Before, every frame
+ * decoded it again, failed, freed every texture not used in that frame and synced with the GPU, and the next frame
+ * converted all of those again (console build #790: a 608x480 CMPR picture, 2 MB as RGBA8, linear memory with no
+ * 2 MB block). */
+#define FAIL_SLOTS 8
+static struct {
+    const void* image;
+    u16 w, h;
+    u8 fmt;
+    u32 frame, freed_kb, need_kb;
+} s_fail[FAIL_SLOTS];
+static u32 s_freed_kb; /* texture memory freed so far (KB) */
+static struct {
+    unsigned fails, skipped, purges;
+} s_tfail;
+
 static void entry_free(CacheEntry* e) {
     if (e->handle != 0) {
         plat_gpu_tex_free(e->handle);
         CacheExtra* x = &s_x[e - s_cache];
+        s_freed_kb += (x->bytes0 + x->bytes_mip) >> 10;
         s_live_n--;
         s_live_bytes -= x->bytes0 + x->bytes_mip;
         s_live_mip -= x->bytes_mip;
@@ -1284,6 +1353,9 @@ static PreTex* pre_find(const void* image, u16 w, u16 h, u8 fmt) {
 void GXPrefetchTexPort(const void* image, u16 w, u16 h, u32 format, int has_clut) {
     if (!s_async || s_pre == NULL || image == NULL || s_mode == TF_MIP) {
         return;
+    }
+    if (gx_rec_mode != 0 && !gx_tls_translator) {
+        return; /* gxthread=1..3: s_pre is the translator's (pre_take, pre_frame_end); a hint is only a hint */
     }
     s_as.calls++;
     if (has_clut) {
@@ -1477,8 +1549,8 @@ static int fast_try(const GxTexObj* t, u16* out_w, u16* out_h, u32* handle, u32*
     }
     if (f->kind == 2) {
         CopyEntry* c = &s_copies[f->idx];
-        if (c->addr != t->image || c->handle == 0) {
-            return 0;
+        if (c->addr != t->image || c->handle == 0 || c->samp_fmt != t->format) {
+            return 0; /* (a new sampled format: the full lookup notes it) */
         }
         if (s_fast_mode == 1) {
             c->last_frame = s_frame;
@@ -1488,6 +1560,7 @@ static int fast_try(const GxTexObj* t, u16* out_w, u16* out_h, u32* handle, u32*
         *handle = c->handle;
         *levels = 0;
         *copy = 1;
+        s_cs.hits += s_copy_stats != 0 && s_fast_mode == 1;
         return 1;
     }
     CacheEntry* e = &s_cache[f->idx];
@@ -1533,8 +1606,280 @@ static void fast_record(const GxTexObj* t) {
     f->cgen = s_copy_gen;
 }
 
+/* ---- Copy registry (CopyEntry): lifetime ---- */
+
+static inline uintptr_t copy_end(const CopyEntry* c) { return (uintptr_t)c->addr + c->bytes; }
+
+static void copy_changed(void) {
+    s_copy_gen++;        /* the fast cache's hits are looked up again */
+    gx_dirty |= GXD_TEX; /* gxdirty: the texture units are looked up again */
+}
+
+static void copy_env_add(const CopyEntry* c) {
+    uintptr_t a = (uintptr_t)c->addr, b = copy_end(c);
+    if (a < __atomic_load_n(&s_env_lo, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&s_env_lo, a, __ATOMIC_RELAXED);
+    }
+    if (b > __atomic_load_n(&s_env_hi, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&s_env_hi, b, __ATOMIC_RELAXED);
+    }
+}
+
+static void copy_env_rebuild(void) {
+    uintptr_t lo = UINTPTR_MAX, hi = 0;
+    for (int i = 0; i < COPY_SLOTS; i++) {
+        const CopyEntry* c = &s_copies[i];
+        if (c->handle != 0) {
+            lo = (uintptr_t)c->addr < lo ? (uintptr_t)c->addr : lo;
+            hi = copy_end(c) > hi ? copy_end(c) : hi;
+        }
+    }
+    __atomic_store_n(&s_env_lo, lo, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_env_hi, hi, __ATOMIC_RELAXED);
+}
+
+/* Frees the slot. `gone`: the game may still sample the address and its pixels were not read back. */
+static void copy_drop(CopyEntry* c, int gone) {
+    if (c->handle == 0) {
+        return;
+    }
+    if (gone) {
+        s_gone[s_gone_n++ & 15] = c->addr;
+    }
+    plat_gpu_tex_free(c->handle);
+    c->handle = 0;
+    c->addr = NULL;
+    copy_changed();
+}
+
+/* The GameCube layout the read-back writes: the format the game sampled the address as, else the copy format's
+ * memory layout (GX_CTF_* and the Z formats by their texel size). 0xFF: none the encoder has. */
+static u32 copy_layout(const CopyEntry* c) {
+    u32 f = c->samp_fmt;
+    if (f == 0xFF || f == GX_TF_C4 || f == GX_TF_C8 || f == GX_TF_C14X2 || f == GX_TF_CMPR) {
+        f = c->fmt; /* not sampled yet, or through a palette or as CMPR: the copy's own layout */
+    }
+    if (f <= GX_TF_RGBA8) {
+        return f;
+    }
+    u32 lo = f & 0xFu;
+    if ((f & _GX_TF_CTF) || (f & _GX_TF_ZTF)) {
+        if (lo <= GX_TF_RGBA8) {
+            return lo; /* R4 -> I4, RA4 -> IA4, RA8 / Z16 -> IA8, YUVA8 / Z24X8 -> RGBA8, Z8 -> I8 */
+        }
+        if (lo >= 0x7 && lo <= 0xA) {
+            return GX_TF_I8; /* A8, R8, G8, B8, Z8M, Z8L */
+        }
+        if (lo == 0xB || lo == 0xC) {
+            return GX_TF_IA8; /* RG8, GB8, Z16L */
+        }
+    }
+    return 0xFF;
+}
+
+/* Writes the target's pixels to the copy's game memory in the GameCube layout (the CPU then owns them: the normal
+ * texture path decodes them). Translating side; waits for the GPU. Returns 1 when written. */
+static int copy_readback(CopyEntry* c) {
+    u32 lf = copy_layout(c);
+    u32 need = lf != 0xFF ? gx_texenc_size(c->gw, c->gh, lf) : 0;
+    if (need == 0 || need > c->bytes || c->gw == 0 || c->gh == 0 || c->w > 1024 || c->h > 1024) {
+        s_cs.readback_fail++;
+        return 0;
+    }
+    u8* px = s_rgba; /* the decode scratch: free on the translating side between conversions */
+    if (plat_gpu_tex_read(c->handle, px, c->w, c->h) == 0) {
+        s_cs.readback_fail++;
+        return 0;
+    }
+    /* the target holds the copy stretched over its whole size (copyfull=1) or at 1:1 from the corner: nearest
+     * texel per GX texel, in place (each source index is at or after the index written) */
+    const int full = plat_gpu_copy_fills_target();
+    const u32 sx = full ? ((u32)c->w << 16) / c->gw : 1u << 16, sy = full ? ((u32)c->h << 16) / c->gh : 1u << 16;
+    for (u32 y = 0; y < c->gh; y++) {
+        u32 ty = (y * sy + (sy >> 1)) >> 16;
+        ty = ty < c->h ? ty : c->h - 1u;
+        for (u32 x = 0; x < c->gw; x++) {
+            u32 tx = (x * sx + (sx >> 1)) >> 16;
+            tx = tx < c->w ? tx : c->w - 1u;
+            memmove(px + ((size_t)y * c->gw + x) * 4, px + ((size_t)ty * c->w + tx) * 4, 4);
+        }
+    }
+    gx_texenc_rgba8(px, c->gw, c->gh, lf, (u8*)c->addr);
+    s_in_registry++;
+    plat_memstable_write(c->addr, need); /* the texture cache's trust in this memory ends */
+    s_in_registry--;
+    s_cs.readbacks++;
+    if (s_copy_stats) {
+        PLOG_I("texlife: copy %p %ux%u fmt %u read back as fmt %u (%u bytes)", c->addr, (unsigned)c->gw,
+               (unsigned)c->gh, (unsigned)c->fmt, (unsigned)lf, (unsigned)need);
+    }
+    return 1;
+}
+
+/* An entry must go while the game may still sample it: read back unless released, then freed. */
+static void copy_evict(CopyEntry* c) {
+    int kept = c->released || (s_copy_readback && copy_readback(c));
+    copy_drop(c, !kept);
+}
+
+static void copy_apply(int kind, uintptr_t a, u32 n, uintptr_t src) {
+    uintptr_t b = a + n < a ? UINTPTR_MAX : a + n;
+    int changed = 0;
+    s_in_registry++;
+    if (kind == GX_MEM_MOVE) {
+        /* the entries inside [src, src + n) move by a - src; the others over [a, b) are overwritten */
+        u8 moving[COPY_SLOTS];
+        uintptr_t se = src + n;
+        for (int i = 0; i < COPY_SLOTS; i++) {
+            CopyEntry* c = &s_copies[i];
+            moving[i] = c->handle != 0 && (uintptr_t)c->addr >= src && copy_end(c) <= se;
+            if (c->handle != 0 && !moving[i] && (uintptr_t)c->addr < b && a < copy_end(c)) {
+                copy_drop(c, 0);
+                s_cs.inval_write++;
+            }
+        }
+        for (int i = 0; i < COPY_SLOTS; i++) {
+            if (moving[i]) {
+                CopyEntry* c = &s_copies[i];
+                c->addr = (const void*)((uintptr_t)c->addr + (a - src));
+                copy_env_add(c);
+                s_cs.moved++;
+                changed = 1;
+            }
+        }
+    } else {
+        for (int i = 0; i < COPY_SLOTS; i++) {
+            CopyEntry* c = &s_copies[i];
+            if (c->handle == 0 || (uintptr_t)c->addr >= b || copy_end(c) <= a) {
+                continue;
+            }
+            if (kind == PLAT_MEMSTABLE_FILL) {
+                copy_drop(c, 0); /* new data from the disc: what the game samples now */
+                s_cs.inval_fill++;
+            } else if (kind == PLAT_MEMSTABLE_RELEASE) {
+                if (!c->released) {
+                    c->released = 1;
+                    s_cs.releases++;
+                }
+                c->rel_frame = s_frame;
+            } else if (c->released) {
+                copy_drop(c, 0); /* the freed memory's new owner wrote it */
+                s_cs.inval_write++;
+            } else {
+                s_cs.write_kept++; /* a flush over a live copy (the heap's own after a compaction) */
+            }
+        }
+    }
+    if (changed) {
+        copy_changed();
+    }
+    s_in_registry--;
+}
+
+/* Reports queued by other threads. Translating side. */
+static void copy_drain(void) {
+    CopyEv q[32];
+    u32 n;
+    int over;
+    uintptr_t olo, ohi;
+    plat_mutex_lock(s_qlock);
+    n = s_qn;
+    memcpy(q, s_q, n * sizeof(CopyEv));
+    over = s_q_over;
+    olo = s_q_over_lo;
+    ohi = s_q_over_hi;
+    s_q_over = 0;
+    __atomic_store_n(&s_qn, 0, __ATOMIC_RELEASE);
+    plat_mutex_unlock(s_qlock);
+    for (u32 i = 0; i < n; i++) {
+        copy_apply(q[i].kind, q[i].a, q[i].n, q[i].src);
+    }
+    if (over) {
+        copy_apply(PLAT_MEMSTABLE_FILL, olo, (u32)(ohi - olo), 0); /* the queue was full: its span, as new data */
+    }
+}
+
+static inline void copy_drain_check(void) {
+    if (__builtin_expect(__atomic_load_n(&s_qn, __ATOMIC_ACQUIRE) != 0 || s_q_over, 0)) {
+        copy_drain();
+    }
+}
+
+void gx_tex_mem_event(int kind, const void* p, u32 n, const void* src) {
+    uintptr_t a = (uintptr_t)p, b = a + n, lo = __atomic_load_n(&s_env_lo, __ATOMIC_RELAXED),
+              hi = __atomic_load_n(&s_env_hi, __ATOMIC_RELAXED);
+    if (n == 0 || s_in_registry) {
+        return;
+    }
+    /* a move matters where the bytes come from (an entry moves) and where they go (an entry is overwritten) */
+    int hit = a < hi && lo < b;
+    if (kind == GX_MEM_MOVE) {
+        hit |= (uintptr_t)src < hi && lo < (uintptr_t)src + n;
+    }
+    if (!hit) {
+        return;
+    }
+    if (gx_rec_quiesce()) {
+        copy_apply(kind, a, n, (uintptr_t)src);
+        return;
+    }
+    if (s_qlock == NULL) {
+        return;
+    }
+    plat_mutex_lock(s_qlock);
+    if (s_qn < sizeof(s_q) / sizeof(s_q[0])) {
+        s_q[s_qn] = (CopyEv){(u8)kind, a, (uintptr_t)src, n};
+        __atomic_store_n(&s_qn, s_qn + 1, __ATOMIC_RELEASE);
+    } else {
+        uintptr_t ea = kind == GX_MEM_MOVE && (uintptr_t)src < a ? (uintptr_t)src : a;
+        uintptr_t eb = kind == GX_MEM_MOVE && (uintptr_t)src + n > b ? (uintptr_t)src + n : b;
+        if (!s_q_over) {
+            s_q_over_lo = ea;
+            s_q_over_hi = eb;
+        }
+        s_q_over_lo = ea < s_q_over_lo ? ea : s_q_over_lo;
+        s_q_over_hi = eb > s_q_over_hi ? eb : s_q_over_hi;
+        s_q_over = 1;
+    }
+    s_cs.queued++;
+    plat_mutex_unlock(s_qlock);
+}
+
+/* A draw samples the copy as GX format t->format: the read-back's layout, and the game memory that covers. */
+static void copy_note_sample(CopyEntry* c, const GxTexObj* t) {
+    c->samp_fmt = (u8)t->format;
+    u32 sb = GXGetTexBufferSize(t->width, t->height, t->format, GX_FALSE, 0);
+    if (sb > c->bytes) {
+        c->bytes = sb;
+        copy_env_add(c);
+    }
+}
+
+/* A slot for a new copy at addr that no entry holds: an empty one, else one the game freed, else the least
+ * recently sampled (evicted: read back). Never NULL. */
+static CopyEntry* copy_slot_for_new(void) {
+    CopyEntry *empty = NULL, *rel = NULL, *lru = NULL;
+    for (int i = 0; i < COPY_SLOTS; i++) {
+        CopyEntry* c = &s_copies[i];
+        if (c->handle == 0) {
+            empty = empty ? empty : c;
+        } else if (c->released) {
+            rel = rel == NULL || c->rel_frame < rel->rel_frame ? c : rel;
+        } else if (lru == NULL || (s32)(c->last_frame - lru->last_frame) < 0) {
+            lru = c;
+        }
+    }
+    if (empty) {
+        return empty;
+    }
+    CopyEntry* v = rel ? rel : lru;
+    copy_evict(v);
+    return v;
+}
+
 /* Converts (or finds) the texture of texture map slot `map`. */
 static u32 handle_for_full(int map, u16* out_w, u16* out_h) {
+    copy_drain_check();
     if (!s_fast_mode) {
         return handle_for_impl(map, out_w, out_h);
     }
@@ -1595,15 +1940,32 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
     if (t->image == NULL || t->width == 0 || t->height == 0 || t->width > 1024 || t->height > 1024) {
         return 0;
     }
-    for (int i = 0; i < (int)(sizeof(s_copies) / sizeof(s_copies[0])); i++) {
-        if (s_copies[i].addr == t->image && s_copies[i].handle != 0) {
-            *out_w = s_copies[i].w;
-            *out_h = s_copies[i].h;
-            s_copies[i].last_frame = s_frame;
+    for (int i = 0; i < COPY_SLOTS; i++) {
+        CopyEntry* c = &s_copies[i];
+        if (c->addr == t->image && c->handle != 0) {
+            if (__builtin_expect(c->samp_fmt != t->format, 0)) {
+                copy_note_sample(c, t);
+            }
+            *out_w = c->w;
+            *out_h = c->h;
+            c->last_frame = s_frame;
             s_last.copy = 1;
             s_found_kind = 2;
             s_found_idx = i;
-            return s_copies[i].handle;
+            s_cs.hits += s_copy_stats != 0;
+            return c->handle;
+        }
+    }
+    if (__builtin_expect(s_copy_stats != 0 && s_gone_n != 0, 0)) {
+        for (u32 i = 0; i < 16; i++) {
+            if (s_gone[i] == t->image) {
+                if (s_cs.miss_gone++ < 8) {
+                    PLOG_W("texlife: %p sampled after its copy was dropped without a read-back (%ux%u fmt %u)",
+                           t->image, (unsigned)t->width, (unsigned)t->height, (unsigned)t->format);
+                }
+                s_gone[i] = NULL;
+                break;
+            }
         }
     }
     s_st_lookups += s_stats_every != 0;
@@ -1667,6 +2029,17 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
             return e->handle;
         }
     }
+    for (u32 i = 0; i < FAIL_SLOTS; i++) {
+        if (s_fail[i].image == t->image && s_fail[i].w == t->width && s_fail[i].h == t->height &&
+            s_fail[i].fmt == t->format) {
+            if (s_frame - s_fail[i].frame < 300 && s_freed_kb - s_fail[i].freed_kb < s_fail[i].need_kb) {
+                s_tfail.skipped++;
+                return 0; /* drawn without it, as when it failed */
+            }
+            s_fail[i].image = NULL; /* try again */
+            break;
+        }
+    }
     if (free_e == NULL) {
         /* evict the least recently used of the probe window */
         CacheEntry* lru = &s_cache[slot];
@@ -1709,11 +2082,13 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
         s_tf.t_conv += plat_ticks() - tu0;
     }
     if (e->handle == 0) {
-        /* texture memory full: free everything not used this frame, retry. At most once per frame: a second
-         * miss in the same frame would free nothing new and repeat the full GPU sync every state rebuild. */
-        static u32 s_reclaim_frame = ~0u;
-        if (s_reclaim_frame != (u32)s_frame) {
-            s_reclaim_frame = (u32)s_frame;
+        /* texture memory full: free everything not used this frame, retry. At most once in 120 frames: a purge
+         * costs a full GPU sync and the conversion of every texture it freed again (the failed texture itself is
+         * not tried again until memory was freed: s_fail). */
+        static u32 s_reclaim_frame;
+        if (s_reclaim_frame == 0 || s_frame - s_reclaim_frame >= 120) {
+            s_reclaim_frame = s_frame;
+            s_tfail.purges++;
             for (int i = 0; i < CACHE_SIZE; i++) {
                 if (s_cache[i].handle && s_cache[i].last_frame != s_frame) {
                     entry_free(&s_cache[i]);
@@ -1727,11 +2102,24 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
         if (e->handle == 0) {
             /* A texture that cannot be made is not worth a crash (hardware build #461: a 608x480 texture in the
              * opening demo with linear memory fragmented): the draw goes without it. */
-            static u32 s_fail_logged;
+            static u32 s_fail_logged, s_fail_next;
+            s_tfail.fails++;
             if (s_fail_logged++ < 8) {
                 PLOG_E("GX: no texture memory for a %ux%u texture (image %p, fmt %u): drawn without it",
                        t->width, t->height, t->image, (unsigned)t->format);
+            } else if (s_frame >= s_fail_next) {
+                s_fail_next = s_frame + 600;
+                PLOG_W("GX: texture uploads failed %u times so far (retries held back %u, purges %u)", s_tfail.fails,
+                       s_tfail.skipped, s_tfail.purges);
             }
+            u32 fi = s_tfail.fails % FAIL_SLOTS;
+            s_fail[fi].image = t->image;
+            s_fail[fi].w = t->width;
+            s_fail[fi].h = t->height;
+            s_fail[fi].fmt = (u8)t->format;
+            s_fail[fi].frame = s_frame;
+            s_fail[fi].freed_kb = s_freed_kb;
+            s_fail[fi].need_kb = (pow2(t->width) * pow2(t->height) * 4u) >> 10;
             memset(e, 0, sizeof(*e));
             memset(xe, 0, sizeof(*xe));
             s_last.levels = 0;
@@ -1945,16 +2333,47 @@ void gx_tex_frame_end(void) {
             entry_free(&s_cache[i]);
         }
     }
-    for (int i = 0; i < (int)(sizeof(s_copies) / sizeof(s_copies[0])); i++) {
-        /* Only big copies age out: the game keeps a pointer to a small copy (extdrv's crowd sprites: one texture
-         * per animation frame, sampled again many frames later) and a freed target would sample stale memory. */
-        if (s_copy_evict && s_copies[i].handle && s_frame - s_copies[i].last_frame > EVICT_FRAMES &&
-            (u32)s_copies[i].w * s_copies[i].h > 128u * 128u) {
-            plat_gpu_tex_free(s_copies[i].handle);
-            s_copies[i].handle = 0;
-            s_copies[i].addr = NULL;
-            s_copy_gen++;
+    copy_drain_check();
+    int env = 0;
+    for (int i = 0; i < COPY_SLOTS; i++) {
+        CopyEntry* c = &s_copies[i];
+        if (c->handle == 0) {
+            continue;
         }
+        u32 idle = s_frame - c->last_frame;
+        if (c->released) {
+            /* freed by the game and not sampled since: its memory is the heap's again */
+            if (idle > EVICT_FRAMES && s_frame - c->rel_frame > EVICT_FRAMES) {
+                copy_drop(c, 0);
+                s_cs.inval_rel_aged++;
+                env = 1;
+            }
+        } else if (s_copy_evict == 1 && idle > EVICT_FRAMES && (u32)c->w * c->h > 128u * 128u) {
+            copy_drop(c, 1); /* copyevict=1: the old age eviction (the miss decodes stale memory) */
+            s_cs.aged++;
+            env = 1;
+        } else if ((s_copy_evict == 2 && idle > EVICT_FRAMES) || (s_copy_evict == 3 && c->samp_fmt != 0xFF)) {
+            copy_evict(c); /* copyevict=2 (test aid): the read-back path */
+            s_cs.aged++;
+            env = 1;
+        }
+    }
+    if (env) {
+        copy_env_rebuild();
+    }
+    if (s_copy_stats && s_frame % (u32)s_copy_stats == 0) {
+        unsigned live = 0, rel = 0;
+        for (int i = 0; i < COPY_SLOTS; i++) {
+            live += s_copies[i].handle != 0;
+            rel += s_copies[i].handle != 0 && s_copies[i].released;
+        }
+        PLOG_I("texlife: frame %u copies %u (released %u) | hits %u made %u recycled %u | misses after a drop %u | "
+               "read-backs %u (failed %u) | invalidations fill %u write %u overwritten %u released+idle %u aged %u | "
+               "releases %u writes kept %u moves %u queued %u | uploads failed %u held back %u purges %u",
+               (unsigned)s_frame, live, rel, s_cs.hits, s_cs.made, s_cs.recycled, s_cs.miss_gone, s_cs.readbacks,
+               s_cs.readback_fail, s_cs.inval_fill, s_cs.inval_write, s_cs.inval_new, s_cs.inval_rel_aged, s_cs.aged,
+               s_cs.releases, s_cs.write_kept, s_cs.moved, s_cs.queued, s_tfail.fails, s_tfail.skipped,
+               s_tfail.purges);
     }
     s_uploads = 0;
 }
@@ -1965,48 +2384,67 @@ u32 gx_tex_uploads_this_frame(void) { return s_uploads; }
 
 /* Registers a GXCopyTex destination; returns the render-target handle. */
 u32 gx_tex_copy_target(const void* addr, u16 w, u16 h, u8 fmt) {
+    copy_drain_check();
+    const u16 pw = (u16)pow2(w), ph = (u16)pow2(h);
+    const u32 pfmt = fmt == GX_TF_RGB565 ? PLAT_TEXFMT_RGB565 : PLAT_TEXFMT_RGBA8;
+    const u32 bytes = GXGetTexBufferSize(w, h, fmt, GX_FALSE, 0);
+    const uintptr_t a = (uintptr_t)addr, b = a + bytes;
     CopyEntry* slot = NULL;
-    for (int i = 0; i < (int)(sizeof(s_copies) / sizeof(s_copies[0])); i++) {
-        if (s_copies[i].addr == addr) {
-            slot = &s_copies[i];
-            break;
+    CopyEntry* recycle = NULL;
+    s_in_registry++;
+    for (int i = 0; i < COPY_SLOTS; i++) {
+        CopyEntry* c = &s_copies[i];
+        if (c->handle == 0) {
+            continue;
         }
-        if (slot == NULL && s_copies[i].handle == 0) {
-            slot = &s_copies[i];
+        if (c->addr == addr) {
+            slot = c;
+        } else if (c->released && (uintptr_t)c->addr < b && a < copy_end(c)) {
+            copy_drop(c, 0); /* freed memory a new copy writes over */
+            s_cs.inval_new++;
+        } else if (c->released && c->w == pw && c->h == ph && (c->fmt == GX_TF_RGB565) == (fmt == GX_TF_RGB565) &&
+                   s_frame - c->last_frame > 1 && (recycle == NULL || c->rel_frame < recycle->rel_frame)) {
+            recycle = c; /* freed by the game, not sampled this frame or the last: its target is reused */
         }
+    }
+    if (slot == NULL && recycle != NULL) {
+        slot = recycle;
+        s_cs.recycled++;
     }
     if (slot == NULL) {
-        slot = &s_copies[0];
+        slot = copy_slot_for_new();
     }
-    u16 pw = (u16)pow2(w), ph = (u16)pow2(h);
     if (slot->addr != addr || slot->handle == 0) {
-        s_copy_gen++; /* a new address joins the registry: the fast cache's non-copy hits may be shadowed */
+        copy_changed(); /* a new address joins the registry: the fast cache's non-copy hits may be shadowed */
     }
-    if (slot->handle != 0 && (slot->addr != addr || slot->w != pw || slot->h != ph || slot->fmt != fmt)) {
+    if (slot->handle != 0 && (slot->w != pw || slot->h != ph || (slot->fmt == GX_TF_RGB565) != (fmt == GX_TF_RGB565))) {
         plat_gpu_tex_free(slot->handle);
         slot->handle = 0;
     }
     if (slot->handle == 0) {
+        s_cs.made++;
         /* RGB565 copies stay RGB565 (the GameCube drops the alpha too, and the target is half the size);
          * every other copy format is kept as RGBA8 (RGB5A3's 3-bit alpha has no PICA equivalent) */
-        slot->handle = plat_gpu_tex_create_target(pw, ph, fmt == GX_TF_RGB565 ? PLAT_TEXFMT_RGB565 : PLAT_TEXFMT_RGBA8);
-        if (slot->handle == 0) {
-            /* out of memory: drop every copy target not used this frame, release them now, retry once */
+        slot->handle = plat_gpu_tex_create_target(pw, ph, pfmt);
+        for (int pass = 0; slot->handle == 0 && pass < 2; pass++) {
+            /* out of memory: first the copies the game freed, then (read back) every live copy not used this
+             * frame; their memory is released now; retry */
             u32 n = 0, kb = 0;
-            for (int i = 0; i < (int)(sizeof(s_copies) / sizeof(s_copies[0])); i++) {
+            for (int i = 0; i < COPY_SLOTS; i++) {
                 CopyEntry* o = &s_copies[i];
-                if (o != slot && o->handle != 0 && o->last_frame != s_frame) {
+                if (o != slot && o->handle != 0 && o->last_frame != s_frame && (pass == 1 || o->released)) {
                     kb += (u32)o->w * o->h * (o->fmt == GX_TF_RGB565 ? 2 : 4) / 1024;
                     n++;
-                    plat_gpu_tex_free(o->handle);
-                    o->handle = 0;
-                    o->addr = NULL;
-                    s_copy_gen++;
+                    copy_evict(o);
                 }
             }
-            PLOG_I("GX: copy target memory low: evicted %u stale copy slots, %u KB", (unsigned)n, (unsigned)kb);
-            plat_gpu_tex_reclaim();
-            slot->handle = plat_gpu_tex_create_target(pw, ph, fmt == GX_TF_RGB565 ? PLAT_TEXFMT_RGB565 : PLAT_TEXFMT_RGBA8);
+            PLOG_I("GX: copy target memory low: evicted %u %s copy slots, %u KB", (unsigned)n,
+                   pass == 0 ? "released" : "idle", (unsigned)kb);
+            copy_env_rebuild();
+            if (n != 0) {
+                plat_gpu_tex_reclaim();
+                slot->handle = plat_gpu_tex_create_target(pw, ph, pfmt);
+            }
         }
         if (slot->handle == 0) {
             plat_fatal("GX: no memory for a %ux%u copy texture", w, h);
@@ -2015,8 +2453,15 @@ u32 gx_tex_copy_target(const void* addr, u16 w, u16 h, u8 fmt) {
     slot->addr = addr;
     slot->w = pw;
     slot->h = ph;
+    slot->gw = w;
+    slot->gh = h;
+    slot->bytes = bytes;
     slot->fmt = fmt;
+    slot->samp_fmt = 0xFF;
+    slot->released = 0;
     slot->last_frame = s_frame;
+    copy_env_add(slot);
+    s_in_registry--;
     return slot->handle;
 }
 
@@ -2030,7 +2475,15 @@ void gx_tex_init(void) {
         PLOG_I("texcompact: %d", s_compact);
     }
     s_verify = plat_switch_int("texverify", 0) != 0;
-    s_copy_evict = plat_switch_int("copyevict", 1) != 0;
+    s_copy_evict = plat_switch_int("copyevict", 0);
+    s_copy_readback = plat_switch_int("copyreadback", 1) != 0;
+    s_copy_stats = plat_switch_int("copystats", 0);
+    if (s_copy_stats < 0) {
+        s_copy_stats = 0;
+    }
+    s_qlock = plat_mutex_create();
+    PLOG_I("texlife: copy targets live until their memory is reused (copyevict=%d, copyreadback=%d)", s_copy_evict,
+           s_copy_readback);
 #ifndef TTYD_RETAIL
     s_tf_on = plat_switch_int("texframe", 0) != 0;
 #endif

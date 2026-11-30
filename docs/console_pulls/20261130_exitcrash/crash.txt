@@ -1,0 +1,260 @@
+
+[CRASH] fatal: ARQInit: no DMA thread
+[CRASH] phase game frame, map , frames 1, uptime 686 ms, build #154 07d5fe6a
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 20696 KiB, QTM on
+[CRASH] exiting the process
+
+[CRASH] fatal: ARQInit: no DMA thread
+[CRASH] phase game frame, map , frames 1, uptime 582 ms, build #154 07d5fe6a
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 20696 KiB, QTM on
+[CRASH] exiting the process
+
+[CRASH] watchdog: no frame for 10 s
+[CRASH] phase frame hooks, map aaa_00, frames 13339, uptime 776728 ms, build #156 04456f49
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 18355 KiB, QTM on
+[CRASH] exiting the process
+
+[CRASH] v1 fatal: GX: no texture memory for a 608x480 texture (thread=main pc=00360164 lr=00000000 sp=0803f934)
+[CRASH] phase game frame, map dmo_00, frames 14596, uptime 505667 ms, build #461 7735c127
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 4064 KiB, QTM on
+[CRASH] stack main: 1864 bytes in use
+[CRASH] stack 00360164 0051ae60 00a9a858 00100000 00a41938 00a9a858 00a41938 00a9a874 00a9a876 00a6a0e8 00100000 004a3f14
+[CRASH] stack 00100000 00b3ec40 004a36bc 00a81f58 00a407d4 00362d84 00a6a0e8 00adb6f4 00adc318 003f3418 00a413f4 00a417d4
+[CRASH] stack 00a407d4 00a6a0e8 00a7ff60 0035e600 00100000 00a41938 00a413f4 003e180c 00a41938 0041546c 00729bac 0061bd10
+[CRASH] stack 00a413f4 00a407d4 0036d540 00a40815 00a407ee 00a40a8c 00a407de 00a407e0 00a4080f 003f38b4 00a407ee 00a82018
+[CRASH] showing the crash screen, then recovery
+[CRASH] exiting the process
+
+[CRASH] v1 fatal: GX: no texture memory for a 608x480 texture (thread=main pc=00360164 lr=00000000 sp=0803f93c)
+[CRASH] phase game frame, map dmo_00, frames 14523, uptime 501942 ms, build #467 39cb1c56
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 4064 KiB, QTM on
+[CRASH] stack main: 1864 bytes in use
+[CRASH] stack 00360164 0051bf80 00a9b858 00100000 00a42938 00a9b858 00a42938 00a9b874 00a9b876 00a6b0e8 00100000 004a514c
+[CRASH] stack 00100000 00b3f76c 004a48f4 00a82f58 00a417d4 00362d84 00a6b0e8 00add0f4 00add318 003f3a30 00a423f4 00a427d4
+[CRASH] stack 00a417d4 00a6b0e8 00a80f60 0035e600 00100000 00a42938 00a423f4 003e180c 00a42938 0041604c 00729102 0061cd10
+[CRASH] stack 00a423f4 00a417d4 0036d540 00a41815 00a417ee 00a41a8c 00a417de 00a417e0 00a4180f 00adcbd0 00a417ee 00a83018
+[CRASH] showing the crash screen, then recovery
+[CRASH] exiting the process
+
+[CRASH] v1 watchdog: no frame for 10 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase game frame, map gor_01, frames 954, uptime 33334 ms, build #544 ec4cc7e9
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 12253 KiB, QTM on
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread log: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread dvd: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread vblank: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread render: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread arq: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread audio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread card: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread job: svcGetThreadContext failed (f8c007f4)
+[CRASH] showing the crash screen, then recovery
+[CRASH] watchdog: the crash handler did not finish in time, ending the process
+
+[CRASH] v1 watchdog: no frame for 60 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase game frame, map gor_01, frames 916, uptime 84032 ms, build #547 ae0ab193
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 12253 KiB, QTM on
+[CRASH] gpu: render phase 1 rec 915 busy 1 done 913 game frame 914 last gpu call frame_end
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread log: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread dvd: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread vblank: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread render: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread arq: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread audio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread card: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread job: svcGetThreadContext failed (f8c007f4)
+[CRASH] showing the crash screen, then recovery
+[CRASH] watchdog: the crash handler did not finish in time, ending the process
+
+[CRASH] v1 watchdog: no frame for 60 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase game frame, map gor_01, frames 890, uptime 82335 ms, build #560 4f6e13f1
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 12253 KiB, QTM on
+[CRASH] gpu: render phase 1 rec 889 busy 1 done 887 game frame 888 last gpu call frame_end
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread log: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread dvd: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread vblank: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread render: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread arq: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread audio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread card: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread job: svcGetThreadContext failed (f8c007f4)
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+[CRASH] recovery mode: the updater server stays up until a restart, push or launch
+[CRASH] exiting the process
+
+[CRASH] v1 watchdog: no frame for 60 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase game frame, map , frames 2, uptime 62599 ms, build #560 4f6e13f1
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 19834 KiB, QTM on
+[CRASH] gpu: render phase 1 rec 1 busy 1 done 0 game frame 1 last gpu call frame_end
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread log: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread dvd: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread vblank: svcGetThreadContext failed (f8c007f4)
+[CRASH] watchdog: the crash handler did not finish in time, ending the process
+[CRASH] thread render: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread arq: svcGetThreadContext failed (f8c007f4)
+
+[CRASH] v1 watchdog: no frame for 60 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase frame hooks, map gor_10, frames 6089, uptime 245351 ms, build #560 4f6e13f1
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 11837 KiB, QTM on
+[CRASH] gpu: render phase 0 rec 5570 busy 0 done 5569 game frame 5550 last gpu call frame_end
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread log: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread dvd: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread vblank: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread render: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread arq: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread audio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread card: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread job: svcGetThreadContext failed (f8c007f4)
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] watchdog: the crash handler did not finish in time, ending the process
+
+[CRASH] v1 watchdog: no frame for 10 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase game frame, map gor_01, frames 856, uptime 30672 ms, build #745 457015be
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 8827 KiB, QTM on
+[CRASH] gpu: render phase 1 rec 854 busy 1 done 852 game frame 853 last gpu call frame_end
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread log: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread dvd: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread vblank: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread job: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread render: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread gxtranslate: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread arq: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread audio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread card: svcGetThreadContext failed (f8c007f4)
+[CRASH] recovery mode: the updater server stays up until a restart, push or launch
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+
+[CRASH] v1 watchdog: no frame for 10 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase game frame, map pik_00, frames 835, uptime 30567 ms, build #745 457015be
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 4549 KiB, QTM on
+[CRASH] gpu: render phase 1 rec 841 busy 1 done 839 game frame 832 last gpu call frame_end
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread log: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread dvd: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread vblank: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread job: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread render: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread gxtranslate: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread arq: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread audio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread card: svcGetThreadContext failed (f8c007f4)
+[CRASH] recovery mode: the updater server stays up until a restart, push or launch
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+
+[CRASH] v1 watchdog: no frame for 10 s (thread=main pc=00000000 lr=00000000 sp=00000000)
+[CRASH] phase game frame, map pik_00, frames 804, uptime 31541 ms, build #790 45b735de
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 6213 KiB, QTM on
+[CRASH] gpu: render phase 1 rec 811 busy 1 done 809 game frame 802 last gpu call frame_end
+[CRASH] the watchdog thinks main is stuck (it makes the frame progress calls)
+[CRASH] thread main (stuck): svcGetThreadContext failed (f8c007f4)
+[CRASH] thread sdio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread log: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread dvd: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread vblank: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread job: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread render: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread game: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread arq: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread audio: svcGetThreadContext failed (f8c007f4)
+[CRASH] thread card: svcGetThreadContext failed (f8c007f4)
+[CRASH] recovery mode: the updater server stays up until a restart, push or launch
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+
+[CRASH] v1 data abort thread=vblank pc=00531d80 lr=004744b4 sp=094ce210 far=10002200 fsr=00000007 cpsr=60000010
+[CRASH] r0=00000000 r1=00000000 r2=00000000 r3=10002000
+[CRASH] r4=00000002 r5=0000007f r6=00bb1dc8 r7=0000007f
+[CRASH] r8=2e19f0ae r9=00bd6aa8 r10=00b55138 r11=00bfaea8
+[CRASH] r12=68f307a8
+[CRASH] phase frame hooks, map , frames 2, uptime 2557 ms, build #797 12824291
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 23545 KiB, QTM on
+[CRASH] gpu: render phase 0 rec 3 busy 0 done 2 game frame 1 last gpu call sync
+[CRASH] stack vblank: 464 bytes in use
+[CRASH] stack 0055aabc 00548f70 0046aacc 00474338 0052a4b8 0033002f 00730064 0074002f 00790074 002f0064 00720063 00730061
+[CRASH] stack 002e0068 00780074
+[CRASH] recovery refused (the updater is not running)
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+[CRASH] exiting the process
+
+[CRASH] v1 data abort thread=vblank pc=00531d80 lr=004744b4 sp=094ce210 far=10002200 fsr=00000007 cpsr=60000010
+[CRASH] r0=00000000 r1=00000000 r2=00000000 r3=10002000
+[CRASH] r4=000005f6 r5=00000006 r6=00bb1dc8 r7=00000006
+[CRASH] r8=ee35635e r9=00bd6aa8 r10=00b55138 r11=00bfaea8
+[CRASH] r12=88e54e50
+[CRASH] phase options menu, map , frames 4877, uptime 86028 ms, build #797 12824291
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 20553 KiB, QTM on
+[CRASH] gpu: render phase 0 rec 1528 busy 0 done 1527 game frame 1524 last gpu call sync
+[CRASH] stack vblank: 464 bytes in use
+[CRASH] stack 0055aabc 00548f70 0046aacc 00474338 0052a4b8 0033002f 00730064 0074002f 00790074 002f0064 00720063 00730061
+[CRASH] stack 002e0068 00780074
+[CRASH] recovery refused (the updater is not running)
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+[CRASH] exiting the process
+
+[CRASH] v1 data abort thread=vblank pc=00531d80 lr=004744b4 sp=094ce210 far=10002200 fsr=00000007 cpsr=60000010
+[CRASH] r0=00000000 r1=00000000 r2=00000000 r3=10002000
+[CRASH] r4=000016b8 r5=0000000a r6=00bb1dc8 r7=0000000a
+[CRASH] r8=f375f6d6 r9=00bd6aa8 r10=00b55138 r11=00bfaea8
+[CRASH] r12=86450494
+[CRASH] phase game frame, map aaa_00, frames 6740, uptime 149708 ms, build #797 12824291
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 14363 KiB, QTM on
+[CRASH] gpu: render phase 0 rec 5821 busy 0 done 5820 game frame 5815 last gpu call frame_end
+[CRASH] stack vblank: 464 bytes in use
+[CRASH] stack 0046aacc 00474338 0052a4b8 0033002f 00730064 0074002f 00790074 002f0064 00720063 00730061 002e0068 00780074
+[CRASH] recovery refused (the updater is not running)
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+[CRASH] exiting the process
+
+[CRASH] v1 data abort thread=vblank pc=00531d80 lr=004744b4 sp=094ce210 far=10002200 fsr=00000007 cpsr=60000010
+[CRASH] r0=00000000 r1=00000000 r2=00000000 r3=10002000
+[CRASH] r4=00001e45 r5=00000019 r6=00bb1dc8 r7=00000019
+[CRASH] r8=10fb98a2 r9=00bd6aa8 r10=00b55138 r11=00bfaea8
+[CRASH] r12=778233ae
+[CRASH] phase options menu, map , frames 9079, uptime 312895 ms, build #797 12824291
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 17170 KiB, QTM on
+[CRASH] gpu: render phase 0 rec 7752 busy 0 done 7751 game frame 7746 last gpu call sync
+[CRASH] stack vblank: 464 bytes in use
+[CRASH] stack 0055aabc 00548f70 0046aacc 00474338 0052a4b8 0033002f 00730064 0074002f 00790074 002f0064 00720063 00730061
+[CRASH] stack 002e0068 00780074
+[CRASH] recovery mode: the updater server stays up until a restart, push or launch
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+[CRASH] exiting the process

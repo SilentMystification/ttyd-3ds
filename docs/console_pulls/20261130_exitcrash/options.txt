@@ -1,0 +1,22 @@
+# ttyd3ds options v1
+# debugmode: 0=auto 1=on 2=off
+# pad_a: 0=A 1=B 2=X 3=Y 4=L 5=R 6=ZL 7=ZR 8=START 9=none
+# pad_b: 0=A 1=B 2=X 3=Y 4=L 5=R 6=ZL 7=ZR 8=START 9=none
+# pad_x: 0=A 1=B 2=X 3=Y 4=L 5=R 6=ZL 7=ZR 8=START 9=none
+# pad_y: 0=A 1=B 2=X 3=Y 4=L 5=R 6=ZL 7=ZR 8=START 9=none
+# pad_z: 0=A 1=B 2=X 3=Y 4=L 5=R 6=ZL 7=ZR 8=START 9=none
+# pad_l: 0=A 1=B 2=X 3=Y 4=L 5=R 6=ZL 7=ZR 8=START 9=none
+# pad_r: 0=A 1=B 2=X 3=Y 4=L 5=R 6=ZL 7=ZR 8=START 9=none
+# pad_start: 0=A 1=B 2=X 3=Y 4=L 5=R 6=ZL 7=ZR 8=START 9=none
+# cstick: 0=C-stick nub 1=D-pad
+# stereo3d: 0=off 1=on
+# hud: 0=off 1=FPS only 2=full
+# texfilter: 0=game 1=linear 2=mip 3=nearest
+# quality: 0=auto 1=high 2=fast
+# volume: 0..100
+quality=1
+texfilter=1
+stereo3d=0
+debugmode=1
+cstick=0
+#end

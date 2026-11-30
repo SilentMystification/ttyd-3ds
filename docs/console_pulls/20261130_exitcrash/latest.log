@@ -1,0 +1,315 @@
+#1 TTYD 3DS v0.1.0-dev+12824291 build #797 12824291, switches ""
+#2 boot: argc 0 argv[0] "(null)" 3dslink_host 0x00000000 netload 0
+#3 boot: supervisor ensure: 00000000
+#4 cpu limit: before this process 0%
+#5 cpu limit: process maximum 0% result 00000000
+#6 cpu limit: core 1 set 80% result 00000000, now 80%
+#7 sd: worker thread on core 1
+#8 [MEM] placed gx record   1048576 bytes in QTM
+#9 [MEM] placed gx state     131072 bytes in QTM
+#10 [MEM] placed audio state  131072 bytes in QTM
+#11 [MEM] placed log          327680 bytes in QTM
+#12 [MEM] placed gx index     786432 bytes in LINEAR
+#13 [MEM] QTM mapped at 1e800000, 1638400 of 2097152 bytes placed
+#14 log: writer thread on core 1
+#15 watchdog: 10 s, monitor thread started, guard thread started
+#16 devupdate: launch args ""
+#17 devupdate: listening on 192.168.8.221:5050, title 000400000fd88600 (cia), am:net ok, recovery ready
+#18 [MEM] gx record         0 of 1048576 bytes (QTM)
+#19 [MEM] gx state          0 of  131072 bytes (QTM)
+#20 [MEM] audio state       0 of  131072 bytes (QTM)
+#21 [MEM] log          270336 of  327680 bytes (QTM)
+#22 [MEM] gx index          0 of  786432 bytes (LINEAR)
+#23 [MEM] fallbacks: gpu-only 0/0, gpu 0/1, cpu-shared 0/4, other 0/0; QTM 1638400 of 2097152, VRAM 0 of 0 bytes
+#24 memory: APPLICATION region 126976 KiB, heap 82524 KiB, linear heap 32768 KiB
+#25 RELs: 29 static, 4171024 bytes of data snapshots in 1615535 bytes (packed and checked in 206 ms)
+#26 OSInit: arena 0x80f0ce0..0x94a5560 (20662400 bytes)
+#27 disc: sdmc:/3ds/ttyd/game.iso, 1459978240 bytes
+#28 DVD: G8ME01 image, 3557 FST entries, main.dol at 00020300
+#29 disc data: 670 arrays read from the image
+#30 options: GC a <- 3DS A
+#31 options: GC b <- 3DS B
+#32 options: GC x <- 3DS X
+#33 options: GC y <- 3DS Y
+#34 options: GC z <- 3DS ZR
+#35 options: GC l <- 3DS L
+#36 options: GC r <- 3DS R
+#37 options: GC start <- 3DS START
+#38 tex16=0 (exact: RGB8 / RGBA8 where the colours do not fit 16 bits)
+#39 texfilter: linear, lod bias 0/100
+#40 jobs: worker 0 on core 2, priority 0x30 (ring and batches)
+#41 jobs: 64 ring slots, batch spin 30 us, takeover after 300 us
+#42 texasync: on (1024 slots, 6144 KB result cap)
+#43 gpu: start-up check: the GPU answered in 75 us
+#44 gpu: VRAM after the EFB, the screen and a 256 KB copy scratch: 1510 KB free, largest block 1024 KB
+#45 gxdirect=1: draw packet 30 words, kept words 406 KB
+#46 gpu: gpusyncall 0 gpufence 1 pacing 0 gxflushrender 1 gxstatedelta 1 gxurow 1 gxsync 0
+#47 gpu: EFB 512x1024 (rotated), render thread on core 2, rot 0, draw merge 1
+#48 gxstatecache=1: unchanged state calls return early, compiled TEV setups are reused
+#49 heap: gx transformed vertices 224 KiB (arena 28984 KiB of 82524)
+#50 heap: gx pipe 512 KiB (arena 29500 KiB of 82524)
+#51 heap: gx pipe (translator) 512 KiB (arena 30016 KiB of 82524)
+#52 heap: gx pipe vertices 432 KiB (arena 30452 KiB of 82524)
+#53 gx: statever 0 fogcache 1 unlit 1 dirty 1 immdirect 1 one 0 immfl 0 fifo 0
+#54 heap: gxvsh records 320 KiB (arena 30776 KiB of 82524)
+#55 heap: gxvsh groups 272 KiB (arena 31052 KiB of 82524)
+#56 heap: gxvsh touches 128 KiB (arena 31184 KiB of 82524)
+#57 gxvsh: on, hysteresis 30 frames, s16 1, decal links 1, segments up to 6144 KB
+#58 GXInit: FIFO 0x820dd40 (409600 bytes)
+#59 GX: GXCopyDisp from 0x32a438 with nothing drawn since the last one
+#60 audio: NDSP, 32000 Hz stereo, 5 buffers of 320 frames
+#61 pace 0: 60 vblanks: shown 1 repeats 59 dropped 0 | game frames 1 | frame end to screen avg 31578 max 31578 us | render waits per vblank: gpu 0 us, vblank 239 us (0 waits)
+#62 options: master volume 100%
+#63 pace 0: 60 vblanks: shown 35 repeats 25 dropped 0 | game frames 36 | frame end to screen avg 31275 max 32079 us | render waits per vblank: gpu 2165 us, vblank 5540 us (0 waits)
+#64 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31646 max 32164 us | render waits per vblank: gpu 6912 us, vblank 6602 us (0 waits)
+#65 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31537 max 32084 us | render waits per vblank: gpu 5798 us, vblank 7505 us (0 waits)
+#66 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31627 max 32174 us | render waits per vblank: gpu 5989 us, vblank 7198 us (0 waits)
+#67 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31666 max 32048 us | render waits per vblank: gpu 5925 us, vblank 7338 us (0 waits)
+#68 texfast: mode 1 frame 300: lookups 77 fast-hits 4882 mismatches 0
+#69 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31672 max 32309 us | render waits per vblank: gpu 5976 us, vblank 7366 us (0 waits)
+#70 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31694 max 32124 us | render waits per vblank: gpu 5935 us, vblank 7425 us (0 waits)
+#71 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31685 max 32254 us | render waits per vblank: gpu 5966 us, vblank 7344 us (0 waits)
+#72 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31671 max 32063 us | render waits per vblank: gpu 5986 us, vblank 7398 us (0 waits)
+#73 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31529 max 32117 us | render waits per vblank: gpu 5813 us, vblank 7441 us (0 waits)
+#74 texfast: mode 1 frame 600: lookups 77 fast-hits 9982 mismatches 0
+#75 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31692 max 32090 us | render waits per vblank: gpu 5935 us, vblank 7254 us (0 waits)
+#76 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31692 max 32035 us | render waits per vblank: gpu 5933 us, vblank 7393 us (0 waits)
+#77 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31521 max 32180 us | render waits per vblank: gpu 5910 us, vblank 7430 us (0 waits)
+#78 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31715 max 32141 us | render waits per vblank: gpu 5949 us, vblank 7323 us (0 waits)
+#79 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31672 max 32214 us | render waits per vblank: gpu 5950 us, vblank 7518 us (0 waits)
+#80 texfast: mode 1 frame 900: lookups 77 fast-hits 15082 mismatches 0
+#81 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31678 max 32263 us | render waits per vblank: gpu 6379 us, vblank 6742 us (0 waits)
+#82 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 31457 max 33311 us | render waits per vblank: gpu 4934 us, vblank 8047 us (0 waits)
+#83 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31688 max 32123 us | render waits per vblank: gpu 3941 us, vblank 9372 us (0 waits)
+#84 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 31500 max 32075 us | render waits per vblank: gpu 4970 us, vblank 8041 us (0 waits)
+#85 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31740 max 32091 us | render waits per vblank: gpu 4046 us, vblank 9513 us (0 waits)
+#86 texfast: mode 1 frame 1200: lookups 236 fast-hits 19932 mismatches 0
+#87 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31480 max 32001 us | render waits per vblank: gpu 4738 us, vblank 8252 us (0 waits)
+#88 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 31733 max 32155 us | render waits per vblank: gpu 3880 us, vblank 9507 us (0 waits)
+#89 tst: first map change at frame 1328
+#90 pace 0: 60 vblanks: shown 50 repeats 10 dropped 0 | game frames 50 | frame end to screen avg 31498 max 33080 us | render waits per vblank: gpu 3027 us, vblank 7844 us (0 waits)
+#91 OSLink dmo (data 8800, bss 560)
+#92 gor_01: chunk "curve_table" left as it is (no reader in the game)
+#93 heap until map change from -: peak arena 54544 KiB of 82524, at least 27980 KiB free; arena now 54084 KiB
+#94 map: - -> dmo_00 (entrance -)
+#95 heap: gxcache entries 1920 KiB (arena 56008 KiB of 82524)
+#96 heap: gxcache indices 192 KiB (arena 56008 KiB of 82524)
+#97 heap: gxcache capture 864 KiB (arena 56876 KiB of 82524)
+#98 gxcache: on, budget 8192 KB, 16384 entries, trust 1
+#99 heap: gxbatch slots 328 KiB (arena 56876 KiB of 82524)
+#100 heap: gxbatch run 24 KiB (arena 56876 KiB of 82524)
+#101 heap: gxbatch run draws 28 KiB (arena 56876 KiB of 82524)
+#102 gxbatch: on, 2048 slots, 512 KB of indices in linear memory
+#103 heap: gxsdl entries 96 KiB (arena 56876 KiB of 82524)
+#104 heap: gxsdl calls 64 KiB (arena 56876 KiB of 82524)
+#105 pace 0: 60 vblanks: shown 2 repeats 58 dropped 0 | game frames 1 | frame end to screen avg 22988 max 25105 us | render waits per vblank: gpu 0 us, vblank 197 us (0 waits)
+#106 pace 0: 60 vblanks: shown 4 repeats 56 dropped 0 | game frames 5 | frame end to screen avg 68478 max 80222 us | render waits per vblank: gpu 0 us, vblank 913 us (0 waits)
+#107 pace 0: 60 vblanks: shown 10 repeats 50 dropped 0 | game frames 10 | frame end to screen avg 72445 max 83483 us | render waits per vblank: gpu 1 us, vblank 1590 us (0 waits)
+#108 pace 0: 60 vblanks: shown 48 repeats 12 dropped 0 | game frames 48 | frame end to screen avg 30922 max 76819 us | render waits per vblank: gpu 8017 us, vblank 1895 us (0 waits)
+#109 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 30524 max 47306 us | render waits per vblank: gpu 9090 us, vblank 3131 us (0 waits)
+#110 texfast: mode 1 frame 1500: lookups 1377 fast-hits 30637 mismatches 0
+#111 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 29961 max 31186 us | render waits per vblank: gpu 9148 us, vblank 3339 us (0 waits)
+#112 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 30544 max 46744 us | render waits per vblank: gpu 8627 us, vblank 3628 us (0 waits)
+#113 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 30293 max 46649 us | render waits per vblank: gpu 8588 us, vblank 3208 us (0 waits)
+#114 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 30234 max 46648 us | render waits per vblank: gpu 9014 us, vblank 3176 us (0 waits)
+#115 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 30191 max 47123 us | render waits per vblank: gpu 8804 us, vblank 3194 us (0 waits)
+#116 memory now: heap 60786 KiB in use of 82524 (arena 64744), linear 10542 KiB free of 32768 (measured in 3760 us)
+#117 texfast: mode 1 frame 1800: lookups 1379 fast-hits 36823 mismatches 0
+#118 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 28945 max 45723 us | render waits per vblank: gpu 7680 us, vblank 2748 us (0 waits)
+#119 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28940 max 45925 us | render waits per vblank: gpu 8059 us, vblank 2774 us (0 waits)
+#120 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28923 max 45609 us | render waits per vblank: gpu 8142 us, vblank 2803 us (0 waits)
+#121 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 30552 max 46250 us | render waits per vblank: gpu 8967 us, vblank 3595 us (0 waits)
+#122 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 30567 max 47068 us | render waits per vblank: gpu 8882 us, vblank 3485 us (0 waits)
+#123 texfast: mode 1 frame 2100: lookups 1380 fast-hits 42962 mismatches 0
+#124 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 30620 max 47199 us | render waits per vblank: gpu 8943 us, vblank 3605 us (0 waits)
+#125 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 29650 max 31222 us | render waits per vblank: gpu 7876 us, vblank 3607 us (0 waits)
+#126 pace 0: 60 vblanks: shown 60 repeats 0 dropped 0 | game frames 60 | frame end to screen avg 29390 max 30752 us | render waits per vblank: gpu 8682 us, vblank 3285 us (0 waits)
+#127 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 30009 max 46849 us | render waits per vblank: gpu 8075 us, vblank 3769 us (0 waits)
+#128 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28933 max 47074 us | render waits per vblank: gpu 7842 us, vblank 2984 us (0 waits)
+#129 texfast: mode 1 frame 2400: lookups 1382 fast-hits 49222 mismatches 0
+#130 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28562 max 45393 us | render waits per vblank: gpu 7568 us, vblank 2968 us (0 waits)
+#131 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28888 max 46109 us | render waits per vblank: gpu 7667 us, vblank 3205 us (0 waits)
+#132 pace 0: 60 vblanks: shown 28 repeats 32 dropped 0 | game frames 28 | frame end to screen avg 55735 max 64487 us | render waits per vblank: gpu 6150 us, vblank 5464 us (0 waits)
+#133 pace 0: 60 vblanks: shown 30 repeats 30 dropped 0 | game frames 30 | frame end to screen avg 63365 max 64690 us | render waits per vblank: gpu 7058 us, vblank 7557 us (0 waits)
+#134 pace 0: 60 vblanks: shown 30 repeats 30 dropped 0 | game frames 30 | frame end to screen avg 63397 max 64484 us | render waits per vblank: gpu 6897 us, vblank 7715 us (0 waits)
+#135 pace 0: 60 vblanks: shown 30 repeats 30 dropped 0 | game frames 30 | frame end to screen avg 62655 max 64438 us | render waits per vblank: gpu 6836 us, vblank 7688 us (0 waits)
+#136 pace 0: 60 vblanks: shown 30 repeats 30 dropped 0 | game frames 30 | frame end to screen avg 60878 max 62974 us | render waits per vblank: gpu 6864 us, vblank 6211 us (0 waits)
+#137 OSUnlink dmo
+#138 pace 0: 60 vblanks: shown 44 repeats 16 dropped 0 | game frames 44 | frame end to screen avg 33707 max 62330 us | render waits per vblank: gpu 6234 us, vblank 3920 us (0 waits)
+#139 texfast: mode 1 frame 2700: lookups 1742 fast-hits 55754 mismatches 0
+#140 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 30006 max 46309 us | render waits per vblank: gpu 8423 us, vblank 3556 us (0 waits)
+#141 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 30043 max 46370 us | render waits per vblank: gpu 8845 us, vblank 2793 us (0 waits)
+#142 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 30036 max 46162 us | render waits per vblank: gpu 8636 us, vblank 3482 us (0 waits)
+#143 pace 0: 60 vblanks: shown 42 repeats 18 dropped 0 | game frames 42 | frame end to screen avg 42095 max 62360 us | render waits per vblank: gpu 7076 us, vblank 5046 us (0 waits)
+#144 pace 0: 60 vblanks: shown 30 repeats 30 dropped 0 | game frames 30 | frame end to screen avg 62221 max 63930 us | render waits per vblank: gpu 7097 us, vblank 6941 us (0 waits)
+#145 options: menu open (game paused), tab Settings
+#146 pause: top screen greyed (1 eye)
+#147 pace 0: 60 vblanks: shown 10 repeats 50 dropped 0 | game frames 8 | frame end to screen avg 63367 max 113768 us | render waits per vblank: gpu 1912 us, vblank 2105 us (0 waits)
+#148 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#149 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#150 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#151 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#152 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#153 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#154 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#155 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#156 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#157 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#158 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#159 options: saving 5 values to options.txt
+#160 options: menu closed
+#161 pace 0: 60 vblanks: shown 26 repeats 34 dropped 0 | game frames 27 | frame end to screen avg 42794 max 63864 us | render waits per vblank: gpu 4024 us, vblank 3561 us (0 waits)
+#162 card: 01-G8ME-mariost_save_file.gci: "mariost_save_file", 17 blocks, copy count 0
+#163 card: converted a save from the old little-endian layout
+#164 pace 0: 60 vblanks: shown 56 repeats 4 dropped 0 | game frames 56 | frame end to screen avg 29914 max 47129 us | render waits per vblank: gpu 7719 us, vblank 3456 us (0 waits)
+#165 texfast: mode 1 frame 3000: lookups 2490 fast-hits 62719 mismatches 0
+#166 pace 0: 60 vblanks: shown 52 repeats 8 dropped 0 | game frames 53 | frame end to screen avg 31316 max 59046 us | render waits per vblank: gpu 7729 us, vblank 3517 us (0 waits)
+#167 pace 0: 60 vblanks: shown 44 repeats 16 dropped 0 | game frames 43 | frame end to screen avg 35519 max 60033 us | render waits per vblank: gpu 5173 us, vblank 4206 us (0 waits)
+#168 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 27978 max 45132 us | render waits per vblank: gpu 7222 us, vblank 2317 us (0 waits)
+#169 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27933 max 45109 us | render waits per vblank: gpu 7389 us, vblank 2301 us (0 waits)
+#170 pace 0: 60 vblanks: shown 46 repeats 14 dropped 0 | game frames 47 | frame end to screen avg 35155 max 59919 us | render waits per vblank: gpu 6024 us, vblank 4084 us (0 waits)
+#171 options: menu open (game paused), tab Display
+#172 pause: top screen greyed (1 eye)
+#173 options: menu closed
+#174 pace 0: 60 vblanks: shown 18 repeats 42 dropped 0 | game frames 16 | frame end to screen avg 59574 max 109790 us | render waits per vblank: gpu 3376 us, vblank 3331 us (0 waits)
+#175 pace 0: 60 vblanks: shown 28 repeats 32 dropped 0 | game frames 28 | frame end to screen avg 54682 max 62216 us | render waits per vblank: gpu 5520 us, vblank 5335 us (0 waits)
+#176 texfast: mode 1 frame 3300: lookups 2685 fast-hits 84781 mismatches 0
+#177 pace 0: 60 vblanks: shown 56 repeats 4 dropped 0 | game frames 56 | frame end to screen avg 31582 max 62118 us | render waits per vblank: gpu 8310 us, vblank 3462 us (0 waits)
+#178 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 30187 max 46963 us | render waits per vblank: gpu 8313 us, vblank 3088 us (0 waits)
+#179 pace 0: 60 vblanks: shown 30 repeats 30 dropped 0 | game frames 30 | frame end to screen avg 62295 max 79271 us | render waits per vblank: gpu 6707 us, vblank 7073 us (0 waits)
+#180 pace 0: 60 vblanks: shown 30 repeats 30 dropped 0 | game frames 30 | frame end to screen avg 62893 max 63989 us | render waits per vblank: gpu 7108 us, vblank 7261 us (0 waits)
+#181 card: 01-G8ME-mariost_save_file.gci: "mariost_save_file", 17 blocks, copy count 0
+#182 pace 0: 60 vblanks: shown 47 repeats 13 dropped 0 | game frames 47 | frame end to screen avg 37063 max 63753 us | render waits per vblank: gpu 7462 us, vblank 5018 us (0 waits)
+#183 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 29399 max 46217 us | render waits per vblank: gpu 8140 us, vblank 3632 us (0 waits)
+#184 memory now: heap 60786 KiB in use of 82524 (arena 64744), linear 14425 KiB free of 32768 (measured in 3260 us)
+#185 texfast: mode 1 frame 3600: lookups 3297 fast-hits 92154 mismatches 0
+#186 pace 0: 60 vblanks: shown 45 repeats 15 dropped 0 | game frames 45 | frame end to screen avg 35239 max 59639 us | render waits per vblank: gpu 6598 us, vblank 4180 us (0 waits)
+#187 pace 0: 60 vblanks: shown 50 repeats 10 dropped 0 | game frames 50 | frame end to screen avg 30819 max 59122 us | render waits per vblank: gpu 5856 us, vblank 3659 us (0 waits)
+#188 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28051 max 45004 us | render waits per vblank: gpu 7539 us, vblank 2297 us (0 waits)
+#189 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28001 max 44024 us | render waits per vblank: gpu 7575 us, vblank 2186 us (0 waits)
+#190 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27780 max 44366 us | render waits per vblank: gpu 7395 us, vblank 2150 us (0 waits)
+#191 texfast: mode 1 frame 3900: lookups 3354 fast-hits 116895 mismatches 0
+#192 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 28667 max 44745 us | render waits per vblank: gpu 7280 us, vblank 2556 us (0 waits)
+#193 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28086 max 45153 us | render waits per vblank: gpu 7532 us, vblank 2378 us (0 waits)
+#194 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28077 max 44870 us | render waits per vblank: gpu 7557 us, vblank 2297 us (0 waits)
+#195 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28049 max 44142 us | render waits per vblank: gpu 7677 us, vblank 2169 us (0 waits)
+#196 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28058 max 44308 us | render waits per vblank: gpu 7234 us, vblank 2395 us (0 waits)
+#197 texfast: mode 1 frame 4200: lookups 3354 fast-hits 142395 mismatches 0
+#198 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28044 max 44889 us | render waits per vblank: gpu 7682 us, vblank 2210 us (0 waits)
+#199 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28643 max 61109 us | render waits per vblank: gpu 7389 us, vblank 2589 us (0 waits)
+#200 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28041 max 45167 us | render waits per vblank: gpu 7642 us, vblank 2166 us (0 waits)
+#201 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28098 max 44810 us | render waits per vblank: gpu 7399 us, vblank 2337 us (0 waits)
+#202 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28055 max 44788 us | render waits per vblank: gpu 7531 us, vblank 2234 us (0 waits)
+#203 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27906 max 44256 us | render waits per vblank: gpu 7493 us, vblank 2225 us (0 waits)
+#204 texfast: mode 1 frame 4500: lookups 3354 fast-hits 167895 mismatches 0
+#205 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 27852 max 45116 us | render waits per vblank: gpu 7196 us, vblank 2323 us (0 waits)
+#206 card: 01-G8ME-mariost_save_file.gci: "mariost_save_file", 17 blocks, copy count 0
+#207 pace 0: 60 vblanks: shown 56 repeats 4 dropped 0 | game frames 56 | frame end to screen avg 28222 max 44492 us | render waits per vblank: gpu 6976 us, vblank 1898 us (0 waits)
+#208 card: write  offset 0x6000 length 0x4000 result 0
+#209 card: write  offset 0x16000 length 0x4000 result 0
+#210 pace 0: 60 vblanks: shown 48 repeats 12 dropped 0 | game frames 48 | frame end to screen avg 30096 max 59211 us | render waits per vblank: gpu 4896 us, vblank 3343 us (0 waits)
+#211 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28527 max 59547 us | render waits per vblank: gpu 7419 us, vblank 2527 us (0 waits)
+#212 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28152 max 45127 us | render waits per vblank: gpu 7719 us, vblank 2181 us (0 waits)
+#213 texfast: mode 1 frame 4800: lookups 3366 fast-hits 194365 mismatches 0
+#214 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 27874 max 44839 us | render waits per vblank: gpu 7172 us, vblank 2156 us (0 waits)
+#215 pace 0: 60 vblanks: shown 49 repeats 11 dropped 0 | game frames 49 | frame end to screen avg 28792 max 57101 us | render waits per vblank: gpu 5098 us, vblank 2930 us (0 waits)
+#216 card: 01-G8ME-mariost_save_file.gci: "mariost_save_file", 17 blocks, copy count 0
+#217 card: write  offset 0x6000 length 0x4000 result 0
+#218 card: write  offset 0x16000 length 0x4000 result 0
+#219 pace 0: 60 vblanks: shown 48 repeats 12 dropped 0 | game frames 48 | frame end to screen avg 31964 max 58891 us | render waits per vblank: gpu 5357 us, vblank 3343 us (0 waits)
+#220 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28030 max 43540 us | render waits per vblank: gpu 7157 us, vblank 2138 us (0 waits)
+#221 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28105 max 45094 us | render waits per vblank: gpu 7300 us, vblank 2313 us (0 waits)
+#222 pace 0: 60 vblanks: shown 56 repeats 4 dropped 0 | game frames 56 | frame end to screen avg 28396 max 45078 us | render waits per vblank: gpu 7127 us, vblank 2184 us (0 waits)
+#223 texfast: mode 1 frame 5100: lookups 3393 fast-hits 222503 mismatches 0
+#224 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28604 max 44073 us | render waits per vblank: gpu 7497 us, vblank 2589 us (0 waits)
+#225 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27795 max 44731 us | render waits per vblank: gpu 7698 us, vblank 1961 us (0 waits)
+#226 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28247 max 44972 us | render waits per vblank: gpu 7483 us, vblank 1888 us (0 waits)
+#227 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28111 max 44860 us | render waits per vblank: gpu 7776 us, vblank 2309 us (0 waits)
+#228 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28011 max 45275 us | render waits per vblank: gpu 7497 us, vblank 2211 us (0 waits)
+#229 memory now: heap 60787 KiB in use of 82524 (arena 64744), linear 13547 KiB free of 32768 (measured in 3469 us)
+#230 texfast: mode 1 frame 5400: lookups 3549 fast-hits 248503 mismatches 0
+#231 pace 0: 60 vblanks: shown 56 repeats 4 dropped 0 | game frames 56 | frame end to screen avg 29157 max 61644 us | render waits per vblank: gpu 7001 us, vblank 2745 us (0 waits)
+#232 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28071 max 44801 us | render waits per vblank: gpu 7218 us, vblank 2507 us (0 waits)
+#233 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28153 max 45105 us | render waits per vblank: gpu 7669 us, vblank 2235 us (0 waits)
+#234 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28058 max 45628 us | render waits per vblank: gpu 7496 us, vblank 2336 us (0 waits)
+#235 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28056 max 44506 us | render waits per vblank: gpu 7453 us, vblank 2301 us (0 waits)
+#236 texfast: mode 1 frame 5700: lookups 3549 fast-hits 274003 mismatches 0
+#237 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 28013 max 44488 us | render waits per vblank: gpu 7082 us, vblank 2266 us (0 waits)
+#238 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27986 max 45258 us | render waits per vblank: gpu 7546 us, vblank 2434 us (0 waits)
+#239 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28040 max 44959 us | render waits per vblank: gpu 7488 us, vblank 2299 us (0 waits)
+#240 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 27949 max 45113 us | render waits per vblank: gpu 7326 us, vblank 2304 us (0 waits)
+#241 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28031 max 44202 us | render waits per vblank: gpu 7253 us, vblank 2286 us (0 waits)
+#242 texfast: mode 1 frame 6000: lookups 3549 fast-hits 299503 mismatches 0
+#243 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28587 max 44098 us | render waits per vblank: gpu 7443 us, vblank 2579 us (0 waits)
+#244 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28035 max 44965 us | render waits per vblank: gpu 7612 us, vblank 2235 us (0 waits)
+#245 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27949 max 44173 us | render waits per vblank: gpu 7485 us, vblank 2172 us (0 waits)
+#246 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 27975 max 45128 us | render waits per vblank: gpu 7278 us, vblank 2371 us (0 waits)
+#247 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27978 max 45139 us | render waits per vblank: gpu 7488 us, vblank 2255 us (0 waits)
+#248 texfast: mode 1 frame 6300: lookups 3549 fast-hits 325003 mismatches 0
+#249 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28076 max 44284 us | render waits per vblank: gpu 7323 us, vblank 2388 us (0 waits)
+#250 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28001 max 44714 us | render waits per vblank: gpu 7513 us, vblank 2311 us (0 waits)
+#251 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 27924 max 44125 us | render waits per vblank: gpu 7238 us, vblank 2056 us (0 waits)
+#252 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28021 max 45261 us | render waits per vblank: gpu 7522 us, vblank 2422 us (0 waits)
+#253 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27747 max 44081 us | render waits per vblank: gpu 7342 us, vblank 2197 us (0 waits)
+#254 texfast: mode 1 frame 6600: lookups 3549 fast-hits 350503 mismatches 0
+#255 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28039 max 45103 us | render waits per vblank: gpu 7520 us, vblank 2362 us (0 waits)
+#256 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 27962 max 44496 us | render waits per vblank: gpu 7452 us, vblank 1973 us (0 waits)
+#257 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27965 max 44189 us | render waits per vblank: gpu 7602 us, vblank 2190 us (0 waits)
+#258 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27726 max 43519 us | render waits per vblank: gpu 7303 us, vblank 2267 us (0 waits)
+#259 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28001 max 44992 us | render waits per vblank: gpu 7606 us, vblank 2183 us (0 waits)
+#260 texfast: mode 1 frame 6900: lookups 3549 fast-hits 376003 mismatches 0
+#261 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 28633 max 44501 us | render waits per vblank: gpu 7211 us, vblank 2559 us (0 waits)
+#262 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28017 max 44396 us | render waits per vblank: gpu 7484 us, vblank 2283 us (0 waits)
+#263 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28072 max 44573 us | render waits per vblank: gpu 7588 us, vblank 2307 us (0 waits)
+#264 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28077 max 45088 us | render waits per vblank: gpu 7596 us, vblank 2227 us (0 waits)
+#265 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28016 max 45024 us | render waits per vblank: gpu 7208 us, vblank 2276 us (0 waits)
+#266 memory now: heap 60787 KiB in use of 82524 (arena 64744), linear 13547 KiB free of 32768 (measured in 3205 us)
+#267 texfast: mode 1 frame 7200: lookups 3549 fast-hits 401503 mismatches 0
+#268 pace 0: 60 vblanks: shown 57 repeats 3 dropped 0 | game frames 57 | frame end to screen avg 28105 max 44688 us | render waits per vblank: gpu 7150 us, vblank 2630 us (0 waits)
+#269 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28083 max 44374 us | render waits per vblank: gpu 7587 us, vblank 2267 us (0 waits)
+#270 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 28097 max 44241 us | render waits per vblank: gpu 7661 us, vblank 2269 us (0 waits)
+#271 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 27978 max 45202 us | render waits per vblank: gpu 7103 us, vblank 2401 us (0 waits)
+#272 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27832 max 43806 us | render waits per vblank: gpu 7461 us, vblank 2127 us (0 waits)
+#273 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27984 max 44650 us | render waits per vblank: gpu 7576 us, vblank 2267 us (0 waits)
+#274 texfast: mode 1 frame 7500: lookups 3549 fast-hits 427003 mismatches 0
+#275 gpu: sleep: render idle, frame closed
+#276 cpu limit: 30% (sleep) result 00000000
+#277 vblank: gap 143280 ms before tick 9301 (suspended, or the interrupt was missed)
+#278 gpu: resume
+#279 audio: ndsp thread woke after 143319 ms (suspended? the DSP ran dry)
+#280 cpu limit: 80% (wake) result 00000000
+#281 slow frame 7545: 143372 ms (map )
+#282 frame: gap 143324 ms since the last frame poll (suspend? vblank 9304)
+#283 pace 0: 60 vblanks: shown 54 repeats 6 dropped 0 | game frames 54 | frame end to screen avg 2682298 max 143353080 us | render waits per vblank: gpu 6825 us, vblank 2259 us (0 waits)
+#284 pace 0: 60 vblanks: shown 58 repeats 2 dropped 0 | game frames 58 | frame end to screen avg 28881 max 61902 us | render waits per vblank: gpu 7318 us, vblank 2485 us (0 waits)
+#285 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27960 max 44754 us | render waits per vblank: gpu 7476 us, vblank 2164 us (0 waits)
+#286 pace 0: 60 vblanks: shown 59 repeats 1 dropped 0 | game frames 59 | frame end to screen avg 27870 max 45084 us | render waits per vblank: gpu 7360 us, vblank 2233 us (0 waits)
+#287 options: menu open (game paused), tab Display
+#288 pause: top screen greyed (1 eye)
+#289 pace 0: 60 vblanks: shown 21 repeats 39 dropped 0 | game frames 19 | frame end to screen avg 32188 max 94061 us | render waits per vblank: gpu 2671 us, vblank 923 us (0 waits)
+#290 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#291 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#292 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#293 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#294 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#295 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#296 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+#297 menu: exit to the HOME Menu
+#298 pace 0: 60 vblanks: shown 0 repeats 60 dropped 0 | game frames 0 | frame end to screen avg 0 max 0 us | render waits per vblank: gpu 0 us, vblank 0 us (0 waits)
+
+[CRASH] v1 data abort thread=vblank pc=00531d80 lr=004744b4 sp=094ce210 far=10002200 fsr=00000007 cpsr=60000010
+[CRASH] r0=00000000 r1=00000000 r2=00000000 r3=10002000
+[CRASH] r4=00001e45 r5=00000019 r6=00bb1dc8 r7=00000019
+[CRASH] r8=10fb98a2 r9=00bd6aa8 r10=00b55138 r11=00bfaea8
+[CRASH] r12=778233ae
+[CRASH] phase options menu, map , frames 9079, uptime 312895 ms, build #797 12824291
+[CRASH] memory: APPLICATION used 126976 KiB, linear free 17170 KiB, QTM on
+[CRASH] gpu: render phase 0 rec 7752 busy 0 done 7751 game frame 7746 last gpu call sync
+[CRASH] stack vblank: 464 bytes in use
+[CRASH] stack 0055aabc 00548f70 0046aacc 00474338 0052a4b8 0033002f 00730064 0074002f 00790074 002f0064 00720063 00730061
+[CRASH] stack 002e0068 00780074
+[CRASH] recovery mode: the updater server stays up until a restart, push or launch
+#301 devupdate: recovery: waiting for the PC on 192.168.8.221:5050
+[CRASH] drawing the crash screen (CPU, frame buffers)
+[CRASH] crash screen drawn
+[CRASH] exiting the process

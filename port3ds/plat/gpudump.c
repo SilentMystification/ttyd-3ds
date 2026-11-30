@@ -22,6 +22,12 @@
 
 #include "plat_internal.h"
 
+#define ACC_MAX 64u
+typedef struct {
+    const u32* a;
+    u32 w; /* words */
+} AccList;
+
 typedef struct {
     u32 seq, frame, part; /* part: 0 for the first list of a record, then 1, 2 (a copy pass that needed a new frame) */
     const u32* addr;
@@ -29,6 +35,8 @@ typedef struct {
     uintptr_t verts, idx;
     u32 vert_bytes, idx_bytes;
     int valid;
+    u32 nacc;           /* the lists GX_ProcessCommandList was given since the C3D frame began (chunk runs, citro3d splits), in order */
+    AccList acc[ACC_MAX];
 } ListNote;
 
 static ListNote s_last;
@@ -114,9 +122,9 @@ static void mem_add_buffer(u32 phys, u32 need) {
 }
 
 /* Register tracker over the list (same framing as gpu_cmd_diff.py's decode). */
+static u32 s_st[0x300]; /* the tracker's registers: kept across the pieces of one dump (the GPU keeps them across lists) */
 static void mem_walk(const u32* w, u32 n) {
-    static u32 st[0x300];
-    memset(st, 0, sizeof(st));
+    u32* st = s_st;
     for (u32 i = 0; i + 1 < n;) {
         u32 p0 = w[i], hdr = w[i + 1];
         u32 reg = hdr & 0xFFFF, mask = (hdr >> 16) & 0xF, extra = (hdr >> 20) & 0xFF, consec = hdr >> 31;
@@ -170,12 +178,129 @@ static void mem_walk(const u32* w, u32 n) {
     }
 }
 
+/* ---- every list the GPU runs for a record, in execution order ----
+ * Under K (gxone=1 gxchunk=1) the head list citro3d holds is only a part: the draws are in the chunk runs submitted
+ * as command lists of their own (GX_ProcessCommandList, seen by the wrap below) and, with gxcall, in chunks a list
+ * calls (CMDBUF_SIZE1/ADDR1, then CMDBUF_JUMP1; the chunk's JUMP0 returns to the word after the call, so a call is
+ * the chunk's words spliced in after the call's command). flat_list walks one list and hands its pieces, called chunks
+ * spliced in, to fn in that order (calls bounded in depth and in total words, so a cycle ends). */
+#define FLAT_DEPTH 4u
+#define FLAT_CAP_WORDS (2u << 20)
+typedef void (*FlatFn)(const u32* w, u32 n, u32 depth, void* ctx);
+static u32 s_flat_words;
+
+static void flat_list(const u32* w, u32 n, u32 depth, FlatFn fn, void* ctx) {
+    u32 sz1 = 0, ad1 = 0, start = 0;
+    for (u32 i = 0; i + 1 < n;) {
+        u32 hdr = w[i + 1];
+        u32 reg = hdr & 0xFFFF, mask = (hdr >> 16) & 0xF, extra = (hdr >> 20) & 0xFF, consec = hdr >> 31;
+        if (i + 2 + extra > n) {
+            break;
+        }
+        u32 end = i + 2 + extra + ((extra + 2) & 1);
+        int call = 0;
+        for (u32 k = 0; k <= extra && mask != 0; k++) {
+            u32 r = reg + (consec ? k : 0), v = k == 0 ? w[i] : w[i + 1 + k];
+            if (r == 0x239) {
+                sz1 = v;
+            } else if (r == 0x23B) {
+                ad1 = v;
+            } else if (r == 0x23D) {
+                call = 1;
+            }
+        }
+        if (call && end <= n) {
+            fn(w + start, end - start, depth, ctx);
+            start = end;
+            u32 virt = phys_to_virt(ad1 << 3), words = sz1 << 1; /* SIZE is bytes / 8 */
+            if (depth < FLAT_DEPTH && words != 0 && lin_ok(virt) && lin_ok(virt + words * 4 - 1) &&
+                s_flat_words + words <= FLAT_CAP_WORDS) {
+                s_flat_words += words;
+                flat_list((const u32*)(uintptr_t)virt, words, depth + 1, fn, ctx);
+            }
+        }
+        i = end;
+    }
+    if (n > start) {
+        fn(w + start, n - start, depth, ctx);
+    }
+}
+
+/* The lists of a record in order: citro3d's earlier lists and the chunk runs (acc), then the head list. */
+static u32 note_lists(const ListNote* n, AccList* out, u32 max) {
+    u32 c = 0;
+    const u32* hb = n->addr;
+    const u32* he = n->addr + n->words;
+    for (u32 i = 0; i < n->nacc && c < max; i++) {
+        if (n->acc[i].a >= hb && n->acc[i].a < he) {
+            continue; /* inside the head list (gpuhangloc's frame base holds the whole frame) */
+        }
+        out[c++] = n->acc[i];
+    }
+    if (c < max && n->addr != NULL) {
+        out[c++] = (AccList){n->addr, n->words};
+    }
+    return c;
+}
+
+static void walk_fn(const u32* w, u32 n, u32 depth, void* ctx) {
+    (void)depth;
+    (void)ctx;
+    mem_walk(w, n);
+}
+
+typedef struct {
+    FILE* f;
+    u32 off, pieces, list;
+    char* idx;
+    u32 idx_len, idx_cap;
+} OutCtx;
+
+static void out_fn(const u32* w, u32 n, u32 depth, void* vctx) {
+    OutCtx* c = (OutCtx*)vctx;
+    if (c->f != NULL) {
+        fwrite(w, 4, n, c->f);
+    }
+    if (c->idx != NULL && c->idx_len + 96 < c->idx_cap) {
+        c->idx_len += (u32)snprintf(c->idx + c->idx_len, c->idx_cap - c->idx_len,
+                                    "piece%lu=list %lu depth %lu word %lu words %lu at %08lx\n", (unsigned long)c->pieces,
+                                    (unsigned long)c->list, (unsigned long)depth, (unsigned long)c->off, (unsigned long)n,
+                                    (unsigned long)(uintptr_t)w);
+    }
+    c->pieces++;
+    c->off += n;
+}
+
+/* Writes the .bin of the record (every list, flat) and returns its words; idx gets the index lines for the .txt. */
+static u32 write_bin(const char* path, const ListNote* n, char* idx, u32 idx_cap, u32* lists_out) {
+    AccList ls[ACC_MAX + 1];
+    u32 nl = note_lists(n, ls, ACC_MAX + 1);
+    OutCtx c = {fopen(path, "wb"), 0, 0, 0, idx, 0, idx_cap};
+    s_flat_words = 0;
+    for (u32 i = 0; i < nl; i++) {
+        c.list = i;
+        flat_list(ls[i].a, ls[i].w, 0, out_fn, &c);
+    }
+    if (c.f != NULL) {
+        fclose(c.f);
+    }
+    *lists_out = nl;
+    idx[c.idx_len < idx_cap ? c.idx_len : idx_cap - 1] = 0;
+    return c.off;
+}
+
 static void write_mem(const char* stem, const ListNote* n) {
     s_nreg = 0;
     s_mem_total = 0;
     mem_add((u32)(uintptr_t)n->verts, n->vert_bytes, n->vert_bytes, 0);
     mem_add((u32)(uintptr_t)n->idx, n->idx_bytes, n->idx_bytes, 1);
-    mem_walk(n->addr, n->words);
+    memset(s_st, 0, sizeof(s_st));
+    AccList ls[ACC_MAX + 1];
+    u32 nl = note_lists(n, ls, ACC_MAX + 1);
+    s_flat_words = 0;
+    for (u32 i = 0; i < nl; i++) {
+        flat_list(ls[i].a, ls[i].w, 0, walk_fn, NULL);
+    }
     char path[64];
     snprintf(path, sizeof(path), "gpuhang/%s.mem", stem);
     FILE* f = fopen(path, "wb");
@@ -274,9 +399,23 @@ Result __real_GX_TextureCopy(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32
 Result __real_GX_MemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32* buf1a, u32 buf1v, u32* buf1e,
                             u16 control1);
 
+/* The lists of the C3D frame so far (plat_gpudump_record takes them into its note and starts again). The head list
+ * C3D_FrameEnd submits right after the record call is not kept: s_acc_drop is its address. */
+static AccList s_acc[ACC_MAX];
+static u32 s_acc_n;
+static const u32* s_acc_drop;
+
 Result __wrap_GX_ProcessCommandList(u32* buf0a, u32 buf0s, u8 flags) {
     u32 a[3] = {(u32)(uintptr_t)buf0a, buf0s, flags};
     gxr_put(GXK_LIST, a, 3);
+    const u32* drop = s_acc_drop;
+    s_acc_drop = NULL;
+    if (drop != buf0a) {
+        u32 i = __atomic_fetch_add(&s_acc_n, 1, __ATOMIC_RELAXED);
+        if (i < ACC_MAX) {
+            s_acc[i] = (AccList){buf0a, buf0s >> 2};
+        }
+    }
     return __real_GX_ProcessCommandList(buf0a, buf0s, flags);
 }
 Result __wrap_GX_DisplayTransfer(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 flags) {
@@ -332,12 +471,10 @@ static void write_files(const char* tag, const ListNote* n, const char* extra) {
         snprintf(stem, sizeof(stem), "%s_f%lu_r%lu", tag, (unsigned long)n->frame, (unsigned long)n->seq);
     }
     snprintf(path, sizeof(path), "gpuhang/%s.bin", stem);
-    FILE* f = fopen(path, "wb");
-    if (f != NULL) {
-        fwrite(n->addr, 4, n->words, f);
-        fclose(f);
-    }
+    static char idx[6144];
+    u32 nlists = 0, binwords = write_bin(path, n, idx, sizeof(idx), &nlists);
     write_mem(stem, n);
+    FILE* f;
     snprintf(path, sizeof(path), "gpuhang/%s.txt", stem);
     f = fopen(path, "w");
     if (f != NULL) {
@@ -350,6 +487,10 @@ static void write_files(const char* tag, const ListNote* n, const char* extra) {
         /* the GPU sees physical addresses: the linear heap starts at physical 20000000 (FCRAM) */
         fprintf(f, "verts_phys=%08lx\nidx_phys=%08lx\nlinear_phys=%08lx\n", (unsigned long)osConvertVirtToPhys((void*)n->verts),
                 (unsigned long)osConvertVirtToPhys((void*)n->idx), (unsigned long)osConvertVirtToPhys((void*)__ctru_linear_heap));
+        /* the .bin holds every list of the record flat, in the order the GPU runs them: lists = those handed to
+         * GX_ProcessCommandList plus the head, binwords = the .bin's words (words= is the head list only); each
+         * piece line says where a list (or a chunk it calls) starts in the .bin */
+        fprintf(f, "lists=%lu\nbinwords=%lu\n%s", (unsigned long)nlists, (unsigned long)binwords, idx);
         if (extra != NULL) {
             fprintf(f, "%s\n", extra);
         }
@@ -374,7 +515,11 @@ void plat_gpudump_record(u32 seq, u32 frame, const void* verts, u32 vert_bytes, 
         addr = (u32*)plat_gpudump_frame_base;
     }
     ListNote n = {seq, frame, s_last.valid && s_last.seq == seq ? s_last.part + 1 : 0, addr, off, (uintptr_t)verts,
-                  (uintptr_t)idx, vert_bytes, idx_bytes, addr != NULL};
+                  (uintptr_t)idx, vert_bytes, idx_bytes, addr != NULL, 0, {{0}}};
+    u32 na = __atomic_exchange_n(&s_acc_n, 0, __ATOMIC_ACQ_REL);
+    n.nacc = na < ACC_MAX ? na : ACC_MAX;
+    memcpy(n.acc, s_acc, n.nacc * sizeof(AccList));
+    s_acc_drop = addr;
     s_last = n;
     if (s_target_frame >= 0 && (int)frame == s_target_frame && addr != NULL) {
         write_files("dump", &n, NULL);
@@ -392,7 +537,7 @@ void plat_gpudump_hang(u32 seq, u32 done, u32 game_frame, const char* phase_line
     char extra[200];
     snprintf(extra, sizeof(extra), "waiting_for=%lu\ndone=%lu\ngame_frame=%lu\n%s", (unsigned long)seq, (unsigned long)done,
              (unsigned long)game_frame, phase_line != NULL ? phase_line : "");
-    if (!n.valid || n.words == 0) {
+    if (!n.valid || (n.words == 0 && n.nacc == 0)) {
         PLOG_W("gpudump: hang at seq %lu (done %lu): no command list was recorded", (unsigned long)seq,
                (unsigned long)done);
         return;

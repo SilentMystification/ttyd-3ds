@@ -182,6 +182,23 @@ void plat_console_init(void) {
     plat_log_console_ready();
 }
 
+/* plat_quit, before the GPU goes down: the log writer thread must not print to the console after gfxExit (every
+ * printed line ends in gfxFlushBuffers, an IPC call on the closed GSP session; Azahar logged six "svc 0x32" errors
+ * on Reboot Game, where no menu covered the screen). Log lines still go to the row buffer, the file and the socket.
+ * Waits at most 0.2 s for a print in progress. */
+static volatile int s_console_halted;
+void plat_console_halt(void) {
+    for (int i = 0; i < 40 && !plat_console_trylock(); i++) {
+        svcSleepThread(5000000LL);
+        if (i == 39) {
+            s_console_halted = 1; /* the lock holder is stuck: stop new prints anyway */
+            return;
+        }
+    }
+    s_console_halted = 1;
+    plat_console_unlock();
+}
+
 /* The console writer (plat/log.c) hands every log text here, under the console lock.
  * It always goes into the row buffer; it reaches the screen only when no menu covers it. */
 void plat_console_log(const char* s, size_t n) {
@@ -201,7 +218,7 @@ void plat_console_log(const char* s, size_t n) {
         s_log[LOG_ROWS - 1][s_log_col++] = (c >= 32 && c < 127) ? c : '?';
         s_log[LOG_ROWS - 1][s_log_col] = '\0';
     }
-    if (!s_menu_mode) {
+    if (!s_menu_mode && !s_console_halted) {
         fwrite(s, 1, n, stdout);
         fflush(stdout);
         for (int r = LOG_FIRST - 1; r < LOG_LAST; r++) {

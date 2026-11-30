@@ -54,6 +54,12 @@ with --mem / --txt): with it every draw is also checked against the bytes the GP
 --draws prints one line per draw trigger: its number (0-based; gpudrawcut and gpudrawskip use the same number), the
 vertex count, the index range, each attribute buffer's span against its allocation, and the textures bound.
 
+Several lists (gpudump.c, switch gpudump=N or the hang dump): under gxone=1 gxchunk=1 the draws are in chunk runs
+submitted as command lists of their own, so the .bin holds every list of the record in the order the GPU runs them
+(earlier citro3d splits and chunk runs, then the head list; a chunk a list calls with CMDBUF_JUMP1 is spliced in after
+the call). The .txt has lists=, binwords= and one piece<i>= line per list or called chunk (its first word in the .bin);
+findings and --draws then name the list. A .bin from before this format is one list and decodes as before.
+
 Findings flagged as invalid: unknown register, register span past the register file, byte mask 0, nonzero
 padding word, list ends inside a command, an address outside linear memory (0x20000000-0x30000000 physical)
 and VRAM (0x18000000-0x18600000), a misaligned buffer address (attribute buffers 16 bytes, others 8), an
@@ -271,6 +277,34 @@ def load(path):
         print(f"{path}: size {len(data)} is not a multiple of 4", file=sys.stderr)
         data = data[: len(data) // 4 * 4]
     return list(struct.unpack("<%dI" % (len(data) // 4), data))
+
+
+def piece_map(txt_path):
+    """[(first word, list number, call depth)] from the piece<i>= lines of a dump .txt (gpudump.c writes every list the
+    GPU runs for the record, flat, in one .bin: the lists handed to GX_ProcessCommandList, then the head list, with
+    chunks a list calls spliced in after the call). Empty for a single-list dump from before that format."""
+    out = []
+    if not txt_path or not os.path.exists(txt_path):
+        return out
+    for line in open(txt_path):
+        if line.startswith("piece") and "=list " in line:
+            f = line.split("=", 1)[1].split()
+            # list L depth D word W words N at A
+            out.append((int(f[5]), int(f[1]), int(f[3])))
+    return out
+
+
+def where(pieces, pos):
+    """' [list L]' or ' [list L, called chunk]' for the word offset pos; '' for a single-list dump."""
+    hit = None
+    for first, lst, depth in pieces:
+        if first <= pos:
+            hit = (lst, depth)
+        else:
+            break
+    if hit is None:
+        return ""
+    return " [list %d%s]" % (hit[0], ", called chunk" if hit[1] else "")
 
 
 def decode(words):
@@ -1334,6 +1368,9 @@ def main():
             print("   memory dump %s: %d regions, %d bytes" % (mem_path, len(mem.regions), sum(r[2] for r in mem.regions)))
         else:
             print("   no memory dump (%s): index/attribute/texture data checks are skipped" % mem_path)
+        pieces = piece_map(txt_path)
+        if pieces:
+            print("   %d command lists, %d pieces (%s)" % (len({p[1] for p in pieces}), len(pieces), txt_path))
         draws = []
         fs = check(cmds, copy_shader(shader_src), mem=mem, draws=draws)
         if os.path.exists(txt_path):
@@ -1344,7 +1381,7 @@ def main():
             rc = 1
             print("   %d suspicious writes:" % len(fs))
             for pos, msg in fs[:40]:
-                print("   @%d: %s" % (pos, msg))
+                print("   @%d: %s%s" % (pos, msg, where(pieces, pos)))
             if len(fs) > 40:
                 print("   ... %d more" % (len(fs) - 40))
         else:

@@ -40,6 +40,9 @@ SCENES = {
     "pik_00": "map=pik_00 story=30",
     "win_00": "map=win_00 story=30",
     "pause": "map=gor_01 story=30 padscript=wait*700,start*3",
+    # the new-game prologue on aaa_00 (room-to-map crossfade, page curl at ~3880-4120, logo/ocean ~4300-5100, ship ~6400-8300):
+    # A from frame 1450, 3 frames of A every 60 (docs/PORT_3DS_TESTING.md, "Prologue scene")
+    "prologue": "map=aaa_00,prologue padscript=wait*1450" + ",a*3,wait*57" * 100,
     "intro": "",  # no map: the boot and title as the player sees them (fastboot presses A through the logos)
 }
 TEN = "gor_01,gon_02,aaa_00,tik_01,hei_01,jin_00,battle,eki_00,usu_00,pik_00"

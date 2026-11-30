@@ -532,6 +532,8 @@ void gx_bbox_counts(u32* reads, u32* mism);
 extern void** gx_bbx_hint;     /* set before gx_draw_vsh: the cache entry's box record (switch gxbbox) */
 void gx_bbx_free(void* p);
 void gx_bbox_stats_log(u32 frames); /* the gxthreadstats bbox line */
+extern u32 gx_stat_fog_sets;          /* GXSetFog calls with a fog type, since the last fog line */
+void gx_fog_stats_log(u32 frames);  /* the gxthreadstats fog line (Debug mode) */
 /* Decodes a GameCube-format texture to RGBA8 (row-major). */
 void gx_tex_decode_rgba8(const u8* src, u32 w, u32 h, u32 fmt, const u16* tlut, u32 tlut_fmt, u8* out);
 

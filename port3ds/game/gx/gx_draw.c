@@ -130,6 +130,55 @@ static u8 logic_op(u8 lo) {
 static void fog_lut(f32* lut);
 static int fog_valid(void);
 
+/* Fog fallback counters (Debug mode, with gxthreadstats=N; no switch): per draw with a valid GX fog, which fog the
+ * state in force used. The ramp (a texture stage, exact), or the PICA fog (fallback) because the draw already has
+ * 3 texture units, or because gx_tev_add_fog found no free TEV stage, or because gxfogramp=0. */
+static struct {
+    u32 ramp, units3, tev_full, off, none;
+} s_fc;
+static int s_fc_on = -1;
+u32 gx_stat_fog_sets;
+
+static inline void fog_count(u32 n) {
+    if (s_fc_on <= 0) {
+        if (s_fc_on < 0) {
+            s_fc_on = plat_debug() && plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0)) > 0;
+        }
+        if (!s_fc_on) {
+            return;
+        }
+    }
+    if (!fog_valid()) {
+        s_fc.none += n;
+    } else if (s_fog_unit >= 0) {
+        s_fc.ramp += n;
+    } else if (!gx_opt_fogramp) {
+        s_fc.off += n;
+    } else if (s_units >= 3) {
+        s_fc.units3 += n;
+    } else {
+        s_fc.tev_full += n;
+    }
+}
+
+void gx_fog_stats_log(u32 frames) {
+    u32 fog = s_fc.ramp + s_fc.units3 + s_fc.tev_full + s_fc.off;
+    if (frames == 0 || s_fc_on <= 0) {
+        memset(&s_fc, 0, sizeof(s_fc));
+        return;
+    }
+    PLOG_I("gxthread   fog: per frame %lu.%02lu draws with fog: ramp %lu.%02lu, PICA fallback: 3 units %lu.%02lu, no free TEV stage "
+           "%lu.%02lu, gxfogramp=0 %lu.%02lu | %lu.%02lu draws without fog | GXSetFog calls with a fog type %lu",
+           (unsigned long)(fog / frames), (unsigned long)(fog * 100 / frames % 100),
+           (unsigned long)(s_fc.ramp / frames), (unsigned long)(s_fc.ramp * 100 / frames % 100),
+           (unsigned long)(s_fc.units3 / frames), (unsigned long)(s_fc.units3 * 100 / frames % 100),
+           (unsigned long)(s_fc.tev_full / frames), (unsigned long)(s_fc.tev_full * 100 / frames % 100),
+           (unsigned long)(s_fc.off / frames), (unsigned long)(s_fc.off * 100 / frames % 100),
+           (unsigned long)(s_fc.none / frames), (unsigned long)(s_fc.none * 100 / frames % 100), (unsigned long)gx_stat_fog_sets);
+    gx_stat_fog_sets = 0;
+    memset(&s_fc, 0, sizeof(s_fc));
+}
+
 /* switch gxfogcache: the LUT of the last fog parameters, and its id
  * (PlatGpuState.fog_lut_id: a new id only when the LUT's contents change) */
 static struct {
@@ -2850,6 +2899,7 @@ static int draw_vsh_imm(u8 prim, const GxVertex* v, u32 n, const void* ident, u3
     }
     gx_vsh_count_shader(n, im->nidx);
     gx_stat_draws++;
+    fog_count(1);
     return 1;
 }
 
@@ -3185,6 +3235,7 @@ static int draw_vsh_pal(u8 prim, const GxVertex* v, u32 n, const void* ident, u3
     }
     gx_vsh_count_shader(n, im->nidx);
     gx_stat_draws++;
+    fog_count(1);
     return 1;
 }
 
@@ -3235,6 +3286,7 @@ void gx_draw_imm_shader(const GxVshImm* im, u32 n) {
     plat_gpu_vsh_draw(im->base, im->layout, scales, vsh_cull(), im->idx, im->nidx);
     gx_vsh_count_shader(n, im->nidx);
     gx_stat_draws++;
+    fog_count(1);
 }
 
 int gx_opt_immfl;
@@ -3321,6 +3373,7 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     }
     gx_vsh_count_shader(n, nidx);
     gx_stat_draws++;
+    fog_count(1);
     return GXI_SHADER;
 }
 
@@ -3378,6 +3431,7 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
     }
     gx_vsh_count_shader(n, nidx);
     gx_stat_draws++;
+    fog_count(1);
     return GXI_SHADER;
 }
 
@@ -3412,6 +3466,7 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
 void gx_draw_batch_end(void* group, u32 n, u32 verts, u32 idx) {
     gx_vsh_batch_count(group, n, verts, idx);
     gx_stat_draws += n;
+    fog_count(n);
 }
 
 int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nbytes, u32 nverts, const GxVertex* v,
@@ -3473,6 +3528,7 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
                               gx_vsh_stream_base(s), s->layout, scales, vsh_cull()};
     gx_vsh_count_shader(nverts, s->nidx);
     gx_stat_draws++;
+    fog_count(1);
     return 1;
 }
 
@@ -3645,6 +3701,7 @@ dumped:
     plat_gpu_draw(s_tri_out, s_tri_n); /* with 0 (all culled) it only gives the vertices back */
     if (s_tri_n > 0) {
         gx_stat_draws++;
+        fog_count(1);
         gx_stat_cpu_draws++; /* switch gxown: the CPU path's share */
         gx_stat_vertices += s_tri_n;
     }

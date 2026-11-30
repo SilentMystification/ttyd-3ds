@@ -1970,6 +1970,7 @@ void GXSetFog(GXFogType type, f32 startz, f32 endz, f32 nearz, f32 farz, GXColor
     REC(SetFog, type, F2U(startz), F2U(endz), F2U(nearz), F2U(farz), c2u(color));
     SAME(gx.fog_type == (u8)type && F2U(gx.fog_start) == F2U(startz) && F2U(gx.fog_end) == F2U(endz) &&
          F2U(gx.fog_near) == F2U(nearz) && F2U(gx.fog_far) == F2U(farz) && c2u(gx.fog_color) == c2u(color));
+    gx_stat_fog_sets += type != GX_FOG_NONE; /* Debug-mode fog counter (gx_draw.c) */
     gx.fog_type = (u8)type;
     gx.fog_start = startz;
     gx.fog_end = endz;

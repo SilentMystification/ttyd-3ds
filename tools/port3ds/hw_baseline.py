@@ -61,6 +61,11 @@ CONFIGS = {
     "noqtm": "noqtm",                          # QTM question 2 (PORT_3DS_QTM.md section 9)
     "recheap": "place=gx_record:heap",         # QTM question 3
     "vramtex": "vramtex=1 vramstats=60",       # QTM tests 5-7
+    "gpustore": "gpustore=1",                  # wip/gpuplace: svc store instead of GSP flushes
+    "gpuclean": "gpuclean=1",                  # wip/gpuplace: one linear-heap store per record, no whole-heap GSP flush
+    "gpuplace": "gpuplace=1",                  # wip/gpuplace: tier policy (gx index in QTM, CPU-only data out)
+    "gpuplacek": "gxone=1 gxchunk=1 gpuplace=1",  # wip/gpuplace on K: the frame list in QTM too
+    "gpuall": "gpuclean=1 gpuplace=1 vramtex=1 vramstats=60",  # wip/gpuplace: everything
 }
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 WINDOW = 60

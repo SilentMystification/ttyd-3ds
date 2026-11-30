@@ -1,7 +1,7 @@
 /* Switch gxown=N (measuring, default 0): the GX attribution census, docs/PORT_3DS_NATIVE_RENDER.md step 0.
  *
  * Owner of a GX event: the dispDraw callback running (src/driver/dispdrv.c calls gx_own_enter/gx_own_leave around
- * each one; a 256-slot table keyed by the callback's address), else the GX call's return address (a 64-slot
+ * each one; a 256-slot table keyed by the callback's address), else the GX call's return address (a 512-slot
  * table: the work outside dispDraw, camera and frame set-up, offscreen passes, fades drawn from other places).
  * Per owner and frame: setter calls (total, version steps = state that changed), texture and matrix loads, list
  * calls (geometry, state-only, gxsdl-fused), immediate primitives, vertices, pipe slots, list primitives and
@@ -14,9 +14,10 @@
  * since the last hook belongs to the last hook's owner (a batch flushed by a later call is counted there; the
  * owner is the same unless that call crosses a callback boundary, where enter/leave sample too).
  *
- * gxownmode=2 (verify): per window, the sampled draws of all rows against gx_stat_draws' own difference, the
+ * gxownmode=2 (verify): per window, the sampled draws of all rows against the difference of gx_draws_total() (gx_stat_draws restarts every frame) since the last window, the
  * enter/leave balance, primitives left open across a callback boundary and hooks ignored inside lists; a [GXOWN]
- * check line, "ok" or "BAD".
+ * check line, "ok" or "BAD", with the count of owner lookups that found no free row (dropped_rows: they share an
+ * overflow row).
  * gxownskip=S (ablation, default -1): the callback in slot S is not called (its count still is). GX ms of an
  * owner = core-0 busy of run A (no skip) minus run B (skip S) at the same vblank count; the image and anything the
  * callback does besides drawing is gone in run B, so it is a measurement run only.
@@ -63,7 +64,7 @@ static const char* const k_names[GC_N] = {"calls", "set", "chg", "tex", "mtx", "
                                           "dsh", "dcpu", "flw"};
 
 #define CB_N 256u               /* callback slots: rows 1..255 (row 0: the table is full) */
-#define RA_N 64u                /* return-address slots outside callbacks */
+#define RA_N 512u               /* return-address slots outside callbacks */
 #define ROW_CBOVF 0u            /* a callback with no free slot */
 #define ROW_RA0 CB_N            /* rows CB_N .. CB_N + RA_N - 1 */
 #define ROW_RAOVF (CB_N + RA_N) /* a return address with no free slot */
@@ -87,6 +88,7 @@ static u32 s_frames, s_frame_no;
 static u64 s_win_t0;
 /* gxownmode=2 */
 static u32 s_vd0, s_v_unbal, s_v_open, s_v_nested;
+static u32 s_dropped; /* owners that found no free row (they share an overflow row), per window */
 
 static inline u32 hmix(uintptr_t a) { return (u32)(a >> 2) * 2654435761u; }
 
@@ -105,6 +107,7 @@ static u32 cb_row(uintptr_t a) {
             return k;
         }
     }
+    s_dropped++;
     return ROW_CBOVF;
 }
 
@@ -112,7 +115,7 @@ static u32 ra_row(uintptr_t a) {
     if (a == s_ra_last) {
         return s_ra_last_row;
     }
-    u32 h = hmix(a) >> 26;
+    u32 h = hmix(a) >> 23; /* RA_N = 512 */
     u32 row = ROW_RAOVF;
     for (u32 i = 0; i < RA_N; i++) {
         u32 k = (h + i) & (RA_N - 1u);
@@ -121,6 +124,9 @@ static u32 ra_row(uintptr_t a) {
             row = ROW_RA0 + k;
             break;
         }
+    }
+    if (row == ROW_RAOVF) {
+        s_dropped++;
     }
     s_ra_last = a;
     s_ra_last_row = row;
@@ -133,7 +139,7 @@ static inline u32 diff(u32 now, u32 then) { return now >= then ? now - then : no
 
 /* Everything since the last hook goes to s_prev's row. */
 static void flush(void) {
-    u32 d = gx_stat_draws, cd = gx_stat_cpu_draws, f = plat_gpu_fl_words(), v = gx.version + gx_xf_version;
+    u32 d = gx_draws_total(), cd = gx_stat_cpu_draws, f = plat_gpu_fl_words(), v = gx.version + gx_xf_version;
     u32* r = s_c[s_prev];
     u32 dd = diff(d, s_d0), dc = diff(cd, s_cd0);
     r[GC_DCPU] += dc;
@@ -291,13 +297,14 @@ static void log_window(void) {
         PLOG_I("%s", line);
     }
     if (s_mode == 2) {
-        u32 ref = diff(gx_stat_draws, s_vd0);
+        u32 ref = diff(gx_draws_total(), s_vd0);
         int ok = dsum == ref && s_v_unbal == 0 && s_depth == 0;
-        PLOG_I("[GXOWN] check %lu draws %lu ref %lu unbalanced %lu open_at_enter %lu nested %lu depth %lu %s",
+        PLOG_I("[GXOWN] check %lu draws %lu ref %lu unbalanced %lu open_at_enter %lu nested %lu depth %lu dropped_rows %lu %s",
                (unsigned long)s_frame_no, (unsigned long)dsum, (unsigned long)ref, (unsigned long)s_v_unbal,
-               (unsigned long)s_v_open, (unsigned long)s_v_nested, (unsigned long)s_depth, ok ? "ok" : "BAD");
+               (unsigned long)s_v_open, (unsigned long)s_v_nested, (unsigned long)s_depth, (unsigned long)s_dropped, ok ? "ok" : "BAD");
         s_v_unbal = s_v_open = s_v_nested = 0;
     }
+    s_dropped = 0;
     memset(s_c, 0, sizeof(u32) * GC_N * ROWS);
     memset(s_tk, 0, sizeof(u64) * CB_N);
     s_frames = 0;
@@ -345,7 +352,7 @@ void gx_own_init(void) {
     s_every = every;
     s_mode = plat_switch_int("gxownmode", 1) == 2 ? 2 : 1;
     s_skip = plat_switch_int("gxownskip", -1);
-    s_d0 = s_vd0 = gx_stat_draws;
+    s_d0 = s_vd0 = gx_draws_total();
     s_cd0 = gx_stat_cpu_draws;
     s_f0 = plat_gpu_fl_words();
     s_v0 = gx.version + gx_xf_version;

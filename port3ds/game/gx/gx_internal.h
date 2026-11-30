@@ -468,6 +468,8 @@ void gx_draw_frame_end(void);
 /* Something build_state reads changed outside GxState (a texture copy): the next draw rebuilds. */
 void gx_draw_state_lost(void);
 extern u32 gx_stat_draws, gx_stat_vertices, gx_stat_copies;
+extern u32 gx_stat_draws_done;
+#define gx_draws_total() (gx_stat_draws_done + gx_stat_draws) /* monotonic; gx_stat_draws restarts every frame */
 /* A/B switches of the state work (read once by gx_opts_init; default 1 unless noted):
  *   gxstatever (default 0): skip rebuilds whose state is unchanged;
  *   gxfogcache: the fog LUT is recomputed only when the fog parameters change;

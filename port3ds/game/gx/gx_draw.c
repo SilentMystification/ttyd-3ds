@@ -96,6 +96,7 @@ static void state_snapshot(void) {
 static int s_need_both, s_need_nrm;
 static u8 s_unlit[2], s_mat_vtx_rgb[2], s_mat_vtx_a[2];
 u32 gx_stat_draws, gx_stat_vertices, gx_stat_copies;
+u32 gx_stat_draws_done; /* draws of the frames already ended: gx_stat_draws_done + gx_stat_draws is monotonic */
 unsigned gx_stat_cpu_draws;
 int gx_bbox_active;
 int gx_opt_statever = 0, gx_opt_fogcache = 1, gx_opt_unlit = 1;
@@ -3103,6 +3104,7 @@ void gx_draw_frame_begin(void) {
         gx_vsh_frame();
     }
     gx_perf_frame();
+    gx_stat_draws_done += gx_stat_draws;
     gx_stat_draws = gx_stat_vertices = gx_stat_copies = 0;
     s_built_version = 0xFFFFFFFFu; /* every frame starts with a full state */
     s_snap_valid = 0;

@@ -143,3 +143,37 @@ Switch `nanim` (default 0; 2 verify). Needs `gximmfl` (so `gxone=1`, `gxchunk`, 
 - **First frames.** The route call is the GX path's (K-frame hysteresis), so with `gximmnow=0` a group goes native only once its record is decided; run with `gximmnow=1` for the owner's "shader path from frame 1".
 - **`nanim=2`.** Per shape draw: the bake's mesh and the GX path's fans (rebuilt from the file's tables now) both converted from the current arrays through the same plan; the GX triangle list (emit_tris per fan) and the baked one compared corner by corner (every converted byte: position, slots, normal, colour) and the attribute-to-slot map; then the draw goes through GX (the picture is the reference). Lines: `nobj verify: ... triangle vertices differ` (at most 8), totals in the nobj line. The register-file part of the identity rule is by construction (same blocks and ids; the frame-list words of the native draws go through `plat_gpu_imm_end`, which `gximmfl=2` already compares against the per-draw path through `pica_model`); a GX-vs-native register-file compare in a side buffer is not built.
 - **Host test.** `tools/port3ds/nanim_test/build.sh && build/nanim_test/nanim_test`: decodes both draws to ordered triangle lists over synthetic attribute arrays: fan sets like character shape draws (3-6 slots, shared corners, seams, degenerate fans, long fans), strips, triangles, quads, and the refusals. All pass.
+
+## Step 5 as built: `nspr` sprite runs (2026-11-30, branch nspr)
+
+Switch `nspr` (default 0; 2 verify). Needs `gxthread=0` (else one `nspr=N: off` warning); works on the defaults (D) and on K/I.
+Files: `port3ds/game/gx/gx_nspr_run.h` (the run rule, platform-free), `gx_pipe.c` (`GXEnd` / `GXBegin` / `gx_end_open_primitive` /
+`run_pending_raw` hooks, `nspr_add`, `nspr_flush`), `gx_nspr.c` (switch, counters, verify, log), one-line flushes in
+`gx_ret.c` (bake) and `gx_own.c` (callback boundaries), `tools/port3ds/nspr_test/` (host test). No `src/` change.
+
+- **Boundary: GX, not the call sites.** The census (below) shows the 2D cost is per sprite: every icon, window piece and most
+  glyphs load their own position matrix and texture before their quad (`iconGX`, `windowDispGX_*`, `FontDrawMessageMtx`,
+  `FontDrawString*`, `FontDrawCode`). The identity rule (decoded triangle lists bit-equal, determ pixels identical) forbids
+  folding those matrices into the vertices, so a call-site sprite path cannot draw more than one such sprite per draw either;
+  it would only re-type the call sites. What can merge is sprites with no GX call between them; that is detected at the GX
+  layer for every caller at once, game-agnostic (portability rule).
+- **Run.** A `GX_QUADS` primitive of 4 vertices (game thread, no record ring, no display list recording or caching, direct
+  attributes only, writes exactly 4 whole vertices of its format) is not drawn at its `GXEnd`: its pipe writes are copied to
+  the run and `gx_prim_open` stays 1, so the next GX call (every setter, matrix and texture load, list call, copy, fence,
+  getter-free path that closes an open primitive, nmap/nanim native draws, raw pipe commands) draws the run first, exactly as
+  it closes a primitive the game never ended. The next sprite's `GXBegin` does not end the run; it joins when it has the same
+  vertex format, the same `GXBegin` caller (the route keys its record by caller) and the same write count, up to 256 sprites.
+- **Draw.** The run is one `GX_QUADS` primitive of 4 x q vertices through `draw_from_reader` (gximmdirect / gximmfl / CPU /
+  old path as for any immediate primitive): one route call, one conversion, one draw of 6 x q indices in the order the
+  separate draws emit them. State is the game's own setters' result: later GX draws and `GXGet*` read what they read before.
+- **Fallbacks counted** (`nspr frame N:` line with `gxthreadstats=N`): runs ended by `state` (a GX call), `prim` (another
+  primitive), `fmt`, `caller`, `slots`, `full`, `raw`; sprites drawn alone because of `rec`, `dlrec`, `index`, `big` (over 128
+  writes), `slots` (not 4 whole vertices). `nspr caller <addr>:` lines give sprites and draws per `GXBegin` caller.
+- **`nspr=2`.** Per run: the GX state words (version, matrix version, vertex version, dirty bits, vertex-description version)
+  equal those at the run's start; the run converted at once and its sprites converted one by one give the same bytes and
+  attribute slots; the run's triangle list and the sprites' lists, decoded corner by corner, are equal. The sprites are then
+  drawn one by one (the GX path draws the picture). `nspr verify:` warnings (at most 8) and totals in the nspr line.
+- **Host test.** `tools/port3ds/nspr_test/build.sh && build/nspr_test/nspr_test`: random GX event streams through the GX path
+  model and the run model, triangle streams compared corner by corner and state epoch by state epoch; the rule's edges.
+- **Measured (Azahar, dev build, 2026-11-30).** `nspr=2` in gor_01, pik_00 and a battle (gon_02): `differ 0`, `state 0`. `nspr=1` determ (gor_01, pik_00, 6 shots each) identical to `nspr=0`. In these scenes the runs are all of 1 sprite (`longest 1`, every run ended by `state`): about 30 sprites per frame, each with its own matrix or texture load, so no draw is saved and GX ms and batch counts are equal to `nspr=0`. The switch is correct but gives nothing here; the console A/B (scene `pause`, text-heavy) decides.
+- **Pause menu (gor_01, `padscript=wait*700,start*3`, `nspr=2`, 1021 frames).** Per frame 286 sprites in 251 draws (49 in runs of 2+, longest 4); runs ended by state 250, caller 1; verify checks 94383, differ 0, state 0. So merging happens in text-heavy screens, about 12 % fewer draws. `determ` of the pause scene (`nspr=0` against 1) gave no shots in three tries (timeouts at 150 to 280 s, shots 720 to 905), so identity there rests on the `nspr=2` verify only. A scene with `mash=30` in aaa_00 showed no dialogue sprites (29 per frame, longest 1).

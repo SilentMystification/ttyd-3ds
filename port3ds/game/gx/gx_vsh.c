@@ -87,11 +87,17 @@ typedef struct {
     u32 stride;
     u32 bump;
     u32 nruns;
+    u32 idle_at; /* presented-frame count when the segment was first seen empty (valid when idle) */
+    u8 idle;
     Run runs[SEG_RUNS]; /* free runs below bump, sorted by start */
 } Seg;
 
 static Seg s_seg[MAX_SEGS];
 static u32 s_nseg, s_seg_bytes, s_iseg_bytes;
+/* Debug counters (gx_vsh_log; Debug mode only): bytes of vertex / index ranges held now (allocated, not yet released
+ * for reuse), the peak of that and of the bytes requested in one frame since the last log, blocks freed idle. */
+static u32 s_used_b[2], s_usedpk_b[2], s_req_b[2], s_reqpk_b[2], s_trimmed, s_trimmed_kb;
+#define SEG_IDLE_FRAMES 8 /* an empty segment is freed after this many presented frames (at least 3: the frames in flight) */
 static struct {
     u16 seg;
     u32 start, len, frame;
@@ -102,6 +108,7 @@ static struct {
 static u32 s_phead, s_npending;
 
 static void seg_release(Seg* sg, u32 start, u32 len) {
+    s_used_b[sg->stride == 2] -= len * sg->stride;
     if (start + len == sg->bump) {
         sg->bump = start;
         /* the last free run may now touch the end */
@@ -156,9 +163,18 @@ static int seg_alloc(u32 stride, u32 n, u32* first) {
         return -1;
     }
     pending_reap();
+    u32 k = stride == 2, nb = n * stride;
+    s_used_b[k] += nb;
+    s_req_b[k] += nb;
+    if (s_used_b[k] > s_usedpk_b[k]) {
+        s_usedpk_b[k] = s_used_b[k];
+    }
+    if (s_req_b[k] > s_reqpk_b[k]) {
+        s_reqpk_b[k] = s_req_b[k];
+    }
     for (u32 s = 0; s < s_nseg; s++) {
         Seg* sg = &s_seg[s];
-        if (sg->stride != stride) {
+        if (sg->base == NULL || sg->stride != stride) { /* a freed slot has no base */
             continue;
         }
         for (u32 i = 0; i < sg->nruns; i++) {
@@ -180,17 +196,26 @@ static int seg_alloc(u32 stride, u32 n, u32* first) {
         }
     }
     u32 bytes = cap * stride;
-    if (s_nseg == MAX_SEGS || (stride == 2 ? s_iseg_bytes + bytes > s_iseg_budget : s_seg_bytes + bytes > s_seg_budget)) {
+    u32 slot = s_nseg;
+    for (u32 s = 0; s < s_nseg; s++) {
+        if (s_seg[s].base == NULL) {
+            slot = s;
+            break;
+        }
+    }
+    if (slot == MAX_SEGS || (stride == 2 ? s_iseg_bytes + bytes > s_iseg_budget : s_seg_bytes + bytes > s_seg_budget)) {
+        s_used_b[k] -= nb;
         return -1;
     }
     u8* base = plat_gpu_stream_alloc(bytes);
     if (base == NULL) {
+        s_used_b[k] -= nb;
         return -1;
     }
     if (stride == 2) {
         plat_gpu_set_index_pool(base, bytes); /* DRAWP indices may come from here */
     }
-    Seg* sg = &s_seg[s_nseg];
+    Seg* sg = &s_seg[slot];
     memset(sg, 0, sizeof(*sg));
     sg->base = base;
     sg->stride = stride;
@@ -201,7 +226,47 @@ static int seg_alloc(u32 stride, u32 n, u32* first) {
         s_seg_bytes += bytes;
     }
     *first = 0;
-    return (int)s_nseg++;
+    if (slot == s_nseg) {
+        s_nseg++;
+    }
+    return (int)slot;
+}
+
+/* Gives back the memory of a segment that held no range for SEG_IDLE_FRAMES presented frames. Every range released
+ * into it was held 3 presented frames first (gx_vsh_stream_free), so no frame in flight reads it. The slot stays
+ * (stream indices); seg_alloc reuses it. Same thread as seg_alloc. */
+static void seg_trim(void) {
+    u32 now = plat_gpu_present_count();
+    for (u32 s = 0; s < s_nseg; s++) {
+        Seg* sg = &s_seg[s];
+        if (sg->base == NULL) {
+            continue;
+        }
+        if (sg->bump != 0 || sg->nruns != 0) {
+            sg->idle = 0;
+            continue;
+        }
+        if (!sg->idle) {
+            sg->idle = 1;
+            sg->idle_at = now;
+            continue;
+        }
+        if ((s32)(now - sg->idle_at) < SEG_IDLE_FRAMES) {
+            continue;
+        }
+        u32 bytes = sg->stride == 2 ? ISEG_UNITS * 2u : SEG_VERTS * sg->stride;
+        if (sg->stride == 2) {
+            plat_gpu_unset_index_pool(sg->base);
+            s_iseg_bytes -= bytes;
+        } else {
+            s_seg_bytes -= bytes;
+        }
+        s_trimmed++;
+        s_trimmed_kb += bytes >> 10;
+        plat_gpu_stream_free_now(sg->base);
+        sg->base = NULL;
+        sg->idle = 0;
+    }
 }
 
 /* ---- Counters (per frame, summed for gxstats) ---- */
@@ -826,6 +891,19 @@ static struct {
 } s_gimm[IMM_CHUNKS];
 static int s_gimm_cur = -1;
 
+/* The ring's chunks that no draw wrote to for SEG_IDLE_FRAMES presented frames (the current one stays). */
+static void imm_trim(void) {
+    u32 now = plat_gpu_present_count();
+    for (int i = 0; i < IMM_CHUNKS; i++) {
+        if (i != s_imm_cur && s_imm[i].base != NULL && (s32)(now - s_imm[i].last_frame) >= SEG_IDLE_FRAMES) {
+            plat_gpu_stream_free_now(s_imm[i].base);
+            s_imm[i].base = NULL;
+            s_trimmed++;
+            s_trimmed_kb += (IMM_CHUNK_VERTS * s_imm_stride) >> 10;
+        }
+    }
+}
+
 u8* gx_vsh_gimm_alloc(u32 n, const void** base, u32* first, u32* chunk) {
     if (n == 0 || n > IMM_MAX_VERTS) {
         return NULL;
@@ -853,6 +931,15 @@ u8* gx_vsh_gimm_alloc(u32 n, const void** base, u32* first, u32* chunk) {
         }
         if (found < 0) {
             return NULL;
+        }
+        for (int i = 0; i < IMM_CHUNKS; i++) { /* chunks that nothing wrote to or read for SEG_IDLE_FRAMES presents */
+            if (i != found && s_gimm[i].base != NULL && __atomic_load_n(&s_gimm[i].pending, __ATOMIC_ACQUIRE) == 0 &&
+                (s32)(now - __atomic_load_n(&s_gimm[i].last_frame, __ATOMIC_RELAXED)) >= SEG_IDLE_FRAMES) {
+                plat_gpu_stream_free_now(s_gimm[i].base);
+                s_gimm[i].base = NULL;
+                s_trimmed++;
+                s_trimmed_kb += (IMM_CHUNK_VERTS * s_imm_stride) >> 10;
+            }
         }
         s_gimm_cur = found;
         s_gimm[found].used = 0;
@@ -1383,6 +1470,10 @@ static void census_log(void) {
 
 void gx_vsh_frame(void) {
     s_frames_total++;
+    pending_reap();
+    seg_trim();
+    imm_trim();
+    s_req_b[0] = s_req_b[1] = 0;
     if (s_check_at != 0 && gx_perf_frame_no() == s_check_at) {
         census_log();
     }
@@ -1551,6 +1642,32 @@ void gx_vsh_log(u32 frames) {
            (unsigned long)a->build_fail, (unsigned long)s_nseg, (unsigned long)(s_seg_bytes / 1024),
            (unsigned long)gs.stream_kb, (unsigned long)(s_npending - s_phead), (unsigned long)a->rec_full,
            (unsigned long)a->group_full, why);
+    {
+        u32 held[2] = {0, 0}, nblk[2] = {0, 0};
+        for (u32 i = 0; i < s_nseg; i++) {
+            if (s_seg[i].base != NULL) {
+                u32 k = s_seg[i].stride == 2;
+                nblk[k]++;
+                held[k] += k ? ISEG_UNITS * 2u : SEG_VERTS * s_seg[i].stride;
+            }
+        }
+        u32 imm = 0, gimm = 0;
+        for (int i = 0; i < IMM_CHUNKS; i++) {
+            imm += s_imm[i].base != NULL;
+            gimm += s_gimm[i].base != NULL;
+        }
+        PLOG_I("gxstats   vsh blocks: vertex segs %lu hold %lu KB (in use now %lu KB, peak %lu KB, peak requested in a frame %lu KB) | "
+               "index segs %lu hold %lu KB (in use now %lu KB, peak %lu KB, peak requested in a frame %lu KB) | imm chunks %lu "
+               "gimm chunks %lu (x %lu KB) | freed idle so far %lu blocks %lu KB",
+               (unsigned long)nblk[0], (unsigned long)(held[0] >> 10), (unsigned long)(s_used_b[0] >> 10),
+               (unsigned long)(s_usedpk_b[0] >> 10), (unsigned long)(s_reqpk_b[0] >> 10), (unsigned long)nblk[1],
+               (unsigned long)(held[1] >> 10), (unsigned long)(s_used_b[1] >> 10), (unsigned long)(s_usedpk_b[1] >> 10),
+               (unsigned long)(s_reqpk_b[1] >> 10), (unsigned long)imm, (unsigned long)gimm,
+               (unsigned long)((IMM_CHUNK_VERTS * s_imm_stride) >> 10), (unsigned long)s_trimmed, (unsigned long)s_trimmed_kb);
+        s_usedpk_b[0] = s_used_b[0];
+        s_usedpk_b[1] = s_used_b[1];
+        s_reqpk_b[0] = s_reqpk_b[1] = 0;
+    }
     /* since boot: CPU-path draws by reason (a census over a sweep: which features the game uses at all) */
     static u64 total[GXV_R_COUNT];
     n = 0;

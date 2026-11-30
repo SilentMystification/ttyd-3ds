@@ -64,7 +64,10 @@ static int s_depth24;                        /* the depth buffer is D24 (3 bytes
 #define REGION_H s_region_h
 #define EFB_X_OFFSET s_efb_xoff
 #define MAX_TEX 4096
-#define ARENA_VERTICES (96 * 1024)
+/* Debug-mode census (gpuarena lines, gor_01, pik_00, gon_02 battle): one record held at most 42147 vertices, a single
+ * draw at most 4096 * 6 (gx_draw.c's cap). When a record fills mid-frame, plat_gpu_alloc_vertices ends the segment and
+ * goes on in the other record (bounded, never a crash): the arena is the peak x 1.5, rounded up. */
+#define ARENA_VERTICES (64 * 1024)
 #define RECORD_BYTES (512u << 10) /* two records fill the 1 MiB gx record budget in QTM */
 
 #define INDEX_ARENA (192 * 1024) /* u16 indices of shader-path draws per record */
@@ -551,10 +554,15 @@ static void end_segment(void) {
     }
 }
 
+static u32 s_ar_peak, s_ar_maxdraw, s_ar_frame, s_ar_framepk, s_ar_flush;
 static void flush_segment(void) {
+    s_ar_flush++;
     end_segment();
     s_stats_frame.segments++;
 }
+
+/* Debug counters (plat_gpu_arena_log): the peak of one record's vertices, the largest single draw, the sum of a frame's
+ * vertices over all its records, and the segment flushes (arena or record full) since the last log. */
 
 PlatGpuVertex* plat_gpu_alloc_vertices(uint32_t count) {
     Record* r = &s_rec[s_cur];
@@ -578,6 +586,13 @@ PlatGpuVertex* plat_gpu_alloc_vertices(uint32_t count) {
     PlatGpuVertex* v = r->verts + r->nverts;
     r->nverts += count;
     s_last_alloc = v;
+    s_ar_frame += count;
+    if (r->nverts > s_ar_peak) {
+        s_ar_peak = r->nverts;
+    }
+    if (count > s_ar_maxdraw) {
+        s_ar_maxdraw = count;
+    }
     return v;
 }
 
@@ -826,7 +841,7 @@ static void stream_reap(int all) {
     u32 k = 0;
     for (u32 i = 0; i < s_stream_npending; i++) {
         if (all || s_frame_counter >= s_stream_pending[i].frame) {
-            s_stream_bytes -= linearGetSize(s_stream_pending[i].p);
+            __atomic_fetch_sub(&s_stream_bytes, (u32)linearGetSize(s_stream_pending[i].p), __ATOMIC_RELAXED);
             linearFree(s_stream_pending[i].p);
         } else {
             s_stream_pending[k++] = s_stream_pending[i];
@@ -845,7 +860,7 @@ void* plat_gpu_stream_alloc(uint32_t bytes) {
     stream_reap(0);
     void* p = linearMemAlign(PLAT_GPU_PADDED(bytes), 16);
     if (p != NULL) {
-        s_stream_bytes += linearGetSize(p);
+        __atomic_fetch_add(&s_stream_bytes, (u32)linearGetSize(p), __ATOMIC_RELAXED);
         plat_gpu_pad_tail(p, bytes);
     }
     return p;
@@ -956,6 +971,16 @@ void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
     s_dirty[s_ndirty].lo = lo;
     s_dirty[s_ndirty].hi = hi;
     s_ndirty++;
+}
+
+/* Frees a stream block at once. The caller owns the proof that no frame in flight reads it (gx_vsh.c: the block held
+ * no stream for 8 presented frames, and a released range is held for 3 more before it counts as free). */
+void plat_gpu_stream_free_now(void* p) {
+    if (p == NULL) {
+        return;
+    }
+    __atomic_fetch_sub(&s_stream_bytes, (u32)linearGetSize(p), __ATOMIC_RELAXED);
+    linearFree(p);
 }
 
 void plat_gpu_stream_free(void* p) {
@@ -1140,6 +1165,13 @@ void plat_gpu_set_index_pool(const void* base, uint32_t bytes) {
         return;
     }
     u32 n = s_ixpool_n;
+    for (u32 i = 0; i < n; i++) { /* a slot freed by plat_gpu_unset_index_pool: (NULL, NULL) matches nothing */
+        if (s_ixpool[i].lo == NULL) {
+            __atomic_store_n(&s_ixpool[i].lo, (const u8*)base, __ATOMIC_RELEASE); /* (base, NULL) matches nothing */
+            __atomic_store_n(&s_ixpool[i].hi, (const u8*)base + bytes, __ATOMIC_RELEASE);
+            return;
+        }
+    }
     if (n == IXPOOL_MAX) {
         PLOG_E("gpu: index pool ranges full (%d)", IXPOOL_MAX);
         return;
@@ -1148,6 +1180,18 @@ void plat_gpu_set_index_pool(const void* base, uint32_t bytes) {
     s_ixpool[n].hi = (const u8*)base + bytes;
     __atomic_store_n(&s_ixpool_n, n + 1, __ATOMIC_RELEASE);
 }
+/* The range of a freed index segment leaves the pool: hi first, so a reader on the render thread never sees a
+ * range that is only half gone (it loads lo first, with acquire). */
+void plat_gpu_unset_index_pool(const void* base) {
+    u32 n = __atomic_load_n(&s_ixpool_n, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < n; i++) {
+        if (s_ixpool[i].lo == (const u8*)base) {
+            __atomic_store_n(&s_ixpool[i].hi, (const u8*)NULL, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_ixpool[i].lo, (const u8*)NULL, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+}
 /* 1 when [idx, idx + count) lies in one range (or no range is registered: unchecked). */
 static int ixpool_ok(const u16* idx, u32 count) {
     u32 n = __atomic_load_n(&s_ixpool_n, __ATOMIC_ACQUIRE);
@@ -1155,7 +1199,9 @@ static int ixpool_ok(const u16* idx, u32 count) {
         return 1;
     }
     for (u32 i = 0; i < n; i++) {
-        if ((const u8*)idx >= s_ixpool[i].lo && (const u8*)(idx + count) <= s_ixpool[i].hi) {
+        const u8* lo = __atomic_load_n(&s_ixpool[i].lo, __ATOMIC_ACQUIRE);
+        const u8* hi = __atomic_load_n(&s_ixpool[i].hi, __ATOMIC_ACQUIRE);
+        if (lo != NULL && (const u8*)idx >= lo && (const u8*)(idx + count) <= hi) {
             return 1;
         }
     }
@@ -1320,6 +1366,10 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     s_stats.stream_pending = s_stream_npending;
     memset(&s_stats_frame, 0, sizeof(s_stats_frame));
     s_frame_counter++;
+    if (s_ar_frame > s_ar_framepk) {
+        s_ar_framepk = s_ar_frame;
+    }
+    s_ar_frame = 0;
     stream_reap(0);
     if (s_onehop) {
         oh_log();
@@ -7441,15 +7491,12 @@ static void capture_efb(const Record* r, const char* path) {
      * miss what the GPU drew (Azahar keeps rendered surfaces on the host GPU
      * until a GPU transfer reads them). */
     const u32 bytes = TARGET_W * s_win_rows * 4; /* the allocated rows (efbpack) */
-    static u32* buf;
+    u32* buf = (u32*)linearAlloc(bytes); /* held for this shot only: freed below, when the pixels are copied out */
     if (buf == NULL) {
-        buf = (u32*)linearAlloc(bytes);
-        if (buf == NULL) {
-            free(out);
-            PLOG_W("shot %s: no linear memory for %lu KiB (linear free %lu KiB)", path, (unsigned long)(bytes >> 10),
-                   (unsigned long)(linearSpaceFree() >> 10));
-            return;
-        }
+        free(out);
+        PLOG_W("shot %s: no linear memory for %lu KiB (linear free %lu KiB)", path, (unsigned long)(bytes >> 10),
+               (unsigned long)(linearSpaceFree() >> 10));
+        return;
     }
     GSPGPU_InvalidateDataCache(buf, bytes);
     const u32 dim = GX_BUFFER_DIM(TARGET_W, s_win_rows);
@@ -7477,6 +7524,7 @@ static void capture_efb(const Record* r, const char* path) {
     if (s_depth_shots) {
         capture_depth(buf, path);
     }
+    linearFree(buf);
     /* through plat_log_always: in retail mode too, the line tells a runner the shot is queued (determ_ab.py) */
     plat_log_always("shot %s: this record %lu bytes %lu vertices; %lu draws, %lu vertices, %lu states, %lu record bytes, %lu segments", path,
            (unsigned long)r->used, (unsigned long)r->nverts,
@@ -7933,4 +7981,13 @@ void plat_gpu_init(void) {
     if (plat_switch_has("gputest")) {
         gpu_selftest();
     }
+}
+
+/* Debug mode (plat_linstat_log): what the record vertex arenas (2 x ARENA_VERTICES) held, since the last call. */
+void plat_gpu_arena_log(void) {
+    PLOG_I("gpuarena: record vertex peak %lu of %lu (%lu KB of %lu KB), largest draw %lu, frame total peak %lu, segment flushes %lu",
+           (unsigned long)s_ar_peak, (unsigned long)ARENA_VERTICES, (unsigned long)(s_ar_peak * sizeof(PlatGpuVertex) >> 10),
+           (unsigned long)(ARENA_VERTICES * sizeof(PlatGpuVertex) >> 10), (unsigned long)s_ar_maxdraw,
+           (unsigned long)s_ar_framepk, (unsigned long)s_ar_flush);
+    s_ar_peak = s_ar_maxdraw = s_ar_framepk = s_ar_flush = 0;
 }

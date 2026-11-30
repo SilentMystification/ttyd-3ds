@@ -213,6 +213,8 @@ uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y);
 void* plat_gpu_stream_alloc(uint32_t bytes);            /* linear memory, 16-byte aligned; NULL when out */
 void plat_gpu_stream_commit(const void* p, uint32_t bytes); /* the CPU wrote it: flushed before the record goes to the GPU */
 void plat_gpu_stream_free(void* p);                     /* freed once no frame in flight can read it */
+void plat_gpu_stream_free_now(void* p);                 /* freed at once: the caller proved no frame in flight reads it */
+void plat_gpu_unset_index_pool(const void* base);       /* the range plat_gpu_set_index_pool registered for base */
 
 enum { PLAT_VSH_ORTHO = 1u, PLAT_VSH_LIT = 2u }; /* PlatGpuVshConst.flags: orthographic projection; the light
                                                    block applies: GX lighting, or the matrix palette (the last

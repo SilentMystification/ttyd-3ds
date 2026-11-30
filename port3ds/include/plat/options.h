@@ -8,7 +8,13 @@
  * corrupt file gives the defaults and a log line.
  *
  * Opening the menu: SELECT, or a touch on the "Options" button on the bottom
- * screen. The game is paused while it is open. */
+ * screen (ZL + SELECT opens it at the Debug tab while Debug mode is on). The
+ * game is paused while it is open.
+ *
+ * Tabs (L/R): the platform's Settings tab first (Reboot Game, the exits, Debug
+ * mode), then one tab per page of the game's list, then the platform's Debug
+ * tab (shown only while Debug mode is on). A game item can also go on the
+ * platform tabs: page PLAT_OPT_PAGE_SETTINGS or PLAT_OPT_PAGE_DEBUG. */
 #ifndef PLAT_OPTIONS_H
 #define PLAT_OPTIONS_H
 
@@ -29,12 +35,17 @@ typedef struct {
     const char* key;          /* file key, <= 23 chars; NULL for PLAT_OPT_RESET */
     const char* label;        /* shown in the menu, <= 18 chars */
     int32_t kind;             /* PLAT_OPT_* */
-    int32_t page;             /* index into the menu's page titles */
+    int32_t page;             /* index into the menu's page titles, or PLAT_OPT_PAGE_SETTINGS / _DEBUG */
     int32_t def;              /* default value */
     int32_t min, max, step;   /* RANGE only (a CHOICE counts its names) */
     const char* const* names; /* CHOICE: the value names, NULL-terminated */
     const char* suffix;       /* RANGE: unit text, may be NULL */
 } PlatOptItem;
+
+/* Pages of the platform's own tabs, for a game item that belongs there. An item may appear on more than one
+ * tab: list it once per tab with the same key (the value is the same; the first one gives the default). */
+#define PLAT_OPT_PAGE_SETTINGS (-1)
+#define PLAT_OPT_PAGE_DEBUG (-2)
 
 typedef struct {
     const char* const* pages; /* page titles, NULL-terminated, <= 12 chars each */
@@ -43,6 +54,9 @@ typedef struct {
     /* Called with an item's key and value when it changes, and once per item
      * after the file is read, so the game applies its settings right away. */
     void (*on_change)(const char* key, int32_t value);
+    /* Short page titles for the tab bar (40 columns with "Settings" and "Debug"), NULL-terminated like pages;
+     * NULL: the page titles. */
+    const char* const* tabs;
 } PlatOptMenu;
 
 /* The game registers its list once, early (before the first pad read).
@@ -76,9 +90,9 @@ void plat_options_save(void);
  * should use them for these settings. */
 #define PLAT_OPT_KEY_STEREO3D "stereo3d"
 #define PLAT_OPT_KEY_HUD "hud"
-#define PLAT_OPT_KEY_DEVUPDATE "devupdate" /* developer Select menu: update server on(1)/off(0); unset = the build default */
-/* Debug mode (Options, Debug page): the master switch of every debug and background facility (the developer
- * Select menu, log, update server, supervisor heartbeat, watchdog, debug switches; plat.h plat_debug).
+#define PLAT_OPT_KEY_DEVUPDATE "devupdate" /* Options, Debug tab "Dev server": update server on(1)/off(0); unset = on in Debug mode */
+/* Debug mode (Options, Settings tab): the master switch of every debug and background facility (the Options Debug tab,
+ * log, update server, supervisor heartbeat, watchdog, debug switches; plat.h plat_debug).
  * PLAT_OPT_DEBUG_*: auto (default) is on in development builds and off in tagged releases, on always, off never.
  * The switch debug=0/1 (or retail=1) wins over the setting. */
 #define PLAT_OPT_KEY_DEBUGMODE "debugmode"

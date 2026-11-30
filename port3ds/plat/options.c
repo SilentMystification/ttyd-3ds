@@ -60,7 +60,21 @@ static int name_count(const PlatOptItem* it) {
     return n;
 }
 
+/* The platform's own stored settings (the Options Settings tab draws them, plat/menu.c), valid before the game
+ * registers its list: Debug mode is read at boot. The "devupdate" key has no entry: unset means "on in Debug mode". */
+static const char* const k_debug_names[] = {"auto", "on", "off", NULL}; /* PLAT_OPT_DEBUG_* order */
+static const PlatOptItem k_plat_items[] = {
+    {PLAT_OPT_KEY_DEBUGMODE, "Debug mode", PLAT_OPT_CHOICE, PLAT_OPT_PAGE_SETTINGS, PLAT_OPT_DEBUG_AUTO, 0, 0, 0,
+     k_debug_names, NULL},
+};
+#define PLAT_ITEM_COUNT ((int)(sizeof(k_plat_items) / sizeof(k_plat_items[0])))
+
 static const PlatOptItem* find_def(const char* key) {
+    for (int i = 0; i < PLAT_ITEM_COUNT; i++) {
+        if (strcmp(k_plat_items[i].key, key) == 0) {
+            return &k_plat_items[i];
+        }
+    }
     if (s_menu == NULL) {
         return NULL;
     }
@@ -267,21 +281,20 @@ void plat_options_save(void) {
         len += (size_t)snprintf(buf + len, cap - len, __VA_ARGS__); \
     } while (0)
     APP("# ttyd3ds options v1\n");
-    if (s_menu != NULL) {
-        for (int i = 0; i < s_menu->item_count; i++) {
-            const PlatOptItem* it = &s_menu->items[i];
-            if (it->key == NULL) {
-                continue;
+    int total = PLAT_ITEM_COUNT + (s_menu != NULL ? s_menu->item_count : 0);
+    for (int i = 0; i < total; i++) {
+        const PlatOptItem* it = i < PLAT_ITEM_COUNT ? &k_plat_items[i] : &s_menu->items[i - PLAT_ITEM_COUNT];
+        if (it->key == NULL || find_def(it->key) != it) {
+            continue; /* an action, or a key listed again on another tab: one comment line per key */
+        }
+        if (it->kind == PLAT_OPT_CHOICE) {
+            APP("# %s:", it->key);
+            for (int k = 0; k < name_count(it); k++) {
+                APP(" %d=%s", k, it->names[k]);
             }
-            if (it->kind == PLAT_OPT_CHOICE) {
-                APP("# %s:", it->key);
-                for (int k = 0; k < name_count(it); k++) {
-                    APP(" %d=%s", k, it->names[k]);
-                }
-                APP("\n");
-            } else {
-                APP("# %s: %d..%d\n", it->key, (int)it->min, (int)it->max);
-            }
+            APP("\n");
+        } else {
+            APP("# %s: %d..%d\n", it->key, (int)it->min, (int)it->max);
         }
     }
     for (int i = 0; i < s_n; i++) {

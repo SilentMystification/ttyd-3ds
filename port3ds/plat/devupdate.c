@@ -45,6 +45,7 @@ static char s_build_line[64];
 #define PAUSE_WAIT_MS 2000 /* the longest on_begin waits for the game thread's next frame boundary */
 
 void plat_set_save_busy(int (*fn)(void)) { s_save_busy = fn; }
+int plat_save_busy(void) { return s_save_busy != NULL && s_save_busy(); }
 /* Debug mode off (plat.h plat_debug): never (no thread, no soc buffer), unless the test escape
  * retailkeep=devupdate names it. Debug mode on: on unless the switch nodevupdate is given or the option is off;
  * a devupdate relaunch (which keeps the server on even when the restart gave no switches) or the switch

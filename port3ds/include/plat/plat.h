@@ -128,8 +128,8 @@ void plat_quit(int relaunch) __attribute__((noreturn));
 void plat_vblank_start(void (*handler)(void));
 uint32_t plat_vblank_count(void);
 
-/* ---- Select menu (plat/menu.c) ---- */
-/* The menu's "Return to title" holds the GameCube reset button until the
+/* ---- Options menu, Settings tab (plat/menu.c) ---- */
+/* "Reboot Game" holds the GameCube reset button until the
  * game has seen it (OSGetResetButtonState). */
 int plat_reset_requested(void);
 

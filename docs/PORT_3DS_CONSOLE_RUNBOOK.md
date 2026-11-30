@@ -75,7 +75,7 @@ Recovery policy (also in the manifest note and in `session.py --help`):
 2. **Console on a charger, lid open, Wi-Fi on** with a fixed address (router reservation for `192.168.8.221`). Turn the sleep timers off in the HOME Menu settings: nothing here wakes a sleeping console, and a closed lid changes the Wi-Fi state (CTR_DEVKIT_PLAN F9). The 3DS must not go to sleep for about 5 h 30 min.
 3. **SD card files**: `sdmc:/3ds/ttyd/game.iso` (the disc image), `sdmc:/3ds/dspfirm.cdc`, and `sdmc:/3ds/ttyd/debug3ds.txt` containing `devupdate` (so a HOME start of the release CIA has the server). No game assets in any CIA.
 4. **Luma3DS**: no option change is needed for the supervisor (it is a NAND title, CTR_DEVKIT_PLAN F1). The usual settings stay (game patching on if the owner already uses it). Check once that Rosalina's "Enable loading external FIRMs and modules" is not needed: it is not.
-5. **Install the supervisor** (CTR_DEVKIT_PLAN "One-time console install"): push a dev or release CIA with the Select-menu row; `devupdate.py --ip $N3DS_IP files put build/3ds/supervisor/ctrdk-supervisor.cia`; on the console ZL+SELECT, R for the Debug tab, row "Supervisor: off", A. The row shows `running ok 00000000`. From the PC: `devupdate.py --ip $N3DS_IP supervisor ping` must answer `pong supervisor ... state=running`. This is also test H1 and the first real proof that PM starts the module.
+5. **Install the supervisor** (CTR_DEVKIT_PLAN "One-time console install"): push a dev or release CIA with the Select-menu row; `devupdate.py --ip $N3DS_IP files put build/3ds/supervisor/ctrdk-supervisor.cia`; on the console ZL+SELECT (the Options menu opens at the Debug tab), row "Luma module: not installed", A. The status row shows `install: ok 00000000` and the row `running`. From the PC: `devupdate.py --ip $N3DS_IP supervisor ping` must answer `pong supervisor ... state=running`. This is also test H1 and the first real proof that PM starts the module.
 6. **Start state**: the game runs once from the HOME Menu with the server on (so the first `ping` and `loop` have something to talk to). After any console reboot or power cycle the supervisor is gone until the game starts again (it starts the supervisor in `main()`): start the game from the HOME Menu once.
 7. Give the go: `session.py run --ip 192.168.8.221 --owner-go`. One go covers the whole manifest; the destructive reboot (H5) needs `--with-destructive`.
 
@@ -123,7 +123,7 @@ tools/port3ds/build.sh libs/ctr-devkit/supervisor   # build/3ds/supervisor/ctrdk
 The update server, the supervisor heartbeat, the log, the watchdog and the debug switches all belong to Debug mode (docs/PORT_3DS_TESTING.md, "Debug mode"). Development builds have it on by default ("auto"); set it to **on** so that a tagged release or a changed default cannot drop the console out of the remote session:
 
 1. Start the game from the HOME Menu. Press SELECT (the Options menu), R to the **Debug** page, set **Debug mode** to `on`, B to close (the setting is saved to `sdmc:/3ds/ttyd/options.txt` as `debugmode=1`). The row shows `relaunch` when the change takes effect only at the next launch.
-2. Leave the Select-menu (ZL+SELECT) General tab "Update server" at `on` (the default under Debug mode).
+2. Leave the Options menu Debug tab (ZL+SELECT) "Dev server" at `on` (the default under Debug mode).
 3. Optional fallback: `debug=1` as a word in `sdmc:/3ds/ttyd/debug3ds.txt` forces Debug mode on whatever `options.txt` says (a run's `restart` switches still come first). Do not put `devupdate` there: under Debug mode on the server starts by itself.
 4. Check: `$D ping` answers; the boot log has `devupdate:` and `watchdog: 10 s, monitor thread started, guard thread started`.
 
@@ -371,7 +371,7 @@ One-time install (CTR_DEVKIT_PLAN.md "One-time console install"). The release CI
 
 ```sh
 $D files put build/3ds/supervisor/ctrdk-supervisor.cia            # -> sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia
-# on the console: ZL+SELECT, R for the Debug tab, row "Supervisor: off", press A
+# on the console: ZL+SELECT (Options menu, Debug tab), row "Luma module: not installed", press A
 #   expect: the row shows "running ok 00000000"; the log has "menu: supervisor install: ok 00000000"
 $D supervisor ping                                                 # expect: pong supervisor ... state=running
 ```
@@ -387,7 +387,7 @@ Then the test plan (each a pass/fail with the `rc` from the reply):
 | H4b | `$D supervisor watch 20` then `gpuhangtest=600`: the watchdog relaunches by itself (at most `max_relaunches`=2) | relaunch without a PC command; then `$D supervisor watch 0` |
 | H4c | `$D supervisor push build/3ds/game/ttyd.cia` | terminate, install, CRC, launch all pass; the game comes back |
 | H5 | `$D supervisor reboot` (the console restarts; last, it costs 1-2 min) | `NS_RebootToTitle` returns in the game; the supervisor answers within 90 s |
-| H6 | Select menu row "Supervisor", A (shows `off`); `$D supervisor ping` must fail; reboot clean | uninstall works |
+| H6 | Options menu Debug tab row "Luma module", A (shows `not installed`); `$D supervisor ping` must fail; reboot clean | uninstall works |
 
 Optionally `$D loop manifest.json` with two entries (one `until` pattern, one timeout) to see the unattended runner end with `results.tsv`. Fill: CTR_DEVKIT_PLAN.md "Test plan" (results next to H1-H6) and "Only the console can show" (F13, F15, F16 outcomes); owner-questions 3 and 4.
 

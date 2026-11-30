@@ -292,7 +292,7 @@ void OSSetSoundMode(u32 mode) { s_sound_mode = mode; }
 u32 OSGetProgressiveMode(void) { return s_progressive; }
 void OSSetProgressiveMode(u32 on) { s_progressive = on; }
 u32 OSGetResetCode(void) { return s_reset_code; }
-/* The reset button is the Select menu's "Return to title" on the port. */
+/* The reset button is the Options menu's "Reboot Game" (Settings tab) on the port. */
 BOOL OSGetResetButtonState(void) { return port_reset_button_state(); }
 
 void OSResetSystem(int reset, u32 resetCode, BOOL forceMenu) {

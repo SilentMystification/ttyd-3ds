@@ -203,7 +203,7 @@ void plat_debug_option_changed(void) {
     }
 }
 
-/* The Select menu's Debug tab row: stores on or off (not auto); plat_opt_set calls plat_debug_option_changed. */
+/* Stores Debug mode on or off (not auto); plat_opt_set calls plat_debug_option_changed. */
 void plat_debug_set(int on) {
     if (PLAT_RETAIL_BUILD) {
         return;

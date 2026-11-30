@@ -160,6 +160,9 @@ static inline void touch(u32 cls) {
  * transform reads them per vertex), so the PICA state is not rebuilt for them
  * (switch gxstatever=0: they bump the state version as every setter does). */
 u32 gx_xf_version;
+u64 gx_xf_rows;
+u32 gx_tex_marks;
+_Static_assert(offsetof(GxState, alpha_comp0) - offsetof(GxState, tex_map) <= 32u * 16u, "gxsplit: TEX chunks fit gx_tex_marks");
 
 static inline void touch_xf(u32 cls) {
     if (gx_prim_is_open()) {
@@ -671,6 +674,7 @@ static FIFO_BODY void load_pos_mtx_body(const int hot, const f32 mtx[3][4], u32 
     u32 i = id / 3;
     if (i < GX_POS_MTX_COUNT) {
         memcpy(gx.pos_mtx[i], mtx, sizeof(gx.pos_mtx[i]));
+        gx_xf_mark(gx.pos_mtx[i], sizeof(gx.pos_mtx[i]));
         touch_xf(GXD_CLIP);
     }
 }
@@ -690,6 +694,7 @@ static FIFO_FAST void load_pos_mtx_fast(const f32 mtx[3][4], u32 id) {
         return;
     }
     memcpy(gx.pos_mtx[i], mtx, sizeof(gx.pos_mtx[i]));
+    gx_xf_mark(gx.pos_mtx[i], sizeof(gx.pos_mtx[i]));
     fifo_touch_xf(GXD_CLIP);
 }
 FIFO_VER(load_pos_mtx, (const f32 mtx[3][4], u32 id), (mtx, id), id / 3 < GX_POS_MTX_COUNT ? gx.pos_mtx[id / 3] : NULL,
@@ -711,6 +716,7 @@ static FIFO_BODY void load_nrm_mtx_body(const int hot, const f32 mtx[3][4], u32 
                 gx.nrm_mtx[i][r][c] = mtx[r][c];
             }
         }
+        gx_xf_mark(gx.nrm_mtx[i], sizeof(gx.nrm_mtx[i]));
         touch_xf(GXD_CLIP);
     }
 }
@@ -726,6 +732,7 @@ static FIFO_FAST void load_nrm_mtx_fast(const f32 mtx[3][4], u32 id) {
     for (int r = 0; r < 3; r++) {
         memcpy(gx.nrm_mtx[i][r], mtx[r], sizeof(gx.nrm_mtx[i][r]));
     }
+    gx_xf_mark(gx.nrm_mtx[i], sizeof(gx.nrm_mtx[i]));
     fifo_touch_xf(GXD_CLIP);
 }
 FIFO_VER(load_nrm_mtx, (const f32 mtx[3][4], u32 id), (mtx, id), id / 3 < GX_POS_MTX_COUNT ? gx.nrm_mtx[id / 3] : NULL,
@@ -764,6 +771,10 @@ static FIFO_BODY void load_tex_mtx_body(const int hot, const f32 mtx[][4], u32 i
     if (rows == 2) {
         dst[2][0] = dst[2][1] = dst[2][3] = 0.0f;
         dst[2][2] = 1.0f;
+    }
+    gx_xf_mark(dst, 48);
+    if (id < GX_PTTEXMTX0) {
+        gx_xf_mark(&gx.tex_mtx_is_3x4[(id - GX_TEXMTX0) / 3], 1);
     }
     touch_xf(GXD_TEXROW);
 }
@@ -806,6 +817,10 @@ static FIFO_FAST void load_tex_mtx_fast(const f32 mtx[][4], u32 id, GXTexMtxType
     }
     memcpy(dst, mtx, sizeof(f32) * 8);
     memcpy(dst[2], three ? mtx[2] : (const f32*)(const void*)row2, sizeof(f32) * 4);
+    gx_xf_mark(dst, 48);
+    if (is3x4 != NULL) {
+        gx_xf_mark(is3x4, 1);
+    }
     fifo_touch_xf(GXD_TEXROW);
 }
 static inline void* tex_mtx_flag(u32 id) {
@@ -2076,6 +2091,8 @@ static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID
         SAME(gx.tex_map_valid[id] && gx_mem_equal(&gx.tex_map[id], obj, sizeof(GxTexObj)));
         gx.tex_map[id] = *(GxTexObj*)obj;
         gx.tex_map_valid[id] = 1;
+        gx_tex_mark(&gx.tex_map[id], sizeof(GxTexObj));
+        gx_tex_mark(&gx.tex_map_valid[id], 1);
         touch(GXD_TEX);
     }
 }
@@ -2095,6 +2112,8 @@ static FIFO_FAST void load_tex_obj_fast(GXTexObj* obj, GXTexMapID id, void* ra) 
     }
     gx.tex_map[id] = *t;
     gx.tex_map_valid[id] = 1;
+    gx_tex_mark(&gx.tex_map[id], sizeof(GxTexObj));
+    gx_tex_mark(&gx.tex_map_valid[id], 1);
     fifo_touch(GXD_TEX);
 }
 FIFO_VER(load_tex_obj, (GXTexObj * obj, GXTexMapID id, void* ra), (obj, id, ra),
@@ -2135,6 +2154,7 @@ void GXLoadTlut(GXTlutObj* tlut_obj, u32 tlut_name) {
         }
         SAME(gx_mem_equal(&gx.tlut[tlut_name], tlut_obj, sizeof(GxTlutObj)));
         gx.tlut[tlut_name] = *(GxTlutObj*)tlut_obj;
+        gx_tex_mark(&gx.tlut[tlut_name], sizeof(GxTlutObj));
         touch(GXD_TEX);
     }
 }

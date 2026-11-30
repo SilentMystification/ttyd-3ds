@@ -340,7 +340,7 @@ void GXSetTexCopyDst(u16 wd, u16 ht, GXTexFmt fmt, GXBool mipmap) {
 }
 
 static u32 clear_rgba(void) {
-    GXColor c = gx.copy_clear_color;
+    GXColor c = GXW.copy_clear_color;
     return (u32)c.r | (u32)c.g << 8 | (u32)c.b << 16 | (u32)c.a << 24;
 }
 
@@ -362,6 +362,11 @@ void GXCopyTex(void* dest, GXBool clear) {
                gx.copy_src[1], gx.copy_src[2], gx.copy_src[3], dest, w, h, gx.copy_tex_fmt, clear,
                __builtin_return_address(0), (unsigned long)gx_stat_draws);
     }
+    if (gx_split_mode != 0) {
+        gx.version++; /* the copy's state effect, as below; the copy itself is an event (gx_copy_tex_w) */
+        gx_split_copy_tex(dest, clear);
+        return;
+    }
     u32 handle = gx_tex_copy_target(dest, w, h, gx.copy_tex_fmt);
     if (handle == 0) { /* no memory for the target: no copy; the clear still runs */
         gx.version++;
@@ -380,6 +385,21 @@ void GXCopyTex(void* dest, GXBool clear) {
     if (clear) {
         plat_gpu_clear(gx.copy_src[0], gx.copy_src[1], gx.copy_src[2], gx.copy_src[3], clear_rgba(),
                        gx.copy_clear_z, gx.color_update, gx.z_update);
+    }
+}
+
+/* gxsplit: GXCopyTex's words side, from the event ring (GXW: the state the events carried) */
+void gx_copy_tex_w(void* dest, GXBool clear) {
+    u16 w = GXW.copy_tex_dst[0], h = GXW.copy_tex_dst[1];
+    u32 handle = gx_tex_copy_target(dest, w, h, GXW.copy_tex_fmt);
+    gx_draw_state_lost();
+    if (handle != 0) {
+        plat_gpu_copy_tex(GXW.copy_src[0], GXW.copy_src[1], GXW.copy_src[2], GXW.copy_src[3], GXW.copy_tex_mip, handle,
+                          w, h);
+    }
+    if (clear) {
+        plat_gpu_clear(GXW.copy_src[0], GXW.copy_src[1], GXW.copy_src[2], GXW.copy_src[3], clear_rgba(),
+                       GXW.copy_clear_z, GXW.color_update, GXW.z_update);
     }
 }
 
@@ -440,8 +460,18 @@ void gx_copy_disp(void* dest, GXBool clear, const void* caller) {
     (void)dest;
     gx_pipe_reset();
     gx_batch_flush();
+    if (gx_split_mode != 0) {
+        gx_split_copy_disp(clear, caller);
+        return;
+    }
+    gx_copy_disp_w(clear, caller);
+}
+
+/* GXCopyDisp's words side (gxsplit: from the event ring) */
+void gx_copy_disp_w(GXBool clear, const void* caller) {
+    (void)caller;
     u64 t0 = GX_PERF_T();
-    plat_gpu_frame_end(gx.copy_src[2] ? gx.copy_src[2] : 640, gx.copy_src[3] ? gx.copy_src[3] : 480);
+    plat_gpu_frame_end(GXW.copy_src[2] ? GXW.copy_src[2] : 640, GXW.copy_src[3] ? GXW.copy_src[3] : 480);
     u64 t_present = gx_perf_on > 0 ? plat_ticks() - t0 : 0;
     gx_tex_frame_end();
     plat_gpu_frame_begin();
@@ -453,8 +483,8 @@ void gx_copy_disp(void* dest, GXBool clear, const void* caller) {
         if (ov >= 0) {
             rgba = (u32)ov | (rgba & 0xFF000000u);
         }
-        plat_gpu_clear(0, 0, gx.efb_w, gx.efb_h, gx.pixel_fmt == GX_PF_RGB8_Z24 ? (rgba | 0xFF000000u) : rgba,
-                       gx.copy_clear_z, 1, 1);
+        plat_gpu_clear(0, 0, GXW.efb_w, GXW.efb_h, GXW.pixel_fmt == GX_PF_RGB8_Z24 ? (rgba | 0xFF000000u) : rgba,
+                       GXW.copy_clear_z, 1, 1);
     }
     if (gx_perf_on > 0 && !gx_rec_mode) {
         gx_perf_drawdone_end = plat_ticks(); /* the frame's end: the gap to the next frame's start is the retrace wait */

@@ -110,12 +110,12 @@ static u8 konst_frac(u8 sel) {
 }
 
 static Opnd konst_color(int s) {
-    u8 sel = gx.tev[s].kc_sel;
+    u8 sel = GXW.tev[s].kc_sel;
     if (sel < 8) {
         u8 f = konst_frac(sel);
         return k_const(f, f, f, f);
     }
-    GXColor k = gx.tev_kcolor[sel & 3];
+    GXColor k = GXW.tev_kcolor[sel & 3];
     if (sel >= 0x0C && sel <= 0x0F) {
         return k_const(k.r, k.g, k.b, k.a);
     }
@@ -124,12 +124,12 @@ static Opnd konst_color(int s) {
 }
 
 static Opnd konst_alpha(int s) {
-    u8 sel = gx.tev[s].ka_sel;
+    u8 sel = GXW.tev[s].ka_sel;
     if (sel < 8) {
         u8 f = konst_frac(sel);
         return k_const(f, f, f, f);
     }
-    GXColor k = gx.tev_kcolor[sel & 3];
+    GXColor k = GXW.tev_kcolor[sel & 3];
     u8 ch = sel >= 0x1C ? k.a : sel >= 0x18 ? k.b : sel >= 0x14 ? k.g : k.r;
     return k_const(ch, ch, ch, ch);
 }
@@ -173,14 +173,14 @@ static Opnd reg_opnd(Ctx* c, int reg, int alpha_part, int is_alpha) {
 }
 
 static Opnd tex_opnd(Ctx* c, int s, int want_alpha, int is_alpha, int chan) {
-    int map = gx.tev[s].map;
+    int map = GXW.tev[s].map;
     Opnd o = {0};
     int unit = map < GX_MAX_TEXMAP ? c->unit_of_stage[s] : -1;
     if (unit < 0) {
         return k_const(255, 255, 255, 255); /* no texture: GX reads white */
     }
     o.src = (u8)(SRC_TEX0 + unit);
-    const u8* sw = gx.swap_table[gx.tev[s].tex_swap & 3];
+    const u8* sw = GXW.swap_table[GXW.tev[s].tex_swap & 3];
     if (is_alpha) {
         u8 a = sw[3];
         o.op = a == 0 ? OPA_R : a == 1 ? OPA_G : a == 2 ? OPA_B : OPA_ALPHA;
@@ -208,11 +208,11 @@ static Opnd tex_opnd(Ctx* c, int s, int want_alpha, int is_alpha, int chan) {
 }
 
 static Opnd ras_opnd(Ctx* c, int s, int want_alpha, int is_alpha) {
-    if (gx.tev[s].color == GX_COLOR_ZERO || gx.tev[s].color == GX_COLOR_NULL) {
+    if (GXW.tev[s].color == GX_COLOR_ZERO || GXW.tev[s].color == GX_COLOR_NULL) {
         return k_const(0, 0, 0, 0);
     }
     Opnd o = {SRC_PRIMARY, 0, 0, 0, {0}, 0};
-    const u8* sw = gx.swap_table[gx.tev[s].ras_swap & 3];
+    const u8* sw = GXW.swap_table[GXW.tev[s].ras_swap & 3];
     if (is_alpha) {
         u8 a = sw[3];
         o.op = a == 0 ? OPA_R : a == 1 ? OPA_G : a == 2 ? OPA_B : OPA_ALPHA;
@@ -639,8 +639,8 @@ static const Half k_pass_a = {F_REPLACE, {{SRC_PREV, OPA_ALPHA, 0, 0, {0}, 0}}, 
 /* Does a later stage (or the final output) read GX register `reg`'s color
  * (or alpha) before it is written again? */
 static int read_later(int from, int reg, int alpha) {
-    for (int s = from; s < gx.num_tev; s++) {
-        const u8* in = alpha ? gx.tev[s].a_in : gx.tev[s].c_in;
+    for (int s = from; s < GXW.num_tev; s++) {
+        const u8* in = alpha ? GXW.tev[s].a_in : GXW.tev[s].c_in;
         for (int i = 0; i < 4; i++) {
             u8 a = in[i];
             int r;
@@ -653,7 +653,7 @@ static int read_later(int from, int reg, int alpha) {
                 return 1;
             }
         }
-        if ((alpha ? gx.tev[s].a_out : gx.tev[s].c_out) == reg) {
+        if ((alpha ? GXW.tev[s].a_out : GXW.tev[s].c_out) == reg) {
             return 0;
         }
     }
@@ -770,8 +770,8 @@ void gx_tev_compile(PlatGpuState* st) {
     if (gx_tev_game_override(st)) {
         return;
     }
-    for (int s = 0; s < gx.num_tev && s < 16; s++) {
-        has_cmp += (gx.tev[s].c_op > GX_TEV_SUB) + (gx.tev[s].a_op > GX_TEV_SUB);
+    for (int s = 0; s < GXW.num_tev && s < 16; s++) {
+        has_cmp += (GXW.tev[s].c_op > GX_TEV_SUB) + (GXW.tev[s].a_op > GX_TEV_SUB);
     }
     for (int sharp = 3 * has_cmp; sharp >= 0; sharp--) {
         if (!tev_compile_pass(st, sharp, &why)) {
@@ -780,7 +780,7 @@ void gx_tev_compile(PlatGpuState* st) {
     }
     if (why != NULL) {
         static u32 logged[64];
-        int num = gx.num_tev ? gx.num_tev : 1;
+        int num = GXW.num_tev ? GXW.num_tev : 1;
         u32 key = (u32)num << 24 ^ (u32)(why[0] << 16 ^ why[5] << 8) ^ (u32)st->num_stages;
         for (int i = 0; i < 64; i++) {
             if (logged[i] == key) {
@@ -821,7 +821,7 @@ static int tev_compile_pass(PlatGpuState* st, int sharp, const char** why) {
     c.st = st;
     c.sharp = sharp;
     for (int r = 0; r < 4; r++) {
-        GXColorS10 v = gx.tev_reg[r];
+        GXColorS10 v = GXW.tev_reg[r];
         c.kv[r][0] = clamp8(v.r), c.kv[r][1] = clamp8(v.g), c.kv[r][2] = clamp8(v.b), c.kv[r][3] = clamp8(v.a);
         c.ks[r][0] = v.r, c.ks[r][1] = v.g, c.ks[r][2] = v.b, c.ks[r][3] = v.a;
     }
@@ -830,32 +830,32 @@ static int tev_compile_pass(PlatGpuState* st, int sharp, const char** why) {
         c.loc_c[r] = c.loc_a[r] = LOC_CONST;
     }
     c.buf_c_reg = c.buf_a_reg = -1;
-    int num = gx.num_tev ? gx.num_tev : 1;
+    int num = GXW.num_tev ? GXW.num_tev : 1;
     if (num > 16) {
         num = 16;
     }
     st->buffer_input_rgb = st->buffer_input_alpha = 0;
     for (int s = 0; s < num; s++) {
         Half hc[8], ha[8];
-        Opnd a = color_arg(&c, s, gx.tev[s].c_in[0]);
-        Opnd b = color_arg(&c, s, gx.tev[s].c_in[1]);
-        Opnd cc = color_arg(&c, s, gx.tev[s].c_in[2]);
-        Opnd d = color_arg(&c, s, gx.tev[s].c_in[3]);
-        u8 cop = gx.tev[s].c_op, aop = gx.tev[s].a_op;
+        Opnd a = color_arg(&c, s, GXW.tev[s].c_in[0]);
+        Opnd b = color_arg(&c, s, GXW.tev[s].c_in[1]);
+        Opnd cc = color_arg(&c, s, GXW.tev[s].c_in[2]);
+        Opnd d = color_arg(&c, s, GXW.tev[s].c_in[3]);
+        u8 cop = GXW.tev[s].c_op, aop = GXW.tev[s].a_op;
         int nc = cop > GX_TEV_SUB ? plan_cmp(&c, hc, a, b, cc, d, a, b, cop, 0)
-                                  : plan(hc, a, b, cc, d, cop, gx.tev[s].c_bias, gx.tev[s].c_scale, 0);
-        Opnd aa = alpha_arg(&c, s, gx.tev[s].a_in[0]);
-        Opnd ab = alpha_arg(&c, s, gx.tev[s].a_in[1]);
-        Opnd ac = alpha_arg(&c, s, gx.tev[s].a_in[2]);
-        Opnd ad = alpha_arg(&c, s, gx.tev[s].a_in[3]);
+                                  : plan(hc, a, b, cc, d, cop, GXW.tev[s].c_bias, GXW.tev[s].c_scale, 0);
+        Opnd aa = alpha_arg(&c, s, GXW.tev[s].a_in[0]);
+        Opnd ab = alpha_arg(&c, s, GXW.tev[s].a_in[1]);
+        Opnd ac = alpha_arg(&c, s, GXW.tev[s].a_in[2]);
+        Opnd ad = alpha_arg(&c, s, GXW.tev[s].a_in[3]);
         int na = aop > GX_TEV_SUB ? plan_cmp(&c, ha, aa, ab, ac, ad, a, b, aop, 1)
-                                  : plan(ha, aa, ab, ac, ad, aop, gx.tev[s].a_bias, gx.tev[s].a_scale, 1);
+                                  : plan(ha, aa, ab, ac, ad, aop, GXW.tev[s].a_bias, GXW.tev[s].a_scale, 1);
         resolve_neg(&c, hc, nc);
         resolve_neg(&c, ha, na);
         nc = legalize(hc, nc, 0);
         na = legalize(ha, na, 1);
         /* A half that comes out a constant needs no stage: the register holds that constant from here on. */
-        int out_c = gx.tev[s].c_out & 3, out_a = gx.tev[s].a_out & 3;
+        int out_c = GXW.tev[s].c_out & 3, out_a = GXW.tev[s].a_out & 3;
         int const_c = nc == 1 && hc[0].func == F_REPLACE && hc[0].s[0].is_const && hc[0].scale == 0;
         int const_a = na == 1 && ha[0].func == F_REPLACE && ha[0].s[0].is_const && ha[0].scale == 0;
         if (const_c) {

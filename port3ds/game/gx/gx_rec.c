@@ -2140,6 +2140,7 @@ void gx_rec_frame(void) {
     gx_nobj_log(f);
     gx_nspr_log(f);
     gx_splitcnt_log(f);
+    gx_split_log(f);
     if (gx_rec_mode == 3) {
         u32 gm = 0;
         for (int i = 0; i < GXG_COUNT; i++) {

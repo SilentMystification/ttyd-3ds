@@ -728,15 +728,15 @@ static u16* imm_idx_dst(u8 prim, u32 n) {
 /* Why an immediate draw of `prim`, n vertices, cannot use a stream (0: it can). */
 u32 gx_vsh_imm_reasons(u8 prim, u32 n) {
     u32 why = 0;
-    if (gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE) {
+    if (GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE) {
         why |= GXV_R_PNMTXIDX;
     }
     u32 slots = 0;
     for (int t = 0; t < 8; t++) {
-        if (gx.vtx_desc[GX_VA_TEX0MTXIDX + t] != GX_NONE) {
+        if (GXW.vtx_desc[GX_VA_TEX0MTXIDX + t] != GX_NONE) {
             why |= GXV_R_TEXMTXIDX;
         }
-        slots += gx.vtx_desc[GX_VA_TEX0 + t] != GX_NONE;
+        slots += GXW.vtx_desc[GX_VA_TEX0 + t] != GX_NONE;
     }
     if (slots > 3) {
         why |= GXV_R_SLOTS;
@@ -886,7 +886,7 @@ u32 gx_vsh_imm_emit(u8 prim, u32 first, u32 n, u16* ix) { return (u32)(emit_tris
 /* Writes an immediate draw (room checked) and returns its stream. */
 const GxVshImm* gx_vsh_imm_build(u8 prim, const GxVertex* v, u32 n) {
     u8 attr_slot[8];
-    gx_vsh_imm_write(v, n, gx.vtx_desc, gx_vsh_imm_dst(), attr_slot);
+    gx_vsh_imm_write(v, n, GXW.vtx_desc, gx_vsh_imm_dst(), attr_slot);
     return gx_vsh_imm_done(prim, n, attr_slot);
 }
 
@@ -895,7 +895,7 @@ const GxVshImm* gx_vsh_imm_build(u8 prim, const GxVertex* v, u32 n) {
 const GxVshImm* gx_vsh_imm_build_pal(u8 prim, const GxVertex* v, u32 n) {
     u8 attr_slot[8];
     u8* dst = gx_vsh_imm_dst();
-    gx_vsh_imm_write(v, n, gx.vtx_desc, dst, attr_slot);
+    gx_vsh_imm_write(v, n, GXW.vtx_desc, dst, attr_slot);
     for (u32 i = 0; i < n; i++) {
         f32 ix[3] = {(f32)(3u * (v[i].pnmtx % GX_POS_MTX_COUNT)), 0.0f, 0.0f};
         memcpy(dst + i * s_imm_stride + s_imm_off[5], ix, 12);
@@ -1119,7 +1119,7 @@ static inline u32 hash_part(u32 h, const void* p, u32 n) {
 }
 
 static inline int key_is_state(const u32* key, const f32* mtx) {
-    return gx_mem_equal(key, mtx, 48) && gx_mem_equal(key + 12, gx.proj, 28) && gx_mem_equal(key + 19, gx.vp, 24);
+    return gx_mem_equal(key, mtx, 48) && gx_mem_equal(key + 12, GXW.proj, 28) && gx_mem_equal(key + 19, GXW.vp, 24);
 }
 
 static u32 find(u32 i) {
@@ -1154,18 +1154,18 @@ static int vp_index(const f32* vp) {
 }
 
 static Group* group_for(u32 pnmtx) {
-    if (s_last_g != NULL && s_last_ver == gx.version && s_last_xfv == gx_xf_version && s_last_pn == pnmtx) {
+    if (s_last_g != NULL && s_last_ver == GXW.version && s_last_xfv == GXW_XFV && s_last_pn == pnmtx) {
         return s_last_g;
     }
-    s_last_ver = gx.version;
-    s_last_xfv = gx_xf_version;
+    s_last_ver = GXW.version;
+    s_last_xfv = GXW_XFV;
     s_last_pn = pnmtx;
     /* the last group's key against the state in place, without building the key first */
-    const f32* mtx = &gx.pos_mtx[pnmtx % GX_POS_MTX_COUNT][0][0];
+    const f32* mtx = &GXW.pos_mtx[pnmtx % GX_POS_MTX_COUNT][0][0];
     if (s_last_g != NULL && key_is_state(s_last_g->key, mtx)) {
         return s_last_g;
     }
-    u32 h = hash_part(hash_part(hash_part(0x811C9DC5u, mtx, 12), gx.proj, 7), gx.vp, 6);
+    u32 h = hash_part(hash_part(hash_part(0x811C9DC5u, mtx, 12), GXW.proj, 7), GXW.vp, 6);
     for (u32 p = 0; p < GROUPS; p++) {
         Group* g = &s_grp[(h + p) & (GROUPS - 1)];
         if (!g->used) {
@@ -1176,11 +1176,11 @@ static Group* group_for(u32 pnmtx) {
             g->used = 1;
             g->hash = h;
             memcpy(g->key, mtx, 48);
-            memcpy(g->key + 12, gx.proj, 28);
-            memcpy(g->key + 19, gx.vp, 24);
+            memcpy(g->key + 12, GXW.proj, 28);
+            memcpy(g->key + 19, GXW.vp, 24);
             g->parent = (u16)(g - s_grp);
             g->elig = 1;
-            int vi = vp_index(gx.vp);
+            int vi = vp_index(GXW.vp);
             g->vp = (u8)(vi < 0 ? 0xFF : vi);
             if (vi >= 0) {
                 s_vps[vi].groups[s_vps[vi].n++] = g->parent;
@@ -1271,7 +1271,7 @@ static void touch(u32 rec, const Group* g) {
 }
 
 static int decal_like(void) {
-    return gx.z_enable && (gx.z_func == GX_EQUAL || gx.z_func == GX_LEQUAL) && !gx.z_update;
+    return GXW.z_enable && (GXW.z_func == GX_EQUAL || GXW.z_func == GX_LEQUAL) && !GXW.z_update;
 }
 
 /* A decal-like draw (depth EQUAL, or LEQUAL with no depth write) in group g.
@@ -1330,7 +1330,7 @@ static void decal_link(Group* g, u32 reasons, int path, int imm) {
             if (s_trig_callers[k].caller == c || s_trig_callers[k].count == 0) {
                 s_trig_callers[k].caller = c;
                 s_trig_callers[k].count++;
-                s_trig_callers[k].zfunc = gx.z_func;
+                s_trig_callers[k].zfunc = GXW.z_func;
                 s_trig_callers[k].why = reasons;
                 break;
             }

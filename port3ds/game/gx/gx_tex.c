@@ -1543,7 +1543,7 @@ static inline FastEntry* fast_slot(const GxTexObj* t, const GxTlutObj* tl) {
 
 /* Returns 1 and fills the result on a safe hit. */
 static int fast_try(const GxTexObj* t, u16* out_w, u16* out_h, u32* handle, u32* levels, int* copy) {
-    const GxTlutObj* tl = t->is_ci ? &gx.tlut[t->tlut_name < 20 ? t->tlut_name : 0] : NULL;
+    const GxTlutObj* tl = t->is_ci ? &GXW.tlut[t->tlut_name < 20 ? t->tlut_name : 0] : NULL;
     FastEntry* f = fast_slot(t, tl);
     if (f->kind == 0 || f->cgen != s_copy_gen || f->image != t->image || f->w != t->width || f->h != t->height ||
         f->fmt != t->format || f->is_ci != t->is_ci || f->tlut != (tl ? tl->data : NULL) ||
@@ -1595,7 +1595,7 @@ static void fast_record(const GxTexObj* t) {
     if (s_found_kind == 0) {
         return;
     }
-    const GxTlutObj* tl = t->is_ci ? &gx.tlut[t->tlut_name < 20 ? t->tlut_name : 0] : NULL;
+    const GxTlutObj* tl = t->is_ci ? &GXW.tlut[t->tlut_name < 20 ? t->tlut_name : 0] : NULL;
     FastEntry* f = fast_slot(t, tl);
     f->image = t->image;
     f->tlut = tl ? tl->data : NULL;
@@ -1615,7 +1615,7 @@ static inline uintptr_t copy_end(const CopyEntry* c) { return (uintptr_t)c->addr
 
 static void copy_changed(void) {
     s_copy_gen++;        /* the fast cache's hits are looked up again */
-    gx_dirty |= GXD_TEX; /* gxdirty: the texture units are looked up again */
+    GXWD |= GXD_TEX; /* gxdirty: the texture units are looked up again */
 }
 
 static void copy_env_add(const CopyEntry* c) {
@@ -1887,8 +1887,8 @@ static u32 handle_for_full(int map, u16* out_w, u16* out_h) {
     if (!s_fast_mode) {
         return handle_for_impl(map, out_w, out_h);
     }
-    const GxTexObj* t = &gx.tex_map[map];
-    int valid = map >= 0 && map < GX_MAX_TEXMAP && gx.tex_map_valid[map] && t->image != NULL && t->width != 0 &&
+    const GxTexObj* t = &GXW.tex_map[map];
+    int valid = map >= 0 && map < GX_MAX_TEXMAP && GXW.tex_map_valid[map] && t->image != NULL && t->width != 0 &&
                 t->height != 0 && t->width <= 1024 && t->height <= 1024;
     u16 fw = 0, fh = 0;
     u32 fh_, fl = 0;
@@ -1937,10 +1937,10 @@ u32 gx_tex_handle_for(int map, u16* out_w, u16* out_h) {
 static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
     s_last.copy = 0;
     s_last.levels = 0;
-    if (map < 0 || map >= GX_MAX_TEXMAP || !gx.tex_map_valid[map]) {
+    if (map < 0 || map >= GX_MAX_TEXMAP || !GXW.tex_map_valid[map]) {
         return 0;
     }
-    const GxTexObj* t = &gx.tex_map[map];
+    const GxTexObj* t = &GXW.tex_map[map];
     if (t->image == NULL || t->width == 0 || t->height == 0 || t->width > 1024 || t->height > 1024) {
         return 0;
     }
@@ -1973,7 +1973,7 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
         }
     }
     s_st_lookups += s_stats_every != 0;
-    const GxTlutObj* tl = t->is_ci ? &gx.tlut[t->tlut_name < 20 ? t->tlut_name : 0] : NULL;
+    const GxTlutObj* tl = t->is_ci ? &GXW.tlut[t->tlut_name < 20 ? t->tlut_name : 0] : NULL;
     u32 bytes = GXGetTexBufferSize(t->width, t->height, t->format, GX_FALSE, 0);
     u32 slot = ((u32)t->image >> 5) % CACHE_SIZE;
     CacheEntry* free_e = NULL;
@@ -2173,9 +2173,9 @@ static u32 handle_for_impl(int map, u16* out_w, u16* out_h) {
 
 /* A TEV stage of the current setup reads `map` as an indirect offset texture. */
 static int map_is_indirect(int map) {
-    int num = gx.num_tev ? gx.num_tev : 1;
+    int num = GXW.num_tev ? GXW.num_tev : 1;
     for (int s = 0; s < num && s < GX_MAX_TEV; s++) {
-        if (gx.tev[s].ind_enabled && gx.tev[s].ind_stage < 4 && gx.ind[gx.tev[s].ind_stage].map == map) {
+        if (GXW.tev[s].ind_enabled && GXW.tev[s].ind_stage < 4 && GXW.ind[GXW.tev[s].ind_stage].map == map) {
             return 1;
         }
     }
@@ -2301,7 +2301,7 @@ void gx_tex_invalidate_all(void) {
             entry_free(&s_cache[i]);
         }
     }
-    gx_dirty |= GXD_TEX; /* gxdirty: the texture units are looked up again */
+    GXWD |= GXD_TEX; /* gxdirty: the texture units are looked up again */
 }
 
 void gx_tex_frame_end(void) {

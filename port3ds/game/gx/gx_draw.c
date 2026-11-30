@@ -37,27 +37,27 @@ void gx_split_note_dirty(u32 d) {
         u32 b = 0;
         switch (k) {
         case 0: /* TEV: stages in use, registers, konst colours, swap tables, indirect */
-            b = gx.num_tev * (u32)sizeof(gx.tev[0]) + (u32)(sizeof(gx.tev_reg) + sizeof(gx.tev_kcolor) + sizeof(gx.swap_table)) +
-                gx.num_ind * (u32)sizeof(gx.ind[0]) + 4u;
+            b = GXW.num_tev * (u32)sizeof(GXW.tev[0]) + (u32)(sizeof(GXW.tev_reg) + sizeof(GXW.tev_kcolor) + sizeof(GXW.swap_table)) +
+                GXW.num_ind * (u32)sizeof(GXW.ind[0]) + 4u;
             break;
         case 1: /* TEX: the valid maps */
             for (int m = 0; m < GX_MAX_TEXMAP; m++) {
-                b += gx.tex_map_valid[m] ? (u32)sizeof(GxTexObj) : 0u;
+                b += GXW.tex_map_valid[m] ? (u32)sizeof(GxTexObj) : 0u;
             }
             break;
         case 2: b = (u32)(offsetof(GxState, point_size) + 1 - offsetof(GxState, alpha_comp0)); break;
-        case 3: b = (u32)(sizeof(gx.scissor) + sizeof(gx.scissor_off) + sizeof(gx.vp)); break;
+        case 3: b = (u32)(sizeof(GXW.scissor) + sizeof(GXW.scissor_off) + sizeof(GXW.vp)); break;
         case 4: { /* CHAN: channels, colours, the lights any channel names, texgens */
             u32 lm = 0;
             for (int c = 0; c < 4; c++) {
-                lm |= gx.chan[c].light_mask;
+                lm |= GXW.chan[c].light_mask;
             }
-            b = (u32)(sizeof(gx.chan) + sizeof(gx.amb) + sizeof(gx.mat)) + (u32)__builtin_popcount(lm & 0xFFu) * (u32)sizeof(GxLightObj) +
-                gx.num_texgens * (u32)sizeof(gx.texgen[0]) + 2u;
+            b = (u32)(sizeof(GXW.chan) + sizeof(GXW.amb) + sizeof(GXW.mat)) + (u32)__builtin_popcount(lm & 0xFFu) * (u32)sizeof(GxLightObj) +
+                GXW.num_texgens * (u32)sizeof(GXW.texgen[0]) + 2u;
             break;
         }
-        case 5: b = (u32)(sizeof(gx.pos_mtx[0]) + sizeof(gx.nrm_mtx[0]) + sizeof(gx.proj)) + 4u; break;
-        default: b = gx.num_texgens * (u32)sizeof(gx.tex_mtx[0]); break; /* TEXROW */
+        case 5: b = (u32)(sizeof(GXW.pos_mtx[0]) + sizeof(GXW.nrm_mtx[0]) + sizeof(GXW.proj)) + 4u; break;
+        default: b = GXW.num_texgens * (u32)sizeof(GXW.tex_mtx[0]); break; /* TEXROW */
         }
         gx_sc.d_n[k]++;
         gx_sc.d_bytes[k] += b;
@@ -130,7 +130,7 @@ static u32 s_built_version = 0xFFFFFFFFu;
 static PlatGpuState s_state;
 
 void gx_draw_state_lost(void) {
-    gx_dirty |= GXD_TEX; /* the texture units are looked up again */
+    GXWD |= GXD_TEX; /* the texture units are looked up again */
 }
 
 /* switch gxunlit, set by build_state: the draw needs both colour channels
@@ -182,6 +182,7 @@ void gx_opts_init(void) {
     gx_vsh_init();
     gx_own_init(); /* switch gxown (gx_own.c): last, it reads gx_rec_mode */
     gx_nspr_init(); /* switch nspr (gx_nspr.c): reads gx_rec_mode too */
+    gx_split_ring_init(); /* switch gxsplit (gx_split.c): reads gx_rec_mode */
 }
 
 /* ---- State ---- */
@@ -276,19 +277,19 @@ static struct {
 } s_fog;
 
 static void build_fog(PlatGpuState* st) {
-    u8 type = gx.fog_type;
+    u8 type = GXW.fog_type;
     if (!fog_valid() || s_fog_unit >= 0) { /* none, or done by the ramp stage */
         st->fog_enable = 0;
         return;
     }
     st->fog_enable = 1;
-    st->fog_color = (u32)gx.fog_color.r | (u32)gx.fog_color.g << 8 | (u32)gx.fog_color.b << 16;
+    st->fog_color = (u32)GXW.fog_color.r | (u32)GXW.fog_color.g << 8 | (u32)GXW.fog_color.b << 16;
     if (!gx_opt_fogcache) {
         fog_lut(st->fog_lut); /* fog_lut_id stays 0: the back end hashes the LUT */
         return;
     }
-    if (!s_fog.valid || s_fog.type != type || s_fog.s != gx.fog_start || s_fog.e != gx.fog_end ||
-        s_fog.n != gx.fog_near || s_fog.f != gx.fog_far) {
+    if (!s_fog.valid || s_fog.type != type || s_fog.s != GXW.fog_start || s_fog.e != GXW.fog_end ||
+        s_fog.n != GXW.fog_near || s_fog.f != GXW.fog_far) {
         f32 lut[129];
         fog_lut(lut);
         if (!s_fog.valid || memcmp(lut, s_fog.lut, sizeof(lut)) != 0) {
@@ -299,10 +300,10 @@ static void build_fog(PlatGpuState* st) {
         }
         s_fog.valid = 1;
         s_fog.type = type;
-        s_fog.s = gx.fog_start;
-        s_fog.e = gx.fog_end;
-        s_fog.n = gx.fog_near;
-        s_fog.f = gx.fog_far;
+        s_fog.s = GXW.fog_start;
+        s_fog.e = GXW.fog_end;
+        s_fog.n = GXW.fog_near;
+        s_fog.f = GXW.fog_far;
     }
     /* a nonzero id names the LUT's contents, and the kept state's id and LUT are written only here, as a pair (a
      * disabled fog leaves them as they were): the same id means the LUT is in place already */
@@ -314,10 +315,10 @@ static void build_fog(PlatGpuState* st) {
 
 /* The PICA fog LUT for the current GX fog parameters (type not NONE). */
 static void fog_lut(f32* lut) {
-    u8 type = gx.fog_type;
+    u8 type = GXW.fog_type;
     int ortho = type >= GX_FOG_ORTHO_LIN;
     u8 fn = type & 7;
-    f32 n = gx.fog_near, f = gx.fog_far, s = gx.fog_start, e = gx.fog_end;
+    f32 n = GXW.fog_near, f = GXW.fog_far, s = GXW.fog_start, e = GXW.fog_end;
     for (int i = 0; i <= 128; i++) {
         f32 z = (f32)i / 128.0f; /* window depth, 0 near .. 1 far */
         f32 ze;
@@ -383,7 +384,7 @@ static void fog_lut(f32* lut) {
 }
 
 static int fog_valid(void) {
-    return gx.fog_type != GX_FOG_NONE && gx.fog_end != gx.fog_start && gx.fog_far != gx.fog_near;
+    return GXW.fog_type != GX_FOG_NONE && GXW.fog_end != GXW.fog_start && GXW.fog_far != GXW.fog_near;
 }
 
 /* The fog amount (0 none .. 1 all fog) of the GX fog function `fn` (fog type & 7) at x = (z_eye - start) / (end - start). */
@@ -430,13 +431,13 @@ static void fog_ramp_setup(void) {
     if (!gx_opt_fogramp || s_units >= 3 || !fog_valid()) {
         return;
     }
-    s_fog_tex = fog_ramp_tex(gx.fog_type & 7);
+    s_fog_tex = fog_ramp_tex(GXW.fog_type & 7);
     if (s_fog_tex == 0) {
         return;
     }
-    f32 inv = 1.0f / (gx.fog_end - gx.fog_start);
+    f32 inv = 1.0f / (GXW.fog_end - GXW.fog_start);
     s_fog_a = inv * (255.0f / 256.0f);
-    s_fog_b = -gx.fog_start * inv * (255.0f / 256.0f) + 0.5f / 256.0f;
+    s_fog_b = -GXW.fog_start * inv * (255.0f / 256.0f) + 0.5f / 256.0f;
     s_fog_unit = s_units;
 }
 
@@ -446,13 +447,13 @@ static void assign_units(void) {
         gx_unit_of_map[m] = -1;
     }
     s_units = 0;
-    int num = gx.num_tev ? gx.num_tev : 1;
+    int num = GXW.num_tev ? GXW.num_tev : 1;
     int chan_votes[2] = {0, 0};
     for (int s = 0; s < num && s < GX_MAX_TEV; s++) {
-        u8 map = gx.tev[s].map;
-        if (gx.tev[s].color == GX_COLOR0A0 || gx.tev[s].color == GX_COLOR0 || gx.tev[s].color == GX_ALPHA0) {
+        u8 map = GXW.tev[s].map;
+        if (GXW.tev[s].color == GX_COLOR0A0 || GXW.tev[s].color == GX_COLOR0 || GXW.tev[s].color == GX_ALPHA0) {
             chan_votes[0]++;
-        } else if (gx.tev[s].color == GX_COLOR1A1 || gx.tev[s].color == GX_COLOR1 || gx.tev[s].color == GX_ALPHA1) {
+        } else if (GXW.tev[s].color == GX_COLOR1A1 || GXW.tev[s].color == GX_COLOR1 || GXW.tev[s].color == GX_ALPHA1) {
             chan_votes[1]++;
         }
         gx_unit_of_stage[s] = -1;
@@ -460,7 +461,7 @@ static void assign_units(void) {
             continue;
         }
         /* one unit per (map, texcoord): a map sampled at two coordinates takes two units */
-        u8 coord = gx.tev[s].coord < GX_MAX_TEXGEN ? gx.tev[s].coord : 0;
+        u8 coord = GXW.tev[s].coord < GX_MAX_TEXGEN ? GXW.tev[s].coord : 0;
         int u = 0;
         while (u < s_units && !(s_unit_map[u] == map && s_unit_coord[u] == coord)) {
             u++;
@@ -489,7 +490,7 @@ static void assign_units(void) {
     /* a projective (MTX3x4) texgen goes on unit 0, the one PICA unit with a projective lookup (shader path: q is
      * passed on in texcoord0.w; the CPU path has divided already and passes q = 1) */
     for (int k = 1; k < s_units && gx_opt_vshtg; k++) {
-        if (gx.texgen[s_unit_coord[0]].func != GX_TG_MTX3x4 && gx.texgen[s_unit_coord[k]].func == GX_TG_MTX3x4) {
+        if (GXW.texgen[s_unit_coord[0]].func != GX_TG_MTX3x4 && GXW.texgen[s_unit_coord[k]].func == GX_TG_MTX3x4) {
             int tm = s_unit_map[0], tc = s_unit_coord[0];
             s_unit_map[0] = s_unit_map[k];
             s_unit_coord[0] = s_unit_coord[k];
@@ -532,11 +533,11 @@ static void tex_units_from(PlatGpuTexUnit* units3, int units, const int* umap, c
         u16 w, h;
         int map = umap[u];
         tu->handle = gx_tex_handle_for(map, &w, &h);
-        const GxTexObj* t = &gx.tex_map[map];
+        const GxTexObj* t = &GXW.tex_map[map];
         static const u8 wrap[3] = {0 /*CLAMP_TO_EDGE*/, 2 /*REPEAT*/, 3 /*MIRRORED_REPEAT*/};
         tu->wrap_s = wrap[t->wrap_s % 3];
         tu->wrap_t = wrap[t->wrap_t % 3];
-        tu->proj = u == 0 && gx.texgen[ucoord[0]].func == GX_TG_MTX3x4;
+        tu->proj = u == 0 && GXW.texgen[ucoord[0]].func == GX_TG_MTX3x4;
         gx_tex_unit_sampler(tu, t, map); /* min/mag filter, mip filter, LOD bias (the texfilter option) */
     }
 }
@@ -549,7 +550,7 @@ static void build_tev(PlatGpuState* st) { /* TEV */
     gx_tev_compile_memo(st);
     if (s_fog_unit >= 0) {
         /* the fog stage; with no stage left the PICA fog does it (build_fog) */
-        const GXColor fc = gx.fog_color;
+        const GXColor fc = GXW.fog_color;
         if (!gx_tev_add_fog(st, s_fog_unit, (u32)fc.r | (u32)fc.g << 8 | (u32)fc.b << 16)) {
             s_fog_unit = -1;
         }
@@ -560,55 +561,55 @@ static void build_chan_flags(void) { /* the units (TEV order), texgens, channels
     /* what the transform needs per vertex (gxunlit) */
     s_need_both = 0;
     for (int u = 0; u < s_units; u++) {
-        u8 src = gx.texgen[s_unit_coord[u]].src;
-        if (gx.texgen[s_unit_coord[u]].func == GX_TG_SRTG || src == GX_TG_COLOR0 || src == GX_TG_COLOR1) {
+        u8 src = GXW.texgen[s_unit_coord[u]].src;
+        if (GXW.texgen[s_unit_coord[u]].func == GX_TG_SRTG || src == GX_TG_COLOR0 || src == GX_TG_COLOR1) {
             s_need_both = 1;
         }
     }
     for (int ch = 0; ch < 2; ch++) {
-        s_unlit[ch] = !gx.chan[ch].enable && !gx.chan[ch + 2].enable;
-        s_mat_vtx_rgb[ch] = gx.chan[ch].mat_src == GX_SRC_VTX;
-        s_mat_vtx_a[ch] = gx.chan[ch + 2].mat_src == GX_SRC_VTX;
+        s_unlit[ch] = !GXW.chan[ch].enable && !GXW.chan[ch + 2].enable;
+        s_mat_vtx_rgb[ch] = GXW.chan[ch].mat_src == GX_SRC_VTX;
+        s_mat_vtx_a[ch] = GXW.chan[ch + 2].mat_src == GX_SRC_VTX;
     }
     s_need_nrm = !s_unlit[s_color_chan] || (s_need_both && !s_unlit[1 - s_color_chan]);
 }
 
 static void build_pix(PlatGpuState* st) { /* the pixel pipeline */
     /* alpha compare */
-    u8 c0 = gx.alpha_comp0, c1 = gx.alpha_comp1, op = gx.alpha_op;
+    u8 c0 = GXW.alpha_comp0, c1 = GXW.alpha_comp1, op = GXW.alpha_op;
     st->alpha_test_enable = 1;
     if ((c0 == GX_ALWAYS && c1 == GX_ALWAYS) || (op == GX_AOP_OR && (c0 == GX_ALWAYS || c1 == GX_ALWAYS))) {
         st->alpha_test_enable = 0;
     } else if (op == GX_AOP_AND && c1 == GX_ALWAYS) {
         st->alpha_test_func = pica_func(c0);
-        st->alpha_test_ref = gx.alpha_ref0;
+        st->alpha_test_ref = GXW.alpha_ref0;
     } else if (op == GX_AOP_AND && c0 == GX_ALWAYS) {
         st->alpha_test_func = pica_func(c1);
-        st->alpha_test_ref = gx.alpha_ref1;
+        st->alpha_test_ref = GXW.alpha_ref1;
     } else if (op == GX_AOP_OR && c1 == GX_NEVER) {
         st->alpha_test_func = pica_func(c0);
-        st->alpha_test_ref = gx.alpha_ref0;
+        st->alpha_test_ref = GXW.alpha_ref0;
     } else if (op == GX_AOP_OR && c0 == GX_NEVER) {
         st->alpha_test_func = pica_func(c1);
-        st->alpha_test_ref = gx.alpha_ref1;
+        st->alpha_test_ref = GXW.alpha_ref1;
     } else {
         static int warned;
         if (!warned) {
             warned = 1;
-            PLOG_W("GX: two-sided alpha compare (%u %u op %u %u %u) uses its first test", c0, gx.alpha_ref0, op, c1,
-                   gx.alpha_ref1);
+            PLOG_W("GX: two-sided alpha compare (%u %u op %u %u %u) uses its first test", c0, GXW.alpha_ref0, op, c1,
+                   GXW.alpha_ref1);
         }
         st->alpha_test_func = pica_func(c0);
-        st->alpha_test_ref = gx.alpha_ref0;
+        st->alpha_test_ref = GXW.alpha_ref0;
     }
 
     /* blending */
-    switch (gx.blend_type) {
+    switch (GXW.blend_type) {
     case GX_BM_BLEND:
         st->blend_mode = 1;
         st->blend_eq_rgb = st->blend_eq_alpha = 0;
-        st->blend_src_rgb = st->blend_src_alpha = blend_factor(gx.blend_src, 1);
-        st->blend_dst_rgb = st->blend_dst_alpha = blend_factor(gx.blend_dst, 0);
+        st->blend_src_rgb = st->blend_src_alpha = blend_factor(GXW.blend_src, 1);
+        st->blend_dst_rgb = st->blend_dst_alpha = blend_factor(GXW.blend_dst, 0);
         break;
     case GX_BM_SUBTRACT:
         st->blend_mode = 1;
@@ -618,7 +619,7 @@ static void build_pix(PlatGpuState* st) { /* the pixel pipeline */
         break;
     case GX_BM_LOGIC:
         st->blend_mode = 2;
-        st->logic_op = logic_op(gx.blend_logic);
+        st->logic_op = logic_op(GXW.blend_logic);
         break;
     default:
         st->blend_mode = 0;
@@ -626,35 +627,35 @@ static void build_pix(PlatGpuState* st) { /* the pixel pipeline */
     }
 
     /* depth and writes */
-    st->depth_test = gx.z_enable;
-    st->depth_func = gx.z_enable ? pica_func(gx.z_func) : 1;
-    st->depth_write = gx.z_update;
+    st->depth_test = GXW.z_enable;
+    st->depth_func = GXW.z_enable ? pica_func(GXW.z_func) : 1;
+    st->depth_write = GXW.z_update;
     /* RGB8 pixel format has no alpha: destination alpha reads 1, which the
      * port keeps by never writing alpha then (the EFB alpha is cleared to 1). */
-    int alpha_writes = gx.alpha_update && gx.pixel_fmt != GX_PF_RGB8_Z24;
-    st->color_write = (u8)((gx.color_update ? 0x7 : 0) | (alpha_writes ? 0x8 : 0));
+    int alpha_writes = GXW.alpha_update && GXW.pixel_fmt != GX_PF_RGB8_Z24;
+    st->color_write = (u8)((GXW.color_update ? 0x7 : 0) | (alpha_writes ? 0x8 : 0));
     st->cull = 0; /* culled here */
     build_fog(st);
 }
 
 static void build_sci(PlatGpuState* st) { /* scissor and viewport */
     /* scissor (inclusive GX box -> exclusive) and viewport */
-    s32 x0 = (s32)gx.scissor[0] - gx.scissor_off[0], y0 = (s32)gx.scissor[1] - gx.scissor_off[1];
-    s32 x1 = x0 + (s32)gx.scissor[2], y1 = y0 + (s32)gx.scissor[3];
+    s32 x0 = (s32)GXW.scissor[0] - GXW.scissor_off[0], y0 = (s32)GXW.scissor[1] - GXW.scissor_off[1];
+    s32 x1 = x0 + (s32)GXW.scissor[2], y1 = y0 + (s32)GXW.scissor[3];
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
-    if (x1 > gx.efb_w) x1 = gx.efb_w;
-    if (y1 > gx.efb_h) y1 = gx.efb_h;
+    if (x1 > GXW.efb_w) x1 = GXW.efb_w;
+    if (y1 > GXW.efb_h) y1 = GXW.efb_h;
     st->scissor_x0 = (u16)x0;
     st->scissor_y0 = (u16)y0;
     st->scissor_x1 = (u16)(x1 > x0 ? x1 : x0);
     st->scissor_y1 = (u16)(y1 > y0 ? y1 : y0);
-    st->viewport_x = gx.vp[0];
-    st->viewport_y = gx.vp[1];
-    st->viewport_w = gx.vp[2];
-    st->viewport_h = gx.vp[3];
-    st->depth_near = gx.vp[4];
-    st->depth_far = gx.vp[5];
+    st->viewport_x = GXW.vp[0];
+    st->viewport_y = GXW.vp[1];
+    st->viewport_w = GXW.vp[2];
+    st->viewport_h = GXW.vp[3];
+    st->depth_near = GXW.vp[4];
+    st->depth_far = GXW.vp[5];
 }
 
 /* The whole PICA state for the GX state in force, into `st` (and the transform's flags). */
@@ -687,7 +688,7 @@ static void build_dirty(u32 d) {
     }
     PlatGpuState* st = &s_state;
     u32 regions = 0;
-    if ((d & GXD_TEV) && gx.fog_type != GX_FOG_NONE) {
+    if ((d & GXD_TEV) && GXW.fog_type != GX_FOG_NONE) {
         d |= GXD_PIX; /* the fog ramp takes a stage and a unit, or the PICA fog does */
     }
     if (d & GXD_TEV) {
@@ -903,29 +904,29 @@ static u32 one_block(int cls, OneTab* owner, const PlatGpuState* st) {
 static void one_tev(PlatGpuState* st) {
     u32 key[ONE_TEV_KEYW];
     u8* k = (u8*)key;
-    u32 n = gx.num_tev ? gx.num_tev : 1;
+    u32 n = GXW.num_tev ? GXW.num_tev : 1;
     if (n > 16) {
         n = 16;
     }
-    k[0] = gx.num_tev;
+    k[0] = GXW.num_tev;
     k[1] = (u8)s_fog_unit;
     k[2] = k[3] = 0;
     u32 p = 4;
-    memcpy(k + p, gx.tev, n * sizeof(gx.tev[0]));
-    p += n * sizeof(gx.tev[0]);
-    memcpy(k + p, gx.tev_reg, sizeof(gx.tev_reg));
-    p += sizeof(gx.tev_reg);
-    memcpy(k + p, gx.tev_kcolor, sizeof(gx.tev_kcolor));
-    p += sizeof(gx.tev_kcolor);
-    memcpy(k + p, gx.swap_table, sizeof(gx.swap_table));
-    p += sizeof(gx.swap_table);
+    memcpy(k + p, GXW.tev, n * sizeof(GXW.tev[0]));
+    p += n * sizeof(GXW.tev[0]);
+    memcpy(k + p, GXW.tev_reg, sizeof(GXW.tev_reg));
+    p += sizeof(GXW.tev_reg);
+    memcpy(k + p, GXW.tev_kcolor, sizeof(GXW.tev_kcolor));
+    p += sizeof(GXW.tev_kcolor);
+    memcpy(k + p, GXW.swap_table, sizeof(GXW.swap_table));
+    p += sizeof(GXW.swap_table);
     for (u32 i = 0; i < n; i++) {
         k[p++] = (u8)gx_unit_of_stage[i];
     }
     if (s_fog_unit >= 0) { /* the fog stage's colour */
-        k[p++] = gx.fog_color.r;
-        k[p++] = gx.fog_color.g;
-        k[p++] = gx.fog_color.b;
+        k[p++] = GXW.fog_color.r;
+        k[p++] = GXW.fog_color.g;
+        k[p++] = GXW.fog_color.b;
     }
     while (p & 3) {
         k[p++] = 0;
@@ -1024,14 +1025,14 @@ static void one_tex(const PlatGpuState* st) {
 
 static void one_pix(PlatGpuState* st, u32 d) {
     u32 key[17];
-    key[0] = gx.alpha_comp0 | (u32)gx.alpha_ref0 << 8 | (u32)gx.alpha_op << 16 | (u32)gx.alpha_comp1 << 24;
-    key[1] = gx.alpha_ref1 | (u32)gx.blend_type << 8 | (u32)gx.blend_src << 16 | (u32)gx.blend_dst << 24;
-    key[2] = gx.blend_logic | (u32)gx.z_enable << 8 | (u32)gx.z_func << 16 | (u32)gx.z_update << 24;
-    key[3] = gx.color_update | (u32)gx.alpha_update << 8 | (u32)gx.pixel_fmt << 16;
-    memcpy(key + 4, gx.scissor, 16);
-    memcpy(key + 8, gx.scissor_off, 8);
-    key[10] = gx.efb_w | (u32)gx.efb_h << 16;
-    memcpy(key + 11, gx.vp, 24);
+    key[0] = GXW.alpha_comp0 | (u32)GXW.alpha_ref0 << 8 | (u32)GXW.alpha_op << 16 | (u32)GXW.alpha_comp1 << 24;
+    key[1] = GXW.alpha_ref1 | (u32)GXW.blend_type << 8 | (u32)GXW.blend_src << 16 | (u32)GXW.blend_dst << 24;
+    key[2] = GXW.blend_logic | (u32)GXW.z_enable << 8 | (u32)GXW.z_func << 16 | (u32)GXW.z_update << 24;
+    key[3] = GXW.color_update | (u32)GXW.alpha_update << 8 | (u32)GXW.pixel_fmt << 16;
+    memcpy(key + 4, GXW.scissor, 16);
+    memcpy(key + 8, GXW.scissor_off, 8);
+    key[10] = GXW.efb_w | (u32)GXW.efb_h << 16;
+    memcpy(key + 11, GXW.vp, 24);
     OneTab* t = &s_ot[OT_PIX];
     u32 h = one_hash(key, 17);
     s32 e = one_find(t, key, 17, h);
@@ -1084,7 +1085,7 @@ _Static_assert(offsetof(PlatGpuState, tex) % 4 == 0 && sizeof(((PlatGpuState*)0)
 static void build_one(u32 d) {
     PlatGpuState* st = &s_state;
     u32 regions = 0;
-    if ((d & GXD_TEV) && gx.fog_type != GX_FOG_NONE) {
+    if ((d & GXD_TEV) && GXW.fog_type != GX_FOG_NONE) {
         d |= GXD_PIX; /* the fog ramp takes a stage and a unit, or the PICA fog does */
     }
     if (d & GXD_TEV) {
@@ -1158,13 +1159,13 @@ static f32 clampf(f32 v, f32 lo, f32 hi) { return v < lo ? lo : v > hi ? hi : v;
 static f32 light_channel(int ch, const f32* pos, const f32* nrm, f32 base_mat, f32 base_amb, int comp) {
     /* comp: 0..2 = r,g,b ; 3 = alpha */
     (void)ch;
-    const typeof(gx.chan[0])* c = &gx.chan[ch];
+    const typeof(GXW.chan[0])* c = &GXW.chan[ch];
     f32 acc = base_amb;
     for (int l = 0; l < GX_MAX_LIGHT; l++) {
         if (!(c->light_mask & (1u << l))) {
             continue;
         }
-        const GxLightObj* lt = &gx.light[l];
+        const GxLightObj* lt = &GXW.light[l];
         f32 ldir[3] = {lt->pos[0] - pos[0], lt->pos[1] - pos[1], lt->pos[2] - pos[2]};
         f32 attn = 1.0f;
         f32 d2 = ldir[0] * ldir[0] + ldir[1] * ldir[1] + ldir[2] * ldir[2];
@@ -1211,9 +1212,9 @@ static GXColor channel_color(int ch, const GxVertex* v, const f32* pos, const f3
     GXColor out;
     for (int part = 0; part < 2; part++) { /* color, alpha */
         int c = ch + part * 2;
-        const typeof(gx.chan[0])* cc = &gx.chan[c];
-        GXColor mat = cc->mat_src == GX_SRC_VTX ? v->clr[ch] : gx.mat[ch];
-        GXColor amb = cc->amb_src == GX_SRC_VTX ? v->clr[ch] : gx.amb[ch];
+        const typeof(GXW.chan[0])* cc = &GXW.chan[c];
+        GXColor mat = cc->mat_src == GX_SRC_VTX ? v->clr[ch] : GXW.mat[ch];
+        GXColor amb = cc->amb_src == GX_SRC_VTX ? v->clr[ch] : GXW.amb[ch];
         if (!cc->enable) {
             if (part == 0) {
                 out.r = mat.r;
@@ -1240,16 +1241,16 @@ static GXColor channel_color(int ch, const GxVertex* v, const f32* pos, const f3
 static const f32* matrix_rows(u32 id) {
     static const f32 ident[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
     if (id < 30) {
-        return &gx.pos_mtx[id / 3][0][0];
+        return &GXW.pos_mtx[id / 3][0][0];
     }
     if (id < 60) {
-        return &gx.tex_mtx[(id - 30) / 3][0][0];
+        return &GXW.tex_mtx[(id - 30) / 3][0][0];
     }
     return &ident[0][0];
 }
 
 static void texgen(int coord, const GxVertex* v, const GXColor* chan_out, f32* out) {
-    const typeof(gx.texgen[0])* tg = &gx.texgen[coord];
+    const typeof(GXW.texgen[0])* tg = &GXW.texgen[coord];
     f32 src[4] = {0, 0, 1, 1};
     switch (tg->src) {
     case GX_TG_POS: src[0] = v->pos[0]; src[1] = v->pos[1]; src[2] = v->pos[2]; break;
@@ -1281,7 +1282,7 @@ static void texgen(int coord, const GxVertex* v, const GXColor* chan_out, f32* o
     }
     f32 s, t, q = 1.0f;
     if (tg->func == GX_TG_MTX2x4 || tg->func == GX_TG_MTX3x4) {
-        u32 id = gx.vtx_desc[GX_VA_TEX0MTXIDX + coord] != GX_NONE ? v->texmtx[coord] : tg->mtx;
+        u32 id = GXW.vtx_desc[GX_VA_TEX0MTXIDX + coord] != GX_NONE ? v->texmtx[coord] : tg->mtx;
         const f32* m = matrix_rows(id);
         s = m[0] * src[0] + m[1] * src[1] + m[2] * src[2] + m[3] * src[3];
         t = m[4] * src[0] + m[5] * src[1] + m[6] * src[2] + m[7] * src[3];
@@ -1301,7 +1302,7 @@ static void texgen(int coord, const GxVertex* v, const GXColor* chan_out, f32* o
                 q /= len;
             }
         }
-        const f32* p = &gx.pttex_mtx[((tg->pt_mtx - GX_PTTEXMTX0) / 3) % GX_PTTEX_MTX_COUNT][0][0];
+        const f32* p = &GXW.pttex_mtx[((tg->pt_mtx - GX_PTTEXMTX0) / 3) % GX_PTTEX_MTX_COUNT][0][0];
         f32 s2 = p[0] * s + p[1] * t + p[2] * q + p[3];
         f32 t2 = p[4] * s + p[5] * t + p[6] * q + p[7];
         f32 q2 = p[8] * s + p[9] * t + p[10] * q + p[11];
@@ -1355,20 +1356,20 @@ int gx_draw_dumping(void) { return s_dump; }
 /* The position part of transform(): eye position p, clip position, front test and window position. Shared by
  * the bounding box of shader-path draws (gxvshbbox), so the box comes out of the same arithmetic. */
 static inline __attribute__((always_inline)) void xf_position(const GxVertex* v, Out* o, f32* p) {
-    const f32(*m)[4] = gx.pos_mtx[v->pnmtx % GX_POS_MTX_COUNT];
+    const f32(*m)[4] = GXW.pos_mtx[v->pnmtx % GX_POS_MTX_COUNT];
     for (int r = 0; r < 3; r++) {
         p[r] = m[r][0] * v->pos[0] + m[r][1] * v->pos[1] + m[r][2] * v->pos[2] + m[r][3];
     }
     f32 cx, cy, cz, cw;
-    if (gx.proj[0] == (f32)GX_PERSPECTIVE) {
-        cx = gx.proj[1] * p[0] + gx.proj[2] * p[2];
-        cy = gx.proj[3] * p[1] + gx.proj[4] * p[2];
-        cz = gx.proj[5] * p[2] + gx.proj[6];
+    if (GXW.proj[0] == (f32)GX_PERSPECTIVE) {
+        cx = GXW.proj[1] * p[0] + GXW.proj[2] * p[2];
+        cy = GXW.proj[3] * p[1] + GXW.proj[4] * p[2];
+        cz = GXW.proj[5] * p[2] + GXW.proj[6];
         cw = -p[2];
     } else {
-        cx = gx.proj[1] * p[0] + gx.proj[2];
-        cy = gx.proj[3] * p[1] + gx.proj[4];
-        cz = gx.proj[5] * p[2] + gx.proj[6];
+        cx = GXW.proj[1] * p[0] + GXW.proj[2];
+        cy = GXW.proj[3] * p[1] + GXW.proj[4];
+        cz = GXW.proj[5] * p[2] + GXW.proj[6];
         cw = 1.0f;
     }
     o->v.pos[0] = cx;
@@ -1378,8 +1379,8 @@ static inline __attribute__((always_inline)) void xf_position(const GxVertex* v,
     o->front = cw > 0.0f;
     o->bad = pica_bad(cx) | pica_bad(cy) | pica_bad(cz) | pica_bad(cw);
     if (o->front) {
-        o->wx = gx.vp[0] + gx.vp[2] * 0.5f * (1.0f + cx / cw);
-        o->wy = gx.vp[1] + gx.vp[3] * 0.5f * (1.0f - cy / cw);
+        o->wx = GXW.vp[0] + GXW.vp[2] * 0.5f * (1.0f + cx / cw);
+        o->wy = GXW.vp[1] + GXW.vp[3] * 0.5f * (1.0f - cy / cw);
     } else {
         o->wx = o->wy = 0;
     }
@@ -1391,7 +1392,7 @@ static void transform(const GxVertex* v, Out* o) {
     f32 n[3] = {0, 0, 1};
     /* the eye-space normal feeds only the lighting (texgen reads the vertex's own normal) */
     if (v->has_nrm && (!gx_opt_unlit || s_need_nrm)) {
-        const f32(*nm)[3] = gx.nrm_mtx[v->pnmtx % GX_POS_MTX_COUNT];
+        const f32(*nm)[3] = GXW.nrm_mtx[v->pnmtx % GX_POS_MTX_COUNT];
         for (int r = 0; r < 3; r++) {
             n[r] = nm[r][0] * v->nrm[0] + nm[r][1] * v->nrm[1] + nm[r][2] * v->nrm[2];
         }
@@ -1412,12 +1413,12 @@ static void transform(const GxVertex* v, Out* o) {
         need_both = s_need_both;
         for (int k = 0; k < 1 + need_both; k++) {
             int ch = k == 0 ? s_color_chan : 1 - s_color_chan;
-            if (k == 0 && !need_both && gx.num_chans == 0) {
+            if (k == 0 && !need_both && GXW.num_chans == 0) {
                 break; /* the colour is not used */
             }
             if (s_unlit[ch]) {
-                GXColor rgb = s_mat_vtx_rgb[ch] ? v->clr[ch] : gx.mat[ch];
-                rgb.a = s_mat_vtx_a[ch] ? v->clr[ch].a : gx.mat[ch].a;
+                GXColor rgb = s_mat_vtx_rgb[ch] ? v->clr[ch] : GXW.mat[ch];
+                rgb.a = s_mat_vtx_a[ch] ? v->clr[ch].a : GXW.mat[ch].a;
                 chan_out[ch] = rgb;
             } else {
                 chan_out[ch] = channel_color(ch, v, p, n);
@@ -1425,8 +1426,8 @@ static void transform(const GxVertex* v, Out* o) {
         }
     } else {
         for (int u = 0; u < s_units; u++) {
-            u8 src = gx.texgen[s_unit_coord[u]].src;
-            if (gx.texgen[s_unit_coord[u]].func == GX_TG_SRTG || src == GX_TG_COLOR0 || src == GX_TG_COLOR1) {
+            u8 src = GXW.texgen[s_unit_coord[u]].src;
+            if (GXW.texgen[s_unit_coord[u]].func == GX_TG_SRTG || src == GX_TG_COLOR0 || src == GX_TG_COLOR1) {
                 need_both = 1;
             }
         }
@@ -1436,7 +1437,7 @@ static void transform(const GxVertex* v, Out* o) {
         }
     }
     const GXColor* c = &chan_out[s_color_chan];
-    if (gx.num_chans == 0) {
+    if (GXW.num_chans == 0) {
         o->v.color[0] = o->v.color[1] = o->v.color[2] = o->v.color[3] = 0;
     } else {
         o->v.color[0] = c->r;
@@ -1486,12 +1487,12 @@ static void box_commit(u16* box, const BoxAcc* a) {
         return; /* no vertex in front of the eye */
     }
     /* the scissor rectangle as build_state makes it, inside the EFB; inclusive here */
-    s32 sx0 = (s32)gx.scissor[0] - gx.scissor_off[0], sy0 = (s32)gx.scissor[1] - gx.scissor_off[1];
-    s32 sx1 = sx0 + (s32)gx.scissor[2] - 1, sy1 = sy0 + (s32)gx.scissor[3] - 1;
+    s32 sx0 = (s32)GXW.scissor[0] - GXW.scissor_off[0], sy0 = (s32)GXW.scissor[1] - GXW.scissor_off[1];
+    s32 sx1 = sx0 + (s32)GXW.scissor[2] - 1, sy1 = sy0 + (s32)GXW.scissor[3] - 1;
     if (sx0 < 0) sx0 = 0;
     if (sy0 < 0) sy0 = 0;
-    if (sx1 > gx.efb_w - 1) sx1 = gx.efb_w - 1;
-    if (sy1 > gx.efb_h - 1) sy1 = gx.efb_h - 1;
+    if (sx1 > GXW.efb_w - 1) sx1 = GXW.efb_w - 1;
+    if (sy1 > GXW.efb_h - 1) sy1 = GXW.efb_h - 1;
     if (a->x1 < sx0 || a->x0 > sx1 || a->y1 < sy0 || a->y0 > sy1 || sx1 < sx0 || sy1 < sy0) {
         return; /* the draw is outside the scissor: no pixel of it counts */
     }
@@ -1550,16 +1551,16 @@ void gx_bbx_free(void* p) {
 }
 
 static void bbx_key(f32* k, u32 pn) {
-    memcpy(k, gx.pos_mtx[pn % GX_POS_MTX_COUNT], 12 * sizeof(f32));
-    memcpy(k + 12, gx.proj, 7 * sizeof(f32));
-    memcpy(k + 19, gx.vp, 4 * sizeof(f32));
-    k[23] = gx.efb_w;
-    k[24] = gx.efb_h;
+    memcpy(k, GXW.pos_mtx[pn % GX_POS_MTX_COUNT], 12 * sizeof(f32));
+    memcpy(k + 12, GXW.proj, 7 * sizeof(f32));
+    memcpy(k + 19, GXW.vp, 4 * sizeof(f32));
+    k[23] = GXW.efb_w;
+    k[24] = GXW.efb_h;
     for (int i = 0; i < 4; i++) {
-        k[25 + i] = (f32)gx.scissor[i];
+        k[25 + i] = (f32)GXW.scissor[i];
     }
-    k[29] = (f32)gx.scissor_off[0];
-    k[30] = (f32)gx.scissor_off[1];
+    k[29] = (f32)GXW.scissor_off[0];
+    k[30] = (f32)GXW.scissor_off[1];
 }
 
 static void bbx_exact(u16* box, const GxVertex* v, const GxDlcDraw* d, u32 nd, u32* nv) {
@@ -1999,10 +2000,10 @@ static void bbox_shader_draw(const GxVertex* v, u32 n) {
 
 /* GX front faces are clockwise on screen (window y down). */
 static int culled(const Out* a, const Out* b, const Out* c) {
-    if (gx.cull == GX_CULL_NONE) {
+    if (GXW.cull == GX_CULL_NONE) {
         return 0;
     }
-    if (gx.cull == GX_CULL_ALL) {
+    if (GXW.cull == GX_CULL_ALL) {
         return 1;
     }
     if (!a->front || !b->front || !c->front) {
@@ -2010,7 +2011,7 @@ static int culled(const Out* a, const Out* b, const Out* c) {
     }
     f32 area = (b->wx - a->wx) * (c->wy - a->wy) - (c->wx - a->wx) * (b->wy - a->wy);
     int clockwise = area > 0; /* y down: positive is clockwise */
-    return gx.cull == GX_CULL_BACK ? !clockwise : clockwise;
+    return GXW.cull == GX_CULL_BACK ? !clockwise : clockwise;
 }
 
 static PlatGpuVertex* s_tri_out;
@@ -2052,8 +2053,8 @@ static void line(const Out* a, const Out* b, f32 width) {
     f32 off[4][2] = {{nx, ny}, {-nx, -ny}, {-nx, -ny}, {nx, ny}};
     for (int i = 0; i < 4; i++) {
         f32 w = q[i].v.pos[3];
-        q[i].v.pos[0] += off[i][0] * 2.0f / gx.vp[2] * w;
-        q[i].v.pos[1] -= off[i][1] * 2.0f / gx.vp[3] * w;
+        q[i].v.pos[0] += off[i][0] * 2.0f / GXW.vp[2] * w;
+        q[i].v.pos[1] -= off[i][1] * 2.0f / GXW.vp[3] * w;
     }
     s_tri_out[s_tri_n++] = q[0].v;
     s_tri_out[s_tri_n++] = q[1].v;
@@ -2070,7 +2071,7 @@ static void perf_draw(u8 prim, const GxVertex* v, u32 n) {
     p->xf_verts += n;
     static const u8 prim_slot[8] = {0, 0, 1, 2, 3, 4, 5, 6}; /* (prim - 0x80) >> 3 */
     p->v_prim[prim_slot[((prim - 0x80) >> 3) & 7]] += n;
-    if (gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE) {
+    if (GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE) {
         p->v_pnmtxidx += n;
         u32 seen = 0;
         for (u32 i = 0; i < n; i++) {
@@ -2082,7 +2083,7 @@ static void perf_draw(u8 prim, const GxVertex* v, u32 n) {
         }
     }
     for (int t = 0; t < 8; t++) {
-        if (gx.vtx_desc[GX_VA_TEX0MTXIDX + t] != GX_NONE) {
+        if (GXW.vtx_desc[GX_VA_TEX0MTXIDX + t] != GX_NONE) {
             p->v_texmtxidx += n;
             break;
         }
@@ -2092,7 +2093,7 @@ static void perf_draw(u8 prim, const GxVertex* v, u32 n) {
     }
     int need_both = 0;
     for (int u = 0; u < s_units; u++) {
-        const typeof(gx.texgen[0])* tg = &gx.texgen[s_unit_coord[u]];
+        const typeof(GXW.texgen[0])* tg = &GXW.texgen[s_unit_coord[u]];
         if (tg->func == GX_TG_SRTG || tg->src == GX_TG_COLOR0 || tg->src == GX_TG_COLOR1) {
             need_both = 1;
         }
@@ -2126,7 +2127,7 @@ static void perf_draw(u8 prim, const GxVertex* v, u32 n) {
     for (int k = 0; k < (need_both ? 2 : 1); k++) {
         int ch = k == 0 ? s_color_chan : 1 - s_color_chan;
         for (int part = 0; part < 2; part++) {
-            const typeof(gx.chan[0])* c = &gx.chan[ch + part * 2];
+            const typeof(GXW.chan[0])* c = &GXW.chan[ch + part * 2];
             if (!c->enable) {
                 continue;
             }
@@ -2156,7 +2157,7 @@ static u32 s_vsh_dirty = GXD_ALL; /* the classes the uniform block has not seen 
 static inline __attribute__((always_inline)) void ensure_state_body(void);
 static void ensure_state(void) {
     if (__builtin_expect(gx_split_dbg != 0, 0)) {
-        u32 d = gx_dirty & GXD_STATE;
+        u32 d = GXWD & GXD_STATE;
         if (gx_split_dbg & 2) {
             gx_sc.ens++;
             if (d != 0) {
@@ -2166,7 +2167,7 @@ static void ensure_state(void) {
         }
         if (gx_split_dbg & 1) { /* ablate=gxwords: the dirty bits are read and cleared, the PICA state is not built */
             s_vsh_dirty |= d;
-            gx_dirty &= ~GXD_STATE;
+            GXWD &= ~GXD_STATE;
             return;
         }
     }
@@ -2176,15 +2177,15 @@ static void ensure_state(void) {
 }
 
 static inline __attribute__((always_inline)) void ensure_state_body(void) {
-    u32 d = gx_dirty & GXD_STATE;
-    if (gx_opt_dirty == 2 && (gx.version != s_built_version || d != 0)) {
+    u32 d = GXWD & GXD_STATE;
+    if (gx_opt_dirty == 2 && (GXW.version != s_built_version || d != 0)) {
         /* where a full rebuild would run: the kept state must be the full build's */
         if (d != 0) {
             build_dirty(d);
         }
-        gx_dirty &= ~GXD_STATE;
+        GXWD &= ~GXD_STATE;
         s_vsh_dirty |= d;
-        s_built_version = gx.version;
+        s_built_version = GXW.version;
         verify_dirty(d);
         return;
     }
@@ -2193,7 +2194,7 @@ static inline __attribute__((always_inline)) void ensure_state_body(void) {
     }
     u64 t0 = GX_PERF_T();
     build_dirty(d);
-    gx_dirty &= ~GXD_STATE;
+    GXWD &= ~GXD_STATE;
     s_vsh_dirty |= d;
     if (gx_perf_on > 0) {
         gx_perf.builds++;
@@ -2203,11 +2204,11 @@ static inline __attribute__((always_inline)) void ensure_state_body(void) {
 
 static int empty_target(void) {
     if (__builtin_expect(gx_split_dbg & 1, 0)) {
-        return gx.vp[2] == 0.0f || gx.vp[3] == 0.0f; /* gxwords: s_state is not built */
+        return GXW.vp[2] == 0.0f || GXW.vp[3] == 0.0f; /* gxwords: s_state is not built */
     }
     /* empty scissor or viewport: the PICA200 hangs on them */
-    return s_state.scissor_x1 <= s_state.scissor_x0 || s_state.scissor_y1 <= s_state.scissor_y0 || gx.vp[2] == 0.0f ||
-           gx.vp[3] == 0.0f;
+    return s_state.scissor_x1 <= s_state.scissor_x0 || s_state.scissor_y1 <= s_state.scissor_y0 || GXW.vp[2] == 0.0f ||
+           GXW.vp[3] == 0.0f;
 }
 
 /* ---- nmap stage 1b: class records (docs/PORT_3DS_NATIVE_RENDER.md, port3ds/game/gx/gx_ret.c) ----
@@ -2371,8 +2372,8 @@ int gx_cls_install(GxClsRec* r) {
     if (r == s_cls_cur && s_cls_cur_bs == gx_build_serial) {
         /* in force already: nothing since needs building; the uniform block still sees the classes that changed (a
          * light object, a channel colour), as ensure_state passes them on */
-        s_vsh_dirty |= gx_dirty & GXD_STATE;
-        gx_dirty &= ~GXD_STATE;
+        s_vsh_dirty |= GXWD & GXD_STATE;
+        GXWD &= ~GXD_STATE;
         gx_cls_st.same++;
         return 1;
     }
@@ -2411,7 +2412,7 @@ int gx_cls_install(GxClsRec* r) {
     memcpy(s_mat_vtx_rgb, r->mrgb, 2);
     memcpy(s_mat_vtx_a, r->ma, 2);
     plat_gpu_set_state_one(st, PLAT_GPU_R_TEV | PLAT_GPU_R_TEX | PLAT_GPU_R_PIX | PLAT_GPU_R_SCI, s_one_ids);
-    gx_dirty &= ~GXD_STATE;
+    GXWD &= ~GXD_STATE;
     s_vsh_dirty |= GXD_STATE; /* the uniform block looks at the classes again (as after a build) */
     s_cls_cur = r;
     s_cls_cur_bs = gx_build_serial;
@@ -2432,7 +2433,7 @@ u32 gx_cls_verify(u32* ncmp, u32* where) {
     cls_fill(&a);
     u32 bs = gx_build_serial;
     gx_batch_flush();
-    gx_dirty |= GXD_STATE;
+    GXWD |= GXD_STATE;
     ensure_state();
     gx_build_serial = bs;
     s_cls_cur = NULL;
@@ -2504,8 +2505,8 @@ int gx_opt_vshlit2, gx_opt_vshpost, gx_opt_vshpal;
 
 /* Whether the lit colour channel `ch` can be lit in the shader; fills the light block. */
 static int vsh_light_block(int ch, PlatGpuVshLight* L) {
-    const typeof(gx.chan[0])* c = &gx.chan[ch];
-    const typeof(gx.chan[0])* ca = &gx.chan[ch + 2];
+    const typeof(GXW.chan[0])* c = &GXW.chan[ch];
+    const typeof(GXW.chan[0])* ca = &GXW.chan[ch + 2];
     int lit_c = c->enable != 0, lit_a = ca->enable != 0;
     if (!gx_opt_vshlit) {
         return 0;
@@ -2526,19 +2527,19 @@ static int vsh_light_block(int ch, PlatGpuVshLight* L) {
             return 0;
         }
     }
-    const typeof(gx.chan[0])* f = lit_c ? c : ca; /* the lights and functions */
+    const typeof(GXW.chan[0])* f = lit_c ? c : ca; /* the lights and functions */
     if ((f->diff_fn != GX_DF_NONE && f->diff_fn != GX_DF_CLAMP && f->diff_fn != GX_DF_SIGN) ||
         (f->attn_fn != GX_AF_NONE && f->attn_fn != GX_AF_SPOT && f->attn_fn != GX_AF_SPEC)) {
         return 0;
     }
     memset(L, 0, sizeof(*L));
-    const f32(*m)[4] = gx.pos_mtx[gx.cur_pnmtx % GX_POS_MTX_COUNT];
+    const f32(*m)[4] = GXW.pos_mtx[GXW.cur_pnmtx % GX_POS_MTX_COUNT];
     memcpy(L->eye, m, sizeof(L->eye));
-    int has_nrm = gx.vtx_desc[GX_VA_NRM] != GX_NONE || gx.vtx_desc[GX_VA_NBT] != GX_NONE;
+    int has_nrm = GXW.vtx_desc[GX_VA_NRM] != GX_NONE || GXW.vtx_desc[GX_VA_NBT] != GX_NONE;
     for (int r = 0; r < 3; r++) {
         for (int k = 0; k < 3; k++) {
             /* transform() leaves a vertex without a normal at (0, 0, 1), untransformed */
-            L->nrm[r][k] = has_nrm ? gx.nrm_mtx[gx.cur_pnmtx % GX_POS_MTX_COUNT][r][k] : (r == k ? 1.0f : 0.0f);
+            L->nrm[r][k] = has_nrm ? GXW.nrm_mtx[GXW.cur_pnmtx % GX_POS_MTX_COUNT][r][k] : (r == k ? 1.0f : 0.0f);
         }
     }
     if (lit_c) {
@@ -2546,7 +2547,7 @@ static int vsh_light_block(int ch, PlatGpuVshLight* L) {
             if (c->amb_src == GX_SRC_VTX) {
                 L->ambmix[k] = 1.0f;
             } else {
-                L->amb[k] = (f32)(&gx.amb[ch].r)[k];
+                L->amb[k] = (f32)(&GXW.amb[ch].r)[k];
             }
         }
     }
@@ -2554,7 +2555,7 @@ static int vsh_light_block(int ch, PlatGpuVshLight* L) {
         if (ca->amb_src == GX_SRC_VTX) {
             L->ambmix[3] = 1.0f;
         } else {
-            L->amb[3] = (f32)gx.amb[ch].a;
+            L->amb[3] = (f32)GXW.amb[ch].a;
         }
     }
     L->dmode[0] = f->diff_fn == GX_DF_CLAMP ? 0.0f : -1e15f;
@@ -2570,7 +2571,7 @@ static int vsh_light_block(int ch, PlatGpuVshLight* L) {
         if (!(f->light_mask & (1u << l))) {
             continue;
         }
-        const GxLightObj* lt = &gx.light[l];
+        const GxLightObj* lt = &GXW.light[l];
         for (int k = 0; k < 3; k++) {
             L->light[n].pos[k] = lt->pos[k];
             L->light[n].dir[k] = lt->dir[k];
@@ -2603,11 +2604,11 @@ static void vsh_post_identity(PlatGpuVshConst* c) {
 
 /* Unit u's post-transform matrix (gxvshpost), as texgen() applies it: normalise (s, t, q), the rows on
  * (s, t, q, 1), the divide by the new q; else the reason. */
-static void vsh_unit_post(PlatGpuVshConst* c, int u, const typeof(gx.texgen[0])* tg, int proj, u32* why) {
+static void vsh_unit_post(PlatGpuVshConst* c, int u, const typeof(GXW.texgen[0])* tg, int proj, u32* why) {
     if (tg->pt_mtx == GX_PTIDENTITY || tg->pt_mtx < GX_PTTEXMTX0) {
         return;
     }
-    const f32* p = &gx.pttex_mtx[((tg->pt_mtx - GX_PTTEXMTX0) / 3) % GX_PTTEX_MTX_COUNT][0][0];
+    const f32* p = &GXW.pttex_mtx[((tg->pt_mtx - GX_PTTEXMTX0) / 3) % GX_PTTEX_MTX_COUNT][0][0];
     /* the new q is 1 exactly (no divide) when the first stage gives q = 1, nothing is normalised and the q row is
      * (0, 0, 1, 0) (a 2x4 post matrix) */
     int q1 = !proj && !tg->normalize && p[8] == 0.0f && p[9] == 0.0f && p[10] == 1.0f && p[11] == 0.0f;
@@ -2626,7 +2627,7 @@ static void vsh_unit_post(PlatGpuVshConst* c, int u, const typeof(gx.texgen[0])*
 /* The fog ramp's unit on the shader path: s = a * z_eye + b is a row of the position matrix applied to the position
  * (tgsrc x = 1: the unit's source is the object position), t = 0, no divide. */
 static void vsh_fog_unit(PlatGpuVshConst* c) {
-    const f32(*m)[4] = gx.pos_mtx[gx.cur_pnmtx % GX_POS_MTX_COUNT];
+    const f32(*m)[4] = GXW.pos_mtx[GXW.cur_pnmtx % GX_POS_MTX_COUNT];
     int u = s_fog_unit;
     for (int j = 0; j < 4; j++) {
         c->tex[3 * u][j] = -s_fog_a * m[2][j] + (j == 3 ? s_fog_b : 0.0f);
@@ -2645,7 +2646,7 @@ static void vsh_prepare(void) {
         why |= GXV_R_TWOCHAN;
     }
     /* colour: as transform() gives it with the channel unlit */
-    if (gx.num_chans != 0) {
+    if (GXW.num_chans != 0) {
         int ch = s_color_chan;
         if (!s_unlit[ch]) {
             PlatGpuVshLight L;
@@ -2664,7 +2665,7 @@ static void vsh_prepare(void) {
         if (ch == 1 && (s_mat_vtx_rgb[1] || s_mat_vtx_a[1])) {
             why |= GXV_R_CLR1; /* the stream carries colour 0 */
         }
-        const GXColor m = gx.mat[ch];
+        const GXColor m = GXW.mat[ch];
         for (int i = 0; i < 3; i++) {
             c->clrmix[i] = s_mat_vtx_rgb[ch] ? 1.0f : 0.0f;
             c->matclr[i] = s_mat_vtx_rgb[ch] ? 0.0f : (f32)(&m.r)[i];
@@ -2674,14 +2675,14 @@ static void vsh_prepare(void) {
     }
     /* texture units: texgen() with an MTX2x4 or (gxvshtg) MTX3x4 matrix on (s, t, 1, 1), or on the position or the
      * normal (x, y, z, 1); MTX3x4 divides by q per vertex, as texgen() does */
-    int has_nrm = gx.vtx_desc[GX_VA_NRM] != GX_NONE || gx.vtx_desc[GX_VA_NBT] != GX_NONE;
+    int has_nrm = GXW.vtx_desc[GX_VA_NRM] != GX_NONE || GXW.vtx_desc[GX_VA_NBT] != GX_NONE;
     for (int u = 0; u < 3; u++) {
         s_vsh_unit_attr[u] = 0xFF;
         c->tex[3 * u + 2][3] = 1.0f; /* q row (0, 0, 0, 1): no divide */
         if (u >= s_units) {
             continue; /* rows 0: the coordinate is (0, 0), as on the CPU */
         }
-        const typeof(gx.texgen[0])* tg = &gx.texgen[s_unit_coord[u]];
+        const typeof(GXW.texgen[0])* tg = &GXW.texgen[s_unit_coord[u]];
         int proj = tg->func == GX_TG_MTX3x4;
         if (tg->func != GX_TG_MTX2x4 && !(proj && gx_opt_vshtg)) {
             why |= GXV_R_TGFUNC;
@@ -2710,8 +2711,8 @@ static void vsh_prepare(void) {
         vsh_fog_unit(c);
     }
     /* clip rows: projection x position matrix, in 32-bit float on the CPU */
-    const f32(*m)[4] = gx.pos_mtx[gx.cur_pnmtx % GX_POS_MTX_COUNT];
-    const f32* p = gx.proj;
+    const f32(*m)[4] = GXW.pos_mtx[GXW.cur_pnmtx % GX_POS_MTX_COUNT];
+    const f32* p = GXW.proj;
     for (int j = 0; j < 4; j++) {
         if (p[0] == (f32)GX_PERSPECTIVE) {
             c->clip[0][j] = p[1] * m[0][j] + p[2] * m[2][j];
@@ -2751,7 +2752,7 @@ static void vsh_part_color(PlatGpuVshConst* c, u32* why) {
     if (s_need_both) {
         *why |= GXV_R_TWOCHAN;
     }
-    if (gx.num_chans != 0) {
+    if (GXW.num_chans != 0) {
         int ch = s_color_chan;
         if (!s_unlit[ch]) {
             PlatGpuVshLight L;
@@ -2770,7 +2771,7 @@ static void vsh_part_color(PlatGpuVshConst* c, u32* why) {
         if (ch == 1 && (s_mat_vtx_rgb[1] || s_mat_vtx_a[1])) {
             *why |= GXV_R_CLR1;
         }
-        const GXColor m = gx.mat[ch];
+        const GXColor m = GXW.mat[ch];
         for (int i = 0; i < 3; i++) {
             c->clrmix[i] = s_mat_vtx_rgb[ch] ? 1.0f : 0.0f;
             c->matclr[i] = s_mat_vtx_rgb[ch] ? 0.0f : (f32)(&m.r)[i];
@@ -2792,7 +2793,7 @@ static void vsh_part_tex(PlatGpuVshConst* c, u32* why, int has_nrm) {
         if (u >= s_units) {
             continue;
         }
-        const typeof(gx.texgen[0])* tg = &gx.texgen[s_unit_coord[u]];
+        const typeof(GXW.texgen[0])* tg = &GXW.texgen[s_unit_coord[u]];
         int proj = tg->func == GX_TG_MTX3x4;
         if (tg->func != GX_TG_MTX2x4 && !(proj && gx_opt_vshtg)) {
             *why |= GXV_R_TGFUNC;
@@ -2825,8 +2826,8 @@ static void vsh_part_tex(PlatGpuVshConst* c, u32* why, int has_nrm) {
 }
 
 static void vsh_part_clip(PlatGpuVshConst* c) {
-    const f32(*m)[4] = gx.pos_mtx[gx.cur_pnmtx % GX_POS_MTX_COUNT];
-    const f32* p = gx.proj;
+    const f32(*m)[4] = GXW.pos_mtx[GXW.cur_pnmtx % GX_POS_MTX_COUNT];
+    const f32* p = GXW.proj;
     for (int j = 0; j < 4; j++) {
         if (p[0] == (f32)GX_PERSPECTIVE) {
             c->clip[0][j] = p[1] * m[0][j] + p[2] * m[2][j];
@@ -2877,18 +2878,18 @@ static u32 vsh_const_sync(const PlatGpuVshConst* c, u32 mask) {
 }
 
 static void vsh_state_dirty(void) {
-    u32 d = s_vsh_dirty | (gx_dirty & (GXD_CLIP | GXD_TEXROW));
-    if (s_vsh_pn != gx.cur_pnmtx) {
+    u32 d = s_vsh_dirty | (GXWD & (GXD_CLIP | GXD_TEXROW));
+    if (s_vsh_pn != GXW.cur_pnmtx) {
         d |= GXD_CLIP;
     }
-    int has_nrm = gx.vtx_desc[GX_VA_NRM] != GX_NONE || gx.vtx_desc[GX_VA_NBT] != GX_NONE;
+    int has_nrm = GXW.vtx_desc[GX_VA_NRM] != GX_NONE || GXW.vtx_desc[GX_VA_NBT] != GX_NONE;
     int nrm_changed = has_nrm != s_vw_has_nrm;
     if (d == 0 && !nrm_changed) {
         return;
     }
     s_vsh_dirty = 0;
-    gx_dirty &= ~(GXD_CLIP | GXD_TEXROW);
-    s_vsh_pn = gx.cur_pnmtx;
+    GXWD &= ~(GXD_CLIP | GXD_TEXROW);
+    s_vsh_pn = GXW.cur_pnmtx;
     s_vw_has_nrm = has_nrm;
     PlatGpuVshConst* c = &s_vw;
     int part_c = (d & (GXD_TEV | GXD_CHAN)) || (s_vsh_lit && ((d & GXD_CLIP) || nrm_changed));
@@ -2904,7 +2905,7 @@ static void vsh_state_dirty(void) {
         vsh_part_clip(c);
     }
     if (part_c || part_p) {
-        c->flags = (gx.proj[0] == (f32)GX_PERSPECTIVE ? 0u : PLAT_VSH_ORTHO) | (s_vsh_lit ? PLAT_VSH_LIT : 0u);
+        c->flags = (GXW.proj[0] == (f32)GX_PERSPECTIVE ? 0u : PLAT_VSH_ORTHO) | (s_vsh_lit ? PLAT_VSH_LIT : 0u);
     }
     s_vsh_reasons = s_vw_why_c | s_vw_why_t;
     if (part_c || part_t || part_p) {
@@ -2939,19 +2940,19 @@ static void vsh_state_dirty(void) {
 static void vsh_state(void) {
     if (__builtin_expect(gx_split_dbg != 0, 0)) {
         if (gx_split_dbg & 2) {
-            u32 d = s_vsh_dirty | (gx_dirty & (GXD_CLIP | GXD_TEXROW));
+            u32 d = s_vsh_dirty | (GXWD & (GXD_CLIP | GXD_TEXROW));
             gx_split_note_dirty(d & (GXD_CLIP | GXD_TEXROW));
         }
         if (gx_split_dbg & 1) { /* gxwords: no uniform rows */
             s_vsh_dirty = 0;
-            gx_dirty &= ~(GXD_CLIP | GXD_TEXROW);
+            GXWD &= ~(GXD_CLIP | GXD_TEXROW);
             return;
         }
     }
     vsh_state_dirty();
-    if (gx_opt_dirty == 2 && (s_vsh_ver != gx.version || s_vsh_xfv != gx_xf_version)) {
-        s_vsh_ver = gx.version;
-        s_vsh_xfv = gx_xf_version;
+    if (gx_opt_dirty == 2 && (s_vsh_ver != GXW.version || s_vsh_xfv != GXW_XFV)) {
+        s_vsh_ver = GXW.version;
+        s_vsh_xfv = GXW_XFV;
         vsh_verify();
     }
 }
@@ -3022,7 +3023,7 @@ void gx_dirty_log(u32 frames) {
     }
 }
 
-static u32 vsh_cull(void) { return gx.cull == GX_CULL_FRONT ? 1u : gx.cull == GX_CULL_BACK ? 2u : 0u; }
+static u32 vsh_cull(void) { return GXW.cull == GX_CULL_FRONT ? 1u : GXW.cull == GX_CULL_BACK ? 2u : 0u; }
 
 int gx_vsh_imm_on = 1; /* switch gxvshimm (default 1): immediate-mode draws may take the shader path */
 static void vsh_emu_check(const PlatGpuVshConst* c, const PlatGpuVshLight* L, int lit, const GxVertex* v, u32 n,
@@ -3053,7 +3054,7 @@ static int draw_vsh_imm(u8 prim, const GxVertex* v, u32 n, const void* ident, u3
     } else {
         bbox_shader_draw(v, n);
     }
-    if (gx.cull == GX_CULL_ALL) {
+    if (GXW.cull == GX_CULL_ALL) {
         return 1;
     }
     const GxVshImm* im = gx_vsh_imm_build(prim, v, n);
@@ -3078,7 +3079,7 @@ static int draw_vsh_imm(u8 prim, const GxVertex* v, u32 n, const void* ident, u3
 }
 
 /* ---- gxvshlit2=2, gxvshpost=2, gxvshpal=2: the shader path's arithmetic on the CPU, against transform() ----
- * vsh_emu_vertex follows gx.v.pica's shader path step by step in 32-bit float, from the uniform blocks the draw
+ * vsh_emu_vertex follows GXW.v.pica's shader path step by step in 32-bit float, from the uniform blocks the draw
  * sends (so it checks what the front end packed: light rows, post rows, palette rows, flags); the draw itself
  * still goes to the shader. The PICA computes in 24-bit floats, so the images are not expected to be identical; a
  * mismatch here (beyond float rounding) is a packing or ordering error. Checked: every shader draw that has its
@@ -3224,7 +3225,7 @@ static void vsh_emu_check(const PlatGpuVshConst* c, const PlatGpuVshLight* L, in
             f32 a = o.v.pos[k] < 0.0f ? -o.v.pos[k] : o.v.pos[k];
             bp |= emu_far(clip[k], o.v.pos[k], 1e-4f * (a + w) + 1e-6f);
         }
-        if (gx.num_chans != 0) {
+        if (GXW.num_chans != 0) {
             for (int k = 0; k < 4; k++) {
                 bc |= emu_far(clr[k], (f32)o.v.color[k], 1.0f);
             }
@@ -3306,7 +3307,7 @@ static void vsh_pal_blocks(void) {
     memset(&P, 0, sizeof(P));
     for (u32 m = 0; m < GX_POS_MTX_COUNT; m++) {
         for (u32 r = 0; r < 3; r++) {
-            memcpy(pal_row(&P, 3 * m + r), gx.pos_mtx[m][r], 16);
+            memcpy(pal_row(&P, 3 * m + r), GXW.pos_mtx[m][r], 16);
         }
     }
     P.lsel[3] = 1.0f;
@@ -3316,7 +3317,7 @@ static void vsh_pal_blocks(void) {
         s_pal_blk_id = pal_id();
     }
     PlatGpuVshConst c = s_vsh_const;
-    const f32* p = gx.proj;
+    const f32* p = GXW.proj;
     memset(c.clip, 0, sizeof(c.clip));
     c.clip[0][0] = p[1];
     c.clip[1][1] = p[3];
@@ -3347,7 +3348,7 @@ static int draw_vsh_pal(u8 prim, const GxVertex* v, u32 n, const void* ident, u3
      * from the normal (the index lies in its slot) */
     int nrm_tg = 0;
     for (int u = 0; u < s_units && u < 3; u++) {
-        nrm_tg |= gx.texgen[s_unit_coord[u]].src == GX_TG_NRM;
+        nrm_tg |= GXW.texgen[s_unit_coord[u]].src == GX_TG_NRM;
     }
     if (s_vsh_lit || s_fog_unit >= 0 || nrm_tg) {
         why |= GXV_R_PNMTXIDX;
@@ -3390,7 +3391,7 @@ static int draw_vsh_pal(u8 prim, const GxVertex* v, u32 n, const void* ident, u3
     } else {
         bbox_shader_draw(v, n);
     }
-    if (gx.cull == GX_CULL_ALL) {
+    if (GXW.cull == GX_CULL_ALL) {
         return 1;
     }
     vsh_pal_blocks();
@@ -3423,7 +3424,7 @@ int gx_draw_imm_route(u8 prim, u32 n, const void* caller, int ring_given) {
     if (n == 0) {
         return GXI_NONE;
     }
-    if (!gx_vsh_on || gx_vsh_noted || gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
+    if (!gx_vsh_on || gx_vsh_noted || GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
         s_dump || s_vsh_emu) {
         return GXI_OLD; /* the bounding box, the dump and vsh_emu need the assembled vertices */
     }
@@ -3437,10 +3438,10 @@ int gx_draw_imm_route(u8 prim, u32 n, const void* caller, int ring_given) {
     if (why == 0 && !ring_given && !gx_vsh_imm_room(n)) {
         why = GXV_R_POOL;
     }
-    if (!gx_vsh_route(gx.cur_pnmtx, why, caller, 0xFFFFFFFFu, n, 1)) {
+    if (!gx_vsh_route(GXW.cur_pnmtx, why, caller, 0xFFFFFFFFu, n, 1)) {
         return GXI_CPU;
     }
-    if (gx.cull == GX_CULL_ALL) {
+    if (GXW.cull == GX_CULL_ALL) {
         return GXI_NONE;
     }
     return GXI_SHADER;
@@ -3473,11 +3474,16 @@ static u16* s_ifv_idx; /* gximmfl=2: the old path's index list (heap, 4096 x 3 x
  * triangle indices straight into the record's index arena). The pass-group route (gx_vsh_route, the K-frame
  * hysteresis, decal links) is the same call as before, so the same draws take the shader path. GXI_SHADER: drawn;
  * the other answers as gx_draw_imm_route's (the caller draws them). */
+int gx_draw_imm_old(void) {
+    return !gx_vsh_on || gx_vsh_noted || GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
+           s_dump || s_vsh_emu;
+}
+
 int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     if (n == 0) {
         return GXI_NONE;
     }
-    if (!gx_vsh_on || gx_vsh_noted || gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
+    if (!gx_vsh_on || gx_vsh_noted || GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
         s_dump || s_vsh_emu) {
         return GXI_OLD;
     }
@@ -3512,10 +3518,10 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     if (why == 0 && !gx_vsh_imm_room(n)) {
         why = GXV_R_POOL;
     }
-    if (!gx_vsh_route(gx.cur_pnmtx, why, gx_begin_caller, 0xFFFFFFFFu, n, 1)) {
+    if (!gx_vsh_route(GXW.cur_pnmtx, why, gx_begin_caller, 0xFFFFFFFFu, n, 1)) {
         return GXI_CPU;
     }
-    if (gx.cull == GX_CULL_ALL) {
+    if (GXW.cull == GX_CULL_ALL) {
         return GXI_NONE;
     }
     u8 attr_slot[8];
@@ -3565,7 +3571,7 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
  * the GX path. GXI_SHADER: drawn; GXI_NONE: nothing to draw; GXI_OLD / GXI_CPU: the caller draws through GX. */
 int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident, u32* why_out) {
     *why_out = 0;
-    if (!gx_vsh_on || gx_vsh_noted || gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
+    if (!gx_vsh_on || gx_vsh_noted || GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
         s_dump) {
         *why_out = gx_bbox_active ? GXV_R_BBOX : GXV_R_IMM;
         return GXI_OLD;
@@ -3589,11 +3595,11 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
     if (why == 0 && !gx_vsh_imm_room(n)) {
         why = GXV_R_POOL;
     }
-    if (!gx_vsh_route(gx.cur_pnmtx, why, ident, 0xFFFFFFFFu, n, 1)) {
+    if (!gx_vsh_route(GXW.cur_pnmtx, why, ident, 0xFFFFFFFFu, n, 1)) {
         *why_out = why ? why : GXV_R_IMM; /* 0 bits: the group's path is the CPU this frame */
         return GXI_CPU;
     }
-    if (gx.cull == GX_CULL_ALL) {
+    if (GXW.cull == GX_CULL_ALL) {
         return GXI_NONE;
     }
     u8 attr_slot[8];
@@ -3632,11 +3638,11 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
     }
     vsh_state();
     mc_lap_rl(MC_BB_VSH);
-    if (s_vsh_reasons != 0 || gx_bbox_active || s_bref_on || gx.cull == GX_CULL_ALL || s_dump ||
+    if (s_vsh_reasons != 0 || gx_bbox_active || s_bref_on || GXW.cull == GX_CULL_ALL || s_dump ||
         unit_attr[0] != s_vsh_unit_attr[0] || unit_attr[1] != s_vsh_unit_attr[1] || unit_attr[2] != s_vsh_unit_attr[2]) {
         return 0;
     }
-    void* g = gx_vsh_batch_route(gx.cur_pnmtx, bat, list0, nbytes0, hint0);
+    void* g = gx_vsh_batch_route(GXW.cur_pnmtx, bat, list0, nbytes0, hint0);
     mc_lap_rl(MC_BB_ROUTE);
     if (g == NULL) {
         return 0;
@@ -3693,7 +3699,7 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
     if (gx_bbox_active && gx_opt_vshbbox == 0) {
         why |= GXV_R_BBOX; /* GXReadBoundingBox needs the window positions on the CPU */
     }
-    if (!gx_vsh_route(gx.cur_pnmtx, why, list, nbytes, nverts, 0)) {
+    if (!gx_vsh_route(GXW.cur_pnmtx, why, list, nbytes, nverts, 0)) {
         gx_bbx_hint = NULL;
         return 0;
     }
@@ -3710,7 +3716,7 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
             s_bx.t += plat_ticks() - t0;
         }
     }
-    if (gx.cull == GX_CULL_ALL) {
+    if (GXW.cull == GX_CULL_ALL) {
         return 1; /* every triangle culled */
     }
     if (__builtin_expect(gx_split_dbg != 0, 0)) {
@@ -3772,7 +3778,7 @@ void gx_draw_vertices(u8 prim, const GxVertex* v, u32 n) {
     }
     if (gx_vsh_on && !gx_vsh_noted) {
         int in_list = gx_pipe_in_list();
-        int pal = gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE;
+        int pal = GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE;
         if (!pal || gx_opt_vshpal) {
             /* immediate mode, or a display list being decoded (first call, changed, uncached): the shader
              * path from this frame's ring when the draw and its group can take it. Known across frames by
@@ -3795,7 +3801,7 @@ void gx_draw_vertices(u8 prim, const GxVertex* v, u32 n) {
         }
         /* a draw only the CPU path makes (a decoded list, per-vertex matrices): its group goes to the CPU */
         u32 why = in_list ? GXV_R_MISS : GXV_R_IMM;
-        if (gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE) {
+        if (GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE) {
             u32 seen = 0;
             for (u32 i = 0; i < n; i++) {
                 seen |= 1u << (v[i].pnmtx % GX_POS_MTX_COUNT);
@@ -3854,12 +3860,12 @@ void gx_draw_vertices_cpu(u8 prim, const GxVertex* v, u32 n) {
     }
     if (s_dump) {
         /* switch gxdump=N: the draws of game frame N; a run of draws with the same matrix and texture is one line */
-        const GxTexObj* t0 = s_units > 0 && gx.tex_map_valid[s_unit_map[0]] ? &gx.tex_map[s_unit_map[0]] : NULL;
+        const GxTexObj* t0 = s_units > 0 && GXW.tex_map_valid[s_unit_map[0]] ? &GXW.tex_map[s_unit_map[0]] : NULL;
         static const void* last_img;
         static f32 last_m[3][4];
         static u32 run;
         const void* img = t0 ? t0->image : NULL;
-        if (img == last_img && memcmp(last_m, gx.pos_mtx[v[0].pnmtx % GX_POS_MTX_COUNT], sizeof(last_m)) == 0) {
+        if (img == last_img && memcmp(last_m, GXW.pos_mtx[v[0].pnmtx % GX_POS_MTX_COUNT], sizeof(last_m)) == 0) {
             run++;
             goto dumped;
         }
@@ -3868,16 +3874,16 @@ void gx_draw_vertices_cpu(u8 prim, const GxVertex* v, u32 n) {
         }
         run = 0;
         last_img = img;
-        memcpy(last_m, gx.pos_mtx[v[0].pnmtx % GX_POS_MTX_COUNT], sizeof(last_m));
+        memcpy(last_m, GXW.pos_mtx[v[0].pnmtx % GX_POS_MTX_COUNT], sizeof(last_m));
         PLOG_I("gxdump prim %02x n %lu units %d stages %d tev %d tex0 %p fmt %d %dx%d clip %.2f %.2f %.2f %.2f "
                "col %02x%02x%02x%02x blend %d zc %d atest %d chans %d map %d from %p draw %lu",
-               prim, (unsigned long)n, s_units, s_state.num_stages, gx.num_tev, t0 ? t0->image : NULL,
+               prim, (unsigned long)n, s_units, s_state.num_stages, GXW.num_tev, t0 ? t0->image : NULL,
                t0 ? t0->format : -1, t0 ? t0->width : 0, t0 ? t0->height : 0, (double)s_out[0].v.pos[0],
                (double)s_out[0].v.pos[1], (double)s_out[0].v.pos[2], (double)s_out[0].v.pos[3], s_out[0].v.color[0],
                s_out[0].v.color[1], s_out[0].v.color[2], s_out[0].v.color[3], s_state.blend_mode,
-               s_state.color_write, s_state.alpha_test_enable, gx.num_chans, s_units > 0 ? s_unit_map[0] : -1,
+               s_state.color_write, s_state.alpha_test_enable, GXW.num_chans, s_units > 0 ? s_unit_map[0] : -1,
                gx_begin_caller, (unsigned long)gx_stat_draws);
-        const f32(*m)[4] = gx.pos_mtx[v[0].pnmtx % GX_POS_MTX_COUNT];
+        const f32(*m)[4] = GXW.pos_mtx[v[0].pnmtx % GX_POS_MTX_COUNT];
         PLOG_I("gxdump   v0 %.2f %.2f %.2f mtx[%d] %.3f %.3f %.3f %.2f / %.3f %.3f %.3f %.2f / %.3f %.3f %.3f %.2f",
                (double)v[0].pos[0], (double)v[0].pos[1], (double)v[0].pos[2], v[0].pnmtx, (double)m[0][0],
                (double)m[0][1], (double)m[0][2], (double)m[0][3], (double)m[1][0], (double)m[1][1], (double)m[1][2],
@@ -3885,7 +3891,7 @@ void gx_draw_vertices_cpu(u8 prim, const GxVertex* v, u32 n) {
     }
 dumped:
     s_tri_n = 0;
-    f32 lw = gx.line_width / 6.0f;
+    f32 lw = GXW.line_width / 6.0f;
     switch (prim) {
     case GX_QUADS:
         for (u32 i = 0; i + 3 < n; i += 4) {
@@ -3986,12 +3992,12 @@ void gx_draw_frame_begin(void) {
     gx_stat_draws_done += gx_stat_draws;
     gx_stat_draws = gx_stat_vertices = gx_stat_copies = 0;
     s_built_version = 0xFFFFFFFFu; /* every frame starts with a full state */
-    gx_dirty = GXD_ALL;
+    GXWD = GXD_ALL;
     s_vsh_dirty = GXD_ALL;
 }
 
 /* ---- Compiled TEV setups, kept (gxstatecache) ----
- * gx_tev_compile is a function of the stages in use (gx.tev[0 .. num_tev)), the four TEV registers, the four
+ * gx_tev_compile is a function of the stages in use (GXW.tev[0 .. num_tev)), the four TEV registers, the four
  * konst colours, the swap table and the texture unit each stage samples (gx_unit_of_stage); the game's override
  * (gx_tev_game_override) reads a subset of the same. Its result is the combiner part of the PICA state: the six
  * stages, their count and the buffer inputs. The key holds all of those bytes and is compared in full on a hit,
@@ -4020,28 +4026,28 @@ void gx_tev_compile_memo(PlatGpuState* st) {
         }
     }
     u8 key[TEVM_KEY];
-    u32 n = gx.num_tev ? gx.num_tev : 1;
+    u32 n = GXW.num_tev ? GXW.num_tev : 1;
     if (n > 16) {
         n = 16;
     }
-    u32 klen = 4 + n * sizeof(gx.tev[0]) + sizeof(gx.tev_reg) + sizeof(gx.tev_kcolor) + sizeof(gx.swap_table) + n;
+    u32 klen = 4 + n * sizeof(GXW.tev[0]) + sizeof(GXW.tev_reg) + sizeof(GXW.tev_kcolor) + sizeof(GXW.swap_table) + n;
     if (klen > TEVM_KEY) {
         s_tevm_big++;
         gx_tev_compile(st);
         return;
     }
     u8* k = key;
-    k[0] = gx.num_tev;
+    k[0] = GXW.num_tev;
     k[1] = k[2] = k[3] = 0;
     k += 4;
-    memcpy(k, gx.tev, n * sizeof(gx.tev[0]));
-    k += n * sizeof(gx.tev[0]);
-    memcpy(k, gx.tev_reg, sizeof(gx.tev_reg));
-    k += sizeof(gx.tev_reg);
-    memcpy(k, gx.tev_kcolor, sizeof(gx.tev_kcolor));
-    k += sizeof(gx.tev_kcolor);
-    memcpy(k, gx.swap_table, sizeof(gx.swap_table));
-    k += sizeof(gx.swap_table);
+    memcpy(k, GXW.tev, n * sizeof(GXW.tev[0]));
+    k += n * sizeof(GXW.tev[0]);
+    memcpy(k, GXW.tev_reg, sizeof(GXW.tev_reg));
+    k += sizeof(GXW.tev_reg);
+    memcpy(k, GXW.tev_kcolor, sizeof(GXW.tev_kcolor));
+    k += sizeof(GXW.tev_kcolor);
+    memcpy(k, GXW.swap_table, sizeof(GXW.swap_table));
+    k += sizeof(GXW.swap_table);
     for (u32 i = 0; i < n; i++) {
         *k++ = (u8)gx_unit_of_stage[i];
     }
@@ -4062,7 +4068,7 @@ void gx_tev_compile_memo(PlatGpuState* st) {
             gx_tev_compile(&chk);
             if (!gx_mem_equal(&chk, m->out, TEVM_OUT)) {
                 if (s_tevm_bad++ == 0) {
-                    PLOG_W("gxstatecache verify: a kept TEV result differs from a fresh compile (%u GX stages)", gx.num_tev);
+                    PLOG_W("gxstatecache verify: a kept TEV result differs from a fresh compile (%u GX stages)", GXW.num_tev);
                 }
                 memcpy(m->out, &chk, TEVM_OUT);
             }

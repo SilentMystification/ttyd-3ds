@@ -807,6 +807,71 @@ void gx_imm_convert_plan(void* plan, const PPCWGPipe* sl, u32 n, u8* out, u8 att
     imm_run(plan, gx_wp, sl, n, out, attr_slot);
 }
 
+/* ---- gxsplit S5 (gx_split.c): the array spans of an indexed draw, copied on the game side ---- */
+
+static u64 s_spx_ver = ~0ull;
+static u32 s_spx_any;
+
+u32 gx_imm_spans_any(void) {
+    if (s_spx_ver != gx_vdesc_ver[0]) {
+        const u8* d = gx.vtx_desc;
+        u32 any = d[GX_VA_POS] >= GX_INDEX8 || d[GX_VA_NRM] >= GX_INDEX8 || d[GX_VA_NBT] >= GX_INDEX8 ||
+                  d[GX_VA_CLR0] >= GX_INDEX8;
+        for (int t = 0; t < 8; t++) {
+            any |= d[GX_VA_TEX0 + t] >= GX_INDEX8;
+        }
+        s_spx_any = any;
+        s_spx_ver = gx_vdesc_ver[0];
+    }
+    return s_spx_any;
+}
+
+/* the bytes one element of an indexed step reads (read_vertex's and the plan's reads) */
+static u32 step_elem(const ImmStep* st) {
+    if (st->op == IS_CLR_IDX) {
+        return st->type == GX_RGB565 || st->type == GX_RGBA4 ? 2u : st->type == GX_RGBA6 ? 3u : 4u;
+    }
+    const u32 c = st->type == GX_U8 || st->type == GX_S8 ? 1u : st->type == GX_U16 || st->type == GX_S16 ? 2u : 4u;
+    return c * st->n;
+}
+
+u32 gx_imm_spans(u8 fmt, const void* sl, u32 esz, u32 n, u32* out, u32 max) {
+    if (n == 0) {
+        return 0;
+    }
+    imm_layout_c();
+    ImmPlan* pl = imm_plan_get(&gx, fmt, 0);
+    const u32 step = pl->vs * esz;
+    u32 w = 0;
+    for (u32 k = 0; k < pl->ns; k++) {
+        const u8 a = pl->idx_attr[k];
+        if (a == 0xFF) {
+            continue;
+        }
+        const ImmStep* st = &pl->st[k];
+        const u8* p = (const u8*)sl + st->so * esz;
+        const u32 mask = st->idx16 ? 0xFFFFu : 0xFFu;
+        u32 lo = 0xFFFFu, hi = 0;
+        for (u32 v = 0; v < n; v++, p += step) {
+            const u32 ix = *(const u16*)p & mask; /* the slot's low 16 bits (little endian: its u16 and u8 views) */
+            lo = ix < lo ? ix : lo;
+            hi = ix > hi ? ix : hi;
+        }
+        const u32 stride = gx.array_stride[a];
+        const u32 off = lo * stride, bytes = (hi - lo) * stride + step_elem(st);
+        const u32 nw = 3u + (bytes + 3u) / 4u;
+        if (w + nw > max) {
+            return ~0u;
+        }
+        out[w] = a;
+        out[w + 1] = off;
+        out[w + 2] = bytes;
+        memcpy(out + w + 3, gx.array_base[a] + off, bytes);
+        w += nw;
+    }
+    return w;
+}
+
 /* Whether the game thread can write a recorded primitive to its chunks (gx_rec.c): what the ring holds must
  * rebuild the GxVertex read_vertex would make, for the draws the translator routes to the CPU. */
 static int imm_desc_ok(const u8* d) {
@@ -848,6 +913,22 @@ static struct {
     u32 shader, cpu, old, none, rec, rec_fail;
 } s_id;
 
+/* gxsplit: an immediate primitive the shader path refused, drawn by the words side from its slots (the arrays it
+ * indexes are the event's span copies while it decodes). old: the GxVertex path (gx_draw_vertices). */
+void gx_imm_cpu_w(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, int old) {
+    Reader r = {sl, NULL, NULL};
+    for (u32 i = 0; i < n; i++) {
+        read_vertex_g(&r, fmt, &s_verts[i], gx_wp);
+    }
+    if (old) {
+        gx_draw_vertices(prim, s_verts, n);
+        s_id.old++;
+    } else {
+        gx_draw_vertices_cpu(prim, s_verts, n);
+        s_id.cpu++;
+    }
+}
+
 /* The immediate primitive in pipe slots `sl` (gxthread=0, the split's direct part, a recorded GXR_PRIM). 0: the
  * caller takes the GxVertex path. */
 static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
@@ -858,6 +939,9 @@ static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
         if (k == GXI_SHADER) {
             s_id.shader++;
             return 1;
+        }
+        if (k == GXI_DONE) {
+            return 1; /* gxsplit: the words side drew it (its CPU path counted there) */
         }
     } else {
         k = gx_draw_imm_route(prim, n, gx_begin_caller, 0);

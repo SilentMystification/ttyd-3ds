@@ -1,30 +1,35 @@
-/* Core split S4 (docs/PORT_3DS_CORESPLIT.md, section 4): the GX event ring, inline.
+/* Core split S4/S5 (docs/PORT_3DS_CORESPLIT.md, section 4): the GX event ring, inline.
  *
- * Switch gxsplit (TEMPORARY, docs/PORT_3DS_SWITCHES.md): 0 off (default); 2 inline: at a converted draw boundary the
- * game side (core 0) writes the GX state it changed and the draw into a bounded ring, and the same thread decodes
- * the ring at once through the unchanged words side (PICA state build, uniform rows, route, conversion, frame list),
- * which then reads only gx_split_w (the state the events carried) and its own dirty word; 3: as 2, plus a check at
- * every draw event: gx_split_w and the versions equal the game side's (`gxsplit check` counts in the stats line).
- * Needs gxthread=0. S6 moves the decode to its own thread; nothing here waits.
+ * Switch gxsplit (TEMPORARY, docs/PORT_3DS_SWITCHES.md): 0 off (default); 2 inline: at every draw boundary the game
+ * side (core 0) writes the GX state it changed and the draw into a bounded ring, and the same thread decodes the ring
+ * at once through the unchanged words side (PICA state build, uniform rows, route, conversion, frame list), which then
+ * reads only gx_split_w (the state the events carried) and its own dirty word; 3: as 2, plus a check at every draw
+ * event: gx_split_w and the versions equal the game side's (`gxsplit check` counts in the stats line). Needs
+ * gxthread=0. S6 moves the decode to its own thread; nothing here waits.
  *
- * Converted (S4): immediate primitives on the gximmfl path (gx_draw_imm_fl), GXCopyTex (copy and clear), GXCopyDisp
- * (frame end, frame clear). Not converted yet (S5): display lists and batches, nmap, nanim, the CPU path; they keep
- * their direct route on the game thread, in program order between the events (the ring is empty whenever they run).
+ * Converted: immediate primitives on the gximmfl path (S4; S5: their CPU path decided and drawn on the words side, the
+ * arrays they index copied), GXCopyTex, GXCopyDisp (S4); S5: cached display-list hits (the stream, or the CPU replay
+ * the route picks), batch opens and closes (dlcache, nmap meshes), every gx_draw_vertices draw (list decodes, the
+ * GxVertex path: the vertices copied), nanim meshes (tuples, triangle list and the arrays they index copied), nmap's
+ * context, classes and after step (marks on the next entries, no event of their own). The `gxsplit S5` line counts
+ * the draw boundaries that still ran outside an event ("direct-route draws"; 0 in the steady frames measured).
+ * Answers the game side still reads at once (inline only; S6 must make them data-only or move the decision): a list
+ * hit's "drawn by the shader" bit (batch forming), a batch open's result, a nanim draw's GXI_* (its GX-path fallback).
  *
- * Ring: RING_BYTES, heap, u32 words, 8-byte aligned events. Header word: kind << 24 | length in words (header
- * included, even). Events:
- *   EV_STATE:    wd (dirty bits for the words side), xf version, vtx version, vdesc version (2 words), then runs:
- *                (first 16-byte chunk << 16 | chunks), the chunks' bytes (of GxState).
- *   EV_IMM:      prim | fmt << 8, vertex count, caller, slot count, the slot values (4 bytes each: the converter reads
- *                at most 4 bytes of a pipe slot; the decode rebuilds the 8-byte slots).
+ * Ring: RING_BYTES, heap, u32 words, 8-byte aligned entries. Header word: kind << 24 | flags << 16 | length in words
+ * (header included, even). The flags are nmap steps that run before the entry (after step, context). Entries:
+ *   EV_STATE:    wd (dirty bits for the words side), xf version, vtx version, vdesc version (2 words), state version,
+ *                nmap classes to run after the state (0: none), then runs (first 16-byte chunk << 16 | chunks), the
+ *                chunks' bytes (of GxState).
+ *   EV_IMM:      prim | fmt << 8 | span words << 16, vertex count, caller, slot count, the slot values (4 bytes each:
+ *                the converter reads at most 4 bytes of a pipe slot; the decode rebuilds the 8-byte slots), the span
+ *                records (gx_imm_spans: attribute, offset, bytes, the array bytes the indexed steps read).
  *   EV_COPYTEX:  destination, clear.
  *   EV_COPYDISP: clear, caller.
- * A state event goes before every draw event whose state changed. Its chunks are the 16-byte blocks of GxState that
- * differ from the game side's mirror of gx_split_w, compared only in the ranges that can have changed: the dirty
- * classes (TEV, TEX, CHAN), the matrices (xf version, CLIP/TEXROW), the vertex description, formats and arrays (vtx
- * and vdesc versions), and always the small rest (current matrices, projection, viewport, pixel engine, copies,
- * version). Full ring: drained (decoded) first, never dropped; an event larger than half the ring takes the direct
- * route. */
+ *   EV_CALL:     fn, its words (a state event before it); EV_CALLNS: the same without a state event (a batch's close).
+ *   EV_VERTS:    prim, count, caller, the GxVertex array.
+ * The state event's chunks are the 16-byte blocks of GxState the setters marked since the last one (no comparison).
+ * Full ring: drained (decoded) first, never dropped; an event larger than half the ring takes the direct route. */
 #include <malloc.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -40,13 +45,13 @@ GxState* gx_wp = &gx;
 u32 gx_split_w_xfv;
 u64 gx_split_w_vdv;
 
-enum { EV_STATE = 1, EV_IMM, EV_COPYTEX, EV_COPYDISP };
+enum { EV_STATE = 1, EV_IMM, EV_COPYTEX, EV_COPYDISP, EV_CALL, EV_CALLNS, EV_VERTS, EV_KINDS };
 #define HDR(k, n) ((u32)(k) << 24 | (u32)(n))
 #define RING_BYTES (256u * 1024u) /* S1: one frame's events est. 85-224 KB with the whole frame converted */
 #define SLOT_MAX 8192u /* pipe slots of one immediate event; more takes the direct route */
 #define CHUNK 16u
 #define NCHUNK ((sizeof(GxState) + CHUNK - 1) / CHUNK)
-#define STATE_MAX_W (7u + NCHUNK * 5u + 1u)
+#define STATE_MAX_W (8u + NCHUNK * 5u + 1u)
 #define s_rlo_mtx offsetof(GxState, pos_mtx)
 #define s_rlo_xft offsetof(GxState, cur_pnmtx)
 #define s_rlo_tex offsetof(GxState, tex_map)
@@ -65,10 +70,26 @@ static u32 s_w_vtxv;          /* words side: the vtx version (S5's list cache re
 static PPCWGPipe* s_slots;    /* decode: the primitive's pipe slots, rebuilt from the event */
 static int s_k;               /* the decoded draw's answer (GXI_*), inline only */
 static struct {
-    u32 ev[5], bytes[5], wraps, big, drains, takes;
+    u32 ev[EV_KINDS], bytes[EV_KINDS], wraps, big, drains, takes;
     u32 chk, chk_bad;
-    u32 rw, sw; /* state words written, slot words written */
+    u32 rw, sw;   /* state words written, slot words written */
+    u32 spw;      /* span words written (indexed attributes' array copies) */
+    u32 direct;   /* words-side draw boundaries outside an event (the direct route) */
+    u32 clslate;  /* nmap classes whose state event came after another GX state change (expected 0) */
 } s_st;
+static u32* s_co;  /* the open call event */
+static u32 s_cok;  /* its kind */
+static u32 s_cmax; /* its room (words after the header) */
+/* span records in force (gx_split_span_apply): the attributes and the array bases they replaced */
+static u8 s_sp_attr[GX_VA_MAX_ATTR];
+static const u8* s_sp_base[GX_VA_MAX_ATTR];
+static u32 s_sp_n;
+/* game side: nmap steps not written yet (gx_split_nmap_*): flags for the next entry, the classes for the next state event */
+enum { F_AFTER0 = 1u, F_AFTER1 = 2u, F_CTX = 4u };
+static u32 s_pflags;
+static void* s_pcls;
+static void flush_pending(void);
+static u32 s_pcls_ver, s_pcls_xfv;
 
 /* ---- Words side (decode) ---- */
 
@@ -106,13 +127,14 @@ static void dec_check(int copy) {
 }
 
 /* A state event: the words side's dirty bits, the versions, the state version, then the runs of chunks. */
-#define EV_STATE_HDR 7u
+#define EV_STATE_HDR 8u
 static void dec_state(const u32* e, u32 n) {
     s_wdirty |= e[1];
     gx_split_w_xfv = e[2];
     s_w_vtxv = e[3];
     gx_split_w_vdv = (u64)e[5] << 32 | e[4];
     gx_split_w.version = e[6];
+    const u32 cls = e[7];
     u32* w = (u32*)&gx_split_w;
     for (u32 i = EV_STATE_HDR; i < n;) {
         const u32 r = e[i++];
@@ -130,29 +152,67 @@ static void dec_state(const u32* e, u32 n) {
             w[at + k] = src[k];
         }
     }
+    if (cls != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
+        gx_ret_w_cls((void*)cls); /* an nmap item's classes, from the state this event completed */
+    }
 }
 
 static void dec_one(const u32* e) {
-    const u32 kind = e[0] >> 24, n = e[0] & 0xFFFFFFu;
+    const u32 kind = e[0] >> 24, n = e[0] & 0xFFFFu, fl = e[0] >> 16 & 0xFFu;
+    if (fl != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
+        /* nmap steps that came before this entry (program order): the last item's after step, then the next item's
+         * context (the state it reads is the words side's state now) */
+        if (fl & (F_AFTER0 | F_AFTER1)) {
+            gx_ret_w_after((fl & F_AFTER1) != 0);
+        }
+        if (fl & F_CTX) {
+            gx_ret_w_ctx();
+        }
+    }
     if (kind == EV_STATE) {
+        if (__builtin_expect(s_abl & 32, 0) && gx_perf_frame_no() >= 800u) {
+            return; /* gxsplitabl=32 (with 16; Debug, timing only): the state events are not decoded either */
+        }
         dec_state(e, n);
         return;
     }
-    if (gx_split_mode == 3) {
-        dec_check(kind != EV_IMM);
+    if (__builtin_expect(s_abl & 16, 0) && kind != EV_COPYTEX && kind != EV_COPYDISP && gx_perf_frame_no() >= 800u) {
+        s_k = 1; /* gxsplitabl=16 (Debug, timing only): from frame 800 the draws are not decoded; every answer is "drawn" */
+        return;
+    }
+    if (gx_split_mode == 3 && kind != EV_CALLNS) {
+        dec_check(kind == EV_COPYTEX || kind == EV_COPYDISP);
     }
     switch (kind) {
     case EV_IMM:
         gx_begin_caller = (void*)e[3];
         {
             /* the 4-byte slot values back into pipe slots (the converter reads at most 4 bytes of a slot) */
-            const u32 ns = e[4];
+            const u32 ns = e[4], spw = e[1] >> 16;
+            const u8 prim = (u8)e[1], fmt = (u8)(e[1] >> 8);
             const u32* v = e + 5;
             for (u32 i = 0; i < ns; i++) {
                 s_slots[i].u32 = v[i];
             }
-            s_k = gx_draw_imm_fl((u8)e[1], (u8)(e[1] >> 8), s_slots, e[2]);
+            if (spw != 0) {
+                gx_split_span_apply(v + ns, spw); /* the indexed attributes read the copies made on the game side */
+            }
+            s_k = gx_draw_imm_fl(prim, fmt, s_slots, e[2]);
+            if (s_k == GXI_CPU || s_k == GXI_OLD) {
+                /* the CPU path: decided and drawn here, the game side only learns that it is drawn */
+                gx_imm_cpu_w(prim, fmt, s_slots, e[2], s_k == GXI_OLD);
+                s_k = GXI_DONE;
+            }
+            if (spw != 0) {
+                gx_split_span_restore();
+            }
         }
+        break;
+    case EV_CALL:
+    case EV_CALLNS: s_k = (int)((GxSplitFn)e[1])(e + 2); break;
+    case EV_VERTS:
+        gx_begin_caller = (void*)e[3];
+        gx_draw_vertices((u8)e[1], (const GxVertex*)(e + 4), e[2]);
         break;
     case EV_COPYTEX: gx_copy_tex_w((void*)e[1], (GXBool)e[2]); break;
     case EV_COPYDISP: gx_copy_disp_w((GXBool)e[1], (const void*)e[2]); break;
@@ -169,7 +229,7 @@ static void ring_drain(void) {
     gx_wp = &gx_split_w;
     while (s_rd != s_wr) {
         const u32* e = s_ring + s_rd;
-        s_rd += e[0] & 0xFFFFFFu;
+        s_rd += e[0] & 0xFFFFu;
         dec_one(e);
     }
     gx_wp = &gx;
@@ -192,7 +252,8 @@ static void ring_commit(u32* e, u32 kind, u32 nw) {
     if (nw & 1u) {
         e[nw++] = 0; /* events stay 8-byte aligned; a state event's pad word is an empty run */
     }
-    e[0] = HDR(kind, nw);
+    e[0] = HDR(kind, nw) | s_pflags << 16; /* pending nmap steps run first */
+    s_pflags = 0;
     s_wr += nw;
     s_st.ev[kind]++;
     s_st.bytes[kind] += nw * 4u;
@@ -219,42 +280,40 @@ typedef struct {
     u32 n, run, last, chunks;
 } SE;
 
-/* One 16-byte chunk of GxState copied into the event (a chunk next to the last one extends its run). */
-static inline void chunk_put(SE* s, u32 c) {
-    const u32* g = (const u32*)&gx + c * 4u;
-    if (c != s->last + 1u || s->run == 0) {
-        if (c == s->last) {
-            return; /* a chunk two ranges share */
-        }
+/* Chunks [c0, c1) of GxState copied into the event as one run (a run next to the last one extends it; a first chunk
+ * the last range wrote already is skipped). */
+static inline void chunks_put(SE* s, u32 c0, u32 c1) {
+    if (s->chunks != 0 && c0 == s->last) {
+        c0++; /* a chunk two ranges share */
+    }
+    if (c0 >= c1) {
+        return;
+    }
+    if (c0 != s->last + 1u || s->run == 0) {
         s->run = s->n++;
-        s->e[s->run] = c << 16;
+        s->e[s->run] = c0 << 16;
     }
-    s->e[s->run]++;
+    const u32 k = c1 - c0;
+    s->e[s->run] += k;
     u32* d = s->e + s->n;
-    if (__builtin_expect((c + 1u) * 16u <= (u32)sizeof(GxState), 1)) {
-        d[0] = g[0];
-        d[1] = g[1];
-        d[2] = g[2];
-        d[3] = g[3];
-    } else {
-        u32 k = 0;
-        for (; k < (u32)(sizeof(GxState) / 4u) - c * 4u; k++) {
-            d[k] = g[k];
+    const u32* g = (const u32*)&gx + c0 * 4u;
+    u32 w = k * 4u;
+    if (__builtin_expect(c1 * 16u > (u32)sizeof(GxState), 0)) {
+        const u32 have = (u32)(sizeof(GxState) / 4u) - c0 * 4u; /* the last chunk: GxState's own words, then 0 */
+        for (u32 i = have; i < w; i++) {
+            d[i] = 0;
         }
-        for (; k < 4u; k++) {
-            d[k] = 0;
-        }
+        w = have;
     }
-    s->n += 4u;
-    s->last = c;
-    s->chunks++;
+    for (u32 i = 0; i < w; i++) {
+        d[i] = g[i];
+    }
+    s->n += k * 4u;
+    s->last = c1 - 1u;
+    s->chunks += k;
 }
 
-static inline void range_put(SE* s, u32 lo, u32 hi) {
-    for (u32 c = lo / CHUNK, c1 = (hi + CHUNK - 1u) / CHUNK; c < c1; c++) {
-        chunk_put(s, c);
-    }
-}
+static inline void range_put(SE* s, u32 lo, u32 hi) { chunks_put(s, lo / CHUNK, (hi + CHUNK - 1u) / CHUNK); }
 
 /* The state event for what changed since the last one (none when nothing did). `copy`: a copy event follows, which
  * reads the copy fields (they are sent with it and with the first event only). Only what the setters marked is
@@ -281,7 +340,7 @@ static void state_event(int copy) {
         return; /* timing only: the words side keeps the state it has */
     }
     if (any == 0 && !full && !copy && d == 0 && cls == 0 && ver == s_m_ver && xfv == s_m_xfv && vtxv == s_m_vtxv &&
-        vdv == s_m_vdv) {
+        vdv == s_m_vdv && s_pcls == NULL) {
         return; /* nothing for the words side */
     }
     if (full) {
@@ -306,11 +365,16 @@ static void state_event(int copy) {
     }
     for (u32 i = 0; i < GX_CM_WORDS; i = i + 1u == GX_CM_LO_W ? GX_CM_HI_W0 : i + 1u) {
         u32 b = cm[i];
-        while (b != 0) {
-            const u32 c = i * 32u + (u32)__builtin_ctz(b);
-            b &= b - 1u;
-            if (c < (u32)GX_CM_END) {
-                chunk_put(&se, c);
+        while (b != 0) { /* runs of marked chunks */
+            const u32 s0 = (u32)__builtin_ctz(b);
+            const u32 r = ~(b >> s0);
+            const u32 len = r == 0 ? 32u - s0 : (u32)__builtin_ctz(r);
+            b = len + s0 >= 32u ? 0 : b & (~0u << (s0 + len));
+            const u32 c0 = i * 32u + s0;
+            u32 c1 = c0 + len;
+            c1 = c1 < (u32)GX_CM_END ? c1 : (u32)GX_CM_END;
+            if (c0 < c1) {
+                chunks_put(&se, c0, c1);
             }
         }
     }
@@ -340,6 +404,13 @@ static void state_event(int copy) {
     e[4] = (u32)vdv;
     e[5] = (u32)(vdv >> 32);
     e[6] = ver;
+    e[7] = (u32)s_pcls;
+    if (s_pcls != NULL) {
+        if (s_pcls_ver != ver || s_pcls_xfv != xfv) {
+            s_st.clslate++; /* GX state changed between gx_ret_classes and this event: the classes see it */
+        }
+        s_pcls = NULL;
+    }
     gx_dirty = 0;
     s_pend = 0;
     s_m_xfv = xfv;
@@ -364,13 +435,14 @@ int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
         ns = n * gx_imm_plan_slots(gx_imm_plan(fmt, &vw));
     }
     const u32 nw = 5u + ns;
-    if (ns > SLOT_MAX || nw + STATE_MAX_W > s_cap / 2u) {
+    const u32 spmax = gx_imm_spans_any() ? GX_SPLIT_SPAN_MAX_W : 0u;
+    if (ns > SLOT_MAX || nw + spmax + STATE_MAX_W > s_cap / 2u) {
         s_st.big++;
+        flush_pending();
         return gx_draw_imm_fl(prim, fmt, sl, n); /* too large for the ring: direct (the ring is empty) */
     }
     state_event(0);
-    u32* e = ring_reserve(nw + 1u);
-    e[1] = (u32)prim | (u32)fmt << 8;
+    u32* e = ring_reserve(nw + spmax + 1u);
     e[2] = n;
     e[3] = (u32)gx_begin_caller;
     e[4] = ns;
@@ -382,9 +454,150 @@ int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
         d[i] = sl[i].u32; /* one 32-bit value per slot (a u8 or u16 write is in the low bytes) */
     }
     s_st.sw += ns;
-    ring_commit(e, EV_IMM, nw);
+    u32 spw = 0;
+    if (spmax != 0) {
+        /* S6: the game may change the arrays before the words side reads them: the spans the draw indexes go along */
+        spw = gx_imm_spans(fmt, sl, sizeof(PPCWGPipe), n, d + e[4], spmax);
+        if (spw == ~0u) {
+            s_st.big++;
+            flush_pending(); /* the state event; the draw then goes direct with the ring empty */
+            return gx_draw_imm_fl(prim, fmt, sl, n);
+        }
+        s_st.spw += spw;
+    }
+    e[1] = (u32)prim | (u32)fmt << 8 | spw << 16;
+    ring_commit(e, EV_IMM, nw + spw);
     ring_drain();
     return s_k;
+}
+
+/* ---- S5: call events, vertex events, spans, the direct-route count ---- */
+
+u32* gx_split_call_open(GxSplitFn fn, u32 nw, int nostate) {
+    if (__builtin_expect(gx_split_dec, 0)) {
+        plat_fatal("gxsplit: an event written while one decodes (%p)", (void*)fn);
+    }
+    if (nw + 3u + STATE_MAX_W > s_cap / 2u) {
+        s_st.big++;
+        flush_pending();
+        return NULL;
+    }
+    if (!nostate || s_pcls != NULL) {
+        state_event(0); /* (a no-state call still lets pending nmap classes run first) */
+    }
+    u32* e = ring_reserve(nw + 3u);
+    e[1] = (u32)fn;
+    s_co = e;
+    s_cok = nostate ? EV_CALLNS : EV_CALL;
+    s_cmax = nw;
+    return e + 2;
+}
+
+u32 gx_split_call_close(u32 nw) {
+    if (nw > s_cmax) {
+        plat_fatal("gxsplit: call event of %lu words in %lu", (unsigned long)nw, (unsigned long)s_cmax);
+    }
+    ring_commit(s_co, s_cok, nw + 2u);
+    ring_drain();
+    return (u32)s_k;
+}
+
+/* nmap (gx_ret.c) steps as marks, not events: the item's context runs on the words side before the next entry, with
+ * the state written now; its classes run at the end of the next state event (forced if nothing changed); its after
+ * step (touched: a delta wrote a context word) runs before the next entry. */
+void gx_split_nmap_ctx(void) {
+    state_event(0);
+    s_pflags |= F_CTX;
+}
+
+void gx_split_nmap_cls(void* cls) {
+    if (s_pcls != NULL) {
+        state_event(0); /* the earlier item's classes first */
+    }
+    s_pcls = cls;
+    s_pcls_ver = gx.version;
+    s_pcls_xfv = gx_xf_version;
+}
+
+void gx_split_nmap_after(int touched) { s_pflags |= touched ? F_AFTER1 : F_AFTER0; }
+
+static u32 w_nop(const u32* a) {
+    (void)a;
+    return 0;
+}
+
+/* Before a direct route: the pending nmap steps into the ring (and decoded), so they keep their place. */
+static void flush_pending(void) {
+    if (s_pcls != NULL) {
+        state_event(0);
+    }
+    if (s_pflags != 0) {
+        u32* e = ring_reserve(4);
+        e[1] = (u32)w_nop;
+        ring_commit(e, EV_CALLNS, 2);
+    }
+    ring_drain();
+}
+
+void gx_split_call_abort(void) {
+    s_st.big++;
+    flush_pending();
+    ring_drain(); /* the state event written before it; the direct route then finds the ring empty */
+}
+
+int gx_split_verts(u8 prim, const GxVertex* v, u32 n) {
+    const u32 vw = (u32)(sizeof(GxVertex) / 4u) * n;
+    _Static_assert(sizeof(GxVertex) % 4u == 0, "GxVertex in words");
+    if (vw + 5u + STATE_MAX_W > s_cap / 2u) {
+        s_st.big++;
+        flush_pending();
+        return 0;
+    }
+    gx_batch_flush(); /* gx_draw_vertices' own first step: an open batch draws before this */
+    state_event(0);
+    u32* e = ring_reserve(vw + 5u);
+    e[1] = prim;
+    e[2] = n;
+    e[3] = (u32)gx_begin_caller;
+    memcpy(e + 4, v, vw * 4u);
+    ring_commit(e, EV_VERTS, vw + 4u);
+    ring_drain();
+    return 1;
+}
+
+void gx_split_span_apply(const u32* sp, u32 nw) {
+    u32 k = 0;
+    for (u32 i = 0; i < nw && k < GX_VA_MAX_ATTR;) {
+        const u32 a = sp[i], off = sp[i + 1], bytes = sp[i + 2];
+        s_sp_attr[k] = (u8)a;
+        s_sp_base[k] = gx_split_w.array_base[a];
+        gx_split_w.array_base[a] = (const u8*)(sp + i + 3) - off; /* element `lo` is the copy's first */
+        k++;
+        i += 3u + (bytes + 3u) / 4u;
+    }
+    s_sp_n = k;
+}
+
+void gx_split_span_restore(void) {
+    for (u32 k = s_sp_n; k-- > 0;) {
+        gx_split_w.array_base[s_sp_attr[k]] = s_sp_base[k];
+    }
+    s_sp_n = 0;
+}
+
+void gx_split_direct_slow(const void* site) {
+    static const void* s_sites[8];
+    s_st.direct++;
+    for (u32 i = 0; i < 8u; i++) {
+        if (s_sites[i] == site) {
+            return;
+        }
+        if (s_sites[i] == NULL) {
+            s_sites[i] = site;
+            PLOG_I("gxsplit: direct-route draw from %p (frame %lu)", site, (unsigned long)gx_perf_frame_no());
+            return;
+        }
+    }
 }
 
 void gx_split_copy_tex(void* dest, GXBool clear) {
@@ -448,7 +661,7 @@ void gx_split_log(u32 frames) {
     }
     const u32 f = frames;
     u32 ev = 0, by = 0;
-    for (int k = 1; k < 5; k++) {
+    for (int k = 1; k < EV_KINDS; k++) {
         ev += s_st.ev[k];
         by += s_st.bytes[k];
     }
@@ -463,10 +676,17 @@ void gx_split_log(u32 frames) {
     PLOG_I("gxsplit   per frame: state words written %lu, slot words written %lu; per event (%lu): state %lu, slots %lu",
            (unsigned long)(s_st.rw / f), (unsigned long)(s_st.sw / f), (unsigned long)(ev / f),
            (unsigned long)(ev != 0 ? s_st.rw / ev : 0), (unsigned long)(ev != 0 ? s_st.sw / ev : 0));
-    const u32 chk = s_st.chk, bad = s_st.chk_bad, big = s_st.big, wr = s_st.wraps;
+    PLOG_I("gxsplit S5 per frame: call events %lu (%lu KB), no-state calls %lu, vertex events %lu (%lu KB), span KB %lu | "
+           "direct-route draws %lu, nmap classes late %lu (total)",
+           (unsigned long)(s_st.ev[EV_CALL] / f), (unsigned long)(s_st.bytes[EV_CALL] / f / 1024u),
+           (unsigned long)(s_st.ev[EV_CALLNS] / f), (unsigned long)(s_st.ev[EV_VERTS] / f),
+           (unsigned long)(s_st.bytes[EV_VERTS] / f / 1024u), (unsigned long)(s_st.spw * 4u / f / 1024u),
+           (unsigned long)(s_st.direct / f), (unsigned long)s_st.clslate);
+    const u32 chk = s_st.chk, bad = s_st.chk_bad, big = s_st.big, wr = s_st.wraps, cl = s_st.clslate;
     memset(&s_st, 0, sizeof(s_st));
     s_st.chk = chk;
     s_st.chk_bad = bad;
     s_st.big = big;
     s_st.wraps = wr;
+    s_st.clslate = cl;
 }

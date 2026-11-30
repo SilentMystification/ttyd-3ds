@@ -841,7 +841,7 @@ const GxVshImm* gx_vsh_imm_at(u8 prim, const void* base, u32 first, u32 n, const
  * arrays then) into the ring in its PICA layout, with no GxVertex, when the draw takes the shader path. While
  * recording (gxthread=1..3) the game thread does it at GXEnd into its own chunks: no array snapshot.
  * gx_draw_imm_route (gx_draw.c) routes the draw before it is decoded. */
-enum { GXI_OLD, GXI_SHADER, GXI_CPU, GXI_NONE };
+enum { GXI_OLD, GXI_SHADER, GXI_CPU, GXI_NONE, GXI_DONE /* gxsplit: drawn by the words side (any path) */ };
 int gx_draw_imm_route(u8 prim, u32 n, const void* caller, int ring_given);
 void gx_draw_imm_shader(const GxVshImm* im, u32 n);
 void gx_draw_vertices_cpu(u8 prim, const GxVertex* v, u32 n); /* routed already: the CPU path */
@@ -889,6 +889,42 @@ int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots);
 void gx_split_copy_tex(void* dest, GXBool clear);
 void gx_split_copy_disp(GXBool clear, const void* caller);
 void gx_split_log(u32 frames);
+/* gxsplit S5: any other words-side step as an event. The game side opens a call event (a state event first unless
+ * `nostate`: a step that reads no GX state, such as a batch's close), writes `nw` argument and payload words at the
+ * pointer it gets, and closes it: inline, the event is decoded at once and fn's answer comes back. NULL from the
+ * open: the event does not fit (the caller takes the direct route). fn runs on the words side with the words. */
+typedef u32 (*GxSplitFn)(const u32* a);
+u32* gx_split_call_open(GxSplitFn fn, u32 nw, int nostate);
+u32 gx_split_call_close(u32 nw); /* nw: the words written (at most the open's) */
+void gx_split_call_abort(void); /* the open call event dropped (the caller goes direct, the ring drained) */
+/* nmap steps as marks (gx_split.c) and their words-side parts (gx_ret.c) */
+void gx_split_nmap_ctx(void);
+void gx_split_nmap_cls(void* cls);
+void gx_split_nmap_after(int touched);
+void gx_ret_w_ctx(void);
+void gx_ret_w_cls(void* cls);
+void gx_ret_w_after(int touched);
+/* span records (gx_imm_spans) in force for the decoding draw: the words side's array bases point into them */
+void gx_split_span_apply(const u32* sp, u32 nw);
+void gx_split_span_restore(void);
+#define GX_SPLIT_SPAN_MAX_W 8192u /* span words of one event; more: the direct route */
+static inline int gx_split_game(void) { return __builtin_expect(gx_split_mode != 0, 0) && !gx_split_dec; }
+void gx_split_direct_slow(const void* site);
+/* a words-side draw boundary outside an event (counted, first sites logged) */
+static inline void gx_split_direct(const void* site) {
+    if (__builtin_expect(gx_split_mode != 0, 0) && !gx_split_dec) {
+        gx_split_direct_slow(site);
+    }
+}
+int gx_split_verts(u8 prim, const GxVertex* v, u32 n); /* gx_draw_vertices as an event (1: written) */
+/* gx_pipe.c: the array spans the indexed steps of format fmt's plan (from gx) read for n vertices whose slots are at
+ * sl (esz bytes per slot, the index in the low 16 bits), as span records at out (at most max words): attr, byte offset of
+ * the first element, bytes, then the bytes. Returns the words written, 0: none indexed, ~0u: over max. */
+u32 gx_imm_spans(u8 fmt, const void* sl, u32 esz, u32 n, u32* out, u32 max);
+u32 gx_imm_spans_any(void); /* the vertex description has an indexed position, normal, colour 0 or coordinate */
+/* gxsplit: the words side's CPU path of an immediate primitive the shader path refused (GXI_CPU), from its slots */
+void gx_imm_cpu_w(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, int old);
+void gx_batch_close_open(void); /* an open batch closed (a run being collected stays) */
 int gx_draw_imm_old(void); /* gx_draw_imm_fl's GXI_OLD test (the game side's flags) */
 void gx_copy_tex_w(void* dest, GXBool clear);
 void gx_copy_disp_w(GXBool clear, const void* caller);

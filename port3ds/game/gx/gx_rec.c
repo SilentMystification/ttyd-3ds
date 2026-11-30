@@ -2131,6 +2131,7 @@ void gx_rec_frame(void) {
         gx_ph_log(s_frame_no, f);
     }
     gx_dirty_log(f);
+    gx_memo_log(f); /* npcmemo */
     gx_ret_log(f); /* nmap */
     mc_log(f);     /* map draw cost timers (Debug mode) */
     gx_fifo_log(f);

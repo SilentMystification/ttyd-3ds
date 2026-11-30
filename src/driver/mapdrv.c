@@ -10,6 +10,7 @@
 #include "plat/job.h"
 #include "plat/plat.h"
 #include <stdlib.h>
+#include "port3ds/gxmemo.h" // npcmemo: GX setter-run memos
 #include "port3ds/mapcost.h" // Debug-mode map draw cost timers (gxthreadstats=N); MC_LAP is a no-op off the port
 #define MC_LAP(b) mc_lap(b)
 extern s32 entry_n;           // dispdrv.c: dispEntry calls so far this frame (gamecnt, mapdispjob)
@@ -3772,6 +3773,15 @@ static u32 texture_0[64] ATTRIBUTE_ALIGN(32) = {
 };
 #endif
 
+#ifdef TARGET_PORT
+// the mapSetMaterialTev flags whose stages read more than (texCount, drawMode, flags): the matrices of the shadows and the
+// projected texture, the retrace count (highlight, charge shine), the object colour, the per-map TEV callback
+#define PORT_TEV_SPECIAL_FLAGS                                                                                         \
+    (MAPOBJ_FLAG_CHAR_SHADOW | MAPOBJ_FLAG_PROJ_TEXTURE | MAPOBJ_FLAG_DEPTH_SHADOW | MAPOBJ_FLAG_PROJ_SHADOW |         \
+     MAPOBJ_FLAG_DEPTH_SHADOW_ADD | MAPOBJ_FLAG_HIGHLIGHT_OBJ_COLOR | MAPOBJ_FLAG_CHARGE_SHINE |                       \
+     MAPOBJ_FLAG_TEV_CALLBACK_MASK | MAPOBJ_FLAG_HIGHLIGHT)
+#endif
+
 #pragma push
 // FAKE: #pragma opt_lifetimes off: no lifetime splitting in mapSetMaterialTev, which gives the target register allocation; without it 328 of mapSetMaterialTev's 2,927 instructions use other registers (same length)
 #pragma opt_lifetimes off
@@ -3791,6 +3801,19 @@ void mapSetMaterialTev(s32 texCount, s32 drawMode, s32 flags, Mtx mtx) {
     s32 i;
     Mtx queen_mtx;
 
+#ifdef TARGET_PORT
+    // npcmemo: the stages depend on (texCount, drawMode, flags) alone unless a branch reads the modeling matrix, a
+    // shadow, the retrace count or other changing state (the special flags, draw modes 8 and 9 with a texture, the
+    // per-map callback): those are never memoized
+    u32 port_memo_key[3] = {(u32)texCount, (u32)drawMode, (u32)flags};
+    int port_memo = GXMEMO_OFF;
+    if (!(flags & PORT_TEV_SPECIAL_FLAGS) && !((s32)texCount > 0 && (drawMode == 8 || drawMode == 9))) {
+        port_memo = gx_memo_enter(GXMEMO_TEV, port_memo_key, 3);
+        if (port_memo == GXMEMO_SKIP) {
+            return;
+        }
+    }
+#endif
     map = (GXTexMapID)texCount;
     coord = (GXTexCoordID)texCount;
     indStages = 0;
@@ -4468,6 +4491,11 @@ void mapSetMaterialTev(s32 texCount, s32 drawMode, s32 flags, Mtx mtx) {
     GXSetNumTexGens((u8)coord);
     GXSetNumTevStages((u8)tevStage);
     GXSetNumIndStages((u8)indStages);
+#ifdef TARGET_PORT
+    if (port_memo == GXMEMO_RUN) {
+        gx_memo_leave(GXMEMO_TEV, port_memo_key, 3);
+    }
+#endif
 }
 #pragma pop
 
@@ -4789,6 +4817,26 @@ void mapSetMaterialLight(s32 flags, Vec position) {
     GXColor ambient;
     Vec pos;
 
+#ifdef TARGET_PORT
+    // npcmemo: with none of the light flags set (and no character light for the character flag) the channel is unlit and
+    // the function reads the flags and the character ambient colour alone. A lit channel reads the light objects, their
+    // positions, the camera matrix and (character lights) the position: never memoized.
+    u32 port_memo_key[2];
+    int port_memo = GXMEMO_OFF;
+    int port_memo_kind = GXMEMO_CHAN;
+    if (!(flags & (ANIM_MATERIAL_LIGHT_PAPER | ANIM_MATERIAL_LIGHT_PAPER_CRAFT | ANIM_MATERIAL_LIGHT_PAPER_NO_AMB)) &&
+        !((flags & ANIM_MATERIAL_LIGHT_CHARA) && lightCheckCharaLight())) {
+        LightEntry* port_amb = lightGetCharaAmbient();
+        GXColor port_c = port_amb ? port_amb->color : ambColor;
+        port_memo_key[0] = (u32)flags;
+        port_memo_key[1] = (u32)port_c.r << 24 | (u32)port_c.g << 16 | (u32)port_c.b << 8 | (u32)port_c.a;
+        port_memo_kind = (flags & ANIM_MATERIAL_LIGHT_NO_VTX_COLOR) ? GXMEMO_CHAN_MAT : GXMEMO_CHAN;
+        port_memo = gx_memo_enter(port_memo_kind, port_memo_key, 2);
+        if (port_memo == GXMEMO_SKIP) {
+            return;
+        }
+    }
+#endif
     count = 0;
     attnFn = GX_AF_NONE;
     paper = flags & ANIM_MATERIAL_LIGHT_PAPER;
@@ -4892,6 +4940,11 @@ void mapSetMaterialLight(s32 flags, Vec position) {
         GXSetChanCtrl(GX_COLOR0, count > 0, GX_SRC_REG, GX_SRC_VTX, lightMask, GX_DF_CLAMP, (GXAttnFn)attnFn);
         GXSetChanCtrl(GX_ALPHA0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT_NULL, GX_DF_CLAMP, GX_AF_NONE);
     }
+#ifdef TARGET_PORT
+    if (port_memo == GXMEMO_RUN) {
+        gx_memo_leave(port_memo_kind, port_memo_key, 2);
+    }
+#endif
 }
 
 /** Vertex formats of map geometry (float positions, normals and texture coordinates, RGBA8 colours). */

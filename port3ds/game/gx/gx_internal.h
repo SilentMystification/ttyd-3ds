@@ -240,6 +240,7 @@ enum {
     GXD_ALL = 0x7Fu
 };
 void gx_dirty_log(u32 frames); /* the gxthreadstats gxdirty line */
+void gx_memo_log(u32 frames);  /* the gxthreadstats npcmemo lines (gx_memo.c) */
 extern u32 gx_build_serial; /* bumped by every build of the PICA state (a build clears the dirty bits it used) */
 
 /* ---- gx_draw.c: class records (switch nmap, stage 1b; gx_ret.c is the only user) ----

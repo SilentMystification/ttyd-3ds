@@ -16,6 +16,28 @@
 #include <dolphin/mtx.h>
 
 #include "plat/gpu.h"
+#include "port3ds/gxown.h"
+
+/* ---- gx_own.c: switch gxown=N (the attribution census, docs/PORT_3DS_NATIVE_RENDER.md step 0; default 0) ----
+ * Every hook is one load and a not-taken branch while off; on, a cold noinline call. The setters' hook rides on
+ * their mode word: gxown sets bit GX_REC_FAST_OWN in gx_rec_fast.w, so the REC macros leave their w == 0 fast
+ * case for the full test (the same result: nothing records, no list, no primitive) and call gx_own_set there. */
+enum { GOE_LIST, GOE_COPY, GOE_GET, GOE_BBOX, GOE_FENCE, GOE_COUNT };
+#define GX_REC_FAST_OWN 4u
+void gx_own_init(void);
+void gx_own_set(unsigned id, const void* ra);  /* a setter (REC_* id) called by the game */
+void gx_own_ev(unsigned ev, const void* ra);   /* a GOE_* event */
+void gx_own_prim(const void* ra, unsigned nverts, unsigned slots); /* GXEnd (or an open primitive closed) */
+void gx_own_list_end(unsigned kind, unsigned fused); /* gx_call_list returned: s_list_kind, gxsdl took a run */
+void gx_own_lprim(unsigned nverts);                  /* a primitive decoded inside a list */
+void gx_own_frame(void);                             /* GXCopyDisp */
+extern unsigned gx_stat_cpu_draws;                   /* CPU-path draws (gx_draw.c), part of gx_stat_draws */
+#define GX_OWN_EV(ev)                                                  \
+    do {                                                               \
+        if (__builtin_expect(gx_own_on, 0)) {                          \
+            gx_own_ev((ev), __builtin_return_address(0));              \
+        }                                                              \
+    } while (0)
 
 #define GX_MAX_TEV 16
 #define GX_MAX_TEXGEN 8
@@ -405,6 +427,7 @@ static inline void gx_rec_getter(int which) {
     if (gx_rec_mode == 3 && !gx_tls_translator) {
         gx_rec_getter_check(which);
     }
+    GX_OWN_EV(GOE_GET); /* inline into the getter: its return address is the getter's caller */
 }
 /* gx_misc.c: GXCopyDisp's body, on the translating thread */
 void gx_copy_disp(void* dest, GXBool clear, const void* caller);

@@ -3124,6 +3124,10 @@ static struct {
 
 static inline Record* oh_rec(void) { return &s_rec[s_cur]; }
 
+/* switch gxown (port3ds/game/gx/gx_own.c): the frame list words the recording thread has written into its
+ * record so far (it starts again at 0 with the next record). Cold: called only while gxown is on. */
+__attribute__((noinline)) u32 plat_gpu_fl_words(void) { return oh_rec()->now; }
+
 /* GPUCMD_Add's encoding (libctru 2.x: runs of 256 parameters at most, padded to an even length; checked against
  * GPUCMD_Add at start-up), into a buffer of our own: the recording thread cannot use libctru's global one. */
 static u32* enc_add(u32* w, u32 header, const u32* p, u32 len) {

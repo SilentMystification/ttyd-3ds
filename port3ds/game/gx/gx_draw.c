@@ -96,6 +96,7 @@ static void state_snapshot(void) {
 static int s_need_both, s_need_nrm;
 static u8 s_unlit[2], s_mat_vtx_rgb[2], s_mat_vtx_a[2];
 u32 gx_stat_draws, gx_stat_vertices, gx_stat_copies;
+unsigned gx_stat_cpu_draws;
 int gx_bbox_active;
 int gx_opt_statever = 0, gx_opt_fogcache = 1, gx_opt_unlit = 1;
 
@@ -140,6 +141,7 @@ void gx_opts_init(void) {
     PLOG_I("gx: statever %d fogcache %d unlit %d dirty %d immdirect %d one %d immfl %d", gx_opt_statever,
            gx_opt_fogcache, gx_opt_unlit, gx_opt_dirty, gx_opt_immdirect, gx_opt_one, gx_opt_immfl);
     gx_vsh_init();
+    gx_own_init(); /* switch gxown (gx_own.c): last, it reads gx_rec_mode */
 }
 
 /* ---- State ---- */
@@ -2960,6 +2962,7 @@ dumped:
     plat_gpu_draw(s_tri_out, s_tri_n); /* with 0 (all culled) it only gives the vertices back */
     if (s_tri_n > 0) {
         gx_stat_draws++;
+        gx_stat_cpu_draws++; /* switch gxown: the CPU path's share */
         gx_stat_vertices += s_tri_n;
     }
     if (gx_perf_on > 0) {

@@ -362,6 +362,7 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t ndraws, uint32_t la
  * plat_gpu_imm_end then draws them as plat_gpu_vsh_draw would (the same words, the same merges). nidx: a whole
  * number of triangles, at least 3. */
 int plat_gpu_immfl_active(void); /* 0 off, 1 on, 2 verify */
+uint32_t plat_gpu_fl_words(void); /* switch gxown: frame list words in the current record (cold) */
 uint16_t* plat_gpu_imm_begin(const PlatGpuVshConst* c, uint32_t cid, const PlatGpuVshLight* l, uint32_t lid,
                              uint32_t layout, uint32_t nidx);
 void plat_gpu_imm_end(const void* stream, uint32_t layout, uint32_t scales, uint32_t cull, uint32_t nidx);

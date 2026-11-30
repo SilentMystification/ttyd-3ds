@@ -65,6 +65,9 @@ GxState gx_game;
 void gx_rec_fast_update(void) {
     int quiet = !gx_dl_recording() && !gx_prim_is_open();
     gx_rec_fast.w = gx_rec_mode == 0 && quiet && !gx_tls_translator ? 0 : gx_rec_on() && quiet ? 1 : 2;
+    if (gx_own_on) {
+        gx_rec_fast.w |= GX_REC_FAST_OWN; /* switch gxown: the setters take the full test, which calls gx_own_set */
+    }
 }
 
 static __thread int t_game; /* the thread that called GXInit */

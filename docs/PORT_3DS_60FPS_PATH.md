@@ -409,3 +409,137 @@ Census run: frames 120, frame 34.41 ms, callbacks 9.18 ms; checks ok 0 BAD 0. Wi
 Caveats: dev build, one run per cell, census hooks distort the ranking toward setter-heavy owners, battle is one `btlauto` sequence (the window 901-1021 is mid-fight, not the intro), `marioGetScale` and `partyCountActive` in the raw reports are
 the nearest symbol names of the mario and party draw callbacks (addr2line on a function without its own symbol). Raw reports: `build/cen-gor_01`, `build/cen-pik_00`, `build/cen-battle`
 (`report.md`, `game_log.txt`); clean runs `build/perf-N-<scene>`, `build/perf-K-<scene>`.
+
+## Map cost under nmap
+
+Question: with config N the census charges the map owner 9.0 ms (gor_01) and 13.7 ms (pik_00). Where do those ms go? Data only; no optimisation.
+
+**Timers** (kept, Debug mode only, no switch): `port3ds/include/port3ds/mapcost.h`, `port3ds/game/gx/gx_mapcost.c`. Lap timing inside the map draw
+callbacks (`mapDispMapObj`, `mapDispMapGrp` and their `_off` variants): each `mc_lap(bucket)` charges the time since the previous lap to a bucket, so the buckets
+partition the callback time exactly. Laps are in `_mapDispMapObj` and `nmapDrawParts` (`src/driver/mapdrv.c`), in `gx_dlcache_run_lists`/`bat_open`/`bat_close` and in
+`gx_draw_batch_begin` (only while a native mesh is drawn). They are on only when Debug mode is on and `gxthreadstats=N` is set; the `mapcost` lines appear next to the `nmap N frames` line.
+`mapDisp` (queue + cull pass, outside the callbacks) has one timer pair. Setters and list calls per bucket come from the `gxown` hooks, so they need `gxown=N`
+as well; GX-level draws come from `gx_draws_total()` at each lap.
+Each lap costs about 369 ticks (1.4 us) in Azahar (one `svcGetSystemTick`); the log calibrates this at start-up (2000 empty laps) and prints "raw" and "net" (raw minus laps x that cost).
+Use **net**. A bucket with net under 0.1 us per lap is below the timer's resolution.
+
+**Method.** Azahar, dev build (no LTO), mono, 2026-12-01, `map=<scene> story=30`, config N, `gxthreadstats=60`, last 60-frame window (frames 901-961; windows were constant).
+Two runs per scene: timers alone (ms, laps, draws) and with `gxown=60` (setters, list calls: the ms of that run are inflated by the census hooks and are not used).
+Raw logs: `build/mc-gor_01-T`, `build/mc-pik_00-T` (timers), `build/mc-gor_01-S`, `build/mc-pik_00-S` (with `gxown`).
+All ms are Azahar ms (emulated ticks), per frame. The sum of the net buckets (9.8 / 14.5 ms) agrees with the census estimate of the clean owner cost (9.0 / 13.7 ms) to 9 %.
+
+### Counts per frame
+
+| | gor_01 | pik_00 |
+|---|---|---|
+| draw callbacks (`mapDispMapObj`/`Grp` calls) | 131 | 297 |
+| objects drawn (`_mapDispMapObj` runs) | 240 | 297 |
+| objects culled/skipped in the callbacks | 0 (culling is in `mapDisp`) | 0 |
+| `mapDisp`: objects walked / dispEntry calls (walked minus queued = hidden, in a group or culled) | 1,122 / 131 | 1,303 / 297 |
+| `mapDisp` time (not in the owner's 9.0 / 13.7 ms) | 1.03 ms | 1.75 ms |
+| parts drawn native (`nmap N frames: native`) | 229 | 313 |
+| parts drawn by the GX path | 16 (all `format`: map file below 1.02, immediate GXBegin vertices, or a mesh without packed lists) | 45 (23 `dyn`, 22 `format`) |
+| objects with no nmap record (the old loops draw them) | 22 (`kind`; 0.003 ms) | 0 |
+| matrix loads (pos + nrm) | 262 | 341 |
+| GX setter calls from the map callbacks (`gxown` run) | 2,135 | 3,270 |
+| GX list calls (`GXCallDisplayList`) by the GX path | 1,705 | 2,804 |
+| GX-level draws, all | 4,713 | 5,792 |
+| ... of them the native parts (`gx_draw_batch_end` in `mesh:` rows) | 3,107 | 2,978 |
+| ... of them the GX-path parts (display-list and lit fallback, the rest closes in the next native part's `classes` lap) | 1,606 | 2,814 |
+
+### Where the time goes (net ms per frame, group sums)
+
+| Group | gor_01 ms | % | pik_00 ms | % | items | us per item |
+|---|---|---|---|---|---|---|
+| native mesh path (`gx_ret_draw_mesh`: batch open, `ensure_state`, route, chunk draw, close) | 5.05 | 52 % | 6.90 | 48 % | 229 / 313 native parts | 22.0 / 22.0 |
+| native part prelude and epilogue (ctx, texmtx + last-stage blend, apply deltas, classes, after) | 2.06 | 21 % | 2.82 | 19 % | 229 / 313 native parts | 9.0 / 9.0 |
+| GX fallback parts | 1.90 | 19 % | 4.09 | 28 % | 16 / 45 GX parts | 118 / 91 |
+| per object (matrices, cull/fog, group blend/z setters, nmap lookup, glue, tail) | 0.78 | 8 % | 0.71 | 5 % | 240 / 297 objects | 3.2 / 2.4 |
+| **map callbacks, sum** | **9.79** | | **14.53** | | | |
+
+### gor_01 (Rogueport), per bucket
+
+| Bucket | net ms | laps/frame | us per lap | setters | list calls | draws |
+|---|---|---|---|---|---|---|
+| glue (callback entry, between objects) | 0.019 | 240 | 0.08 | - | - | - |
+| group blend/z setters | 0.180 | 240 | 0.75 | 545 | 0 | 0 |
+| matrices (concat + loads) | 0.290 | 240 | 1.21 | 502 | 0 | 0 |
+| cull get/set + fog | 0.110 | 240 | 0.46 | 289 | 0 | 0 |
+| nmap lookup | 0.097 | 240 | 0.40 | 0 | 0 | 0 |
+| part: texmtx + last-stage blend | 0.202 | 245 | 0.82 | 466 | 0 | 0 |
+| native: `gx_ret_ctx` | 0.440 | 229 | 1.92 | 0 | 0 | 0 |
+| native: apply deltas | 0.704 | 229 | 3.07 | 0 | 0 | 0 |
+| native: classes | 0.678 | 229 | 2.96 | 0 | 0 | 1,103 (batches of GX parts closed here) |
+| native: mesh (rest in `gx_ret_draw_mesh`) | 0.102 | 229 | 0.44 | 0 | 25 | 11 |
+| native: ctx_after + count | 0.038 | 229 | 0.16 | 0 | 0 | 0 |
+| mesh: preamble + list check + previous close | 0.253 | 224 | 1.13 | 0 | 0 | 0 |
+| mesh: `bat_open` checks | 0.367 | 224 | 1.64 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_begin` / `ensure_state` | 1.458 | 224 | 6.50 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_begin` / `vsh_state` | 0.057 | 224 | 0.25 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_begin` / `gx_vsh_batch_route` | 0.810 | 224 | 3.62 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_begin` / rest (light + const rows) | 0.492 | 224 | 2.20 | 0 | 0 | 0 |
+| mesh: close up to and with the chunk draw | 1.417 | 226 | 6.27 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_end` | 0.044 | 226 | 0.19 | 0 | 0 | 3,107 |
+| mesh: close rest + return | 0.047 | 224 | 0.21 | 0 | 0 | 0 |
+| GX fallback: display-list part (16 parts) | 1.895 | 16 | 118.5 | 202 | 1,680 | 492 |
+| object without nmap record | 0.003 | 22 | 0.13 | 0 | 0 | 0 |
+| tail (depth bias, tev reset) | 0.079 | 240 | 0.32 | 131 | 0 | 0 |
+| **sum** | **9.79** | | | 2,135 | 1,705 | 4,713 |
+
+### pik_00 (Petal Meadows), per bucket
+
+| Bucket | net ms | laps/frame | us per lap | setters | list calls | draws |
+|---|---|---|---|---|---|---|
+| glue | 0.012 | 297 | 0.04 | - | - | - |
+| group blend/z setters | 0.025 | 297 | 0.08 | 0 | 0 | 0 |
+| matrices (concat + loads) | 0.379 | 297 | 1.27 | 638 | 0 | 0 |
+| cull get/set + fog | 0.133 | 297 | 0.44 | 334 | 0 | 0 |
+| nmap lookup | 0.115 | 297 | 0.38 | 0 | 0 | 0 |
+| part: texmtx + last-stage blend | 0.275 | 358 | 0.76 | 631 | 0 | 0 |
+| native: `gx_ret_ctx` | 0.445 | 336 | 1.32 | 0 | 0 | 0 |
+| lit: `mapSetLight` + key (4 parts) | 0.016 | 4 | 4.06 | 0 | 0 | 0 |
+| native: apply deltas | 0.957 | 313 | 3.05 | 0 | 0 | 0 |
+| native: classes | 1.083 | 313 | 3.45 | 0 | 0 | 1,631 (batches of GX parts closed here) |
+| native: mesh (rest in `gx_ret_draw_mesh`) | 0.062 | 313 | 0.20 | 0 | 1 | 0 |
+| native: ctx_after + count | 0.048 | 313 | 0.15 | 0 | 0 | 0 |
+| mesh: preamble + list check + previous close | 0.289 | 312 | 0.92 | 0 | 0 | 0 |
+| mesh: `bat_open` checks | 0.508 | 312 | 1.62 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_begin` / `ensure_state` | 2.014 | 312 | 6.44 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_begin` / `vsh_state` | 0.077 | 312 | 0.24 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_begin` / `gx_vsh_batch_route` | 1.169 | 312 | 3.74 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_begin` / rest | 0.633 | 312 | 2.02 | 0 | 0 | 0 |
+| mesh: close up to and with the chunk draw | 2.017 | 312 | 6.44 | 0 | 0 | 0 |
+| mesh: `gx_draw_batch_end` | 0.060 | 312 | 0.19 | 0 | 0 | 2,978 |
+| mesh: close rest + return | 0.067 | 312 | 0.21 | 0 | 0 | 0 |
+| GX fallback: display-list part (5 parts) | 0.446 | 5 | 89.3 | 59 | 346 | 75 |
+| GX fallback: lit part (40 parts: 23 `dyn` + the lit `format` ones) | 3.648 | 40 | 91.2 | 1,368 | 2,458 | 1,108 |
+| tail (depth bias, tev reset) | 0.045 | 297 | 0.15 | 240 | 0 | 0 |
+| **sum** | **14.53** | | | 3,270 | 2,804 | 5,792 |
+
+### What the data says
+
+1. **Native parts cost about 31 us each, in two blocks.** The mesh path is 22 us per part (about 1.6 us per list member in gor_01: 3,107 members in 229 parts, 13.6 per part). Its big pieces are `ensure_state`
+   at 6.5 us, the chunk draw at 6.3 us (`plat_gpu_chunk_draw`; includes the cull and the copy of the chunk's words), `gx_vsh_batch_route` at 3.6 us, the light and const rows at 2.1 us and the batch checks at 1.6 us per part.
+   The prelude and epilogue take 9 us per part: apply deltas 3.0, classes 3.0 to 3.4, ctx 1.3 to 1.9, texmtx + last-stage blend 0.8.
+   The GX setters left in the native path are the per-object ones and the texmtx/blend pair (gor_01: 466 + 502 + 545 + 289 + 131 per frame); the native parts' own cost is bookkeeping in the gx_ret and batch code, not GX calls.
+2. **The GX-path parts are 19 % (gor_01) and 28 % (pik_00) of the owner for 7 % and 13 % of the parts**: 90 to 120 us each, 4 to 5 times a native part. In pik_00 they own 1,368 of the 3,270 setters
+   and 2,458 of 2,804 list calls. The 40 lit GX parts in pik_00 cost 3.65 ms (23 of them `dyn`: retrace-driven colour, the queen scroll, shadow and highlight flags, `mapdrv.c` `NM_DYN_FLAGS`; 17 `format`);
+   the 5 display-list GX parts are `format` too.
+3. **Per object work is small** (0.78 / 0.71 ms): matrices 1.2 to 1.3 us (concat + 1 to 2 loads), cull/fog 0.45 us, group blend/z setters 0.75 us in gor_01 (0.08 in pik_00: fewer group members). The old loop is not a factor
+   (22 objects, 0.003 ms). `mapDisp` (culling and queueing, 1.0 / 1.7 ms) is outside the owner's number and is in the "game logic and glue" row of the census.
+4. **Timer limits.** One lap = 1.4 us of timer bias, removed by calibration, so rows under 0.5 us per lap are +-0.2 us. GX-level draws are attributed when a batch closes: the GX-path parts' batches close at the
+   next GX call, which is often the next native part's `gx_ret_apply`/`classes`; the 1,103 / 1,631 draws in the `classes` row belong to GX-path parts (the owner total, 4,713 / 5,792, equals the census's 4,738 / 5,793 less 25 / 1 outside the callbacks).
+   The `gxown` run's ms are 24 % higher (hook cost); only its setter and list-call counts are used.
+
+### What "GX-level draws" counts (the 4,738 / 5,793)
+
+It counts draws of the GX layer, **native parts included**, and it counts list members, not PICA draws.
+- `gx_own.c` `flush()` (port3ds/game/gx/gx_own.c:142-147) takes the difference of `gx_draws_total()` (`gx_internal.h:489`, `gx_stat_draws_done + gx_stat_draws`) at every hook and charges it to the running owner.
+- A native part reaches `gx_ret_draw_mesh` (`mapdrv.c:2647`) -> `gx_dlcache_run_lists` (`gx_dlcache.c:1794`), which opens the part's batch, sets `s_act_pos = n` (n = number of packed lists of the mesh)
+  and closes it at once; the close calls `gx_draw_batch_end(s_act_group, p, ...)` (`gx_dlcache.c:1416`) with p = n, and that does `gx_stat_draws += n` (`gx_draw.c:3414`). The PICA draws of the batch go out as one
+  gxchunk (`plat_gpu_chunk_draw`), so one native part adds n (here 13.6 on average) to the count while it costs one chunk draw.
+- The GX fallback adds one per draw it makes (`gx_stat_draws++` at the shader and immediate draw sites of `gx_draw.c`) and, for a batch closed there, n per batch the same way.
+- So in gor_01: 3,107 of the 4,713 are native parts (66 %, 229 parts), 1,606 (34 %) are the 16 GX-path parts (100 draws per part; `format` parts). In pik_00: 2,978 (51 %, 313 native parts)
+  and 2,814 (49 %, 45 GX parts, 62 per part). The draw count therefore overstates the remaining GX work for gor_01 and is a fair measure only for the GX-path parts.
+
+Determinism: `determ_ab.py` gor_01, base (`port3ds` head) against this branch with `gxthreadstats=60` (timers on), config N, shots 780-783: 4 of 4 identical.

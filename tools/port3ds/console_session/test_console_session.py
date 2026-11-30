@@ -232,11 +232,12 @@ class NextManifestTests(unittest.TestCase):
             g = i.split(".")[0]
             if g not in groups:
                 groups.append(g)
-        for a, b in (("B0", "PC"), ("PC", "GC"), ("GC", "HS"), ("HS", "EB"), ("EB", "NM")):
+        for a, b in (("B0", "PC"), ("PC", "GC"), ("GC", "HS"), ("HS", "EB"), ("EB", "NM"), ("HS", "GS"), ("NP", "NF"), ("NF", "HF"), ("HF", "BE")):
             self.assertLess(groups.index(a), groups.index(b), (a, b))
         cfgs = {(s["meta"]["group"], s["meta"]["config"]) for s in self.steps if s.get("kind") == "baseline"}
         for want in (("B0", "D"), ("PC", "KP"), ("GC", "gpuclean"), ("GC", "gpustore"), ("HS", "vstrideold"), ("EB", "EV2"),
-                     ("VTB", "vramtable"), ("NS", "nspr"), ("SA", "sincos"), ("NM", "Knmap"), ("NP", "Nmemo")):
+                     ("VTB", "vramtable"), ("NS", "nspr"), ("SA", "sincos"), ("NM", "Knmap"), ("NP", "Nmemo"),
+                     ("GS", "KS"), ("GS", "IS"), ("GP", "KPS"), ("NF", "Nfast"), ("HF", "Nhit"), ("BE", "best")):
             self.assertIn(want, cfgs)
         hs = [s for s in self.steps if s["id"].startswith("HS.")]
         self.assertEqual(len(hs), 10)
@@ -249,13 +250,12 @@ class NextManifestTests(unittest.TestCase):
             if s["id"] != "H0":
                 self.assertEqual(s.get("gate"), {"step_ok": "H0"}, s["id"])
             self.assertNotIn("gxthread=2", s.get("switches", "").split(), s["id"])
-            self.assertNotIn("gxsubmit", s.get("switches", ""), s["id"])
             self.assertTrue(s.get("est_s"), s["id"])
             if s.get("type", "run") != "cmd":
                 self.assertGreater(s.get("timeout_s", self.s.defaults["timeout_s"]), 0)
                 self.assertLessEqual(s.get("timeout_s", self.s.defaults["timeout_s"]), 480, s["id"])
         for s in self.steps:
-            if s["id"].startswith(("HS.", "PRO", "NM.", "NP.", "VTB.")):
+            if s["id"].startswith(("HS.", "PRO", "NM.", "NP.", "VTB.", "GS.", "GP.", "NF.", "HF.", "BE.")):
                 self.assertEqual(s.get("retries"), 0, s["id"])
         self.assertTrue(next(s for s in self.steps if s["id"] == "X5").get("destructive"))
 

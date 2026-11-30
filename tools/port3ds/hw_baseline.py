@@ -70,6 +70,12 @@ CONFIGS = {
 # pacing A/B (docs/PORT_3DS_SWITCHES.md, switch pacing): P against D, KP against K
 CONFIGS["P"] = "pacing=1"
 CONFIGS["KP"] = "gxone=1 gxchunk=1 pacing=1"
+# efbpack A/B (docs/PORT_3DS_SWITCHES.md, switch efbpack): E1/E2 against D; EV2 (the freed VRAM used) against
+# gpuall-like VT (the same textures tier on the unpacked EFB)
+CONFIGS["E1"] = "efbpack=1"
+CONFIGS["E2"] = "efbpack=2"
+CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
+CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 WINDOW = 60
 DEFAULT_SETTLE = 781

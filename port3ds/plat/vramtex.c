@@ -303,6 +303,12 @@ static void vt_make_arena_placed(void) {
             if (left > s_budget) {
                 left = s_budget;
             }
+            /* one block: when it does not fit the largest free block (efbpack: 3.6 MB free in pieces of 2.1 MB and
+             * less), it leaves the reserve in that block, so a copy target of up to the reserve still finds a piece */
+            u32 big = plat_gpu_vram_largest_kb() << 10;
+            if (left > big) {
+                left = big > s_reserve ? big - s_reserve : 0;
+            }
             left &= ~0xFFFFu;
             if (left >= 0x20000u) {
                 s_place = plat_place_register("vram textures", left, VT_ALIGN, PLAT_PREFS(PLAT_TIER_VRAM),

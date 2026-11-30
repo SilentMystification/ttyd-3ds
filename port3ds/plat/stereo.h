@@ -13,7 +13,7 @@
 #include <citro3d.h>
 
 typedef struct {
-    C3D_RenderTarget* efb;    /* 512 x target_h RGBA8 + D24S8, rotated as the screen */
+    C3D_RenderTarget* efb;    /* 512 x target_h RGBA8 + D24S8 (or D24), rotated as the screen */
     C3D_RenderTarget* screen; /* the top screen's left (mono) target */
     C3D_AttrInfo* attr;       /* the CPU-path vertex layout (PlatGpuVertex) */
     int uloc_rot0, uloc_rot1;
@@ -22,6 +22,9 @@ typedef struct {
     void (*efb_point)(float x, float y, float* tx, float* ty);
     int target_h;             /* the EFB target's rows (1024, or 608 with efb608); the texture views are 1024 rows */
     int region_h;             /* the rows shown (800, or 608) */
+    /* efbpack: only the target's memory rows [win_m0, win_m0 + win_rows) are allocated (else 0 and target_h) */
+    int win_m0, win_rows;
+    int depth24;              /* the depth buffer is D24 (3 bytes a pixel), else D24S8 */
 } StereoInit;
 
 void stereo_init(const StereoInit* in);

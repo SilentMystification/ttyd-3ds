@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Hardware baseline for the 60 fps work (docs/PORT_3DS_60FPS.md, Step 2): the ten scenes of
 PORT_3DS_GX_PERF.md under today's defaults (config D) or the A/B configs of the console runbook, in one owner session.
+Config C3 (gxthread=2 gxpipeline=1) hangs the console GPU: it is never a default and prints a warning.
 
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py --dry-run          # print the commands only
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py                    # the full run (30 runs)
     tools/port3ds/hw_baseline.py --scenes gor_01,hei_01 --configs D       # a part of it
-    tools/port3ds/hw_baseline.py --configs D,C3,K,I,gpucore1,par,all,old,noqtm,recheap   # --configs list: the switches
+    tools/port3ds/hw_baseline.py --configs D,K,I,g1,kg1,parD,allD,old,noqtm,recheap   # --configs list: the switches
     tools/port3ds/hw_baseline.py --ip 127.0.0.1 --port 5060 ...           # an Azahar azahar-session
 
 This script talks to the console only when it is run without --dry-run (the planner, with the owner's
@@ -45,32 +46,73 @@ HW_LAST = ROOT / "build/hw-last/log.txt"  # run_hw.py always writes here
 OUT = ROOT / "build/hw-baseline"
 C3 = "gxthread=2 gxpipeline=1"
 PAR = "jobw1=1 mapnameidx=1 mapdispjob=1"
-# The A/B configurations of docs/PORT_3DS_CONSOLE_RUNBOOK.md (step D). D is today's defaults: the switches that
-# were once explicit (gxdirty, gxdirect, gximmdirect, gxsdl, gxrecfuse, gxreclgroup, texasync, texfast, dlspread)
-# are default on; "old" turns them all off again. Names are case-insensitive on the command line.
+# The A/B configurations of docs/PORT_3DS_CONSOLE_RUNBOOK.md (step D) and docs/PORT_3DS_SWITCHES.md. D is today's
+# defaults: the switches that were once explicit (gxdirty, gxdirect, gximmdirect, gxsdl, gxrecfuse, gxreclgroup, texasync,
+# texfast) are default on; "old" turns them all off again (dlspread is 0 by default, so "old" leaves it alone). Every
+# config is D plus its switches. Names are case-insensitive on the command line.
 CONFIGS = {
     "D": "",                                   # the defaults (gxthread=0)
-    "C3": C3,                                  # D + translator thread on core 2
     "K": "gxone=1 gxchunk=1",                  # D + one GX_ProcessCommandList per run
     "I": "gxone=1 gxchunk=1 gximmfl=1",        # K + index arena physical base once per record
-    "gpucore1": f"{C3} gpucore=1",             # C3 + render thread on core 1
+    "g1": "gpucore=1",                         # D + render thread on core 1
     "kg1": "gxone=1 gxchunk=1 gpucore=1",      # K + render thread on core 1
-    "par": f"{C3} {PAR}",                      # C3 + job worker 1, map name index, mapDisp job
-    "all": f"{C3} gpucore=1 {PAR}",            # C3 + gpucore=1 + par
-    "old": "gxdirty=0 gxdirect=0 gximmdirect=0 gxsdl=0 gxrecfuse=0 gxreclgroup=0 texasync=0 texfast=0 dlspread=0 tex16=1",
+    "parD": PAR,                               # D + job worker 1, map name index, mapDisp job
+    "allD": f"gpucore=1 {PAR}",                # g1 + parD
+    "old": "gxdirty=0 gxdirect=0 gximmdirect=0 gxsdl=0 gxrecfuse=0 gxreclgroup=0 texasync=0 texfast=0 tex16=1",
     "noqtm": "noqtm",                          # QTM question 2 (PORT_3DS_QTM.md section 9)
     "recheap": "place=gx_record:heap",         # QTM question 3
     "vramtex": "vramtex=1 vramstats=60",       # QTM tests 5-7
-    "gpustore": "gpustore=1",                  # wip/gpuplace: svc store instead of GSP flushes
-    "gpuclean": "gpuclean=1",                  # wip/gpuplace: one linear-heap store per record, no whole-heap GSP flush
-    "gpuplace": "gpuplace=1",                  # wip/gpuplace: tier policy (gx index in QTM, CPU-only data out)
-    "gpuplacek": "gxone=1 gxchunk=1 gpuplace=1",  # wip/gpuplace on K: the frame list in QTM too
-    "gpuall": "gpuclean=1 gpuplace=1 vramtex=1 vramstats=60",  # wip/gpuplace: everything
+    "gpustore": "gpustore=1",                  # gpuplace merge: svc store instead of GSP flushes
+    "gpuclean": "gpuclean=1",                  # gpuplace merge: one linear-heap store per record, no whole-heap GSP flush
+    "gpuplace": "gpuplace=1",                  # gpuplace merge: tier policy (gx index in QTM, CPU-only data out)
+    "gpuplacek": "gxone=1 gxchunk=1 gpuplace=1",  # gpuplace on K: the frame list in QTM too
+    "gpuall": "gpuclean=1 gpuplace=1 vramtex=1 vramstats=60",  # gpuplace merge: everything
+    "efb608": "efb608",                        # 608-row EFB target (VRAM free, render; a few pixels differ)
+    # pacing A/B (docs/PORT_3DS_SWITCHES.md, switch pacing): P against D, KP against K
+    "P": "pacing=1",
+    "KP": "gxone=1 gxchunk=1 pacing=1",
+    # group configs (docs/PORT_3DS_SWITCHES.md, "Proposed group configs"): one console pair against D per group
+    "front0": "gxfogcache=0 gxunlit=0 gxstatedelta=0 gxurow=0 gxmerge=0 gxflushrender=0",
+    "vsh0": "gxvshlit=0 gxvshtg=0 gxvshbbox=0 gxvshs16=0 gxvshimm=0",
+    "gxvsh0": "gxvsh=0",
+    "trust0": "gxtrust=0 textrust=0",          # textrust=0 also turns texasync off
+    "copy0": "copyfull=0 copyevict=0",
+    "gxcache0": "gxcache=0",
+    "fence0": "gpufence=0",
+    "lean1": "gxstatever=1 gxstatededup=1",
+    "sync1": "gpusyncall=1",
+    # HAZARD: gxthread=2 gxpipeline=1 hangs the GPU on the console (gor_01 frame 856, pik_00 frame 835; owner: do not
+    # flip gxthread=2). Kept only to reproduce that hang: never in a default list or in a manifest step without "hazard".
+    "C3": C3,
 }
-# pacing A/B (docs/PORT_3DS_SWITCHES.md, switch pacing): P against D, KP against K
-CONFIGS["P"] = "pacing=1"
-CONFIGS["KP"] = "gxone=1 gxchunk=1 pacing=1"
+HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
+# The old C3-based names. They now mean the D-based configs; the old meaning (on C3) hangs the console.
+RENAMED = {"gpucore1": "g1", "par": "parD", "all": "allD"}
+ALIASES.update(RENAMED)
+
+
+def resolve(names):
+    """Config names (any case, aliases, renamed) -> (canonical names, unknown names). Prints a note for a renamed
+    name and a warning for a hazardous config on stderr."""
+    by_lower = {k.lower(): k for k in CONFIGS}
+    by_lower.update({k.lower(): v for k, v in ALIASES.items()})
+    out, bad = [], []
+    for raw in names:
+        c = by_lower.get(raw.lower())
+        if c is None:
+            bad.append(raw)
+            continue
+        if raw.lower() in RENAMED:
+            print(f"hw_baseline: note: '{raw}' is now '{c}' ({CONFIGS[c]}): the C3-based form hung the console",
+                  file=sys.stderr)
+        if c in HAZARD:
+            print(f"hw_baseline: WARNING: config {c} ({CONFIGS[c]}) is HAZARDOUS: it hangs the GPU on the console "
+                  "(docs/PORT_3DS_SWITCHES.md). Use it only to reproduce that hang.", file=sys.stderr)
+        out.append(c)
+    return out, bad
+
+
 WINDOW = 60
 DEFAULT_SETTLE = 781
 
@@ -215,13 +257,12 @@ def main():
     args = ap.parse_args()
     if args.configs == "list":
         for name, sw in CONFIGS.items():
-            print(f"{name:9} {sw or '(defaults)'}")
+            print(f"{name:9} {sw or '(defaults)'}" + ("   [HAZARD: hangs the console GPU]" if name in HAZARD else ""))
+        print("aliases:  " + ", ".join(f"{k}={v}" for k, v in ALIASES.items()))
         return 0
-    by_lower = {k.lower(): k for k in CONFIGS}
-    by_lower.update(ALIASES)
     scenes = args.scenes.split(",")
-    configs = [by_lower.get(c.lower(), c) for c in args.configs.split(",")]
-    bad = [s for s in scenes if s not in SCENES] + [c for c in configs if c not in CONFIGS]
+    configs, bad_cfg = resolve(args.configs.split(","))
+    bad = [s for s in scenes if s not in SCENES] + bad_cfg
     if bad:
         print(f"hw_baseline: unknown: {', '.join(bad)}", file=sys.stderr)
         return 2

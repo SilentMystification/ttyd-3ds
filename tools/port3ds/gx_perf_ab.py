@@ -2,8 +2,10 @@
 """Same-build A/B of GX switches over a set of scenes, in Azahar.
 
     tools/port3ds/gx_perf_ab.py --a "" --b "gxbatch=1" --scenes gor_01,hei_01
-    tools/port3ds/gx_perf_ab.py --a "gxthread=2 gxthreadsplit=0 gxpipeline=1" \\
-        --b "gxthread=2 gxthreadsplit=0 gxpipeline=1 gxbatch=1"
+    tools/port3ds/gx_perf_ab.py --a "gxone=1 gxchunk=1" --b "gxone=1 gxchunk=1 gximmfl=1"
+
+Base every A/B on today's defaults (D). Do not carry a `gxthread=2 gxpipeline=1` (C3) A/B over to the console:
+C3 hangs the console GPU (docs/PORT_3DS_SWITCHES.md); the console configs are in hw_baseline.py.
 
 Each run is one run_azahar.py (one Azahar at a time, through its slot lock) with
 `<scene switches> <config> gxthreadstats=60`, stopped when the `gxthread N frame

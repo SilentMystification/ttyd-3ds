@@ -71,9 +71,11 @@ Shorthands used in the A table. Scenes `S4` = `gor_01,pik_00,usu_00,battle`; `S3
 | `LOADP(cfg)` | Console load cost: `$D restart "fastboot map=gor_01 story=30 loadprof gxthreadstats=60 cfg livelog"`, `run_hw.py --no-send --until "[LOADPROF]" --timeout 300`; compare the `[LOADPROF]` line and the worst frame after the warp against the same run without cfg |
 | `AUD(cfg)` | Console audio: `$D restart "fastboot map=gor_01 story=30 ndspstats=10 audiostats=1 wavdump=60 cfg livelog"`; `[NDSPV]` and `audio:` lines, `audio.wav` through `files get` and the PORT_3DS_AUDIO.md compare (`tools/port3ds/audio_compare.py`) |
 
-Existing hw_baseline configs: `D C3 K I gpucore1 kg1 par all old noqtm recheap vramtex gpustore gpuclean gpuplace gpuplacek gpuall P KP`.
-`C3`, `gpucore1`, `par` and `all` contain `gxthread=2 gxpipeline=1` (the console hang): rebase them on D before use
-(proposed: `+g1="gpucore=1"`, `+parD="jobw1=1 mapnameidx=1 mapdispjob=1"`, `+allD="gpucore=1 jobw1=1 mapnameidx=1 mapdispjob=1"`).
+Existing hw_baseline configs (`hw_baseline.py --configs list`): `D K I g1 kg1 parD allD old noqtm recheap vramtex gpustore
+gpuclean gpuplace gpuplacek gpuall efb608 P KP` and the group configs below. Done (branch consolecfg): `gpucore1`, `par`,
+`all` were rebased on D as `g1`, `parD`, `allD` (the old names are aliases of the new); `C3` stays only as a named hazard
+(warning, in no default list; manifest steps with `gxthread=2` need `"hazard": true` and `--with-hazard`). The `+name`
+configs of the table below are in `CONFIGS` now (as is `efb608`).
 
 Proposed group configs (one console pair settles a group when the group result is clear; if the group gain or loss is
 mixed, split it):
@@ -387,10 +389,12 @@ matrix load), `gxsdl` (`gx_call_list`), `texfast`/`textrust` (`fast_try`, `handl
 1. **`dlspread` default:** the code reads `dlspread` with default 0 (gx_dlcache.c:199). Commit e18bc6d5 set 1500; merge d6f023e2
    (2026-11-27) set it back to 0 ("cost 0.4-0.9 s per map load, no gain measured"). PORT_3DS_TESTING.md line 222, the "Default
    GX switch set" paragraph and PORT_3DS_GX_PERF.md line 1734 still say 1500, and hw_baseline's `old` config turns it off as if
-   it were on. So console D ran with `dlspread=0`.
-2. `gxvshbbox`: PORT_3DS_GX_PERF.md line 461 says default 0; the code default is 1.
+   it were on. So console D ran with `dlspread=0`. Fixed (branch consolecfg): the docs say 0, `old` no longer sets it.
+2. `gxvshbbox`: PORT_3DS_GX_PERF.md line 461 says default 0; the code default is 1. Fixed (branch consolecfg).
 3. hw_baseline configs `C3`, `gpucore1`, `par`, `all` are built on the console-hanging C3; the runbook's D1 pairs 1, 4, 6, 7,
-   D4 (pik_00 heap check on C3) and D5 (retail on C3) need a D base before the next console session.
+   D4 (pik_00 heap check on C3) and D5 (retail on C3) need a D base before the next console session. Fixed (branch
+   consolecfg): runbook D1, D2, D4, D5 and the session manifest are on D; the smoke list is
+   `tools/port3ds/console_session/smoke.json`.
 4. `gxrecfuse` and `gxreclgroup` are owner-decided "on" but no-ops at `gxthread=0`; with gxthread deleted they go too.
 5. The two `=2` verify modes of K (`gxchunk=2`, `gximmfl=2`) were never run on the console (runbook D1 item).
 

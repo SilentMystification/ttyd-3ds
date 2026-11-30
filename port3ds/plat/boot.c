@@ -377,6 +377,23 @@ int main(int argc, char** argv) {
         /* Before the GPU, audio and the disc: a build that hangs later still brings the supervisor up
          * (nothing happens when it is not installed). */
         PLOG_I("boot: supervisor ensure: %08lx", (unsigned long)ctrdk_supervisor_ensure());
+        /* Switch svinstall (dev builds): the Select-menu Debug row's install, done at boot so the PC can
+         * install the supervisor without the owner at the console:
+         * `devupdate.py files put ctrdk-supervisor.cia` then `devupdate.py restart "svinstall"`. */
+        if (plat_switch_has("svinstall")) {
+            CtrdkSvStatus st;
+            CtrdkSvResult res;
+            u64 tid = 0;
+            ctrdk_supervisor_status(&st);
+            if (st.installed) {
+                PLOG_I("boot: svinstall: supervisor already installed");
+            } else {
+                APT_GetProgramID(&tid);
+                ctrdk_supervisor_install("sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia", tid, 0, &res);
+                PLOG_I("boot: svinstall: %s %08lx%s", res.stage ? res.stage : "ok", (unsigned long)res.result,
+                       res.reboot_needed ? " (installed, not started: reboot)" : "");
+            }
+        }
     }
 
     plat_cpu_limit_init();

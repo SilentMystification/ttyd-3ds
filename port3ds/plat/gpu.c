@@ -190,9 +190,13 @@ static void gpu_fence_wait(u32 seq) {
                    (unsigned long)seq, (unsigned long)__atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE),
                    (int)s_busy, (unsigned long)s_frame_counter, (unsigned long)s_rphase, (unsigned long)s_rseq);
             __atomic_store_n(&s_fence_overdue, 1, __ATOMIC_RELEASE);
-            /* First timeout: the command list of the record the GPU is stuck on, to sdmc:/3ds/ttyd/gpuhang/ */
+            /* First timeout: the command list of the record the GPU is stuck on, to sdmc:/3ds/ttyd/gpuhang/. The
+             * memory dump can take seconds on the SD card: the watchdog is held meanwhile, so the reset below
+             * still runs (before, the watchdog ended the process during the dump and no reset was tried). */
+            plat_wd_hold(1);
             plat_gpudump_hang(seq, __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), s_frame_counter,
                               plat_gpu_phase_line());
+            plat_wd_hold(0);
             /* Reset the GPU and let the render thread rebuild citro3d: the wait then ends (done seq moves on). */
             gpu_reset_try("fence wait");
         }
@@ -398,8 +402,10 @@ static void wait_idle(void) {
                 !__atomic_load_n(&s_apt_parked, __ATOMIC_ACQUIRE)) {
                 next_reset = now + 2ull * SYSCLOCK_ARM11;
                 __atomic_store_n(&s_fence_overdue, 1, __ATOMIC_RELEASE);
+                plat_wd_hold(1); /* the dump's SD writes (see gpu_fence_wait) */
                 plat_gpudump_hang(s_rseq, __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), s_frame_counter,
                                   plat_gpu_phase_line());
+                plat_wd_hold(0);
                 gpu_reset_try("render thread stuck");
             }
         }
@@ -773,11 +779,18 @@ static void stream_reap(int all) {
     s_stream_npending = k;
 }
 
+void plat_gpu_pad_tail(void* p, uint32_t bytes) {
+    u32 end = PLAT_GPU_PADDED(bytes);
+    memset((u8*)p + bytes, 0, end - bytes);
+    plat_gpu_clean((u8*)p + bytes, end - bytes);
+}
+
 void* plat_gpu_stream_alloc(uint32_t bytes) {
     stream_reap(0);
-    void* p = linearMemAlign(bytes, 16);
+    void* p = linearMemAlign(PLAT_GPU_PADDED(bytes), 16);
     if (p != NULL) {
         s_stream_bytes += linearGetSize(p);
+        plat_gpu_pad_tail(p, bytes);
     }
     return p;
 }
@@ -904,7 +917,51 @@ void plat_gpu_stream_free(void* p) {
     s_stream_npending++;
 }
 
+/* Switch gpufinite (temporary, default 1; with the CPU path's guard in gx_draw.c): shader-path uniforms the PICA
+ * cannot take. Clip rows with a NaN, an infinity or |x| >= 2^64 (float24 overflow) become zero rows (w = 0: the
+ * clipper drops every vertex, the GameCube draws nothing sensible either); a NaN elsewhere becomes 0. Infinities
+ * outside the clip rows stay (the lighting's -1e30 floor is one on purpose). Removed after its console A/B. */
+static int s_finite_on = 1;
+static u32 s_finite_fixes;
+static inline int f_bad(u32 u, u32 min_exp) { return ((u >> 23) & 0xFFu) >= min_exp && (min_exp != 0xFFu || (u & 0x7FFFFFu)); }
+static int vsh_words_fix(u32* w, u32 n, u32 min_exp) {
+    int bad = 0;
+    for (u32 i = 0; i < n; i++) {
+        if (f_bad(w[i], min_exp)) {
+            w[i] = 0;
+            bad = 1;
+        }
+    }
+    return bad;
+}
+static int vsh_words_bad(const u32* w, u32 n, u32 min_exp) {
+    u32 bad = 0;
+    for (u32 i = 0; i < n; i++) {
+        bad |= (u32)f_bad(w[i], min_exp);
+    }
+    return (int)bad;
+}
+static void finite_log(const char* what) {
+    if (s_finite_fixes++ == 0) {
+        PLOG_W("gpu: %s with a value the PICA cannot take, made safe (game frame %lu; logged once)", what,
+               (unsigned long)s_frame_counter);
+    }
+}
+
 void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id) {
+    PlatGpuVshConst fixed;
+    enum { REST = (offsetof(PlatGpuVshConst, flags) - offsetof(PlatGpuVshConst, tex)) / 4 };
+    if (s_finite_on && (vsh_words_bad((const u32*)c->clip, 16, 0xBFu) || vsh_words_bad((const u32*)c->tex, REST, 0xFFu))) {
+        fixed = *c; /* only for a bad block: the scan above reads, the copy is rare */
+        int clip_bad = vsh_words_fix((u32*)fixed.clip, 16, 0xBFu);
+        if (clip_bad) {
+            memset(fixed.clip, 0, sizeof(fixed.clip));
+        }
+        vsh_words_fix((u32*)fixed.tex, REST, 0xFFu);
+        finite_log(clip_bad ? "shader-path clip rows" : "shader-path uniforms");
+        c = &fixed;
+        id = 0; /* compared by contents */
+    }
     if (s_last_vconst_valid && (id != 0 ? id == s_last_vconst_id : memcmp(&s_last_vconst, c, sizeof(*c)) == 0)) {
         return;
     }
@@ -933,6 +990,15 @@ void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id) {
 void plat_gpu_vsh_light(const PlatGpuVshLight* l, uint32_t id) {
     if (id != 0 && id == s_last_vlight_id) {
         return;
+    }
+    PlatGpuVshLight fixed;
+    enum { LW = (offsetof(PlatGpuVshLight, count)) / 4, LL = sizeof(l->light) / 4 };
+    if (s_finite_on && (vsh_words_bad((const u32*)l, LW, 0xFFu) || vsh_words_bad((const u32*)l->light, LL, 0xFFu))) {
+        fixed = *l;
+        vsh_words_fix((u32*)&fixed, LW, 0xFFu);
+        vsh_words_fix((u32*)fixed.light, LL, 0xFFu);
+        finite_log("shader-path light block");
+        l = &fixed;
     }
     if (s_onehop == 1) {
         s_last_vlight = *l;
@@ -4257,8 +4323,11 @@ static int one_init(void) {
         s->cap = k_cap[c];
         s->stride = k_stride[c];
         size_t bytes = (size_t)s->cap * s->stride * 4;
-        s->mem = linearMemAlign(bytes, 16);
+        s->mem = linearMemAlign(PLAT_GPU_PADDED(bytes), 16);
         s->linear = s->mem != NULL;
+        if (s->mem != NULL) {
+            plat_gpu_pad_tail(s->mem, (u32)bytes);
+        }
         if (s->mem == NULL) {
             s->mem = memalign(16, bytes); /* COPY mode reads them with the CPU only */
             heap = 1;
@@ -6210,6 +6279,7 @@ void plat_gpu_init(void) {
     s_gpuclean = plat_switch_int("gpuclean", 0) != 0;
     s_gpustore = s_gpuclean || plat_switch_int("gpustore", 0) != 0;
     s_peekinval = plat_switch_int("peekinval", 0) != 0;
+    s_finite_on = plat_switch_int("gpufinite", 1) != 0;
     if (s_gpustore) {
         PLOG_I("gpu: cleans before GPU reads by svcStoreProcessDataCache%s; peekinval %d",
                s_gpuclean ? ", one linear-heap store per record instead of citro3d's whole-heap GSP flush" : "",
@@ -6332,12 +6402,16 @@ void plat_gpu_init(void) {
     AttrInfo_AddLoader(&s_attr, 4, GPU_FLOAT, 2);
 
     for (int i = 0; i < 2; i++) {
+        const u32 vb = ARENA_VERTICES * sizeof(PlatGpuVertex), ib = INDEX_ARENA * sizeof(u16);
         s_rec[i].data = plat_place_alloc(PLAT_PLACE_GX_RECORD, RECORD_BYTES, 64);
-        s_rec[i].verts = linearAlloc(ARENA_VERTICES * sizeof(PlatGpuVertex));
-        s_rec[i].idx = plat_place_alloc(PLAT_PLACE_GX_INDEX, INDEX_ARENA * sizeof(u16), 64); /* linear unless place= moves it */
+        s_rec[i].verts = linearMemAlign(PLAT_GPU_PADDED(vb), 0x80);
+        /* linear unless place= moves it; the placement's budget has room for both tails (memplace.c) */
+        s_rec[i].idx = plat_place_alloc(PLAT_PLACE_GX_INDEX, PLAT_GPU_PADDED(ib), 64);
         if (s_rec[i].data == NULL || s_rec[i].verts == NULL || s_rec[i].idx == NULL) {
             plat_fatal("gpu: no memory for frame records");
         }
+        plat_gpu_pad_tail(s_rec[i].verts, vb);
+        plat_gpu_pad_tail(s_rec[i].idx, ib);
     }
     memset(&s_last_state, 0xFF, sizeof(s_last_state));
     s_shots_every = (u32)plat_switch_int("shots", 0);

@@ -1241,12 +1241,29 @@ typedef struct {
     PlatGpuVertex v;
     f32 wx, wy; /* window position (EFB pixels), for culling, lines, bbox */
     int front;  /* w > 0 */
+    int bad;    /* a clip coordinate the PICA cannot take: NaN, infinite, or |x| >= 2^64 (float24 overflow) */
 } Out;
+
+/* gpufinite (temporary switch, default 1): CPU-path triangles with a vertex the PICA cannot take are not sent. The
+ * GameCube draws nothing sensible for them; the PICA's clipper and rasterizer have no defined behaviour (a hang is
+ * suspected, docs/PORT_3DS_GPU_RULES.md). Removed after its console A/B: the winner stays as plain code. */
+static int s_finite_on = -1;
+static u32 s_nonfinite_tris, s_nonfinite_logged;
+static inline int pica_bad(f32 x) {
+    union {
+        f32 f;
+        u32 u;
+    } c = {x};
+    return ((c.u >> 23) & 0xFFu) >= 0xBFu;
+}
 
 static Out* s_out; /* 4096 + 8, heap (gx_bigmem.h) */
 static void out_alloc(void) {
     if (s_out == NULL) {
         s_out = gx_big_alloc("gx transformed vertices", sizeof(Out) * (4096 + 8));
+    }
+    if (s_finite_on < 0) {
+        s_finite_on = plat_switch_int("gpufinite", 1) != 0;
     }
 }
 static int s_dump; /* this frame's draws are logged (switch gxdump) */
@@ -1277,6 +1294,7 @@ static inline __attribute__((always_inline)) void xf_position(const GxVertex* v,
     o->v.pos[2] = cz;
     o->v.pos[3] = cw;
     o->front = cw > 0.0f;
+    o->bad = pica_bad(cx) | pica_bad(cy) | pica_bad(cz) | pica_bad(cw);
     if (o->front) {
         o->wx = gx.vp[0] + gx.vp[2] * 0.5f * (1.0f + cx / cw);
         o->wy = gx.vp[1] + gx.vp[3] * 0.5f * (1.0f - cy / cw);
@@ -1918,6 +1936,18 @@ static u32 s_tri_n;
 
 static void tri(const Out* a, const Out* b, const Out* c) {
     if (culled(a, b, c)) {
+        return;
+    }
+    if ((a->bad | b->bad | c->bad) && s_finite_on) {
+        if (s_nonfinite_logged++ == 0) {
+            PLOG_W("gx: CPU-path triangle with a non-finite clip position (%g %g %g %g), not sent to the GPU "
+                   "(game frame %lu; logged once)",
+                   (double)(a->bad ? a->v.pos[0] : b->bad ? b->v.pos[0] : c->v.pos[0]),
+                   (double)(a->bad ? a->v.pos[1] : b->bad ? b->v.pos[1] : c->v.pos[1]),
+                   (double)(a->bad ? a->v.pos[2] : b->bad ? b->v.pos[2] : c->v.pos[2]),
+                   (double)(a->bad ? a->v.pos[3] : b->bad ? b->v.pos[3] : c->v.pos[3]), (unsigned long)gx_perf_frame_no());
+        }
+        s_nonfinite_tris++;
         return;
     }
     s_tri_out[s_tri_n++] = a->v;

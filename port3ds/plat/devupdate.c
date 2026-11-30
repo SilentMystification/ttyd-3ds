@@ -232,7 +232,7 @@ static void on_begin(void* user) {
         devupdate_step_begin("mute audio, hold watchdog");
         plat_pause_begin_updater(s_paused); /* the shared debug pause: watchdog held (no frames is not a hang), sound muted, top screen greyed (only with the game thread parked: the GPU is idle then) */
     }
-    devupdate_step_end(true, s_paused && !plat_gpuprobe_mode() ? "top greyed" : NULL);
+    devupdate_step_end(true, s_paused && !plat_gpuprobe_mode() ? "greyed" : NULL);
     devupdate_step_begin("core 1 limit");
     plat_cpu_limit_transfer(1);
     devupdate_step_end(true, "30%");

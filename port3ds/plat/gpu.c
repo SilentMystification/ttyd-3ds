@@ -11,7 +11,8 @@
  * 96 pixels in. Presenting is a display transfer of that region scaled by
  * half into a linear 256x400 buffer, then a texture copy that drops the
  * 16 unused columns into the 240x400 framebuffer: the image is centred on
- * the 400x240 top screen with black borders.
+ * the 400x240 top screen with black borders. With switch efbpack only the
+ * picture's rows of that target are allocated (efb_pack_create).
  *
  * EFB coordinates (x right, y down, the game's) map to the rotated target
  * by efb_to_target(); vertex clip positions are rotated in the shader with
@@ -44,6 +45,18 @@ static int s_target_h = 1024;
 static int s_region_h = 800;  /* the part shown, rotated: 800 (the picture centred) or 608 (it fills the target) */
 static int s_efb_xoff = 96;   /* (REGION_H - 608) / 2: TTYD's 608-wide EFB centred */
 static int s_efb608;          /* switch efb608 */
+/* Switch efbpack (temporary A/B, docs/PORT_3DS_SWITCHES.md; 0 off, 1 packed D24S8, 2 packed D24): the EFB target keeps
+ * the 512x1024 geometry of efbpack=0 (the same viewport, scissor and texel coordinates, so the same pixels), but only
+ * the memory rows of viewport rows [EFB_WIN_Y0, EFB_WIN_Y1) are allocated: the 608 EFB rows (96..703), the black row
+ * on each side that the bilinear EFB copies read (95 and 704), rounded out to tiles. The rows outside are other VRAM
+ * and the GPU never touches them: draws are scissored to the window (s_clip_y0/y1), the present is scissored to the
+ * picture, the copies, captures and stereo read the window only. Depth D24 (2): stencil is never used. */
+static int s_efbpack;
+#define EFB_WIN_Y0 88  /* (96 - 1) rounded down to 8 */
+#define EFB_WIN_Y1 712 /* (96 + 608 + 1) rounded up to 8 */
+static int s_clip_y0 = 0, s_clip_y1 = 800; /* viewport rows the scissor clamps to: the allocated rows */
+static u32 s_win_m0 = 0, s_win_rows = 1024; /* allocated memory rows of the EFB target: [m0, m0 + rows) */
+static int s_depth24;                        /* the depth buffer is D24 (3 bytes a pixel), else D24S8 */
 #define TARGET_H s_target_h
 #define VIEW_H 1024
 #define VIEW_V0 (VIEW_H - s_target_h)
@@ -1884,6 +1897,83 @@ uint32_t plat_gpu_vram_largest_kb(void) { return vram_largest_kb(); }
 
 static void* s_scratch_mem; /* VRAM for the strip copies (scratch_get); NULL: none */
 #define SCRATCH_BYTES (256 * 1024)
+static int s_scratch_in_screen; /* efbpack: s_scratch_mem is the screen target's colour buffer (copy_to_texture) */
+static C3D_RenderTarget* s_screen;
+
+/* efbpack: the EFB target and the screen target (gpu init, before anything else is in VRAM). VRAM is two 3 MiB banks
+ * (A 0x1F000000, B 0x1F300000); citro3d's rule is kept: colour and depth in different banks.
+ *   bank A: [colour view rows 0..311: free][colour rows 312..935: 1248 KB][colour view rows 936..1023: free]
+ *           [screen 281 KB][free ...]
+ *   bank B: [depth rows 312..935: 936 KB (D24) or 1248 KB (D24S8)][free: one block, 2136 or 1824 KB]
+ *   The depth view's rows 0..311 are the end of bank A (free memory).
+ * "View rows" are declared to the GPU and never accessed; the free blocks in them are given to anything later (copy
+ * targets, the VRAM tier). The screen target is placed outside the colour view (Azahar keeps the view as one surface).
+ * vramAllocAt is first fit, so guard blocks place the colour; every address is checked and any surprise falls back to
+ * efbpack=0. Returns 1 when made. */
+static int efb_pack_create(int depth24) {
+    const u32 m0 = (u32)(TARGET_H - EFB_WIN_Y1), m1 = (u32)(TARGET_H - EFB_WIN_Y0);
+    const u32 dbpp = depth24 ? 3 : 4, crow = TARGET_W * 4, drow = TARGET_W * dbpp;
+    const u32 csize = (m1 - m0) * crow, dsize = (m1 - m0) * drow;
+    const u32 scr_bytes = 240 * 400 * 3;
+    const uintptr_t vlo = OS_VRAM_VADDR, vhi = OS_VRAM_VADDR + OS_VRAM_SIZE;
+    void* g1 = vramAllocAt(m0 * crow, VRAM_ALLOC_A);
+    u8* c = vramAllocAt(csize, VRAM_ALLOC_A);
+    void* g2 = vramAllocAt((u32)(TARGET_H - m1) * crow, VRAM_ALLOC_A);
+    u8* scr = vramAllocAt(scr_bytes, VRAM_ALLOC_A);
+    u8* d = vramAllocAt(dsize, VRAM_ALLOC_B);
+    if (g1 != NULL) {
+        vramFree(g1);
+    }
+    if (g2 != NULL) {
+        vramFree(g2);
+    }
+    uintptr_t cb = (uintptr_t)c - m0 * crow, ce = cb + (uintptr_t)TARGET_H * crow;
+    uintptr_t db = (uintptr_t)d - m0 * drow, de = db + (uintptr_t)TARGET_H * drow;
+    int ok = c != NULL && d != NULL && scr != NULL && (uintptr_t)c >= vlo + m0 * crow && ce <= vhi &&
+             (uintptr_t)d >= vlo + m0 * drow && de <= vhi &&
+             /* no view over the other buffer or the screen (aliased surfaces in Azahar) */
+             ((uintptr_t)d >= ce || (uintptr_t)d + dsize <= cb) && ((uintptr_t)c >= de || (uintptr_t)c + csize <= db) &&
+             ((uintptr_t)scr >= ce || (uintptr_t)scr + scr_bytes <= cb);
+    if (!ok) {
+        PLOG_W("efbpack: VRAM layout not as planned (colour %p depth %p screen %p): efbpack=0", (void*)c, (void*)d,
+               (void*)scr);
+        if (c != NULL) vramFree(c);
+        if (d != NULL) vramFree(d);
+        if (scr != NULL) vramFree(scr);
+        return 0;
+    }
+    static C3D_Tex ct, st;
+    memset(&ct, 0, sizeof(ct));
+    ct.data = (void*)cb;
+    ct.fmt = GPU_RGBA8;
+    ct.width = TARGET_W;
+    ct.height = (u16)TARGET_H;
+    ct.size = (u32)(ce - cb);
+    s_efb = C3D_RenderTargetCreateFromTex(&ct, GPU_TEXFACE_2D, 0, -1);
+    memset(&st, 0, sizeof(st));
+    st.data = scr;
+    st.fmt = GPU_RGB8;
+    st.width = 240;
+    st.height = 400;
+    st.size = scr_bytes;
+    s_screen = C3D_RenderTargetCreateFromTex(&st, GPU_TEXFACE_2D, 0, -1);
+    if (s_efb == NULL || s_screen == NULL) {
+        plat_fatal("gpu: efbpack: no render target objects");
+    }
+    C3D_FrameBufDepth(&s_efb->frameBuf, (void*)db, depth24 ? GPU_RB_DEPTH24 : GPU_RB_DEPTH24_STENCIL8);
+    /* the allocated rows only (C3D_RenderTargetClear would fill the whole view) */
+    C3D_SyncMemoryFill((u32*)c, 0x000000FF, (u32*)(c + csize), GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, (u32*)d, 0,
+                       (u32*)(d + dsize), GX_FILL_TRIGGER | (depth24 ? GX_FILL_24BIT_DEPTH : GX_FILL_32BIT_DEPTH));
+    s_win_m0 = m0;
+    s_win_rows = m1 - m0;
+    s_clip_y0 = EFB_WIN_Y0;
+    s_clip_y1 = EFB_WIN_Y1;
+    s_depth24 = depth24;
+    PLOG_I("efbpack=%d: EFB colour %lu KB at %p (view %p), depth %s %lu KB at %p (view %p), screen at %p", depth24 ? 2 : 1,
+           (unsigned long)(csize >> 10), (void*)c, (void*)cb, depth24 ? "D24" : "D24S8", (unsigned long)(dsize >> 10),
+           (void*)d, (void*)db, (void*)scr);
+    return 1;
+}
 
 uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fmt) {
     GMARK("tex_create_target");
@@ -1893,7 +1983,7 @@ uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fm
     }
     TexSlot* t = &s_tex[h];
     /* VRAM when it has room (the EFB and its depth buffer take 4 of its
-     * 6 MB). citro3d renders only to VRAM textures, so when it has no room
+     * 6 MB, 2.1 to 2.4 with efbpack). citro3d renders only to VRAM textures, so when it has no room
      * the texture is in linear memory and copy_to_texture fills it through
      * the VRAM scratch target in strips. vramfail=1 forces that path. */
     static int s_vramfail = -1;
@@ -2132,9 +2222,9 @@ static int scissor_rect(const PlatGpuState* st, int out[4]) {
                        (float)(st->scissor_y1 - st->scissor_y0), &sx, &sy, &sw, &sh);
     /* clamp to the target region; start floors, end ceils */
     float cx0 = sx < 0 ? 0 : sx > REGION_W ? REGION_W : sx;
-    float cy0 = sy < 0 ? 0 : sy > REGION_H ? REGION_H : sy;
+    float cy0 = sy < s_clip_y0 ? s_clip_y0 : sy > s_clip_y1 ? s_clip_y1 : sy;
     float cx1 = sx + sw < 0 ? 0 : sx + sw > REGION_W ? REGION_W : sx + sw;
-    float cy1 = sy + sh < 0 ? 0 : sy + sh > REGION_H ? REGION_H : sy + sh;
+    float cy1 = sy + sh < s_clip_y0 ? s_clip_y0 : sy + sh > s_clip_y1 ? s_clip_y1 : sy + sh;
     int x0 = (int)cx0, y0 = (int)cy0, x1 = (int)cx1, y1 = (int)cy1;
     x1 += (float)x1 < cx1;
     y1 += (float)y1 < cy1;
@@ -2161,6 +2251,14 @@ static void apply_state(const PlatGpuState* st) {
 static void draw_rect_quad(Record* r, u16 x, u16 y, u16 w, u16 h, u32 rgba, u32 depth24, int color, int depth) {
     /* A clear: a screen quad at the clear depth with every test off. */
     (void)r;
+    if (s_efbpack && x + w > s_clip_y1 - EFB_X_OFFSET) {
+        /* efbpack: the clear runs without a scissor; it stays in the allocated rows (EFB x < 616) */
+        int wmax = s_clip_y1 - EFB_X_OFFSET - x;
+        if (wmax <= 0) {
+            return;
+        }
+        w = (u16)wmax;
+    }
     C3D_TexEnv* env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
     C3D_TexEnvSrc(env, C3D_Both, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
@@ -2365,10 +2463,11 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
         u32 rowbytes = slot->tex.width * 8 * bpp; /* one tile row */
         for (u32 r0 = 0; r0 < lmax; r0 += sc->rows) {
             u32 n = lmax - r0 < sc->rows ? lmax - r0 : sc->rows;
-            if (s_scratch_pending || s_gx_entries + 2 > 24) {
+            int last_in_screen = s_scratch_in_screen && r0 + sc->rows >= lmax; /* efbpack: one more entry (the clear) */
+            if (s_scratch_pending || s_gx_entries + 2 + last_in_screen > 24) {
                 /* The scratch is drawn again only after the last strip's TextureCopy has read it, and the GX queue
                  * (32 entries) has room: the queue so far runs to its end first (mid_frame_drain). */
-                if (s_gx_entries + 2 > 24) {
+                if (s_gx_entries + 2 + last_in_screen > 24) {
                     PLOG_I("gpu: copy target %lu (%lux%lu) needs %lu strips: GX queue full at strip row %lu, drained",
                            (unsigned long)handle, (unsigned long)slot->tex.width, (unsigned long)th,
                            (unsigned long)nstrips, (unsigned long)r0);
@@ -2384,6 +2483,12 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
             GX_TextureCopy((u32*)src, GX_BUFFER_DIM(bytes, 0), (u32*)dst, GX_BUFFER_DIM(bytes, 0), bytes, 8);
             s_gx_entries += 2;
             s_scratch_pending = 1;
+        }
+        if (s_scratch_in_screen) {
+            /* efbpack: the scratch is the screen target's memory (the present draws only the picture): its black
+             * bars again, in the GX queue after the last strip's copy and before the present */
+            C3D_RenderTargetClear(s_screen, C3D_CLEAR_COLOR, 0, 0);
+            s_gx_entries += 1;
         }
         C3D_FrameDrawOn(s_efb);
         return;
@@ -2405,9 +2510,8 @@ static char s_named_path[48];
 static int s_named_shot; /* plat_gpu_shot: the next record submitted with a present takes s_named_path */
 static int (*s_shot_hook)(const char* path);
 
-/* The top screen's render target, linked to the framebuffer: citro3d
+/* The top screen's render target (s_screen, declared with the copy scratch), linked to the framebuffer: citro3d
  * transfers it and swaps at C3D_FrameEnd. */
-static C3D_RenderTarget* s_screen;
 #define SCREEN_TRANSFER_FLAGS                                                                                        \
     (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |                                 \
      GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |                    \
@@ -2440,7 +2544,14 @@ static void present(C3D_RenderTarget* screen) {
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
     C3D_SetViewport(0, 0, 240, 400);
-    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    if (s_efbpack) {
+        /* the same quad and texel coordinates as efbpack=0, written only over the picture (screen rows 48..351
+         * show EFB rows 96..703); the bars stay as the screen target was cleared (black, as the EFB's bar rows) */
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, (u32)(REGION_H - EFB_X_OFFSET - 608) / 2, 240,
+                       (u32)(REGION_H - EFB_X_OFFSET) / 2);
+    } else {
+        C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    }
     C3D_FVUnifSet(GPU_VERTEX_SHADER, s_uloc_rot0, 1, 0, 0, 0);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, s_uloc_rot1, 0, 1, 0, 0);
     /* Viewport y counts up from the last memory row (as GL's), and texel
@@ -3790,9 +3901,9 @@ static int scissor_rect_n(const PlatGpuState* st, int* out) {
     efb_to_target_rect(st->scissor_x0, st->scissor_y0, (float)(st->scissor_x1 - st->scissor_x0),
                        (float)(st->scissor_y1 - st->scissor_y0), &sx, &sy, &sw, &sh);
     float cx0 = sx < 0 ? 0 : sx > REGION_W ? REGION_W : sx;
-    float cy0 = sy < 0 ? 0 : sy > REGION_H ? REGION_H : sy;
+    float cy0 = sy < s_clip_y0 ? s_clip_y0 : sy > s_clip_y1 ? s_clip_y1 : sy;
     float cx1 = sx + sw < 0 ? 0 : sx + sw > REGION_W ? REGION_W : sx + sw;
-    float cy1 = sy + sh < 0 ? 0 : sy + sh > REGION_H ? REGION_H : sy + sh;
+    float cy1 = sy + sh < s_clip_y0 ? s_clip_y0 : sy + sh > s_clip_y1 ? s_clip_y1 : sy + sh;
     int x0 = (int)cx0, y0 = (int)cy0, x1 = (int)cx1, y1 = (int)cy1;
     x1 += (float)x1 < cx1;
     y1 += (float)y1 < cy1;
@@ -6988,13 +7099,16 @@ static void capture_depth(u32* buf, const char* path) {
     }
     memcpy(dpath, path, n - 4);
     memcpy(dpath + n - 4, ".dep", 5);
-    const u32 bytes = TARGET_W * (u32)TARGET_H * 4;
-    const u32 dim = GX_BUFFER_DIM(TARGET_W, (u32)TARGET_H);
+    /* the allocated rows only (efbpack); D24 (efbpack=2) as 3-byte pixels, the word's top byte (stencil) 0 */
+    const u32 dbpp = s_depth24 ? 3 : 4, tf = s_depth24 ? GX_TRANSFER_FMT_RGB8 : GX_TRANSFER_FMT_RGBA8;
+    const u32 bytes = TARGET_W * s_win_rows * dbpp;
+    const u32 dim = GX_BUFFER_DIM(TARGET_W, s_win_rows);
+    const u8* b8 = (const u8*)buf;
     GSPGPU_InvalidateDataCache(buf, bytes);
-    C3D_SyncDisplayTransfer((u32*)s_efb->frameBuf.depthBuf, dim, buf, dim,
+    C3D_SyncDisplayTransfer((u32*)((u8*)s_efb->frameBuf.depthBuf + s_win_m0 * TARGET_W * dbpp), dim, buf, dim,
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+                                GX_TRANSFER_IN_FORMAT(tf) | GX_TRANSFER_OUT_FORMAT(tf) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     GSPGPU_InvalidateDataCache(buf, bytes);
     u8* out = malloc(16 + 608 * 480 * 4);
     if (out == NULL) {
@@ -7006,8 +7120,13 @@ static void capture_depth(u32* buf, const char* path) {
         for (int x = 0; x < 608; x++) {
             float tx, ty, tw, th;
             efb_to_target_rect((float)x, (float)y, 1, 1, &tx, &ty, &tw, &th);
-            u32 px = (u32)tx, py = (u32)TARGET_H - 1 - (u32)ty;
-            row[x] = buf[py * TARGET_W + px];
+            u32 px = (u32)tx, py = (u32)TARGET_H - 1 - (u32)ty - s_win_m0;
+            if (s_depth24) {
+                const u8* q = b8 + (py * TARGET_W + px) * 3;
+                row[x] = (u32)q[0] | (u32)q[1] << 8 | (u32)q[2] << 16;
+            } else {
+                row[x] = buf[py * TARGET_W + px];
+            }
         }
         memcpy(out + out_n, row, sizeof(row));
         out_n += sizeof(row);
@@ -7026,7 +7145,7 @@ static void capture_efb(const Record* r, const char* path) {
     /* The GPU copies the EFB to linear memory first: a CPU read of VRAM can
      * miss what the GPU drew (Azahar keeps rendered surfaces on the host GPU
      * until a GPU transfer reads them). */
-    const u32 bytes = TARGET_W * (u32)TARGET_H * 4;
+    const u32 bytes = TARGET_W * s_win_rows * 4; /* the allocated rows (efbpack) */
     static u32* buf;
     if (buf == NULL) {
         buf = (u32*)linearAlloc(bytes);
@@ -7037,8 +7156,8 @@ static void capture_efb(const Record* r, const char* path) {
         }
     }
     GSPGPU_InvalidateDataCache(buf, bytes);
-    const u32 dim = GX_BUFFER_DIM(TARGET_W, (u32)TARGET_H);
-    C3D_SyncDisplayTransfer((u32*)s_efb->frameBuf.colorBuf, dim, buf, dim,
+    const u32 dim = GX_BUFFER_DIM(TARGET_W, s_win_rows);
+    C3D_SyncDisplayTransfer((u32*)((u8*)s_efb->frameBuf.colorBuf + s_win_m0 * TARGET_W * 4), dim, buf, dim,
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
                                 GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
@@ -7049,7 +7168,7 @@ static void capture_efb(const Record* r, const char* path) {
         for (int x = 0; x < 608; x++) {
             float tx, ty, tw, th;
             efb_to_target_rect((float)x, (float)y, 1, 1, &tx, &ty, &tw, &th);
-            u32 px = (u32)tx, py = (u32)TARGET_H - 1 - (u32)ty;
+            u32 px = (u32)tx, py = (u32)TARGET_H - 1 - (u32)ty - s_win_m0;
             u32 v = buf[py * TARGET_W + px]; /* untiled by the transfer; RGBA8: R in the top byte */
             row[x * 3 + 0] = (u8)(v >> 24);
             row[x * 3 + 1] = (u8)(v >> 16);
@@ -7211,28 +7330,48 @@ void plat_gpu_init(void) {
     s_target_h = s_efb608 ? 608 : 1024;
     s_region_h = s_efb608 ? 608 : 800;
     s_efb_xoff = s_efb608 ? 0 : 96;
-    s_efb = C3D_RenderTargetCreate(TARGET_W, TARGET_H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    if (s_efb == NULL) {
-        plat_fatal("gpu: no VRAM for the %dx%d EFB", TARGET_W, TARGET_H);
+    s_clip_y1 = s_region_h;
+    s_efbpack = s_efb608 ? 0 : plat_switch_int("efbpack", 0);
+    if (s_efbpack < 0 || s_efbpack > 2) {
+        s_efbpack = 0;
     }
-    C3D_RenderTargetClear(s_efb, C3D_CLEAR_ALL, 0x000000FF, 0);
+    if (s_efbpack && !efb_pack_create(s_efbpack == 2)) {
+        s_efbpack = 0;
+    }
+    if (!s_efbpack) {
+        s_efb = C3D_RenderTargetCreate(TARGET_W, TARGET_H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+        if (s_efb == NULL) {
+            plat_fatal("gpu: no VRAM for the %dx%d EFB", TARGET_W, TARGET_H);
+        }
+        C3D_RenderTargetClear(s_efb, C3D_CLEAR_ALL, 0x000000FF, 0);
+    }
     if (!C3D_TexInit(&s_blank_tex, 8, 8, GPU_RGBA8)) {
         plat_fatal("gpu: no memory for the blank texture");
     }
     memset(s_blank_tex.data, 0xFF, s_blank_tex.size);
     C3D_TexFlush(&s_blank_tex);
-    s_screen = C3D_RenderTargetCreate(240, 400, GPU_RB_RGB8, -1);
+    if (!s_efbpack) {
+        s_screen = C3D_RenderTargetCreate(240, 400, GPU_RB_RGB8, -1);
+    }
     if (s_screen == NULL) {
         plat_fatal("gpu: no VRAM for the screen target");
     }
     C3D_RenderTargetClear(s_screen, C3D_CLEAR_COLOR, 0, 0);
     C3D_RenderTargetSetOutput(s_screen, GFX_TOP, GFX_LEFT, SCREEN_TRANSFER_FLAGS);
-    /* the scratch target of the strip copies (bank A has room after the EFB and the screen) */
-    s_scratch_mem = vramAllocAt(SCRATCH_BYTES, VRAM_ALLOC_A);
-    if (s_scratch_mem == NULL) {
-        s_scratch_mem = vramAlloc(SCRATCH_BYTES);
+    if (s_efbpack) {
+        /* the strip copies' scratch shares the screen target's memory (288000 bytes): it is used only before the
+         * present, and copy_to_texture clears the screen target again after it */
+        s_scratch_mem = s_screen->frameBuf.colorBuf;
+        s_scratch_in_screen = 1;
+    } else {
+        /* the scratch target of the strip copies (bank A has room after the EFB and the screen) */
+        s_scratch_mem = vramAllocAt(SCRATCH_BYTES, VRAM_ALLOC_A);
+        if (s_scratch_mem == NULL) {
+            s_scratch_mem = vramAlloc(SCRATCH_BYTES);
+        }
     }
-    PLOG_I("gpu: VRAM after the EFB, the screen and a %d KB copy scratch: %lu KB free, largest block %lu KB", SCRATCH_BYTES / 1024,
+    PLOG_I("gpu: VRAM after the EFB, the screen and a %d KB copy scratch%s: %lu KB free, largest block %lu KB",
+           SCRATCH_BYTES / 1024, s_scratch_in_screen ? " (in the screen target)" : "",
            (unsigned long)(vramSpaceFree() / 1024), (unsigned long)vram_largest_kb());
     /* the EFB's color buffer viewed as a texture, for EFB copies */
     memset(&s_efb_tex, 0, sizeof(s_efb_tex));
@@ -7243,7 +7382,8 @@ void plat_gpu_init(void) {
     s_efb_tex.size = TARGET_W * VIEW_H * 4;
     s_efb_tex.param = GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
                       GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
-    StereoInit si = {s_efb, s_screen, &s_attr, 0, 0, SCREEN_TRANSFER_FLAGS, efb_point, TARGET_H, REGION_H};
+    StereoInit si = {s_efb, s_screen, &s_attr, 0, 0, SCREEN_TRANSFER_FLAGS, efb_point, TARGET_H, REGION_H,
+                     (int)s_win_m0, (int)s_win_rows, s_depth24};
 
     s_dvlb = DVLB_ParseFile((u32*)gx_shbin, gx_shbin_size);
     shaderProgramInit(&s_prog);

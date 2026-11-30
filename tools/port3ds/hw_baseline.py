@@ -85,6 +85,12 @@ CONFIGS = {
     # flip gxthread=2). Kept only to reproduce that hang: never in a default list or in a manifest step without "hazard".
     "C3": C3,
 }
+# efbpack A/B (docs/PORT_3DS_SWITCHES.md, switch efbpack): E1/E2 against D; EV2 (the freed VRAM used) against
+# gpuall-like VT (the same textures tier on the unpacked EFB)
+CONFIGS["E1"] = "efbpack=1"
+CONFIGS["E2"] = "efbpack=2"
+CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
+CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
 HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 # The old C3-based names. They now mean the D-based configs; the old meaning (on C3) hangs the console.

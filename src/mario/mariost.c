@@ -65,6 +65,24 @@
 #include <demo/DEMOPad.h>
 #include "version.h"
 
+#ifdef TARGET_PORT
+// Game-time census (Debug mode, gxthreadstats=N; port3ds/game/gametime.c): charge the time since the last mark to a subsystem.
+#define GTBEGIN()                                \
+    do {                                         \
+        if (port_gt_on != 0 && port_gt_active()) \
+            port_gt_begin();                     \
+    } while (0)
+#define GTM(call, slot)                          \
+    do {                                         \
+        call;                                    \
+        if (port_gt_on > 0)                      \
+            port_gt_mark(slot);                  \
+    } while (0)
+#else
+#define GTBEGIN()
+#define GTM(call, slot) call
+#endif
+
 #define OSIsRestart() ((OSGetResetCode() & 0x80000000) ? TRUE : FALSE)
 
 //.bss
@@ -381,44 +399,47 @@ void marioStMain(void) {
     int i;
 
 #ifdef TARGET_PORT
+    GTBEGIN();
     portAnimPreBegin(1); // animprejob with animprewin=1: from here to the end of camDraw
 #endif
     while (gp->dvdError) {
         OSYieldThread();
     }
     makeKey();
-    seqMain();
-    cardMain();
-    bgMain();
-    shadowMain();
-    animMain();
-    battleMain();
-    camMain();
-    windowMain();
-    mapMain();
-    hitMain();
-    evtmgrMain();
-    mapDisp();
-    marioMain();
-    mobjMain();
-    npcMain();
-    fadeMain();
-    imgMain();
-    lightMain();
-    offscreenMain();
-    itemMain();
-    caseMain();
-    iconMain();
-    extMain();
-    psndMain();
-    winMain();
-    statusWinMain();
-    envMain();
-    countDownMain();
-    nameEntMain();
-    winMgrMain();
-    effMain();
+    GTM((void)0, GT_PRE);
+    GTM(seqMain(), GT_SEQ);
+    GTM(cardMain(), GT_CARD);
+    GTM(bgMain(), GT_BG);
+    GTM(shadowMain(), GT_SHADOW);
+    GTM(animMain(), GT_ANIM);
+    GTM(battleMain(), GT_BATTLE);
+    GTM(camMain(), GT_CAM);
+    GTM(windowMain(), GT_WINDOW);
+    GTM(mapMain(), GT_MAP);
+    GTM(hitMain(), GT_HIT);
+    GTM(evtmgrMain(), GT_EVT);
+    GTM(mapDisp(), GT_MAPDISP);
+    GTM(marioMain(), GT_MARIO);
+    GTM(mobjMain(), GT_MOBJ);
+    GTM(npcMain(), GT_NPC);
+    GTM(fadeMain(), GT_FADE);
+    GTM(imgMain(), GT_IMG);
+    GTM(lightMain(), GT_LIGHT);
+    GTM(offscreenMain(), GT_OFFSCREEN);
+    GTM(itemMain(), GT_ITEM);
+    GTM(caseMain(), GT_CASE);
+    GTM(iconMain(), GT_ICON);
+    GTM(extMain(), GT_EXT);
+    GTM(psndMain(), GT_PSND);
+    GTM(winMain(), GT_WIN);
+    GTM(statusWinMain(), GT_STATUSWIN);
+    GTM(envMain(), GT_ENV);
+    GTM(countDownMain(), GT_COUNTDOWN);
+    GTM(nameEntMain(), GT_NAMEENT);
+    GTM(winMgrMain(), GT_WINMGR);
+    GTM(effMain(), GT_EFF);
     L_gcResetCheck();
+    GTM((void)0, GT_TAIL);
     if (gp->flags & GLOBAL_FLAG_KIOSK) {
         for (i = 0; i < 4; i++) {
             if (gp->dirs[i])
@@ -468,7 +489,8 @@ void marioStMain(void) {
 
 /** Draws the frame through the camera list (camDraw) and clears g_bFirstSmartAlloc after the first drawn frame. */
 void marioStDisp(void) {
-    camDraw();
+    GTBEGIN();
+    GTM(camDraw(), GT_CAMDRAW);
     g_bFirstSmartAlloc = FALSE;
 }
 

@@ -226,7 +226,7 @@ Switches the game reads (space-separated words in `--switches`):
 | `yieldstats=N` | Every N seconds, a `[THREADS]` line: each OS thread's share of baton-holding time, idle yields, and time slept by `yieldsleep` |
 | `shotbottom=N` | Saves the bottom screen as `shots/bNNNNN.ppm` (320x240, at most 60) every N ticks. A tick is a game frame, or a ~16 ms menu poll while the Options menu is open, so it also catches the open menu (the log line says `menu=1` or `menu=0`). Layout: rows 1-2 HUD, rows 3-30 log; a menu open covers all 30 rows, the log goes to a 28-row buffer only, and the close repaints HUD and log from the buffers, changed lines only (`plat/menu.c`) |
 | `crashshot=PREFIX` | Test aid: once the crash screen is drawn, both frame buffers are written as `PREFIX_top.ppm` and `PREFIX_bottom.ppm` (for example `crashshot=shots/crash`). It reads the buffers the CPU drew, so it shows what the console would show |
-| `gpudump=N` | Writes the PICA command lists of every record of game frame N to `sdmc:/3ds/ttyd/gpuhang/dump_f<N>_r<seq>.bin` (raw little-endian u32 words, `_p<k>` for a second list of the same record) and a `.txt` with the record number, the command buffer, vertex and index arena ranges (virtual and physical). Same files as the GPU hang dump, so the same frame can be compared with `tools/port3ds/gpu_cmd_diff.py` (below) |
+| `gpudump=N` | Writes the PICA command lists of every record of game frame N to `sdmc:/3ds/ttyd/gpuhang/dump_f<N>_r<seq>.bin` (raw little-endian u32 words, `_p<k>` for a second list of the same record; every list the GPU runs for the record, flat and in execution order: citro3d splits and the chunk runs of layout K, then the head list, with chunks a list calls spliced in after the call; the `.txt` has `lists=`, `binwords=` and one `piece<i>=` line per list, which `gpu_cmd_diff.py` uses to name the list of a finding; the `.mem` covers the regions all of them read) and a `.txt` with the record number, the command buffer, vertex and index arena ranges (virtual and physical). Same files as the GPU hang dump, so the same frame can be compared with `tools/port3ds/gpu_cmd_diff.py` (below) |
 | `gpuhangtest=N` | Test aid: the render thread stops before `C3D_FrameBegin` of game frame N and never goes on, the console's GPU hang state: the fence timeout dump, the watchdog report with the crash screen and the recovery can be tried in Azahar (`wdog=N` sets the watchdog limit) |
 | `devupdate` / `nodevupdate` | The update server (see `devupdate.c`): `devupdate` forces it on, `nodevupdate` off in a development build. The Select menu's "Update server" row sets the option `devupdate` in `options.txt` (on: the server starts at boot, even in a release build; off: a dev build does not start it); it takes effect at the next launch. Order: relaunched by devupdate, switch `devupdate`, option on, then (dev build, no `nodevupdate`, option not off) |
 | Select menu "Relaunch" | `plat_relaunch`: logs `relaunch requested, args "<switches>"`, saves options, sets the next launch's switches and ends with `plat_quit(1)`. Azahar has no APT chainloader: the log line is the check, and `sdmc:/3ds/ctrdk-emulate-relaunch` makes the library write the args to `sdmc:/3ds/ctrdk-launch-args.txt` for the harness |
@@ -318,6 +318,28 @@ Dolphin (tool) issues found by the sweep:
 
 - **Debug DOL stack overflow (fixed).** A long `padscript` overran the 512-byte line of the debug DOL's `tst_log` when the switches were echoed at boot. The game crashed (invalid reads in `OSDumpContext`) and Dolphin died with SIGILL (`prologue_stg0_00`, the first run). The echo is now cut to 400 characters (`gcdebug.c`). The rerun passes.
 - **Dolphin's Vulkan backend crashes (SIGSEGV)** between frames 1400 and 1720 in `ch3_stg3_06` (`tou_03`) and `ch5_stg5_10` (`muj_20`): 3 times out of 3 and 2 out of 2. The same `tou_03` run with the Null backend (no shots) runs through, and its state equals the port's through frame 1800. `story_sweep.py` now repeats a failed shot run without shots, so the state is still compared.
+
+### Prologue scene (`prologue`)
+
+The new-game prologue on aaa_00 (room-to-map crossfade and page curl at about game frames 3880-4120, logo and ocean
+about 4300-5100, ship about 6400-8300). It is a named scene in `tools/port3ds/gx_perf_ab.py` (`SCENES["prologue"]`, so
+`determ_ab.py`, `gx_perf_ab.py` and scripts that import `SCENES` accept it). The switches are
+`map=aaa_00,prologue padscript=wait*1450,a*3,wait*57,...`: A from frame 1450, 3 frames of A every 60.
+A run takes about 170 s to frame 4300 (use `--long`; one Azahar at a time).
+
+```
+# vramtable=1 against 0 over the copy-target scene: a shot every 8 frames, 3880..4256
+python3 tools/port3ds/determ_ab.py --build build/3ds/game-dev/ttyd.3dsx --stall 0 \
+  --a "vramtable=0 vramstats=30 copystats=30" --b "vramtable=1 vramstats=30 copystats=30" \
+  --scenes prologue --first 3880 --count 48 --stride 8 --long 450
+# counters (fog fallback line, copy-target slot lines): frames to 8400 cover the logo, ocean and ship scenes
+python3 tools/port3ds/run_azahar.py --build build/3ds/game-dev/ttyd.3dsx --log 3ds/ttyd/latest.log --frames 8400 \
+  --long 1200 --stall 0 --switches "<SCENES['prologue']> gxthreadstats=30 vramtable=1 vramstats=30"
+```
+
+`determ_ab.py --stride N` takes a shot every N frames (`shots=N`); `--first` should be a multiple of N.
+The `gxthread   fog:` line (Debug mode, `gxthreadstats=N`, no switch) gives per frame the draws with a valid GX fog:
+how many used the ramp stage and how many fell back to the PICA fog (3 texture units, no free TEV stage, `gxfogramp=0`).
 
 ### Crashes, svcBreak and hangs
 
@@ -463,7 +485,7 @@ Cost when off is the check in the hot path; "on" is the cost with the switch giv
 | `gxthreadstats`, `vramstats`, `jobstats`, `stereostats`, `sdstats`, `texstats`, `texcensus`, `ndspstats`, `yieldstats`, `cardstats`, `loadprof` | various | the counters are a few adds per call or per frame; the report is gated on `s_*_every` | one log block per N frames | sane |
 | Verify modes `gxcache=2`, `gxbatch=2`, `gxrecfuse=2`, `gxone=2` (dirty-class verify), `gxdirect=2`, `gxonehop=2`, `gxvsh_check`, `texverify`, `jobcheck`, `gxbbox_verify` | gx, `plat/gpu.c` | an int compare with 2 at the decision points | full second decode/build and compare | sane |
 | `gpudrawcut`/`gpudrawskip` filter | `plat/gpu.c` render loop, per draw | a call to `plat_gpudump_draw_filter` per draw (inlined by LTO only) | | fixed: inline test of `plat_gpudump_filter_on`, the call only with a filter set (`render_record` 136 bytes smaller) |
-| `gpudump` record note | `plat/gpudump.c`, per record | `GPUCMD_GetBuffer` and a 40-byte copy | files for one frame | kept: the hang dump needs the last list |
+| `gpudump` record note | `plat/gpudump.c`, per record | `GPUCMD_GetBuffer` and a 40-byte copy and the lists `GX_ProcessCommandList` was given (up to 64 pointer and size pairs, about 540 bytes) | files for one frame | kept: the hang dump needs the last list |
 | Fence phase markers `s_rphase`, `s_rseq`, `s_gmark` | `plat/gpu.c` | one volatile store each | | kept (hang diagnosis, GPU reset) |
 | `gpuhangtest`, `gpuhangrecover` | `plat/gpu.c` | one compare per record | | sane |
 | PMU spans | `plat/pmu.c`, per translator batch and per present | a call and an atomic load | counter reads | sane. `TTYD_RETAIL`: inline no-ops |

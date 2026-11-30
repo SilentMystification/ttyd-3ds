@@ -48,6 +48,10 @@
 #include "plat/job.h"
 #include "plat/memstable.h"
 #include "plat/plat.h"
+#include "port3ds/mapcost.h"
+/* mapcost (Debug mode): laps inside gx_dlcache_run_lists' batch code, only while that call runs in a map callback */
+#define s_mc_rl mc_rl
+#define MCRL(b) mc_lap_rl(b)
 
 #define DLC_ENTRIES 16384
 #define DLC_BUCKETS 8192
@@ -1292,11 +1296,13 @@ static inline __attribute__((always_inline)) int bat_open_body(Batch* b) {
         }
         b->dec_epoch = gx_vsh_dec_epoch;
     }
+    MCRL(MC_B_CHK);
     if (!gx_draw_batch_begin(b->unit_attr, BIDX(b), m[0].list, m[0].nbytes, &s_e[m[0].eidx].vsh_rec, &s_act_group,
                              &s_act_cull)) {
         fail = OF_BEGIN;
         goto no;
     }
+    MCRL(MC_B_BEGIN);
     if (s_bat_prev != NULL && s_bat_prev != b) {
         s_bat_prev->succ = (u16)BIDX(b);
     }
@@ -1406,7 +1412,9 @@ static inline __attribute__((always_inline)) void bat_close_body(void) {
     if (s_chunk_on && !drawn && b->chunk == 0 && p == b->n) {
         bat_chunk_build(b);
     }
+    MCRL(MC_B_CHUNK);
     gx_draw_batch_end(s_act_group, p, m[p - 1].verts_end, idx_end);
+    MCRL(MC_B_END);
     s_st.hits += p;
     s_st.trusted += p;
     s_st.hit_verts += m[p - 1].verts_end;
@@ -1791,12 +1799,15 @@ int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u3
     if (!b->live || !bat_is_lists(b, lists, sizes, n)) {
         return 0;
     }
+    s_mc_rl = mc_act; /* mapcost: laps inside the batch code only while this call runs */
     if (s_act != NULL) {
         bat_close();
     }
     form_end();
     gx_batch_pending = 0;
+    MCRL(MC_B_PREV);
     if (!bat_open(b)) {
+        s_mc_rl = 0;
         return 0;
     }
     if (s_bat_on == 2) {
@@ -1808,6 +1819,8 @@ int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u3
     s_st.calls += n;
     bat_close();
     gx_batch_pending = 0;
+    MCRL(MC_B_REST);
+    s_mc_rl = 0;
     return 1;
 }
 

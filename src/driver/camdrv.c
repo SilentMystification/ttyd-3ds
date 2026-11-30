@@ -2,6 +2,8 @@
 // projection and view matrices, and the per-frame camera update.
 #ifdef TARGET_PORT
 #include "port3ds/gamepar.h"
+#else
+#define GT2(id, call) call
 #endif
 #include "driver/camdrv.h"
 #include "driver/mapdrv.h"
@@ -366,8 +368,8 @@ void camDraw(void) {
 #ifdef TARGET_PORT
     portAnimPreBegin(0); // animprejob: pose evaluation on job worker 0 during the draw
 #endif
-    camLetterBox();
-    dispSort();
+    GT2(GT2_CAMLETTER, camLetterBox());
+    GT2(GT2_DISPSORT, dispSort());
     for (cameraId = 0; cameraId < CAMERA_MAX; cameraId++) {
         CameraEntry* camera = camPtrTbl[cameraId];
         if (!(camera->flags & CAM_FLAG_HIDDEN)) {
@@ -380,14 +382,14 @@ void camDraw(void) {
                 MTXPerspective(camera->projection, camera->fovY, camera->aspect, camera->near, camera->far);
             }
             GXSetProjection(camera->projection, camera->projType);
-            dispDraw(cameraId);
-            sysDummyDraw(camera->view);
+            GT2(GT2_DISPDRAW, dispDraw(cameraId));
+            GT2(GT2_SYSDUMMY, sysDummyDraw(camera->view));
         }
     }
 #ifdef TARGET_PORT
-    portAnimPreEnd(); // poses the draw did not evaluate get their state back
+    GT2(GT2_ANIMPREEND, portAnimPreEnd()); // poses the draw did not evaluate get their state back
 #endif
-    dispReInit();
+    GT2(GT2_DISPREINIT, dispReInit());
 }
 
 /**

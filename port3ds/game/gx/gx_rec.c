@@ -49,6 +49,7 @@
 #include <string.h>
 
 #include "port3ds/gx_ret.h"
+#include "port3ds/mapcost.h"
 #include "gx_internal.h"
 #include "gx_lobj.h"
 #include "plat/memstable.h"
@@ -952,6 +953,18 @@ int gx_dd_apply_same(u32 id, const u32* w, u32 n) {
         return 1;
     }
     return 0;
+}
+
+/* gxown census (Debug only): 1 the dedup table already holds call `id` with these words, 0 it did not (they are
+ * noted now), -1 the table has no slot for the call. The same table the setters use with gxstatededup: with the
+ * switch off, only the census feeds it. */
+int gx_dd_probe(u32 id, const u32* w, u32 n) {
+    if (s_dda == NULL) {
+        return -1;
+    }
+    int sl = n != 0 && n <= DD_WORDS ? dd_slot(id, w) : -1;
+    int same = dd_same(s_dda, s_dda_gen, id, w, n);
+    return sl < 0 ? -1 : same;
 }
 
 void gx_dd_apply_forget(void) {
@@ -2093,6 +2106,7 @@ void gx_rec_frame(void) {
     s_dda_skipped = s_dda_calls = 0;
     gx_tev_memo_log(f);
     gx_bbox_stats_log(f);
+    gx_fog_stats_log(f);
     if (s_fuse) {
         PLOG_I("gxrecfuse frame %lu: per frame vtxdesc %lu calls, %lu flushes, %lu recorded | state lists %lu fused "
                "(%lu calls, %lu recorded), %lu the old way (vtxdesc %lu, more bytes %lu, other calls %lu), %lu decoded "
@@ -2118,7 +2132,9 @@ void gx_rec_frame(void) {
         gx_ph_log(s_frame_no, f);
     }
     gx_dirty_log(f);
+    gx_memo_log(f); /* npcmemo */
     gx_ret_log(f); /* nmap */
+    mc_log(f);     /* map draw cost timers (Debug mode) */
     gx_fifo_log(f);
     gx_immdirect_log(f);
     gx_nobj_log(f);
@@ -2160,6 +2176,7 @@ void gx_rec_init(void) {
     }
     /* gxthreadstats=N: only these counters (a tick read per fence and frame), without gxstats' per-call timers */
     s_stats_every = (u32)plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0));
+    mc_init(); /* map draw cost timers: Debug mode and gxthreadstats */
     s_fence_release = plat_switch_int("gxthreadrel", 1) != 0;
     s_split = plat_switch_int("gxthreadsplit", 1) != 0;
     s_pipeline = plat_switch_int("gxpipeline", 0) != 0;

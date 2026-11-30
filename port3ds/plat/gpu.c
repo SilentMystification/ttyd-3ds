@@ -52,6 +52,8 @@ static int s_efb608;          /* switch efb608 */
  * and the GPU never touches them: draws are scissored to the window (s_clip_y0/y1), the present is scissored to the
  * picture, the copies, captures and stereo read the window only. Depth D24 (2): stencil is never used. */
 static int s_efbpack;
+static int s_vtable; /* switch vramtable: the fixed VRAM table (memplace.c); implies efbpack=2 */
+static PlatVramFixed s_vfixed; /* what efb_pack_create took, for the table */
 #define EFB_WIN_Y0 88  /* (96 - 1) rounded down to 8 */
 #define EFB_WIN_Y1 712 /* (96 + 608 + 1) rounded up to 8 */
 static int s_clip_y0 = 0, s_clip_y1 = 800; /* viewport rows the scissor clamps to: the allocated rows */
@@ -251,6 +253,8 @@ typedef struct {
     u8 via_scratch; /* a copy target in linear memory, filled through the VRAM scratch target */
     u8 dt_busy;     /* texdt: transfer jobs (queued, in flight or being verified) that use this memory: not freed meanwhile */
     u8 pooled;      /* the data is the big-texture pool (tex_init_lin), not citro3d's allocation */
+    u8 ct_table;    /* vramtable: a copy target's memory is a slot of the fixed VRAM table, not citro3d's allocation */
+    u8 ct_vram;     /* a copy target whose memory is VRAM (a table slot or citro3d's) */
     u32 free_after_frame;
     C3D_RenderTarget* target;
 } TexSlot;
@@ -1524,12 +1528,45 @@ static bool tex_init_lin(TexSlot* t, u32 width, u32 height, u32 fmt) {
     return true;
 }
 
+/* Live copy targets by where their memory is (index 1: VRAM): count and bytes, for the vramstats lines. */
+static u32 s_ct_n[2], s_ct_bytes[2];
+
+void plat_gpu_ct_live(uint32_t* vram_n, uint32_t* vram_bytes, uint32_t* lin_n, uint32_t* lin_bytes) {
+    *vram_n = __atomic_load_n(&s_ct_n[1], __ATOMIC_RELAXED);
+    *vram_bytes = __atomic_load_n(&s_ct_bytes[1], __ATOMIC_RELAXED);
+    *lin_n = __atomic_load_n(&s_ct_n[0], __ATOMIC_RELAXED);
+    *lin_bytes = __atomic_load_n(&s_ct_bytes[0], __ATOMIC_RELAXED);
+}
+
+static void ct_account(const TexSlot* t, int dir) {
+    int v = t->ct_vram != 0;
+    if (dir > 0) {
+        __atomic_add_fetch(&s_ct_n[v], 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&s_ct_bytes[v], t->tex.size, __ATOMIC_RELAXED);
+    } else {
+        __atomic_sub_fetch(&s_ct_n[v], 1, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&s_ct_bytes[v], t->tex.size, __ATOMIC_RELAXED);
+    }
+}
+
+/* The texture's memory back: a copy target's table slot, else C3D_TexDelete. */
+static void tex_data_delete(TexSlot* t) {
+    if (t->is_target) {
+        ct_account(t, -1);
+    }
+    if (t->ct_table) {
+        plat_vtable_ct_free(t->tex.data);
+    } else {
+        C3D_TexDelete(&t->tex);
+    }
+}
+
 /* C3D_TexDelete, or the pool back. s_tex_lock held. */
 static void tex_delete_locked(TexSlot* t) {
     if (t->pooled) {
         s_pool_busy = 0;
     } else {
-        C3D_TexDelete(&t->tex);
+        tex_data_delete(t);
     }
 }
 
@@ -1583,7 +1620,7 @@ static void reap_targets(void) {
             RPHASE(5);
             C3D_RenderTargetDelete(t->target);
             RPHASE(4);
-            C3D_TexDelete(&t->tex);
+            tex_data_delete(t);
             memset(t, 0, sizeof(*t));
         }
     }
@@ -2001,6 +2038,9 @@ static void dt_reap(void) {
 
 /* VRAM budget helpers (copy targets): the largest block vramAlloc can still give. */
 static u32 vram_largest_kb(void) {
+    if (s_vtable) {
+        return 0; /* the VRAM table owns all VRAM; probing with vramAlloc would break its rule */
+    }
     for (u32 kb = 3072; kb >= 64; kb -= 64) {
         void* p = vramAlloc(kb * 1024);
         if (p != NULL) {
@@ -2087,6 +2127,13 @@ static int efb_pack_create(int depth24) {
     s_clip_y0 = EFB_WIN_Y0;
     s_clip_y1 = EFB_WIN_Y1;
     s_depth24 = depth24;
+    s_vfixed.efb_color = c;
+    s_vfixed.efb_color_bytes = csize;
+    s_vfixed.efb_depth = d;
+    s_vfixed.efb_depth_bytes = dsize;
+    s_vfixed.screen = scr;
+    s_vfixed.screen_bytes = scr_bytes;
+    s_vfixed.scratch_bytes = SCRATCH_BYTES;
     PLOG_I("efbpack=%d: EFB colour %lu KB at %p (view %p), depth %s %lu KB at %p (view %p), screen at %p", depth24 ? 2 : 1,
            (unsigned long)(csize >> 10), (void*)c, (void*)cb, depth24 ? "D24" : "D24S8", (unsigned long)(dsize >> 10),
            (void*)d, (void*)db, (void*)scr);
@@ -2111,8 +2158,28 @@ uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fm
     if (s_vramfail < 0) {
         s_vramfail = plat_switch_int("vramfail", 0);
     }
-    if (s_vramfail != 1 && C3D_TexInitVRAM(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
+    if (s_vramfail != 1 && s_vtable) {
+        /* vramtable: a fixed slot of the table (memplace.c), a texture object over it as citro3d's VRAM init makes */
+        u32 bytes = width * height * c3d_fmt_bits(fmt) / 8u;
+        void* mem = plat_vtable_ct_alloc(bytes);
+        if (mem != NULL) {
+            memset(&t->tex, 0, sizeof(t->tex));
+            t->tex.data = mem;
+            t->tex.fmt = (GPU_TEXCOLOR)fmt;
+            t->tex.width = (u16)width;
+            t->tex.height = (u16)height;
+            t->tex.size = bytes;
+            t->ct_table = 1;
+            t->ct_vram = 1;
+            t->is_target = 1;
+            ct_account(t, 1);
+            return h;
+        }
+        plat_vt_note_target(&t->tex); /* the linear init below is a copy target, not a texture for the tier */
+    } else if (s_vramfail != 1 && C3D_TexInitVRAM(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
         t->is_target = 1;
+        t->ct_vram = 1;
+        ct_account(t, 1);
         return h;
     }
     PLOG_W("gpu: no VRAM for a %lux%lu copy target, format %lu (%lu KB): free %lu KB, largest block %lu KB%s",
@@ -2129,6 +2196,7 @@ uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fm
     GSPGPU_FlushDataCache(t->tex.data, t->tex.size);
     t->is_target = 1;
     t->via_scratch = s_scratch_mem != NULL;
+    ct_account(t, 1);
     return h;
 }
 
@@ -2792,7 +2860,8 @@ static inline void vunif_u(VUnif* u, int id, float x, float y, float z, float w)
  * rows hold only 0 and +-1, so composing them on the CPU is exact (a row is
  * picked and maybe negated). A second eye pass would compose its clip-space
  * offset here too, from the same record. */
-static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c);
+static void vsh_const_rows_m(VUnif* u, const PlatGpuVshConst* c, u32 mask);
+static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) { vsh_const_rows_m(u, c, PLAT_VSH_R_ALL); }
 static void vsh_apply_const(const PlatGpuVshConst* c) {
     vsh_const_rows(&s_vr, c);
     if (s_uloc_lit >= 0) {
@@ -2805,7 +2874,7 @@ static void vsh_apply_const(const PlatGpuVshConst* c) {
     }
 }
 
-static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) {
+static void vsh_const_rows_m(VUnif* u, const PlatGpuVshConst* c, u32 mask) {
     /* each rotation row holds one +-1 and zeros (rot_rows): the row is 0.0f + (+-1 * a clip row), which the
      * general sum below the old loop made, term for term */
     static int s_rr_rot = -1, s_rr_i[2];
@@ -2823,30 +2892,39 @@ static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) {
         }
         s_rr_rot = s_rot;
     }
-    for (int k = 0; k < 2; k++) {
-        const float* src = c->clip[s_rr_i[k]];
-        float sg = s_rr_s[k];
-        float row[4];
-        for (int j = 0; j < 4; j++) {
-            row[j] = 0.0f + sg * src[j];
+    if (mask & PLAT_VSH_R_CLIP) {
+        for (int k = 0; k < 2; k++) {
+            const float* src = c->clip[s_rr_i[k]];
+            float sg = s_rr_s[k];
+            float row[4];
+            for (int j = 0; j < 4; j++) {
+                row[j] = 0.0f + sg * src[j];
+            }
+            vunif(s_uloc_clip + k, row[0], row[1], row[2], row[3]);
         }
-        vunif(s_uloc_clip + k, row[0], row[1], row[2], row[3]);
+        vunif(s_uloc_clip + 2, c->clip[2][0], c->clip[2][1], c->clip[2][2], c->clip[2][3]);
+        vunif(s_uloc_clip + 3, c->clip[3][0], c->clip[3][1], c->clip[3][2], c->clip[3][3]);
     }
-    vunif(s_uloc_clip + 2, c->clip[2][0], c->clip[2][1], c->clip[2][2], c->clip[2][3]);
-    vunif(s_uloc_clip + 3, c->clip[3][0], c->clip[3][1], c->clip[3][2], c->clip[3][3]);
-    for (int i = 0; i < 9; i++) {
-        vunif(s_uloc_texrow + i, c->tex[i][0], c->tex[i][1], c->tex[i][2], c->tex[i][3]);
-    }
-    for (int i = 0; i < 3; i++) {
-        vunif(s_uloc_tgsrc + i, c->tgsrc[i][0], c->tgsrc[i][1], c->tgsrc[i][2],
-                      c->tgsrc[i][3]);
-    }
-    vunif(s_uloc_clrmix, c->clrmix[0], c->clrmix[1], c->clrmix[2], c->clrmix[3]);
-    vunif(s_uloc_matclr, c->matclr[0], c->matclr[1], c->matclr[2], c->matclr[3]);
-    vunif(s_uloc_postf, c->postf[0], c->postf[1], c->postf[2], c->postf[3]);
-    if (c->postf[3] != 0.0f) { /* else the shader does not read them */
+    if (mask & PLAT_VSH_R_TEX) {
         for (int i = 0; i < 9; i++) {
-            vunif(s_uloc_post + i, c->post[i][0], c->post[i][1], c->post[i][2], c->post[i][3]);
+            vunif(s_uloc_texrow + i, c->tex[i][0], c->tex[i][1], c->tex[i][2], c->tex[i][3]);
+        }
+    }
+    if (mask & PLAT_VSH_R_TGSRC) {
+        for (int i = 0; i < 3; i++) {
+            vunif(s_uloc_tgsrc + i, c->tgsrc[i][0], c->tgsrc[i][1], c->tgsrc[i][2], c->tgsrc[i][3]);
+        }
+    }
+    if (mask & PLAT_VSH_R_CLR) {
+        vunif(s_uloc_clrmix, c->clrmix[0], c->clrmix[1], c->clrmix[2], c->clrmix[3]);
+        vunif(s_uloc_matclr, c->matclr[0], c->matclr[1], c->matclr[2], c->matclr[3]);
+    }
+    if (mask & PLAT_VSH_R_POST) {
+        vunif(s_uloc_postf, c->postf[0], c->postf[1], c->postf[2], c->postf[3]);
+        if (c->postf[3] != 0.0f) { /* else the shader does not read them */
+            for (int i = 0; i < 9; i++) {
+                vunif(s_uloc_post + i, c->post[i][0], c->post[i][1], c->post[i][2], c->post[i][3]);
+            }
         }
     }
 }
@@ -2933,7 +3011,8 @@ static void vsh_apply_layout(const void* stream, u32 layout, C3D_AttrInfo* ai, C
     for (int i = 0; i < n; i++) {
         int a = order[i];
         if (a == 0) {
-            AttrInfo_AddLoader(ai, 0, (layout & PLAT_VSH_POS_S16) ? GPU_SHORT : GPU_FLOAT, 3);
+            AttrInfo_AddLoader(ai, 0, (layout & PLAT_VSH_POS_S16) ? GPU_SHORT : GPU_FLOAT,
+                              (layout & PLAT_VSH_POS_S16) && !plat_vsh_stride_old ? 4 : 3);
         } else if (a == 1) {
             AttrInfo_AddLoader(ai, 1, GPU_UNSIGNED_BYTE, 4);
         } else if (a == 5) {
@@ -4111,9 +4190,8 @@ static void oh_op(s32 lit, s32 lcount) {
     s_ost.ops++;
 }
 
-static void oh_const(const PlatGpuVshConst* c) {
-    oh_event();
-    vsh_const_rows(&s_vg, c);
+static int s_oc_rot = -1; /* s_rot when oh_const last made rows (plat_gpu_vsh_const_d) */
+static void oh_const_lit(const PlatGpuVshConst* c) {
     if (s_uloc_lit >= 0) {
         s32 lit = (c->flags & PLAT_VSH_LIT) != 0;
         if (lit != s_om.lit) {
@@ -4122,6 +4200,70 @@ static void oh_const(const PlatGpuVshConst* c) {
         }
     }
 }
+
+static void oh_const(const PlatGpuVshConst* c) {
+    oh_event();
+    vsh_const_rows(&s_vg, c);
+    s_oc_rot = s_rot;
+    oh_const_lit(c);
+}
+
+static struct {
+    u32 checks, bad;
+} s_vcd;
+static VUnif s_vcd_snap, s_vcd_a;
+
+static int s_fast; /* switch nmapfast (the game's): shortcuts that leave the words written as they were */
+void plat_gpu_set_fast(int on) { s_fast = on; }
+
+uint32_t plat_gpu_vsh_const_id(void) { return s_last_vconst_valid ? s_last_vconst_id : 0; }
+void plat_gpu_vsh_const_verify(uint32_t* checks, uint32_t* bad) {
+    *checks = s_vcd.checks;
+    *bad = s_vcd.bad;
+}
+
+void plat_gpu_vsh_const_d(const PlatGpuVshConst* c, uint32_t id, uint32_t from, uint32_t changed, int verify) {
+    if (s_onehop != 1 || !s_last_vconst_valid || from == 0 || from != s_last_vconst_id || id == 0 || s_oc_rot != s_rot) {
+        plat_gpu_vsh_const(c, id);
+        return;
+    }
+    if (id == s_last_vconst_id) {
+        return; /* the same block: plat_gpu_vsh_const would scan it and return */
+    }
+    if (s_finite_on) {
+        enum { TEXW = sizeof(c->tex) / 4, TGW = sizeof(c->tgsrc) / 4, CW = (sizeof(c->clrmix) + sizeof(c->matclr)) / 4,
+               PW = (sizeof(c->post) + sizeof(c->postf)) / 4 };
+        if (((changed & PLAT_VSH_R_CLIP) && vsh_words_bad((const u32*)c->clip, 16, 0xBFu)) ||
+            ((changed & PLAT_VSH_R_TEX) && vsh_words_bad((const u32*)c->tex, TEXW, 0xFFu)) ||
+            ((changed & PLAT_VSH_R_TGSRC) && vsh_words_bad((const u32*)c->tgsrc, TGW, 0xFFu)) ||
+            ((changed & PLAT_VSH_R_CLR) && vsh_words_bad((const u32*)c->clrmix, CW, 0xFFu)) ||
+            ((changed & PLAT_VSH_R_POST) && vsh_words_bad((const u32*)c->post, PW, 0xFFu))) {
+            plat_gpu_vsh_const(c, id); /* a bad block: the full path makes it safe */
+            return;
+        }
+    }
+    s_last_vconst = *c;
+    s_last_vconst_id = id;
+    s_stats_frame.vsh_consts++;
+    oh_event();
+    if (verify) {
+        s_vcd_snap = s_vg;
+        vsh_const_rows_m(&s_vg, c, changed);
+        s_vcd_a = s_vg;
+        s_vg = s_vcd_snap;
+        vsh_const_rows_m(&s_vg, c, PLAT_VSH_R_ALL);
+        s_vcd.checks++;
+        if (memcmp(&s_vcd_a, &s_vg, sizeof(VUnif)) != 0 && s_vcd.bad++ < 8) {
+            PLOG_E("nmapfast verify: uniform rows differ (changed parts 0x%lx, block %lu from %lu)", (unsigned long)changed,
+                   (unsigned long)id, (unsigned long)from);
+        }
+    } else {
+        vsh_const_rows_m(&s_vg, c, changed);
+    }
+    s_oc_rot = s_rot;
+    oh_const_lit(c);
+}
+
 
 static void oh_light(const PlatGpuVshLight* l) {
     oh_event();
@@ -5336,8 +5478,10 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
         s_om.v_layout = d[nd - 1].layout;
         s_om.v_cull = cull;
         /* the rows now as the chunk left them: the last scales, not pending */
-        vsh_scales_rows(&s_vg, d[nd - 1].scales);
-        s_om.v_scales = d[nd - 1].scales;
+        if (!s_fast || d[nd - 1].scales != s_om.v_scales) { /* (equal: the rows are in s_vg already, nothing to set) */
+            vsh_scales_rows(&s_vg, d[nd - 1].scales);
+            s_om.v_scales = d[nd - 1].scales;
+        }
         for (int k = 0; k < 3; k++) {
             s_vg.pend[k] &= ~s_ck.smask[k];
         }
@@ -6645,11 +6789,15 @@ void plat_gpu_pace_vblank(u64 now) {
     s_pace_pub.games = games;
     s_pace_pub.lat_avg_us = lat_avg;
     s_pace_pub.lat_max_us = (u32)(s_pv.lat_max / us);
+    PlatWake wg, wr;
+    plat_vblank_wake_take(&wg, &wr);
     PLOG_I("pace %d: 60 vblanks: shown %lu repeats %lu dropped %lu | game frames %lu | frame end to screen avg %lu "
-           "max %lu us | render waits per vblank: gpu %lu us, vblank %lu us (%lu waits) | gpu avg %lu us",
+           "max %lu us | render waits per vblank: gpu %lu us, vblank %lu us (%lu waits) | gpu avg %lu us | wake g %lu/%lu/%lu r %lu/%lu/%lu", /* game and render thread: avg us / max us / wakes over 1 ms */
            s_pacing, (unsigned long)s_pv.shown, (unsigned long)s_pv.repeats, (unsigned long)s_pv.dropped,
            (unsigned long)games, (unsigned long)lat_avg, (unsigned long)(s_pv.lat_max / us),
-           (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws, (unsigned long)gpu_avg);
+           (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws, (unsigned long)gpu_avg,
+           (unsigned long)wg.avg_us, (unsigned long)wg.max_us, (unsigned long)wg.late,
+           (unsigned long)wr.avg_us, (unsigned long)wr.max_us, (unsigned long)wr.late);
     u32 keep = s_pv.shown_through;
     u64 gkeep = s_pv.gpu_sum0;
     memset(&s_pv, 0, sizeof(s_pv));
@@ -8586,7 +8734,10 @@ void plat_gpu_place_manifest(void) {
     }
 }
 
+int plat_vsh_stride_old; /* switch vstrideold, see gpu.h */
+
 void plat_gpu_init(void) {
+    plat_vsh_stride_old = plat_switch_int("vstrideold", 0) != 0;
     s_gpuclean = plat_switch_int("gpuclean", 0) != 0;
     s_gpustore = s_gpuclean || plat_switch_int("gpustore", 0) != 0;
     s_peekinval = plat_switch_int("peekinval", 0) != 0;
@@ -8628,8 +8779,23 @@ void plat_gpu_init(void) {
     if (s_efbpack < 0 || s_efbpack > 2) {
         s_efbpack = 0;
     }
+    s_vtable = plat_vtable_wanted();
+    if (s_vtable && s_efb608) {
+        PLOG_W("vramtable: off (efb608 has no packed layout)");
+        s_vtable = 0;
+    }
+    if (s_vtable) {
+        if (s_efbpack != 2) {
+            PLOG_I("vramtable=1: efbpack=2 assumed (was %d)", s_efbpack);
+        }
+        s_efbpack = 2;
+    }
     if (s_efbpack && !efb_pack_create(s_efbpack == 2)) {
         s_efbpack = 0;
+        if (s_vtable) {
+            PLOG_W("vramtable: off (the packed EFB layout failed)");
+            s_vtable = 0;
+        }
     }
     if (!s_efbpack) {
         s_efb = C3D_RenderTargetCreate(TARGET_W, TARGET_H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
@@ -8736,7 +8902,17 @@ void plat_gpu_init(void) {
     stereo_init(&si);
     /* gpuplace: the VRAM the fixed targets leave, less the copy targets' reserve (vramtexreserve, as vramtex), is the
      * VRAM tier's budget */
-    {
+    if (s_vtable) {
+        /* the fixed VRAM table: from here nothing allocates VRAM (copy targets, stereo and the texture tier take their
+         * blocks from it); the memplace VRAM tier stays closed */
+        stereo_vram_need(&s_vfixed.stereo_right_bytes, &s_vfixed.stereo_dtarget_bytes);
+        if (plat_vtable_build(&s_vfixed)) {
+            stereo_vram_set(plat_vtable_stereo(0), plat_vtable_stereo(1));
+        } else {
+            s_vtable = 0;
+        }
+    }
+    if (!s_vtable) {
         u32 free_now = vramSpaceFree(), reserve = (u32)plat_switch_int("vramtexreserve", 512) << 10;
         plat_memplace_vram_open(free_now > reserve ? free_now - reserve : 0);
     }

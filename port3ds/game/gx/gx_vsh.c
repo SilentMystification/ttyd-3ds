@@ -525,6 +525,9 @@ void gx_vsh_stream_fill(const GxVshPrep* p, const GxVertex* v, u32 nv, const GxD
             for (int j = 0; j < 3; j++) {
                 put_s16(o + off[0] + 2 * j, v[i].pos[j], psc);
             }
+            if (!plat_vsh_stride_old) {
+                put_s16(o + off[0] + 6, 1.0f, 1.0f); /* w = 1 (the shader scales xyz only) */
+            }
         } else {
             memcpy(o + off[0], v[i].pos, 12);
         }

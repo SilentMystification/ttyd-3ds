@@ -25,13 +25,20 @@
 enum { GOE_LIST, GOE_COPY, GOE_GET, GOE_BBOX, GOE_FENCE, GOE_COUNT };
 #define GX_REC_FAST_OWN 4u
 void gx_own_init(void);
-void gx_own_set(unsigned id, const void* ra);  /* a setter (REC_* id) called by the game */
+void gx_own_set(unsigned id, const void* ra, const u32* w, unsigned n); /* a setter (REC_* id) called by the game, with its words */
 void gx_own_ev(unsigned ev, const void* ra);   /* a GOE_* event */
 void gx_own_prim(const void* ra, unsigned nverts, unsigned slots); /* GXEnd (or an open primitive closed) */
 void gx_own_list_end(unsigned kind, unsigned fused); /* gx_call_list returned: s_list_kind, gxsdl took a run */
 void gx_own_lprim(unsigned nverts);                  /* a primitive decoded inside a list */
 void gx_own_frame(void);                             /* GXCopyDisp */
 extern unsigned gx_stat_cpu_draws;                   /* CPU-path draws (gx_draw.c), part of gx_stat_draws */
+/* a setter hook with the call's words (the census reads them: redundancy, material signatures) */
+#define GX_OWN_SET_W(id, ...)                                                                \
+    do {                                                                                     \
+        const u32 ow_[] = {__VA_ARGS__};                                                     \
+        gx_own_set(REC_##id, __builtin_return_address(0), ow_, sizeof(ow_) / sizeof(ow_[0])); \
+    } while (0)
+#define GX_OWN_SET_0(id) gx_own_set(REC_##id, __builtin_return_address(0), NULL, 0)
 #define GX_OWN_EV(ev)                                                  \
     do {                                                               \
         if (__builtin_expect(gx_own_on, 0)) {                          \
@@ -216,6 +223,7 @@ extern u64 gx_vdesc_ver[2];
  * gx_opt_dirty: 1; 2 (gxone=2 raises it) also makes every rebuild in full and compares (the kept PICA state, the
  * transform's flags, the uniform block): `gxdirty verify` lines. */
 extern int gx_opt_dirty;
+extern int gx_nmapfast; /* switch nmapfast (gx_ret.c): the native map parts' shortcuts */
 extern u32 gx_dirty;
 /* Switch gxone (GX native step 2, docs/PORT_3DS_GX_NATIVE.md): 1 the dirty classes are interned by their GX bytes at
  * the draw boundary and the back end gets their ids (plat_gpu_set_state_one); 2 as 1 plus the back end's and
@@ -233,6 +241,7 @@ enum {
     GXD_ALL = 0x7Fu
 };
 void gx_dirty_log(u32 frames); /* the gxthreadstats gxdirty line */
+void gx_memo_log(u32 frames);  /* the gxthreadstats npcmemo lines (gx_memo.c) */
 extern u32 gx_build_serial; /* bumped by every build of the PICA state (a build clears the dirty bits it used) */
 
 /* ---- gx_draw.c: class records (switch nmap, stage 1b; gx_ret.c is the only user) ----
@@ -397,6 +406,7 @@ void gx_rec_state_list(const void* list, u32 nbytes); /* a list the game built h
 extern int gx_opt_statecache;
 extern int gx_opt_statededup; /* switch gxstatededup (default 0): the early return of unchanged state calls */
 int gx_dd_apply_same(u32 id, const u32* w, u32 n);
+int gx_dd_probe(u32 id, const u32* w, u32 n); /* gxown census: same / changed / no slot (1 / 0 / -1) */
 void gx_dd_apply_forget(void); /* `gx` was changed behind the setters (gx_state_init) */
 void gx_tev_memo_log(u32 frames);
 
@@ -523,6 +533,8 @@ void gx_bbox_counts(u32* reads, u32* mism);
 extern void** gx_bbx_hint;     /* set before gx_draw_vsh: the cache entry's box record (switch gxbbox) */
 void gx_bbx_free(void* p);
 void gx_bbox_stats_log(u32 frames); /* the gxthreadstats bbox line */
+extern u32 gx_stat_fog_sets;          /* GXSetFog calls with a fog type, since the last fog line */
+void gx_fog_stats_log(u32 frames);  /* the gxthreadstats fog line (Debug mode) */
 /* Decodes a GameCube-format texture to RGBA8 (row-major). */
 void gx_tex_decode_rgba8(const u8* src, u32 w, u32 h, u32 fmt, const u16* tlut, u32 tlut_fmt, u8* out);
 

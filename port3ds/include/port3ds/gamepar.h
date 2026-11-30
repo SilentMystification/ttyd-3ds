@@ -81,4 +81,57 @@ void portAnimPreBegin(int where); /* 0 camDraw start, 1 marioStMain start */
 void portAnimPreEnd(void);        /* camDraw end */
 void portAnimPreFrame(u32 frame); /* [ANIMPREJOB] totals every 120 frames */
 
+/* ---- Game-time census (Debug mode only; gxthreadstats=N): per-subsystem timers on the game thread ----
+ * port3ds/game/gametime.c. marioStMain marks the time since the previous mark to the subsystem it just ran
+ * (PORT_GT); camDraw (marioStDisp) is one more slot. Every N frames (gxthreadstats) a [GAMETIME] block: ms per frame
+ * per subsystem, their sum, the frame's busy time (frame start to the frame hooks, minus the retrace wait) and
+ * "other" = busy - sum. Off: one load and branch per mark. No effect on game state. */
+enum {
+    GT_PRE, GT_SEQ, GT_CARD, GT_BG, GT_SHADOW, GT_ANIM, GT_BATTLE, GT_CAM, GT_WINDOW, GT_MAP, GT_HIT, GT_EVT, GT_MAPDISP,
+    GT_MARIO, GT_MOBJ, GT_NPC, GT_FADE, GT_IMG, GT_LIGHT, GT_OFFSCREEN, GT_ITEM, GT_CASE, GT_ICON, GT_EXT, GT_PSND,
+    GT_WIN, GT_STATUSWIN, GT_ENV, GT_COUNTDOWN, GT_NAMEENT, GT_WINMGR, GT_EFF, GT_TAIL, GT_CAMDRAW, GT_NSLOT
+};
+/* second level: totals of callees, inside the slots above (camDraw, marioMain, evtmgrMain) */
+enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_ANIMPREEND, GT2_DISPREINIT, GT2_M_MARIOUSEPARTY, GT2_M_MARIOMOTION, GT2_M_MARIOMOVE, GT2_M_MARIOCHKOVERHEAD, GT2_M_MARIOCHKGND, GT2_M_MARIOCHKGND2, GT2_M_MARIOCHKTOGE, GT2_M_MARIOPREDISP, GT2_M_MARIOBALLOONMAIN, GT2_M_MARIOBOTTOMLESS, GT2_M_MARIOFORCEMOVEMAIN, GT2_M_PARTYMAIN, GT2_M_MARIOCAMMAIN, GT2_M_MARIOMAINEND,
+       /* third level (Debug mode only): Mario and partner collision (inclusive times; they nest) */
+       GT2_M_MOVEMAIN, GT2_M_SCREENPOS, GT2_M_CHKWALL, GT2_M_SEARCHFRONTWALL, GT2_M_WALLAROUND, GT2_M_DOU10, GT2_M_STAYWALL, GT2_M_SEARCHUNDER, GT2_M_SEARCHGROUND, GT2_M_CHKFRONTSTEP, GT2_M_CHKRUB,
+       GT2_P_USEPARTY, GT2_P_DRIVE, GT2_P_MOVEFUNC, GT2_P_WAIT, GT2_P_KEMURI, GT2_P_SCREENPOS, GT2_P_PREDISP, GT2_P_CHKWALL, GT2_P_CHKGND, GT2_P_SEARCHGND, GT2_P_FRONTSTEP, GT2_P_WALLFRONT, GT2_P_FRONTWALL, GT2_P_HEAD, GT2_P_WALLAROUND, GT2_P_BETWEEN,
+       GT2_NONE, GT2_NSLOT };
+u64 port_gt_t0(void);
+extern int port_gt_cur;
+extern int port_gt_top; /* the outermost (GT2 call) slot running */ /* the innermost second/third-level slot running: collision calls are charged to it */
+/* A second-level timer around a call (Debug mode, census on; gametime2=1 adds the per-event-command one). */
+#define GT2(id, call)                                                    \
+    do {                                                                 \
+        int gt2_prev = port_gt_cur, gt2_ptop = port_gt_top;              \
+        u64 gt2_t0 = port_gt_on > 0 ? port_gt_t0() : 0;                  \
+        if (port_gt_on > 0)                                              \
+            { port_gt_cur = (id); if (gt2_ptop == GT2_NONE) port_gt_top = (id); } \
+        call;                                                            \
+        if (port_gt_on > 0) {                                            \
+            port_gt_add2(id, gt2_t0);                                    \
+            port_gt_cur = gt2_prev;                                      \
+            port_gt_top = gt2_ptop;                                      \
+        }                                                                \
+    } while (0)
+/* A scope timer: one line at the top of a function; the cleanup runs at every return. */
+typedef struct PortGtScope { u64 t0; int id, prev; } PortGtScope;
+PortGtScope port_gt_scope_begin(int id);
+void port_gt_scope_end(PortGtScope* s);
+#define GT2_SCOPE(id) PortGtScope gt2_scope_ __attribute__((cleanup(port_gt_scope_end))) = port_gt_scope_begin(id)
+/* Collision census: ray casts (hitCheckVecFilter), sphere checks, per slot. */
+typedef struct PortGtHv { u32 vis, fil, sph, tri, tested, hit; } PortGtHv; /* active entries visited, passed the filter, passed the sphere test, triangles in range, triangles run through the ray test, triangles hit */
+extern PortGtHv port_gt_acc;
+void port_gt_hv_end(int cls, u64 t0, u64 qhash, int hit, void* caller); /* cls 0 xz, 1 down, 2 up, 3 any; qhash = hash of the query (pos, dir, dist, callback) */
+void port_gt_sphere(u32 vis, u32 tri, u64 t0, void* caller);
+void port_gt_objxz(u32 tri, void* caller);
+extern int port_gt_on;  /* -1 unread, 0 off, 1 on */
+extern int port_gt_sub; /* second level on (switch gametime2=1, with gxthreadstats): adds a tick pair per evtmgrCmd */
+int port_gt_probe(void);
+void port_gt_begin(void);   /* start of marioStMain: the clock starts, nothing is charged */
+void port_gt_mark(int slot); /* charge the time since the last mark to slot */
+void port_gt_add2(int id, u64 t0); /* second level: charge the time since t0 */
+void port_gt_frame(u64 busy_ticks); /* frame hooks, once per game frame */
+static inline int port_gt_active(void) { return port_gt_on > 0 || (port_gt_on < 0 && port_gt_probe() > 0); }
+
 #endif

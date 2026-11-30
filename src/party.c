@@ -1,6 +1,11 @@
 // Partner entries (PartyEntry): creating, removing and drawing partners, poses and paper animations, and the
 // appear positions.
 #include "party.h"
+#ifdef TARGET_PORT
+#include "port3ds/gamepar.h" // GT2: game-time census timers (Debug mode)
+#else
+#define GT2(id, call) call
+#endif
 #include "driver/animdrv.h"
 #include "mario/mario_pouch.h"
 #include "mario/mario_party.h"
@@ -1132,7 +1137,7 @@ void partyMain(void) {
 #else
     marioGetPtr();
     if (partyCountActive()) {
-        marioUsePartyMain();
+        GT2(GT2_P_USEPARTY, marioUsePartyMain());
 #endif
         for (i = 0; i < 2; i++) {
             party = partyPtrTbl[i];
@@ -1161,6 +1166,9 @@ static inline void partyHello_inl(PartyEntry* party);
  * A frozen partner only gets drawn. Afterwards updates dust, the off-screen flag and her display.
  */
 static void driveParty(PartyEntry* party) {
+#ifdef TARGET_PORT
+    GT2_SCOPE(GT2_P_DRIVE);
+#endif
     MarioWork* mario;
     f32 x, y, z;
 
@@ -1208,7 +1216,7 @@ static void driveParty(PartyEntry* party) {
                 partyChgMot(party, 0);
             }
             party_dp = &partyDataTbl[party->currentMemberId];
-            party_dp->move_func(party);
+            GT2(GT2_P_MOVEFUNC, party_dp->move_func(party));
             break;
         case 1:
             if ((party->flags & PARTY_FLAG_CTRL_OFF) && !(party->flags & PARTY_FLAG_RUN_OFF))
@@ -1236,7 +1244,7 @@ static void driveParty(PartyEntry* party) {
             if ((party->flags & PARTY_FLAG_CTRL_OFF) && !(party->flags & PARTY_FLAG_RUN_OFF))
                 break;
             party_dp = &partyDataTbl[party->currentMemberId];
-            party_dp->move_func(party);
+            GT2(GT2_P_MOVEFUNC, party_dp->move_func(party));
             break;
         case 9:
             if ((party->flags & PARTY_FLAG_CTRL_OFF) && !(party->flags & PARTY_FLAG_RUN_OFF))
@@ -1311,7 +1319,7 @@ static void driveParty(PartyEntry* party) {
             __memFree(0, party);
             return;
     }
-    party_kemuri(party);
+    GT2(GT2_P_KEMURI, party_kemuri(party));
     marioGetScreenPos(party->position, &x, &y, &z);
     if (marioChkInScreen(x, y)) {
         party->flags2 &= ~PARTY_DISP_FLAG_OFF_SCREEN;
@@ -1319,7 +1327,7 @@ static void driveParty(PartyEntry* party) {
         party->flags2 |= PARTY_DISP_FLAG_OFF_SCREEN;
     }
     party->floorMove = (Vec){0.0f, 0.0f, 0.0f};
-    partyPreDisp(party);
+    GT2(GT2_P_PREDISP, partyPreDisp(party));
 }
 /**
  * Starts and runs the partner's appear (run modes 4-7):

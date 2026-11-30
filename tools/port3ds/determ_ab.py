@@ -51,8 +51,9 @@ def run(scene, config, args, tag, build):
         for f in shots.iterdir():
             f.unlink()
     # the SD writes of the last shots finish after their log lines: shoot 4 more and wait for the last of them
-    last = args.first + args.count + 3
-    sw = f"{SCENES[scene]} determ shots=1 shotfrom={args.first} shotmax={args.count + 4} {config}".strip()
+    st = args.stride
+    last = args.first + (args.count + 3) * st
+    sw = f"{SCENES[scene]} determ shots={st} shotfrom={args.first} shotmax={args.count + 4} {config}".strip()
     cmd = [sys.executable, str(ROOT / "tools/port3ds/run_azahar.py"), "--build", str(build), "--log",
            "3ds/ttyd/latest.log", "--switches", sw, "--until", f"shot shots/{last:05d}.ppm: this record",
            "--long", str(args.long), "--stall", str(args.stall), "--last", str(dest / "azahar")]
@@ -62,7 +63,7 @@ def run(scene, config, args, tag, build):
         for f in sorted(shots.iterdir()):
             # NNNNN.ppm (the EFB) and, with stereo on, NNNNN.L.ppm / NNNNN.R.ppm (the eyes' screens)
             num = f.name.split(".")[0]
-            if f.suffix == ".ppm" and num.isdigit() and args.first <= int(num) < args.first + args.count:
+            if f.suffix == ".ppm" and num.isdigit() and args.first <= int(num) < args.first + args.count * args.stride:
                 shutil.copy2(f, dest / f.name)
                 n += f.name.count(".") == 1
     if r.returncode != 0:
@@ -82,11 +83,12 @@ def main():
     ap.add_argument("--b", required=True, help="switches of configuration B")
     ap.add_argument("--scenes", default="gor_01,battle")
     ap.add_argument("--first", type=int, default=780, help="first presented frame shot")
-    ap.add_argument("--count", type=int, default=6, help="consecutive shots")
+    ap.add_argument("--count", type=int, default=6, help="number of shots")
+    ap.add_argument("--stride", type=int, default=1, help="frames between shots (shots=N; --first should be a multiple)")
     ap.add_argument("--long", type=float, default=200, help="run_azahar.py limit per run in seconds")
     ap.add_argument("--png", action="store_true", help="also write PNG copies of A's shots (needs Pillow)")
     args = ap.parse_args()
-    print(f"A: '{args.a}'\nB: '{args.b}'\nshots {args.first}..{args.first + args.count - 1}")
+    print(f"A: '{args.a}'\nB: '{args.b}'\nshots {args.first}..{args.first + (args.count - 1) * args.stride} every {args.stride}")
     bad = 0
     for scene in args.scenes.split(","):
         da, na = run(scene, args.a, args, "a", args.build)

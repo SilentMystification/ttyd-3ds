@@ -10,7 +10,10 @@
 #include "plat/job.h"
 #include "plat/plat.h"
 #include <stdlib.h>
-extern s32 entry_n;            // dispdrv.c: dispEntry calls so far this frame (gamecnt, mapdispjob)
+#include "port3ds/gxmemo.h" // npcmemo: GX setter-run memos
+#include "port3ds/mapcost.h" // Debug-mode map draw cost timers (gxthreadstats=N); MC_LAP is a no-op off the port
+#define MC_LAP(b) mc_lap(b)
+extern s32 entry_n;           // dispdrv.c: dispEntry calls so far this frame (gamecnt, mapdispjob)
 extern struct DispEntry* pDispWork; // dispdrv.c: this frame's dispEntry records (mapdispjob=2 compares them)
 static void nmapStale(s32 group); // nmap (before _mapDispMapObj)
 static void nmapFreeAll(void);
@@ -2535,7 +2538,9 @@ static NmObj* nmapObj(MapObject* obj) {
     }
     no = &s->obj[obj - e->objects];
     if (no->parts == NULL && no->reason == 0) {
+        MC_LAP(MC_LOOKUP);
         nmapBuildObj(s, no, obj);
+        MC_LAP(MC_BUILD);
     }
     return no;
 }
@@ -2570,6 +2575,7 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
     BOOL dl = (obj->flags & MAPOBJ_FLAG_DISPLAY_LIST) != 0;
     int why = gx_ret_why_not();
     int i;
+    MC_LAP(MC_LOOKUP);
     if (no == NULL || no->parts == NULL) {
         gx_ret_count(no != NULL ? (int)no->reason : GX_RET_R_KIND);
         return FALSE;
@@ -2585,11 +2591,14 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
         u32 ctx = 0;
         BOOL haveLights = FALSE;
         int r = why != GX_RET_R_NONE ? why : p->reason;
+        mc_x[MCX_PARTS] += mc_act;
         if (r == GX_RET_R_NONE) {
             ctx = gx_ret_ctx(); // the state around the part, before its own calls
+            MC_LAP(MC_CTX);
         }
         mapSetTextureMatrix(mat);
         mapSetMaterialLastStageBlend(obj->flags, obj->color, mat->blendColor);
+        MC_LAP(MC_PSETUP);
         if (r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS)) {
             r = GX_RET_R_DYN; // set after the build (a highlight, a shadow, a tev callback): per-frame inputs, lit or display-list part
         }
@@ -2600,6 +2609,7 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
             if (p->mat == NULL || nk != p->nkey || memcmp(key, p->key, nk * 4) != 0) {
                 r = p->rebakes < 4 ? GX_RET_R_KEY : GX_RET_R_CHURN;
             }
+            MC_LAP(MC_LIGHTSEL);
         }
         if (r == GX_RET_R_NONE && gx_ret_mode == 2) {
             // verify: the native state, then the GX path's from the same state (kept), compared; the mesh by GX
@@ -2624,21 +2634,28 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
             gx_ret_vmesh(&p->mesh);
             gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
             gx_ret_count(GX_RET_R_VERIFY);
+            MC_LAP(MC_VERIFY);
         } else if (r == GX_RET_R_NONE) {
             if (p->lit) {
                 mapSetMaterialL(obj, mat, lights, count, TRUE); // the light objects: the game's loop
+                MC_LAP(MC_N_LIGHT);
                 gx_ret_apply(p->mat);
             }
             gx_ret_apply(p->st);
+            MC_LAP(MC_N_APPLY);
             gx_ret_classes(&p->cls, ctx);
+            MC_LAP(MC_N_CLASS);
             gx_ret_draw_mesh(&p->mesh);
+            MC_LAP(MC_N_MESH);
             gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
             gx_ret_count(GX_RET_R_NONE);
+            MC_LAP(MC_N_AFTER);
         } else {
             if (dl) {
                 mapSetPolygonVtxDesc(obj, mesh);
                 GXCallDisplayList(obj->displayList[i], obj->displayListSize[i]);
                 callPackedLists(mesh);
+                MC_LAP(MC_GX_DL);
             } else {
                 if (haveLights) { // mapSetLight ran once this frame already
                     mapSetMaterialL(obj, mat, lights, count, FALSE);
@@ -2646,6 +2663,7 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
                     mapSetMaterial(obj, mat);
                 }
                 mapSetPolygon(obj, mesh);
+                MC_LAP(MC_GX_LIT);
                 if (r == GX_RET_R_KEY) { // baked again with this frame's inputs, used from the next draw
                     NmSlot* s = &nmSlot[(u32)(mapGetWork() - mapWork) * 2 + (u32)obj->groupIndex];
                     NmBakeMat b = {obj, mat, lights, count};
@@ -2656,6 +2674,7 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
                     if (p->mat == NULL) {
                         p->reason = GX_RET_R_BAKE;
                     }
+                    MC_LAP(MC_REBAKE);
                 } else if (r == GX_RET_R_CHURN) {
                     p->reason = GX_RET_R_CHURN;
                 }
@@ -2683,6 +2702,10 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
     MapWork* wp;
     int j;
     void* material;
+#ifdef TARGET_PORT
+    MC_LAP(MC_GLUE);
+    mc_x[MCX_OBJ] += mc_act;
+#endif
     camera = camGetPtr(cam);
     current_mp = obj;
     if (obj->flags & MAPOBJ_FLAG_IN_GROUP) {
@@ -2750,6 +2773,9 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
         }
     }
 
+#ifdef TARGET_PORT
+    MC_LAP(MC_GROUPSET);
+#endif
     if (cam == 1) {
         GXSetZCompLoc((GXBool)0);
     }
@@ -2761,11 +2787,18 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
         GXLoadNrmMtxImm(nrm, 0);
     }
     GXSetCurrentMtx(0);
+#ifdef TARGET_PORT
+    MC_LAP(MC_MTX);
+    mc_x[MCX_MTXLOAD] += mc_act * ((obj->flags & MAPOBJ_FLAG_DISPLAY_LIST) ? 1 : 2);
+#endif
     GXGetCullMode(&cull);
     if (cull != culling[obj->joints->drawMode->cullMode]) {
         GXSetCullMode(culling[obj->joints->drawMode->cullMode]);
     }
     mapSetObjFog(obj);
+#ifdef TARGET_PORT
+    MC_LAP(MC_CULLFOG);
+#endif
     // a translucent-pass object is not drawn when it is hidden, unlit-only or fully transparent
     if (!(obj->flags & MAPOBJ_FLAG_IN_GROUP) ||
         (!(obj->flags & MAPOBJ_FLAG_DISABLE) && !((obj->flags & MAPOBJ_FLAG_HIDE) && !(obj->flags & MAPOBJ_FLAG_OFFSCREEN)) && !((obj->flags & MAPOBJ_FLAG_COLOR_ALPHA) && obj->color.a == 0))) {
@@ -2784,6 +2817,9 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
                 GXCallDisplayList(obj->displayList[i], obj->displayListSize[i]);
                 callPackedLists(mesh);
             }
+#ifdef TARGET_PORT
+            MC_LAP(MC_OLD);
+#endif
 
         } else {
             for (i = 0; i < obj->joints->partCount; i++) {
@@ -2794,6 +2830,9 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
                 mapSetMaterial(obj, material);
                 mapSetPolygon(obj, mesh);
             }
+#ifdef TARGET_PORT
+            MC_LAP(MC_OLD);
+#endif
         }
     }
     if (obj->flags & MAPOBJ_FLAG_DEPTH_BIAS) {
@@ -2808,6 +2847,9 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
         GXSetTevDirect(GX_TEVSTAGE4);
         GXSetNumIndStages(0);
     }
+#ifdef TARGET_PORT
+    MC_LAP(MC_TAIL);
+#endif
 }
 
 /** Draws a group: the object, its children, and for group members (flag 0x20) the later siblings. */
@@ -2823,12 +2865,24 @@ static void _mapDispMapGrp(CameraId cam, MapObject* obj) {
 
 /** dispdrv callback that draws a single map object (queued by mapDisp). */
 static void mapDispMapObj(CameraId cam, MapObject* obj) {
+#ifdef TARGET_PORT
+    mc_begin();
+#endif
     _mapDispMapObj(cam, obj);
+#ifdef TARGET_PORT
+    mc_end();
+#endif
 }
 
 /** dispdrv callback that draws a group map object and its members (queued by mapDisp). */
 static void mapDispMapGrp(CameraId cam, MapObject* obj) {
+#ifdef TARGET_PORT
+    mc_begin();
+#endif
     _mapDispMapGrp(cam, obj);
+#ifdef TARGET_PORT
+    mc_end();
+#endif
 }
 
 /**
@@ -2838,24 +2892,44 @@ static void mapDispMapGrp(CameraId cam, MapObject* obj) {
 static void mapDispMapObj_off(CameraId cam, MapObject* obj) {
     u16 left, top, right, bottom;
 
+#ifdef TARGET_PORT
+    mc_begin();
+#endif
     sysWaitDrawSync();
     GXClearBoundingBox();
+#ifdef TARGET_PORT
+    MC_LAP(MC_SYNC);
+#endif
     _mapDispMapObj(cam, obj);
     sysWaitDrawSync();
     GXReadBoundingBox(&left, &top, &right, &bottom);
     offscreenAddBoundingBox(obj->offscreenId, left, top, right, bottom);
+#ifdef TARGET_PORT
+    MC_LAP(MC_SYNC);
+    mc_end();
+#endif
 }
 
 /** As mapDispMapObj_off for a whole group. */
 static void mapDispMapGrp_off(CameraId cam, MapObject* obj) {
     u16 left, top, right, bottom;
 
+#ifdef TARGET_PORT
+    mc_begin();
+#endif
     sysWaitDrawSync();
     GXClearBoundingBox();
+#ifdef TARGET_PORT
+    MC_LAP(MC_SYNC);
+#endif
     _mapDispMapGrp(cam, obj);
     sysWaitDrawSync();
     GXReadBoundingBox(&left, &top, &right, &bottom);
     offscreenAddBoundingBox(obj->offscreenId, left, top, right, bottom);
+#ifdef TARGET_PORT
+    MC_LAP(MC_SYNC);
+    mc_end();
+#endif
 }
 
 /**
@@ -3418,6 +3492,7 @@ void mapDisp(void) {
 #ifdef TARGET_PORT
     s32 port_n0 = entry_n;
     u64 port_t0 = port_gamecnt_on() ? plat_ticks() : 0;
+    u64 port_mc0 = mc_on ? plat_ticks() : 0; // mapcost: the queue + cull pass
     s32 port_verify_n = -1; // mapdispjob=2: where phase B's records began
     u32 port_verify_objs = 0;
     if (portMapDispJob(wp, camera, &port_verify_n, &port_verify_objs)) {
@@ -3552,6 +3627,16 @@ void mapDisp(void) {
         portMapDispCompare(wp, port_verify_n, port_verify_objs);
     }
 port_done:
+    if (mc_on) {
+        u32 walked = 0;
+        for (i = 0; i < wp->entries[0].count; i++) {
+            walked += wp->entries[i].numJoints;
+        }
+        mc_md_tk += plat_ticks() - port_mc0;
+        mc_md_n++;
+        mc_md_walk += walked;
+        mc_md_q += (u32)(entry_n - port_n0);
+    }
     if (port_gamecnt_on()) {
         u32 walked = 0;
         for (i = 0; i < wp->entries[0].count; i++) {
@@ -3688,6 +3773,15 @@ static u32 texture_0[64] ATTRIBUTE_ALIGN(32) = {
 };
 #endif
 
+#ifdef TARGET_PORT
+// the mapSetMaterialTev flags whose stages read more than (texCount, drawMode, flags): the matrices of the shadows and the
+// projected texture, the retrace count (highlight, charge shine), the object colour, the per-map TEV callback
+#define PORT_TEV_SPECIAL_FLAGS                                                                                         \
+    (MAPOBJ_FLAG_CHAR_SHADOW | MAPOBJ_FLAG_PROJ_TEXTURE | MAPOBJ_FLAG_DEPTH_SHADOW | MAPOBJ_FLAG_PROJ_SHADOW |         \
+     MAPOBJ_FLAG_DEPTH_SHADOW_ADD | MAPOBJ_FLAG_HIGHLIGHT_OBJ_COLOR | MAPOBJ_FLAG_CHARGE_SHINE |                       \
+     MAPOBJ_FLAG_TEV_CALLBACK_MASK | MAPOBJ_FLAG_HIGHLIGHT)
+#endif
+
 #pragma push
 // FAKE: #pragma opt_lifetimes off: no lifetime splitting in mapSetMaterialTev, which gives the target register allocation; without it 328 of mapSetMaterialTev's 2,927 instructions use other registers (same length)
 #pragma opt_lifetimes off
@@ -3707,6 +3801,19 @@ void mapSetMaterialTev(s32 texCount, s32 drawMode, s32 flags, Mtx mtx) {
     s32 i;
     Mtx queen_mtx;
 
+#ifdef TARGET_PORT
+    // npcmemo: the stages depend on (texCount, drawMode, flags) alone unless a branch reads the modeling matrix, a
+    // shadow, the retrace count or other changing state (the special flags, draw modes 8 and 9 with a texture, the
+    // per-map callback): those are never memoized
+    u32 port_memo_key[3] = {(u32)texCount, (u32)drawMode, (u32)flags};
+    int port_memo = GXMEMO_OFF;
+    if (!(flags & PORT_TEV_SPECIAL_FLAGS) && !((s32)texCount > 0 && (drawMode == 8 || drawMode == 9))) {
+        port_memo = gx_memo_enter(GXMEMO_TEV, port_memo_key, 3);
+        if (port_memo == GXMEMO_SKIP) {
+            return;
+        }
+    }
+#endif
     map = (GXTexMapID)texCount;
     coord = (GXTexCoordID)texCount;
     indStages = 0;
@@ -4384,6 +4491,11 @@ void mapSetMaterialTev(s32 texCount, s32 drawMode, s32 flags, Mtx mtx) {
     GXSetNumTexGens((u8)coord);
     GXSetNumTevStages((u8)tevStage);
     GXSetNumIndStages((u8)indStages);
+#ifdef TARGET_PORT
+    if (port_memo == GXMEMO_RUN) {
+        gx_memo_leave(GXMEMO_TEV, port_memo_key, 3);
+    }
+#endif
 }
 #pragma pop
 
@@ -4705,6 +4817,26 @@ void mapSetMaterialLight(s32 flags, Vec position) {
     GXColor ambient;
     Vec pos;
 
+#ifdef TARGET_PORT
+    // npcmemo: with none of the light flags set (and no character light for the character flag) the channel is unlit and
+    // the function reads the flags and the character ambient colour alone. A lit channel reads the light objects, their
+    // positions, the camera matrix and (character lights) the position: never memoized.
+    u32 port_memo_key[2];
+    int port_memo = GXMEMO_OFF;
+    int port_memo_kind = GXMEMO_CHAN;
+    if (!(flags & (ANIM_MATERIAL_LIGHT_PAPER | ANIM_MATERIAL_LIGHT_PAPER_CRAFT | ANIM_MATERIAL_LIGHT_PAPER_NO_AMB)) &&
+        !((flags & ANIM_MATERIAL_LIGHT_CHARA) && lightCheckCharaLight())) {
+        LightEntry* port_amb = lightGetCharaAmbient();
+        GXColor port_c = port_amb ? port_amb->color : ambColor;
+        port_memo_key[0] = (u32)flags;
+        port_memo_key[1] = (u32)port_c.r << 24 | (u32)port_c.g << 16 | (u32)port_c.b << 8 | (u32)port_c.a;
+        port_memo_kind = (flags & ANIM_MATERIAL_LIGHT_NO_VTX_COLOR) ? GXMEMO_CHAN_MAT : GXMEMO_CHAN;
+        port_memo = gx_memo_enter(port_memo_kind, port_memo_key, 2);
+        if (port_memo == GXMEMO_SKIP) {
+            return;
+        }
+    }
+#endif
     count = 0;
     attnFn = GX_AF_NONE;
     paper = flags & ANIM_MATERIAL_LIGHT_PAPER;
@@ -4808,6 +4940,11 @@ void mapSetMaterialLight(s32 flags, Vec position) {
         GXSetChanCtrl(GX_COLOR0, count > 0, GX_SRC_REG, GX_SRC_VTX, lightMask, GX_DF_CLAMP, (GXAttnFn)attnFn);
         GXSetChanCtrl(GX_ALPHA0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT_NULL, GX_DF_CLAMP, GX_AF_NONE);
     }
+#ifdef TARGET_PORT
+    if (port_memo == GXMEMO_RUN) {
+        gx_memo_leave(port_memo_kind, port_memo_key, 2);
+    }
+#endif
 }
 
 /** Vertex formats of map geometry (float positions, normals and texture coordinates, RGBA8 colours). */

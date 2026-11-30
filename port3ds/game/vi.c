@@ -521,6 +521,9 @@ static void map_log_frame(void) {
 }
 
 static void frame_hooks(void) {
+    if (port_gt_on > 0) { /* game-time census: busy = frame start to here */
+        port_gt_frame(s_frame_start ? plat_ticks() - s_frame_start - (plat_paused_ticks() - s_pause_base) : 0);
+    }
     s_frames++;
     /* determ: exactly one retrace of game time per frame */
     u32 budget = tst_determ() ? (u32)tst_retrace_ticks() : (u32)OSMillisecondsToTicks(GAME_TIME_BUDGET_MS);
@@ -655,11 +658,16 @@ static void bench_frame(u64 now) {
 
 static void wait_retrace_raw(void) {
     u32 target = s_retrace_count;
+    int slept = 0;
     BOOL level = OSDisableInterrupts();
     while (s_retrace_count == target) {
         OSSleepThread(&s_retrace_queue);
+        slept = 1;
     }
     OSRestoreInterrupts(level);
+    if (slept) {
+        plat_vblank_wake_game(plat_ticks()); /* Debug mode: the wake latency against the vblank thread's tick */
+    }
 }
 
 static void wait_retrace(void) {

@@ -409,3 +409,85 @@ Census run: frames 120, frame 34.41 ms, callbacks 9.18 ms; checks ok 0 BAD 0. Wi
 Caveats: dev build, one run per cell, census hooks distort the ranking toward setter-heavy owners, battle is one `btlauto` sequence (the window 901-1021 is mid-fight, not the intro), `marioGetScale` and `partyCountActive` in the raw reports are
 the nearest symbol names of the mario and party draw callbacks (addr2line on a function without its own symbol). Raw reports: `build/cen-gor_01`, `build/cen-pik_00`, `build/cen-battle`
 (`report.md`, `game_log.txt`); clean runs `build/perf-N-<scene>`, `build/perf-K-<scene>`.
+
+## Game logic census (item 5.4)
+
+Data from the new game-time timers (Debug mode only; no switch to remove). Azahar, dev build (`tools/port3ds/build.sh --dev --no-cia`, no LTO), mono, 2026-12-01,
+config N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1`, `gxthreadstats=60`. gor_01 and pik_00 are `story=30` (windows ending 841-961), battle is gon_02
+`battle=1 btlauto=perfect` (windows ending 961-1021); each cell is the mean of 3 windows of 60 frames, one run per scene.
+
+How it works (`port3ds/game/gametime.c`, marks in `src/mario/mariost.c`):
+- `marioStMain` calls each subsystem in a fixed order. After each call one `plat_ticks()` read charges the time since the last mark to that subsystem (34 slots: `seqMain`
+  ... `effMain`, the tail with the kiosk check, and `camDraw` = `marioStDisp`). The clock starts at the top of `marioStMain` and of `marioStDisp`. No locks, no allocation.
+  Off (Debug mode off, or `gxthreadstats=0`): one load and branch per mark.
+- The log line is `[GAMETIME] N frames: busy ... marked sum ... other ...` plus `us:` lines (per-frame us per slot) every `gxthreadstats=N` frames. Busy is the frame start
+  to the frame hooks minus the pause time: the same quantity as `gxthread ... busy` (33.2 ms against 33.2 ms in gor_01). "Other" = busy - sum of the slots = the time in `main.c`
+  between the calls (`DEMOBeforeRender`, `DEMODoneRender`), the frame hooks and `VIWaitForRetrace`'s own work.
+- Second level (`GT2`): ticks around callees. `camDraw`: `camLetterBox`, `dispSort`, `dispDraw` (all cameras), `sysDummyDraw`, `portAnimPreEnd`, `dispReInit`.
+  `marioMain`: `partyMain`, `marioMove`, `marioChkGnd`, `marioChkGnd2`, `marioChkOverhead`, `marioChkToge`, `marioPreDisp`, `marioBalloonMain`, `marioBottomless`,
+  `marioForceMoveMain`, `marioMotion`, `marioUseParty`, `marioCamMain`, `marioMainEnd`. `evtmgrCmd` (a tick pair per script command) only with the extra
+  switch `gametime2=1`, because it adds a tick pair per command.
+- No game state is read or written. determ: `determ_ab.py` gor_01, same build with and without `gxthreadstats=60 gametime2=1`, frames 780-785: 6 of 6 shots identical.
+  The GameCube matching build (`ninja`, G8ME01) stays 30 files OK (checked after the first set of marks; the second set added only `GT2`, which is a bare call there).
+
+### Result
+
+"Game logic" below = busy - `camDraw` = everything `marioStMain` does, plus "other". `camDraw` is the draw (the callbacks of the earlier census, their GX calls, `dispSort`).
+
+| Scene | busy ms | camDraw (draw) ms | % busy | game logic (`marioStMain` + other) ms | % busy | of which other ms |
+|---|---|---|---|---|---|---|
+| gor_01 | 33.29 | 26.98 | 81.0 % | 6.31 | 19.0 % | 0.90 |
+| pik_00 | 33.79 | 25.67 | 76.0 % | 8.12 | 24.0 % | 0.72 |
+| battle | 14.74 | 12.90 | 87.5 % | 1.84 | 12.5 % | 0.84 |
+
+Game-logic subsystems (ms per frame on Azahar, % of busy). Every subsystem not listed is under 0.1 ms in all three scenes (seq, card, bg, shadow, anim, window, hit, fade,
+img, light, offscreen, item, case, icon, ext, win, statusWin, env, countDown, nameEnt, winMgr, eff, tail, pre), except where shown.
+
+| Subsystem (call) | gor_01 ms | % | pik_00 ms | % | battle ms | % |
+|---|---|---|---|---|---|---|
+| `marioMain` (+ `partyMain`, `marioCamMain`) | 2.65 | 7.9 % | 4.45 | 13.2 % | 0.00 | 0.0 % |
+| `mapDisp` (the game's, not the GX map draw) | 1.03 | 3.1 % | 1.75 | 5.2 % | 0.16 | 1.1 % |
+| `evtmgrMain` (event scripts) | 0.43 | 1.3 % | 0.64 | 1.9 % | 0.03 | 0.2 % |
+| `battleMain` | 0.01 | 0.0 % | 0.00 | 0.0 % | 0.39 | 2.7 % |
+| `psndMain` (sound driver) | 0.22 | 0.7 % | 0.02 | 0.1 % | 0.28 | 1.9 % |
+| `mobjMain` | 0.27 | 0.8 % | 0.28 | 0.8 % | 0.00 | 0.0 % |
+| `mapMain` | 0.27 | 0.8 % | 0.00 | 0.0 % | 0.00 | 0.0 % |
+| `npcMain` | 0.26 | 0.8 % | 0.05 | 0.2 % | 0.00 | 0.0 % |
+| `camMain` | 0.10 | 0.3 % | 0.08 | 0.2 % | 0.04 | 0.3 % |
+| other (main loop, hooks) | 0.90 | 2.7 % | 0.72 | 2.1 % | 0.84 | 5.7 % |
+
+Top 5 inside the top subsystems (second-level timers; Azahar ms per frame, % of busy):
+
+| Scene | Subsystem | Function | ms | % of busy | Calls/frame |
+|---|---|---|---|---|---|
+| gor_01 | `marioMain` 2.65 | `partyMain` | 1.11 | 3.3 % | 1 |
+| gor_01 | | `marioMove` | 0.93 | 2.8 % | 1 |
+| gor_01 | | `marioChkGnd` | 0.37 | 1.1 % | 1 |
+| gor_01 | | `marioChkOverhead` | 0.15 | 0.5 % | 1 |
+| gor_01 | | `marioPreDisp` | 0.04 | 0.1 % | 1 |
+| pik_00 | `marioMain` 4.45 | `partyMain` | 1.88 | 5.6 % | 1 |
+| pik_00 | | `marioMove` | 1.84 | 5.4 % | 1 |
+| pik_00 | | `marioChkGnd` | 0.46 | 1.4 % | 1 |
+| pik_00 | | `marioChkOverhead` | 0.20 | 0.6 % | 1 |
+| pik_00 | | `marioPreDisp` | 0.04 | 0.1 % | 1 |
+| pik_00 | `evtmgrMain` 0.64 | `evtmgrCmd` (all script commands; run with `gametime2=1`) | 0.62 | 1.8 % | 47 |
+| battle | `battleMain` 0.39, `psndMain` 0.28 | not split (no callee timers placed) | - | - | - |
+
+Not split: `mapDisp` (1.0 / 1.8 ms; its phases are the `mapdispjob` / `mapmtxjob` work of `PORT_3DS_GAMEPAR.md`), `battleMain`, `psndMain`, `npcMain`, `mobjMain`. The sum of the
+`marioMain` callees (2.6 and 4.4 ms) is the whole `marioMain` row, so nothing in it is outside these callees. `partyMain` runs the partner's update.
+
+### What this changes
+
+1. **The "game logic and glue" row of the item 5.3 census was too large, and most of it is not game logic.** Measured directly, the game logic is 6.3 / 8.1 / 1.8 ms
+   (19 / 24 / 12.5 % of busy), where the census estimated 6.8 / 9.4 / 8.4 ms (21 / 28 / 55 %). gor_01 and pik_00 agree within the census's +-15 %. Battle does not: about 6 ms of the
+   8.4 ms (`camDraw` 12.9 ms clean against 6.9 ms of callbacks) sit in `camDraw` outside the callback tick pairs. Probably `dispDraw`'s own GX state setters per entry, inflated by the census's setter hooks (not measured). In the battle scene
+   `dispDraw` takes 12.3 ms of 14.7 ms. A split of `dispDraw` into callbacks and the setters between them is still open (the ticks of the item 5.3 census give the callbacks only).
+2. **`marioMain` is the biggest game-logic subsystem** in the field: 2.65 ms in gor_01, 4.45 ms in pik_00 (7.9 / 13.2 %), and `partyMain` + `marioMove` are 77 % / 84 % of it. `mapDisp` is second (1.0 / 1.8 ms),
+   `evtmgrMain` third (0.4 / 0.6 ms; in pik_00 nearly all of it is the 47 script commands per frame).
+3. **Battle game logic is small** (1.8 ms, 12.5 %): `battleMain` 0.39, `psndMain` 0.28, "other" 0.84 (the main loop's own work and the frame hooks; the same 0.7 to 0.9 ms in all three scenes). The 15.3 ms
+   battle busy is the draw, 87 %.
+4. For item 5.4 the targets by size are: `marioMain` (`partyMain`, `marioMove`), `mapDisp`, the draw's non-callback part, `evtmgrCmd`. Together `marioMain` + `mapDisp` + `evtmgrMain` are 4.1 ms (12 %) in gor_01 and
+   6.8 ms (20 %) in pik_00.
+
+Caveats: Azahar dev build without LTO, one run per scene, 3 windows; each mark costs one `plat_ticks()` call (about 35 per frame; the cost is inside the slot it ends, not measured separately). The second-level `GT2` timers add
+about 20 tick pairs per frame; `gametime2=1` adds one per script command (47 per frame in pik_00). Raw: `build/azahar-gt-gor`, `-pik`, `-bat` (`game_log.txt`, `[GAMETIME]` lines).

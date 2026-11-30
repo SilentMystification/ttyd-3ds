@@ -494,6 +494,7 @@ extern int gx_bbox_active;
 extern int gx_opt_vshbbox; /* switch gxvshbbox */
 extern int gx_opt_vshlit;  /* switch gxvshlit */
 extern int gx_opt_vshtg;   /* switch gxvshtg */
+extern int gx_opt_vshlit2, gx_opt_vshpost, gx_opt_vshpal; /* switches gxvshlit2, gxvshpost, gxvshpal (gx_draw.c) */
 void gx_bbox_clear(void);
 void gx_bbox_read(u16* out);
 void gx_bbox_counts(u32* reads, u32* mism);
@@ -690,6 +691,21 @@ void gx_vsh_init(void);
 /* The stream of a cache entry, or NULL with *reason set. */
 GxVshStream* gx_vsh_stream_build(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
                                  const GxAttrFmt (*vat)[GX_VA_MAX_ATTR], u8 fmt_mask, u32* reason);
+/* dlcjob (gx_dlcache.c): the build split in a pure part (any thread) and the placement (game thread). */
+typedef struct {
+    u32 why; /* GXV_R_* (0: buildable; the fields below are set only then) */
+    int posk;
+    int sk[3];
+    u32 nslots, nrm, stride, layout, nidx;
+    int32_t off[6];
+    u8 slot_attr[3];
+    u8 attr_slot[8];
+} GxVshPrep;
+u32 gx_vsh_stream_prep(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
+                       const GxAttrFmt (*vat)[GX_VA_MAX_ATTR], u8 fmt_mask, GxVshPrep* p);
+void gx_vsh_stream_fill(const GxVshPrep* p, const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, u8* out, u16* ix,
+                        u32 first);
+GxVshStream* gx_vsh_stream_place(const GxVshPrep* p, u32 why, u32 nv, const u8* bytes, const u16* ix, u32* reason);
 void gx_vsh_stream_free(GxVshStream* s); /* the vertices are reused only after the frames in flight */
 const void* gx_vsh_stream_base(const GxVshStream* s);
 /* Routes one draw under position matrix `pnmtx`: `reasons` 0 for a shader-eligible
@@ -707,6 +723,8 @@ typedef struct {
 u32 gx_vsh_imm_reasons(u8 prim, u32 n);
 int gx_vsh_imm_room(u32 n);
 const GxVshImm* gx_vsh_imm_build(u8 prim, const GxVertex* v, u32 n);
+/* gxvshpal: the same, with 3 x the vertex's position matrix index in the normal slot's x (y, z 0) */
+const GxVshImm* gx_vsh_imm_build_pal(u8 prim, const GxVertex* v, u32 n);
 /* The ring's vertex layout: byte offsets of position, colour, slots 0..2, normal; returns the stride. */
 u32 gx_vsh_imm_layout(int32_t off[6]);
 void gx_vsh_imm_write(const GxVertex* v, u32 n, const u8* vtx_desc, u8* out, u8 attr_slot[8]);
@@ -761,6 +779,7 @@ void gx_immdirect_log(u32 frames);
 void gx_vsh_count_shader(u32 nverts, u32 nidx);
 void gx_vsh_frame(void); /* frame boundary: hysteresis, decal links, counters */
 void gx_vsh_log(u32 frames);
+void gx_vsh_emu_log(void); /* gx_draw.c: the gxvshlit2/post/pal=2 check's totals */
 /* gx_draw.c: draws a cached entry through the shader when its group takes that path; 0: draw it on the CPU. */
 int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nbytes, u32 nverts, const GxVertex* v,
                 const GxDlcDraw* d, u32 nd);

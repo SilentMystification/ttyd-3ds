@@ -38,6 +38,7 @@ SCENES = {
     "eki_00": "map=eki_00 story=30",
     "usu_00": "map=usu_00 story=30",
     "pik_00": "map=pik_00 story=30",
+    "win_00": "map=win_00 story=30",
     "pause": "map=gor_01 story=30 padscript=wait*700,start*3",
     "intro": "",  # no map: the boot and title as the player sees them (fastboot presses A through the logos)
 }

@@ -74,6 +74,12 @@ void mapGetBoundingBox(Vec* min, Vec* max);
 static void mapGetJointsSub(MapFileJoint* joint, s32* numJoints);
 static void mapObjGetPosSub(MapObject* obj, Vec* sum, s32* count, BOOL doNext);
 static void mapReCalcMatrix(MapObject* obj, Mtx mtx, BOOL force);
+#ifdef TARGET_PORT
+static void portMapReCalc(MapObject* root, Mtx mtx); // mapmtxjob: mapReCalcMatrix(root, mtx, 0), subtrees in parallel
+#define MAP_RECALC_ROOT(root, mtx) portMapReCalc(root, mtx)
+#else
+#define MAP_RECALC_ROOT(root, mtx) mapReCalcMatrix(root, mtx, 0)
+#endif
 MapFileJoint* mapSearchDmdJoint(MapFileJoint* joint, const char* name);
 static MapFileJoint* mapSearchDmdJointSub(MapFileJoint* joint, const char* name);
 static MapFileJoint* mapSearchDmdJointSub2(MapFileJoint* joint, const char* name, const char* prefix);
@@ -1706,6 +1712,227 @@ static void mapReCalcMatrix(MapObject* obj, Mtx mtx, BOOL force) {
     }
 }
 
+#ifdef TARGET_PORT
+// mapmtxjob (port3ds/include/port3ds/gamepar.h): mapReCalcMatrix(root, mtx, 0) with the subtrees below the
+// roots in parallel. Serial pre-pass: each root's own matrix (and its next siblings'), then its child chain is cut
+// into segments of mapmtxseg siblings; a job computes a segment's nodes and everything below them. Operations on a
+// node are the original's, in the original's order. A job clears a node's dirty flag after its whole subtree is
+// done (not before, as the original does) so that a chunk the caller takes over from a worker is computed again
+// correctly: every node already finished has its flag clear and its matrices final, every other node is computed
+// again with the same inputs and writes the same values (same code, same FPSCR). A takeover is followed by a
+// quiesce so no worker can clear a flag the game sets later.
+typedef struct {
+    MapObject* first;     // first sibling of the segment
+    MapObject* mtxParent; // their parent
+    u32 count;            // siblings in the segment
+    BOOL force;
+} PortMtxTask;
+
+static int s_mmj = -1; // mapmtxjob: 0 off, 1 on, 2 on + compare with the serial result
+static int s_mmj_seg;
+static PortMtxTask* s_mmj_tasks;
+static u32 s_mmj_cap, s_mmj_n;
+static struct {
+    u32 calls, pre, tasks, inl, takeovers, compared, mismatches;
+} s_mmj_stats;
+
+static void portMtxNode(MapObject* obj, Mtx mtx, BOOL force) {
+    BOOL dirty = (obj->flags & MAPOBJ_FLAG_MTX_DIRTY) != 0 || force;
+    MapObject* c;
+
+    if (dirty) {
+        if (obj->flags & MAPOBJ_FLAG_ANIM_MTX) {
+            PSMTXConcat(mtx, obj->animMtx, obj->modelWorldMtx);
+        } else {
+            PSMTXConcat(mtx, obj->localMtx, obj->modelWorldMtx);
+        }
+        if (obj->flags & MAPOBJ_FLAG_TRANSFORM_MTX) {
+            PSMTXConcat(obj->modelWorldMtx, obj->transformMtx, obj->modelWorldMtx);
+        }
+    }
+    for (c = obj->child; c != NULL; c = c->next) {
+        portMtxNode(c, obj->modelWorldMtx, dirty);
+    }
+    if (dirty) {
+        obj->flags &= ~MAPOBJ_FLAG_MTX_DIRTY;
+    }
+}
+
+static void portMtxTaskRun(const PortMtxTask* t) {
+    MapObject* o = t->first;
+    for (u32 k = 0; k < t->count && o != NULL; k++, o = o->next) {
+        portMtxNode(o, t->mtxParent->modelWorldMtx, t->force);
+    }
+}
+
+typedef struct {
+    PortMtxTask* tasks;
+} PortMtxArg;
+
+static void portMtxRange(void* arg, u32 begin, u32 end, int alt) {
+    const PortMtxArg* a = arg;
+    (void)alt; // in place: a repeated task writes the same values
+    for (u32 i = begin; i < end; i++) {
+        portMtxTaskRun(&a->tasks[i]);
+    }
+}
+
+// the child chain of parent in segments
+static void portMtxCut(MapObject* parent, BOOL force) {
+    MapObject* c = parent->child;
+    while (c != NULL) {
+        PortMtxTask t;
+        MapObject* o = c;
+        u32 n = 0;
+        while (o != NULL && n < (u32)s_mmj_seg) {
+            o = o->next;
+            n++;
+        }
+        t.first = c;
+        t.mtxParent = parent;
+        t.count = n;
+        t.force = force;
+        c = o;
+        if (s_mmj_n < s_mmj_cap) {
+            s_mmj_tasks[s_mmj_n++] = t;
+        } else {
+            portMtxTaskRun(&t);
+            s_mmj_stats.inl++;
+        }
+    }
+}
+
+static void portMapReCalcJob(MapObject* root, Mtx mtx) {
+    static PortMtxArg arg;
+    MapObject* s;
+
+    if (s_mmj_cap == 0) {
+        s_mmj_tasks = malloc(512 * sizeof(PortMtxTask));
+        if (s_mmj_tasks == NULL) {
+            mapReCalcMatrix(root, mtx, 0);
+            return;
+        }
+        s_mmj_cap = 512;
+    }
+    plat_job_pfor_quiesce(); // no worker may still read the task table
+    s_mmj_n = 0;
+    s_mmj_stats.calls++;
+    for (s = root; s != NULL; s = s->next) {
+        BOOL dirty = (s->flags & MAPOBJ_FLAG_MTX_DIRTY) != 0;
+        if (dirty) {
+            if (s->flags & MAPOBJ_FLAG_ANIM_MTX) {
+                PSMTXConcat(mtx, s->animMtx, s->modelWorldMtx);
+            } else {
+                PSMTXConcat(mtx, s->localMtx, s->modelWorldMtx);
+            }
+            if (s->flags & MAPOBJ_FLAG_TRANSFORM_MTX) {
+                PSMTXConcat(s->modelWorldMtx, s->transformMtx, s->modelWorldMtx);
+            }
+            s->flags &= ~MAPOBJ_FLAG_MTX_DIRTY;
+        }
+        s_mmj_stats.pre++;
+        portMtxCut(s, dirty);
+    }
+    s_mmj_stats.tasks += s_mmj_n;
+    if (s_mmj_n == 1) {
+        portMtxTaskRun(&s_mmj_tasks[0]);
+    } else if (s_mmj_n > 1) {
+        u32 shift = 0;
+        arg.tasks = s_mmj_tasks;
+        u64 alt = plat_job_pfor_dyn(portMtxRange, &arg, s_mmj_n, 1, &shift);
+        if (alt != 0) {
+            s_mmj_stats.takeovers++;
+            plat_job_pfor_quiesce();
+        }
+    }
+}
+
+typedef struct {
+    MapObject* o;
+    u32 flags;
+    u32 flags1;
+    Mtx m0;
+    Mtx m1;
+} PortMtxSave;
+static PortMtxSave* s_mmj_save;
+static u32 s_mmj_save_n, s_mmj_save_cap;
+
+static void portMtxCollect(MapObject* o) {
+    for (; o != NULL; o = o->next) {
+        if (s_mmj_save_n == s_mmj_save_cap) {
+            u32 cap = s_mmj_save_cap ? s_mmj_save_cap * 2 : 1024;
+            PortMtxSave* p = realloc(s_mmj_save, cap * sizeof(PortMtxSave));
+            if (p == NULL) {
+                return;
+            }
+            s_mmj_save = p;
+            s_mmj_save_cap = cap;
+        }
+        PortMtxSave* e = &s_mmj_save[s_mmj_save_n++];
+        e->o = o;
+        e->flags = o->flags;
+        memcpy(e->m0, o->modelWorldMtx, sizeof(Mtx));
+        portMtxCollect(o->child);
+    }
+}
+
+static void portMapReCalc(MapObject* root, Mtx mtx) {
+    if (s_mmj < 0) {
+        s_mmj = plat_switch_int("mapmtxjob", 0);
+        s_mmj_seg = plat_switch_int("mapmtxseg", 8);
+        if (s_mmj_seg < 1) {
+            s_mmj_seg = 1;
+        }
+        if (s_mmj != 0) {
+            PLOG_I("mapmtxjob=%d: mapReCalcMatrix subtrees in parallel, segments of %d siblings%s", s_mmj, s_mmj_seg,
+                   s_mmj == 2 ? ", compared with the serial result" : "");
+        }
+    }
+    if (s_mmj <= 0) {
+        mapReCalcMatrix(root, mtx, 0);
+        return;
+    }
+    if (s_mmj == 2) {
+        s_mmj_save_n = 0;
+        portMtxCollect(root);
+        portMapReCalcJob(root, mtx);
+        for (u32 i = 0; i < s_mmj_save_n; i++) { // the job's result, then the original state back
+            PortMtxSave* e = &s_mmj_save[i];
+            e->flags1 = e->o->flags;
+            memcpy(e->m1, e->o->modelWorldMtx, sizeof(Mtx));
+            e->o->flags = e->flags;
+            memcpy(e->o->modelWorldMtx, e->m0, sizeof(Mtx));
+        }
+        mapReCalcMatrix(root, mtx, 0);
+        for (u32 i = 0; i < s_mmj_save_n; i++) {
+            PortMtxSave* e = &s_mmj_save[i];
+            s_mmj_stats.compared++;
+            if (e->flags1 != e->o->flags || memcmp(e->m1, e->o->modelWorldMtx, sizeof(Mtx)) != 0) {
+                if (s_mmj_stats.mismatches++ < 8) {
+                    PLOG_W("mapmtxjob: object %p differs from the serial result (flags %08lx / %08lx)", (void*)e->o,
+                           (unsigned long)e->flags1, (unsigned long)e->o->flags);
+                }
+            }
+        }
+        return;
+    }
+    portMapReCalcJob(root, mtx);
+}
+
+void portMapMtxJobFrame(u32 frame) {
+    static u32 s_last;
+    if (s_mmj <= 0 || frame % 120 != 0 || s_mmj_stats.calls == s_last) {
+        return;
+    }
+    s_last = s_mmj_stats.calls;
+    PLOG_I("[MAPMTXJOB] frame %lu: %lu calls, %lu roots serial, %lu tasks, %lu run inline (table full), %lu takeovers; "
+           "compared %lu, mismatches %lu",
+           (unsigned long)frame, (unsigned long)s_mmj_stats.calls, (unsigned long)s_mmj_stats.pre,
+           (unsigned long)s_mmj_stats.tasks, (unsigned long)s_mmj_stats.inl, (unsigned long)s_mmj_stats.takeovers,
+           (unsigned long)s_mmj_stats.compared, (unsigned long)s_mmj_stats.mismatches);
+}
+#endif
+
 typedef struct MapAnimNm {
     const char** name; // 0x0
     u8* data;          // 0x4
@@ -2073,7 +2300,7 @@ void mapMain(void) {
         }
         if (changed) {
             PSMTXScale(scale, 10.0f, 10.0f, 10.0f);
-            mapReCalcMatrix(entry->rootMapObj, scale, 0);
+            MAP_RECALC_ROOT(entry->rootMapObj, scale);
         }
     }
 }
@@ -2739,32 +2966,41 @@ static inline BOOL mapClipTest(Vec* v) {
 #define MDO_OFF 0x4   // dispEntry of the _off callback
 #define MDO_MAIN 0x8  // dispEntry on the object's camera
 
+// One object with something to do (what != 0). Phase P writes only these, packed at the front of the
+// object's chunk; phase B walks only these (a culled object costs P its tests and nothing in B).
 typedef struct {
+    u16 k;   // object index (entry 0, then entry 1)
     u8 what; // MDO_*
     u8 mode; // render mode of the OFF and MAIN entries
-    u16 pad;
     f32 z;   // their order
 } PortMapDispOut;
+
+#define MDJ_MAX_CHUNKS 64 // plat_job_pfor_dyn's limit
 
 typedef struct {
     MapWork* wp;
     CameraEntry* camera;
-    u32 n0; // objects of entry 0
+    u32 n0;    // objects of entry 0
+    u32 shift; // chunk size 2^shift, as plat_job_pfor_dyn picks it
     PortMapDispOut* out[2]; // normal and alternate (a chunk the caller took over from a worker)
+    u16* cnt[2];            // per chunk: entries written at out[c << shift]
 } PortMapDispArg;
 
 static int s_mdj = -1; // mapdispjob: 0 off, 1 on, 2 on + compare with the loop
 static int s_mdj_grain;
 static PortMapDispOut* s_mdj_out[2];
+static u16 s_mdj_cnt[2][MDJ_MAX_CHUNKS];
 static u16 (*s_mdj_rect)[2][4]; // mapdispjob=2: screen rectangles before and after phase B
 static DispEntry* s_mdj_ents;   // mapdispjob=2: phase B's dispEntry records
 static u32 s_mdj_cap, s_mdj_ent_cap, s_mdj_ents_n;
 static struct {
-    u32 calls, objects, entries, takeovers, compared, mismatches, serial;
+    u32 calls, objects, listed, entries, takeovers, compared, mismatches, serial;
 } s_mdj_stats;
 static u32 s_mdj_logged;
 
-static void portMapDispObj(const MapEntry* entry, const MapObject* obj, const CameraEntry* camera, PortMapDispOut* o) {
+// The loop body's tests and float maths in the same order. Returns what (0: nothing to do); *mode_out and
+// *zo only when MDO_OFF or MDO_MAIN is set.
+static u32 portMapDispObj(const MapEntry* entry, const MapObject* obj, const CameraEntry* camera, u32* mode_out, f32* zo) {
     Mtx mtx;
     Vec v;
     Vec center;
@@ -2772,30 +3008,28 @@ static void portMapDispObj(const MapEntry* entry, const MapObject* obj, const Ca
     s32 mode;
     const MapFileJoint* joint;
     BOOL clipped;
+    u32 what = 0;
+    const u32 flags = obj->flags;
 
-    o->what = 0;
-    o->mode = 0;
-    o->pad = 0;
-    o->z = 0.0f;
-    if (obj->flags & MAPOBJ_FLAG_DISABLE)
-        return;
-    if ((obj->flags & MAPOBJ_FLAG_HIDE) && !(obj->flags & MAPOBJ_FLAG_OFFSCREEN))
-        return;
-    if ((obj->flags & MAPOBJ_FLAG_COLOR_ALPHA) && obj->color.a == 0)
-        return;
-    if (obj->flags & MAPOBJ_FLAG_BBOX) {
-        o->what |= MDO_CLEAR;
+    if (flags & MAPOBJ_FLAG_DISABLE)
+        return 0;
+    if ((flags & MAPOBJ_FLAG_HIDE) && !(flags & MAPOBJ_FLAG_OFFSCREEN))
+        return 0;
+    if ((flags & MAPOBJ_FLAG_COLOR_ALPHA) && obj->color.a == 0)
+        return 0;
+    if (flags & MAPOBJ_FLAG_BBOX) {
+        what = MDO_CLEAR;
     }
-    if (obj->flags & MAPOBJ_FLAG_IN_GROUP)
-        return;
-    if (!(obj->flags & MAPOBJ_FLAG_GROUP) && obj->joints->partCount < 1)
-        return;
-    if (!(obj->flags & MAPOBJ_FLAG_NO_BLEND) && (entry->flags & MAPENT_FLAG_BLEND) && entry->blend.a == 0)
-        return;
-    if (!(obj->flags & MAPOBJ_FLAG_NO_BLEND2) && (entry->flags & MAPENT_FLAG_BLEND2) && entry->blend2.a == 0)
-        return;
+    if (flags & MAPOBJ_FLAG_IN_GROUP)
+        return what;
+    if (!(flags & MAPOBJ_FLAG_GROUP) && obj->joints->partCount < 1)
+        return what;
+    if (!(flags & MAPOBJ_FLAG_NO_BLEND) && (entry->flags & MAPENT_FLAG_BLEND) && entry->blend.a == 0)
+        return what;
+    if (!(flags & MAPOBJ_FLAG_NO_BLEND2) && (entry->flags & MAPENT_FLAG_BLEND2) && entry->blend2.a == 0)
+        return what;
     PSMTXConcat(camera->view, obj->modelWorldMtx, mtx);
-    if ((obj->flags & MAPOBJ_FLAG_BBOX_CULL) && !mapClipOffFlag) {
+    if ((flags & MAPOBJ_FLAG_BBOX_CULL) && !mapClipOffFlag) {
         joint = obj->joints;
         clipped = FALSE;
         v.x = joint->bboxMax.x;
@@ -2859,7 +3093,7 @@ static void portMapDispObj(const MapEntry* entry, const MapObject* obj, const Ca
         clipped = TRUE;
     vis:
         if (clipped)
-            return;
+            return what;
     }
     PSMTXMultVec(mtx, &obj->center, &center);
     PSMTX44MultVec(camera->projection, &center, &center);
@@ -2876,30 +3110,60 @@ static void portMapDispObj(const MapEntry* entry, const MapObject* obj, const Ca
             mode = 2;
         }
     }
-    if (obj->flags & MAPOBJ_FLAG_BBOX) {
-        o->what |= MDO_BBOX;
+    if (flags & MAPOBJ_FLAG_BBOX) {
+        what |= MDO_BBOX;
     }
-    if (obj->flags & MAPOBJ_FLAG_OFFSCREEN) {
-        o->what |= MDO_OFF;
+    if (flags & MAPOBJ_FLAG_OFFSCREEN) {
+        what |= MDO_OFF;
     }
-    if (!(obj->flags & MAPOBJ_FLAG_HIDE)) {
-        o->what |= MDO_MAIN;
+    if (!(flags & MAPOBJ_FLAG_HIDE)) {
+        what |= MDO_MAIN;
     }
-    o->mode = (u8)mode;
-    o->z = z;
+    *mode_out = (u32)mode;
+    *zo = z;
+    return what;
 }
 
+// Objects [k, end) of one entry (base: the entry's first global index), listed from o on; returns the new end.
+static PortMapDispOut* portMapDispRun(const MapEntry* e, u32 base, u32 k, u32 end, const CameraEntry* camera, PortMapDispOut* o) {
+    const MapObject* obj = &e->objects[k - base];
+    for (; k < end; k++, obj++) {
+        u32 mode = 0;
+        f32 z = 0.0f;
+        u32 what = portMapDispObj(e, obj, camera, &mode, &z);
+        if (what != 0) {
+            o->k = (u16)k;
+            o->what = (u8)what;
+            o->mode = (u8)mode;
+            o->z = z;
+            o++;
+        }
+    }
+    return o;
+}
+
+// Items [begin, end), chunk by chunk (one call can hold several chunks: jobs=0 and a one-chunk loop run the
+// whole range in one call): each chunk's list is packed from its own first slot, its length in cnt[alt].
 static void portMapDispRange(void* p, u32 begin, u32 end, int alt) {
     const PortMapDispArg* a = p;
-    PortMapDispOut* out = a->out[alt];
     const MapEntry* e0 = &a->wp->entries[0];
     const MapEntry* e1 = &a->wp->entries[1];
-    for (u32 k = begin; k < end; k++) {
-        if (k < a->n0) {
-            portMapDispObj(e0, &e0->objects[k], a->camera, &out[k]);
-        } else {
-            portMapDispObj(e1, &e1->objects[k - a->n0], a->camera, &out[k]);
+    const u32 size = 1u << a->shift;
+    while (begin < end) {
+        u32 cend = (begin & ~(size - 1)) + size;
+        if (cend > end) {
+            cend = end;
         }
+        PortMapDispOut* first = &a->out[alt][begin];
+        PortMapDispOut* o = first;
+        if (begin < a->n0) {
+            o = portMapDispRun(e0, 0, begin, cend < a->n0 ? cend : a->n0, a->camera, o);
+        }
+        if (cend > a->n0) {
+            o = portMapDispRun(e1, a->n0, begin > a->n0 ? begin : a->n0, cend, a->camera, o);
+        }
+        a->cnt[alt][begin >> a->shift] = (u16)(o - first);
+        begin = cend;
     }
 }
 
@@ -2940,6 +3204,9 @@ static int portMapDispJob(MapWork* wp, CameraEntry* camera, s32* n_before, u32* 
     if (s_mdj < 0) {
         s_mdj = plat_switch_int("mapdispjob", 0);
         s_mdj_grain = plat_switch_int("mapdispgrain", 32);
+        if (s_mdj_grain < 1) {
+            s_mdj_grain = 1;
+        }
         if (s_mdj != 0) {
             PLOG_I("mapdispjob=%d: mapDisp outcomes in parallel, chunks of at least %d objects%s", s_mdj, s_mdj_grain,
                    s_mdj == 2 ? ", compared with the loop" : "");
@@ -2954,7 +3221,7 @@ static int portMapDispJob(MapWork* wp, CameraEntry* camera, s32* n_before, u32* 
     }
     u32 n0 = count > 0 && wp->entries[0].numJoints > 0 ? (u32)wp->entries[0].numJoints : 0;
     u32 n = n0 + (count > 1 && wp->entries[1].numJoints > 0 ? (u32)wp->entries[1].numJoints : 0);
-    if (!portMapDispGrow(n)) {
+    if (n > 0xFFFFu || !portMapDispGrow(n)) { // the list holds 16-bit indexes
         s_mdj_stats.serial++;
         return 0;
     }
@@ -2966,11 +3233,19 @@ static int portMapDispJob(MapWork* wp, CameraEntry* camera, s32* n_before, u32* 
         for (s32 i = 0; i < count; entry++, i++) {
             if (entry->rootMapObj != NULL) {
                 PSMTXScale(scale, 10.0f, 10.0f, 10.0f);
-                mapReCalcMatrix(entry->rootMapObj, scale, 0);
+                MAP_RECALC_ROOT(entry->rootMapObj, scale);
             }
         }
     }
-    // P: outcomes
+    // P: the listed objects. The chunk size is plat_job_pfor_dyn's (the smallest 2^k >= grain with at most
+    // 64 chunks), computed here for the range function and checked against the shift it returns.
+    u32 shift = 0;
+    while ((1u << shift) < (u32)s_mdj_grain && shift < 31) {
+        shift++;
+    }
+    while (shift < 31 && ((n + (1u << shift) - 1) >> shift) > MDJ_MAX_CHUNKS) {
+        shift++;
+    }
     // static, not on the stack: a worker that lost a chunk to the caller may still read it after we return
     // (until the next batch, which waits for it: quiesce first, then refill)
     static PortMapDispArg arg;
@@ -2978,42 +3253,53 @@ static int portMapDispJob(MapWork* wp, CameraEntry* camera, s32* n_before, u32* 
     arg.wp = wp;
     arg.camera = camera;
     arg.n0 = n0;
+    arg.shift = shift;
     arg.out[0] = s_mdj_out[0];
     arg.out[1] = s_mdj_out[1];
-    u32 shift = 0;
-    u64 alt = plat_job_pfor_dyn(portMapDispRange, &arg, n, (u32)s_mdj_grain, &shift);
-    // B: apply in object order
+    arg.cnt[0] = s_mdj_cnt[0];
+    arg.cnt[1] = s_mdj_cnt[1];
+    u32 shift_used = shift;
+    u64 alt = plat_job_pfor_dyn(portMapDispRange, &arg, n, (u32)s_mdj_grain, &shift_used);
+    if (shift_used != shift) {
+        plat_fatal("mapdispjob: chunk shift %lu, expected %lu", (unsigned long)shift_used, (unsigned long)shift);
+    }
+    // B: the listed objects in object order
     s32 nb = entry_n;
     if (s_mdj == 2) {
         for (u32 k = 0; k < n; k++) {
             memcpy(s_mdj_rect[k][0], portMapDispObjAt(wp, n0, k)->screenRect, sizeof(s_mdj_rect[k][0]));
         }
     }
-    for (u32 k = 0; k < n; k++) {
-        const PortMapDispOut* o = &s_mdj_out[(alt >> (k >> shift)) & 1][k];
-        MapObject* obj;
-        if (o->what == 0) {
-            continue;
-        }
-        obj = portMapDispObjAt(wp, n0, k);
-        if (o->what & MDO_CLEAR) {
-            obj->screenRect[2] = 0;
-            obj->screenRect[3] = 0;
-            obj->screenRect[0] = 0;
-            obj->screenRect[1] = 0;
-        }
-        if (o->what & MDO_BBOX) {
-            dispEntry((CameraId)1, 5000.0f, 3, (DispCallback)(!(obj->flags & MAPOBJ_FLAG_GROUP) ? mapDispMapObj_bbox : mapDispMapGrp_bbox), obj);
-        }
-        if (o->what & MDO_OFF) {
-            dispEntry((CameraId)1, o->z, o->mode, (DispCallback)(!(obj->flags & MAPOBJ_FLAG_GROUP) ? mapDispMapObj_off : mapDispMapGrp_off), obj);
-        }
-        if (o->what & MDO_MAIN) {
-            dispEntry(obj->cameraId, o->z, o->mode, (DispCallback)(!(obj->flags & MAPOBJ_FLAG_GROUP) ? mapDispMapObj : mapDispMapGrp), obj);
+    u32 listed = 0;
+    const u32 nchunks = n != 0 ? ((n - 1) >> shift) + 1 : 0;
+    for (u32 c = 0; c < nchunks; c++) {
+        const u32 b = (u32)(alt >> c) & 1;
+        const PortMapDispOut* o = &s_mdj_out[b][c << shift];
+        const PortMapDispOut* oe = o + s_mdj_cnt[b][c];
+        listed += s_mdj_cnt[b][c];
+        for (; o < oe; o++) {
+            MapObject* obj = portMapDispObjAt(wp, n0, o->k);
+            const u32 what = o->what;
+            if (what & MDO_CLEAR) {
+                obj->screenRect[2] = 0;
+                obj->screenRect[3] = 0;
+                obj->screenRect[0] = 0;
+                obj->screenRect[1] = 0;
+            }
+            if (what & MDO_BBOX) {
+                dispEntry((CameraId)1, 5000.0f, 3, (DispCallback)(!(obj->flags & MAPOBJ_FLAG_GROUP) ? mapDispMapObj_bbox : mapDispMapGrp_bbox), obj);
+            }
+            if (what & MDO_OFF) {
+                dispEntry((CameraId)1, o->z, o->mode, (DispCallback)(!(obj->flags & MAPOBJ_FLAG_GROUP) ? mapDispMapObj_off : mapDispMapGrp_off), obj);
+            }
+            if (what & MDO_MAIN) {
+                dispEntry(obj->cameraId, o->z, o->mode, (DispCallback)(!(obj->flags & MAPOBJ_FLAG_GROUP) ? mapDispMapObj : mapDispMapGrp), obj);
+            }
         }
     }
     s_mdj_stats.calls++;
     s_mdj_stats.objects += n;
+    s_mdj_stats.listed += listed;
     s_mdj_stats.entries += (u32)(entry_n - nb);
     for (u64 m = alt; m != 0; m &= m - 1) {
         s_mdj_stats.takeovers++;
@@ -3084,10 +3370,10 @@ void portMapDispJobFrame(u32 frame) {
         return;
     }
     s_last = s_mdj_stats.calls;
-    PLOG_I("[MAPDISPJOB] frame %lu: %lu calls, %lu objects, %lu dispEntry, %lu chunks taken over, %lu serial; compared %lu, "
-           "mismatches %lu",
+    PLOG_I("[MAPDISPJOB] frame %lu: %lu calls, %lu objects, %lu listed, %lu dispEntry, %lu chunks taken over, %lu serial; "
+           "compared %lu, mismatches %lu",
            (unsigned long)frame, (unsigned long)s_mdj_stats.calls, (unsigned long)s_mdj_stats.objects,
-           (unsigned long)s_mdj_stats.entries, (unsigned long)s_mdj_stats.takeovers, (unsigned long)s_mdj_stats.serial,
+           (unsigned long)s_mdj_stats.listed, (unsigned long)s_mdj_stats.entries, (unsigned long)s_mdj_stats.takeovers, (unsigned long)s_mdj_stats.serial,
            (unsigned long)s_mdj_stats.compared, (unsigned long)s_mdj_stats.mismatches);
 }
 #endif
@@ -3131,7 +3417,7 @@ void mapDisp(void) {
     for (i = 0; i < wp->entries[0].count; entry++, i++) {
         if (entry->rootMapObj != NULL) {
             PSMTXScale(scale, 10.0f, 10.0f, 10.0f);
-            mapReCalcMatrix(entry->rootMapObj, scale, 0);
+            MAP_RECALC_ROOT(entry->rootMapObj, scale);
         }
         obj = entry->objects;
         for (j = 0; j < entry->numJoints; j++, obj++) {

@@ -50,6 +50,7 @@ void gx_draw_state_lost(void) {
 static int s_need_both, s_need_nrm;
 static u8 s_unlit[2], s_mat_vtx_rgb[2], s_mat_vtx_a[2];
 u32 gx_stat_draws, gx_stat_vertices, gx_stat_copies;
+u32 gx_stat_draws_done; /* draws of the frames already ended: gx_stat_draws_done + gx_stat_draws is monotonic */
 unsigned gx_stat_cpu_draws;
 int gx_bbox_active;
 int gx_opt_statever = 0, gx_opt_fogcache = 1, gx_opt_unlit = 1;
@@ -91,6 +92,7 @@ void gx_opts_init(void) {
            gx_opt_unlit, gx_opt_dirty, gx_opt_one, gx_opt_immfl, gx_opt_fifo);
     gx_vsh_init();
     gx_own_init(); /* switch gxown (gx_own.c): last, it reads gx_rec_mode */
+    gx_nspr_init(); /* switch nspr (gx_nspr.c): reads gx_rec_mode too */
 }
 
 /* ---- State ---- */
@@ -3422,6 +3424,7 @@ void gx_draw_frame_begin(void) {
         gx_vsh_frame();
     }
     gx_perf_frame();
+    gx_stat_draws_done += gx_stat_draws;
     gx_stat_draws = gx_stat_vertices = gx_stat_copies = 0;
     s_built_version = 0xFFFFFFFFu; /* every frame starts with a full state */
     gx_dirty = GXD_ALL;

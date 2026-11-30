@@ -288,3 +288,124 @@ No scene had a mid-frame drain (`drains 0`), a C3D_FrameSplit from a copy (`spli
 - All three have fixed state; the clear's 8 variable values can be patched into a prebuilt block. Doing the clear and the present as blocks removes every `C3Di_UpdateContext` from the steady frame (the only flush is the one the clear causes).
 - Unmeasured and left on the old path: frames with a copy (the strip path is the expensive one: `FrameSplit` + `TextureCopy` + possible drain), frames with a CPU-path draw (load windows), stereo. A census of a scene with a fade, pause menu or screen effect is needed before 2.6 can delete `copy_to_texture`/`CMD_DRAW` replays.
 - Raw lines are in `build/cen-<scene>/game_log.txt` (`c3dcensus frame`).
+
+## Core 0 census after nmap (item 5.3)
+
+Data only; no code change. Azahar, dev build (`tools/port3ds/build.sh --dev --no-cia`, no LTO, build #904 `c3af128b`), mono, 2026-12-01.
+Config N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1` (K + nmap + the identity-proven switches: nanim and gxfifo
+passed the Azahar sanity run, nspr passed `nspr=2` verify and determ; `gximmfl` is needed by nanim). `gxthread=0`.
+Config K+nmap = `gxone=1 gxchunk=1 nmap=1`.
+
+How measured:
+- **Clean numbers** (`gx_perf_ab.py`, windows ending in frames 841-961, no census): `frame`, `busy`, `work`, `wait` (render + GPU) and `gpu`, ms per frame.
+- **Census** (`gxown=60 gxthreadstats=60`, `gxownmode=1`; `gxownmode=2` in gor_01: 2 windows `ok`, draws equal the reference): per owner the CPU ticks of its
+  dispDraw callback (two `plat_ticks` around it; they include the game code the callback runs) and the GX event counts. Reports by
+  `gxown_report.py --elf build/3ds/game-dev/ttyd.elf`.
+- **The census itself costs time**: the hooks in every setter raise core-0 busy from 33.1 to 45.0 ms in gor_01 (x1.36). The tables give the census ms and
+  an estimate of the clean ms (census ms x clean busy / census busy: 0.735, 0.743, 0.751). The scaling is uniform, so it
+  over-corrects owners with few setters and under-corrects setter-heavy ones: treat the clean column as +-15 %.
+- **No game-side profiler exists** (no `prof`, `pmu` or phase timer on core 0 in the Azahar build; `pmu` is console-only, `gxphase` is translator-only).
+  The row "game logic and glue" is core-0 busy minus the sum of the callbacks, so it holds the game's update code, the
+  GX calls outside dispDraw callbacks, `GXCopyDisp`/frame set-up and the census's own overhead on them. Game code that runs inside a callback
+  (for example `npcDisp`'s pose and animation work) is in that callback's row: the census cannot split a callback into game code and GX.
+- Rogueport centre is gor_01, so no extra town was run.
+
+### Clean numbers (ms per frame, Azahar)
+
+| Scene | Config | frame | busy | work | wait render | wait GPU | gpu | batches (lists/frame) |
+|---|---|---|---|---|---|---|---|---|
+| gor_01 | N | 41.5 | 33.06 | 32.52 | 0.00 | 0.54 | 0.69 | 243 (4,782) |
+| gor_01 | K+nmap | 50.4 | 35.80 | 35.26 | 0.00 | 0.54 | 0.87 | 243 (4,782) |
+| pik_00 | N | 46.8 | 33.56 | 33.16 | 0.00 | 0.40 | 0.84 | 358 (5,793) |
+| pik_00 | K+nmap | 50.2 | 44.04 | 43.44 | 0.00 | 0.59 | 0.90 | 358 (5,793) |
+| battle | N | 20.2 | 15.28 | 14.76 | 0.08 | 0.44 | 0.83 | 130 (2,481) |
+| battle | K+nmap | 22.7 | 17.14 | 16.46 | 0.08 | 0.60 | 0.85 | 130 (2,481) |
+
+Frame is longer than busy because Azahar's frame limiter holds the frame to a multiple of 16.7 ms when busy is over 16.7. Waits are about 0.5 ms (Azahar has no GPU time),
+so on Azahar core-0 busy is work. K+nmap alone is still far above the "K + nmap 19-21 / 28-30 / 16-17" estimates of `PORT_3DS_NATIVE_RENDER.md`
+(this is the dev build without LTO, so absolute ms are probably higher than in the release build; not measured here). N (with nanim, nspr, gxfifo) takes -2.7 / -10.5 / -1.9 ms from K+nmap.
+One scene run per cell, three windows each; differences under about 1 ms are noise.
+
+### Per scene: owners ranked
+
+Per frame. "ms (census)" is the callback ticks of the census run; "ms (est. clean)" and "% of busy" are against the clean busy of config N. "draws/frame" counts
+every GX-level draw (each member of a gxchunk batch counts one), not the 130-358 chunk draws of the batch lines.
+Coverage: "built, on" means the renderer already runs in config N, so the ms shown are what is left after it.
+
+#### Rogueport (gor_01, story=30)
+
+Census run: frames 120, frame 50.70 ms, callbacks 35.74 ms; checks ok 2 BAD 0. Windows 781-901. Clean busy (no census) 33.06 ms; census busy 44.98 ms; scale 0.735.
+
+| Rank | Owner | ms (census) | ms (est. clean) | % of busy | events/frame | draws/frame (GX level) | Native renderer that covers it |
+|---|---|---|---|---|---|---|---|
+| 1 | map | 12.25 | 9.00 | 27.2 % | 4189 | 4738 | nmap (built, on; per frame gor_01 229 parts native, 34 still GX; pik_00 126 native, 8 GX) |
+| 2 | characters: npc | 12.16 | 8.94 | 27.0 % | 7503 | 196 | nanim (built, on; takes the vertices, not the material setters); setters: none planned |
+| 3 | game logic and glue outside the dispDraw callbacks (busy minus callbacks; no profiler) | 9.25 | 6.80 | 20.6 % | - | - | none planned (game code: item 5.4, gamepar / core 2) |
+| 4 | shadows | 5.61 | 4.12 | 12.5 % | 1043 | 233 | order step 4 "shadows"; no renderer built |
+| 5 | window | 1.67 | 1.23 | 3.7 % | 945 | 27 | nspr built; joins no sprites here (own matrix/texture each): no gain |
+| 6 | characters: mario | 1.48 | 1.09 | 3.3 % | 849 | 19 | nanim (as npc); setters: none planned |
+| 7 | characters: mobj | 1.20 | 0.88 | 2.7 % | 832 | 12 | nanim (as npc); setters: none planned |
+| 8 | characters: party | 1.15 | 0.85 | 2.6 % | 664 | 15 | nanim (as npc); setters: none planned |
+| 9 | icons | 0.14 | 0.10 | 0.3 % | 145 | 5 | nspr (same) |
+| 10 | fades/bg/env | 0.06 | 0.04 | 0.1 % | 34 | 1 | none planned (GX fallback, small) |
+| 11 | characters: anim (direct) | 0.01 | 0.01 | 0.0 % | 14 | 14 | nanim |
+
+#### Petal Meadows (pik_00, story=30)
+
+Census run: frames 180, frame 50.42 ms, callbacks 32.53 ms; checks ok 0 BAD 0. Windows 781-901. Clean busy (no census) 33.56 ms; census busy 45.15 ms; scale 0.743.
+
+| Rank | Owner | ms (census) | ms (est. clean) | % of busy | events/frame | draws/frame (GX level) | Native renderer that covers it |
+|---|---|---|---|---|---|---|---|
+| 1 | map | 18.47 | 13.73 | 40.9 % | 6376 | 5793 | nmap (built, on; per frame gor_01 229 parts native, 34 still GX; pik_00 126 native, 8 GX) |
+| 2 | game logic and glue outside the dispDraw callbacks (busy minus callbacks; no profiler) | 12.62 | 9.38 | 28.0 % | - | - | none planned (game code: item 5.4, gamepar / core 2) |
+| 3 | characters: mobj | 4.11 | 3.05 | 9.1 % | 1872 | 36 | nanim (as npc); setters: none planned |
+| 4 | characters: npc | 2.84 | 2.11 | 6.3 % | 1680 | 40 | nanim (built, on; takes the vertices, not the material setters); setters: none planned |
+| 5 | shadows | 2.70 | 2.01 | 6.0 % | 624 | 93 | order step 4 "shadows"; no renderer built |
+| 6 | window | 1.68 | 1.25 | 3.7 % | 950 | 27 | nspr built; joins no sprites here (own matrix/texture each): no gain |
+| 7 | characters: mario | 1.44 | 1.07 | 3.2 % | 849 | 19 | nanim (as npc); setters: none planned |
+| 8 | characters: party | 1.14 | 0.85 | 2.5 % | 664 | 15 | nanim (as npc); setters: none planned |
+| 9 | icons | 0.07 | 0.05 | 0.2 % | 73 | 3 | nspr (same) |
+| 10 | fades/bg/env | 0.07 | 0.05 | 0.2 % | 34 | 1 | none planned (GX fallback, small) |
+| 11 | characters: anim (direct) | 0.01 | 0.01 | 0.0 % | 3 | 3 | nanim |
+
+#### Battle (gon_02, battle=1, btlauto=perfect)
+
+Census run: frames 120, frame 34.41 ms, callbacks 9.18 ms; checks ok 0 BAD 0. Windows 901-1021. Clean busy (no census) 15.28 ms; census busy 20.34 ms; scale 0.751.
+
+| Rank | Owner | ms (census) | ms (est. clean) | % of busy | events/frame | draws/frame (GX level) | Native renderer that covers it |
+|---|---|---|---|---|---|---|---|
+| 1 | game logic and glue outside the dispDraw callbacks (busy minus callbacks; no profiler) | 11.15 | 8.37 | 54.8 % | - | - | none planned (game code: item 5.4, gamepar / core 2) |
+| 2 | map | 3.45 | 2.59 | 17.0 % | 900 | 1258 | nmap (built, on; per frame gor_01 229 parts native, 34 still GX; pik_00 126 native, 8 GX) |
+| 3 | characters: battle unit | 2.53 | 1.90 | 12.4 % | 1548 | 35 | nanim (as npc); setters: none planned |
+| 4 | other | 1.18 | 0.89 | 5.8 % | 252 | 11 | none planned (GX fallback) |
+| 5 | window | 0.88 | 0.66 | 4.3 % | 476 | 14 | nspr built; joins no sprites here (own matrix/texture each): no gain |
+| 6 | shadows | 0.65 | 0.49 | 3.2 % | 242 | 24 | order step 4 "shadows"; no renderer built |
+| 7 | battle UI | 0.47 | 0.35 | 2.3 % | 114 | 2 | order step 4 "battle UI"; none built |
+| 8 | fades/bg/env | 0.02 | 0.02 | 0.1 % | 4 | - | none planned (GX fallback, small) |
+| 9 | characters: anim (direct) | 0.01 | 0.01 | 0.0 % | - | - | nanim |
+
+### Reading the tables
+
+1. **After nmap, the map is still the largest GX owner in two of three scenes** (gor_01 9.0 ms, pik_00 13.7 ms, battle 2.6 ms clean): 4,700-5,800
+   GX-level draws and 4,200-6,400 events per frame remain in `mapDispMapObj` (109 to 297 calls) and `mapDispMapGrp`. nmap makes the part draws native, but
+   the map owners still make 3,271 setter calls and 2,807 list calls per frame in pik_00. This is the `nmap1b` item (per-part class ids, clip rows, no content interning, 5.1), not a new renderer.
+2. **Characters are the second block, and their cost is the material setters, not the vertices.** gor_01 `npcDisp` is 8.9 ms clean with 7,351 setters
+   and 196 draws per frame (37 setters per draw); nanim already removed the fan loops. No native path for the material setters (`mapSetMaterial*`,
+   `animSetMaterial_Texture`) is planned; the order only lists trace replay for the fallback (step 5). npc + mobj + mario + party + battle units:
+   gor_01 11.8 ms (36 %), pik_00 7.1 ms (21 %), battle 1.9 ms (12 %).
+3. **Shadows are third in gor_01 (4.1 ms, 12.5 %) and 2.0 ms in pik_00**: 8 `shadowDisp` calls, 233 list calls and 804 setters per frame, one draw per list.
+   They are above the 3 % threshold of the plan and have no renderer; the order names them (step 4).
+4. **The remainder outside the callbacks is large and has no owner**: 6.8 ms (21 %) in gor_01, 9.4 ms (28 %) in pik_00, 8.4 ms (55 %) in battle. It is game logic
+   (`gamepar` territory, `PORT_3DS_GAMEPAR.md`) plus the GX calls outside callbacks. In battle it is the biggest single row and no GX renderer reduces it. A per-subsystem
+   profiler for the update side does not exist; building one (ticks around the game's per-frame subsystem calls, Debug mode only) is the missing measurement for item 5.4.
+5. **HUD/window/icons (`statusWinDisp`, 945 events, 27 draws) are 1.2 ms in both field scenes and nspr gives nothing here** (`longest 1`).
+   Battle UI plus the act menu are 1.2 ms in the battle.
+6. Items not at a native renderer's reach and above 3 % of busy in some scene: shadows (12.5 %, 6.0 %, 3.2 %), window (3.7 %, 3.7 %, 4.3 %), game logic (20 to 55 %).
+   Under the plan's threshold (3 % of today's GX time) and left on GX: icons, fades/bg/env, camera, effects (none were on screen in these scenes; `btlauto=perfect` has
+   attacks but the act menu is the only "other" owner above 0.1 ms).
+7. Against the 13 ms core-0 budget (section 3): config N is at 33.1 / 33.6 / 15.3 ms on Azahar. Removing every GX owner above would still leave the remainder at 6.8 / 9.4 / 8.4 ms,
+   so with nmap1b and the setters gone the field scenes land near the budget only if the remainder also drops. Item 5.2 (the console `work` column) sets the real target.
+
+Caveats: dev build, one run per cell, census hooks distort the ranking toward setter-heavy owners, battle is one `btlauto` sequence (the window 901-1021 is mid-fight, not the intro), `marioGetScale` and `partyCountActive` in the raw reports are
+the nearest symbol names of the mario and party draw callbacks (addr2line on a function without its own symbol). Raw reports: `build/cen-gor_01`, `build/cen-pik_00`, `build/cen-battle`
+(`report.md`, `game_log.txt`); clean runs `build/perf-N-<scene>`, `build/perf-K-<scene>`.

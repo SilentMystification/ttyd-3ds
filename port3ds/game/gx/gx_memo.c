@@ -145,6 +145,7 @@ static int apply_layout(const u32* key, u32 n) {
     int fmt_changed = 0, changed = 0;
     if (memcmp(gx.vtx_desc, s_want_desc[nt], GX_VA_MAX_ATTR) != 0) {
         memcpy(gx.vtx_desc, s_want_desc[nt], GX_VA_MAX_ATTR);
+        gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
         fmt_changed = 1;
     }
     GxAttrFmt* f = gx.vat[0];
@@ -156,11 +157,14 @@ static int apply_layout(const u32* key, u32 n) {
         const u8 stride = j < 2 ? 12 : j == 2 ? 4 : 8;
         if (f[a].cnt != cnt || f[a].type != type || f[a].frac != 0) {
             f[a] = (GxAttrFmt){cnt, type, 0};
+            gx_cmark(&f[a], sizeof(f[a]));
             fmt_changed = 1;
         }
         if ((u32)(uintptr_t)gx.array_base[a] != key[j] || gx.array_stride[a] != stride) {
             gx.array_base[a] = (const u8*)(uintptr_t)key[j];
             gx.array_stride[a] = stride;
+            gx_cmark(&gx.array_base[a], sizeof(gx.array_base[0]));
+            gx_cmark(&gx.array_stride[a], 1);
             changed = 1;
         }
     }

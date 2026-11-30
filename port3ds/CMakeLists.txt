@@ -279,19 +279,17 @@ target_include_directories(ttyd_port_game PRIVATE ${TTYD_INCLUDES} "${TTYD_REPO_
 # The GX vertex shader (port3ds/shaders/gx.v.pica), embedded as gx_shbin.
 ctr_add_shader_library(ttyd_gx_shader OUTPUT gx.shbin "${CMAKE_CURRENT_LIST_DIR}/shaders/gx.v.pica")
 dkp_add_embedded_binary_library(ttyd_gx_shader_bin ttyd_gx_shader)
-# The SJIS ROM font (tools/port3ds/gen_sjis_font.py, Noto Sans CJK JP under the SIL OFL; build.sh makes it on the
-# host, where Pillow is) is a resource file, not part of the binary: it is copied to <build dir>/res/ (release.py
-# packages that folder; the player copies it to sdmc:/3ds/ttyd/res/) and read at run time by port3ds/plat/res.c.
-# Without it the JP build stops with a message naming the file; other regions only lose the fonttest=sjis switch.
-set(TTYD_SJIS_FONT "${TTYD_REPO_DIR}/build/fonts/sjis_font.bin")
-if(EXISTS "${TTYD_SJIS_FONT}")
-    configure_file("${TTYD_SJIS_FONT}" "${CMAKE_BINARY_DIR}/res/sjis_font.bin" COPYONLY)
-else()
-    if(TTYD_VERSION STREQUAL G8MJ01)
-        message(FATAL_ERROR "build/fonts/sjis_font.bin is missing: run tools/port3ds/gen_sjis_font.py (needs Pillow)")
-    endif()
-    message(WARNING "build/fonts/sjis_font.bin is missing: no res/sjis_font.bin (tools/port3ds/gen_sjis_font.py)")
+# The SJIS ROM font's cell layout (tools/port3ds/gen_sjis_map.py, standard library only): which character goes in
+# which cell. The glyphs themselves are drawn at run time from the console's system font (port3ds/plat/sysfont.c);
+# the port ships no font.
+execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${TTYD_REPO_DIR}/tools/port3ds/gen_sjis_map.py"
+    "${TTYD_GEN_DIR}/sjis_map_gen.h.tmp" RESULT_VARIABLE _gen_rc)
+if(NOT _gen_rc EQUAL 0)
+    message(FATAL_ERROR "gen_sjis_map.py failed")
 endif()
+configure_file("${TTYD_GEN_DIR}/sjis_map_gen.h.tmp" "${TTYD_GEN_DIR}/sjis_map_gen.h" COPYONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${TTYD_REPO_DIR}/tools/port3ds/gen_sjis_map.py" "${TTYD_REPO_DIR}/libs/dolsdk2004/src/os/OSFont.c")
 
 # Output-register discipline (each output written once, in full, outside
 # branches; no b15): the PICA200 hangs otherwise, Azahar does not.
@@ -313,7 +311,7 @@ add_dependencies(ttyd_dol ttyd_build_stamp)
 target_link_libraries(ttyd_port_plat PRIVATE ttyd_gx_shader_bin)
 target_compile_options(ttyd_port_plat PRIVATE -std=gnu11 -O2 -g ${TTYD_PORT_WARNINGS}
     -fno-strict-aliasing -ffunction-sections -fdata-sections)
-target_compile_definitions(ttyd_port_plat PRIVATE PORT3DS_PLAT_SIDE=1)
+target_compile_definitions(ttyd_port_plat PRIVATE PORT3DS_PLAT_SIDE=1 PORT3DS_REGION_NAME="${TTYD_REGION_NAME}")
 target_include_directories(ttyd_port_plat PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include" "${TTYD_GEN_DIR}"
     "${TTYD_REPO_DIR}/libs/ctr-devkit/include")
 
@@ -364,10 +362,20 @@ add_executable(ttyd
 add_dependencies(ttyd ttyd_rels)
 # --no-enum-size-warning: the two enum ABIs are mixed on purpose (see above).
 # --wrap=svcBreak: the crash library turns every svcBreak (libctru and citro3d panics too) into a crash report
-target_link_options(ttyd PRIVATE -Wl,--gc-sections -Wl,--wrap=svcBreak -Wl,--wrap=fmod -Wl,--wrap=threadCreate -Wl,--wrap=fopen -Wl,--wrap=open -Wl,--wrap=opendir -Wl,--wrap=remove -Wl,--wrap=rename -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=fsync -Wl,--wrap=stat -Wl,--wrap=C3D_TexInitWithParams -Wl,--wrap=C3D_TexBind -Wl,--wrap=C3D_TexDelete -Wl,--wrap=C3D_FrameEnd -Wl,--wrap=gfxScreenSwapBuffers -Wl,--no-enum-size-warning
+target_link_options(ttyd PRIVATE -Wl,--gc-sections -Wl,--wrap=svcBreak -Wl,--wrap=fmod -Wl,--wrap=threadCreate -Wl,--wrap=fopen -Wl,--wrap=open -Wl,--wrap=opendir -Wl,--wrap=remove -Wl,--wrap=rename -Wl,--wrap=mkdir -Wl,--wrap=unlink -Wl,--wrap=fsync -Wl,--wrap=stat -Wl,--wrap=C3D_TexInitWithParams -Wl,--wrap=C3D_TexBind -Wl,--wrap=C3D_TexDelete -Wl,--wrap=C3D_FrameEnd -Wl,--wrap=gfxScreenSwapBuffers -Wl,--wrap=GX_ProcessCommandList -Wl,--wrap=GX_DisplayTransfer -Wl,--wrap=GX_TextureCopy -Wl,--wrap=GX_MemoryFill -Wl,--no-enum-size-warning
     -Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/ttyd.map)
 if(TTYD_LTO)
     target_link_options(ttyd PRIVATE -flto=auto -O2)
+endif()
+# linear heap statistics (plat/port_linstat.c): Debug-mode log lines, not in a retail build.
+# libm call counter (plat/port_mathcount.c; docs/PORT_3DS_SINCOS.md): Debug-mode statistics, not in a retail build.
+if(NOT TTYD_RETAIL)
+    foreach(_fn linearAlloc linearMemAlign linearFree)
+        target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
+    endforeach()
+    foreach(_fn sin cos sinf cosf tan tanf atan atan2 atan2f acos asin hypot pow log sqrt PSMTXRotRad)
+        target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
+    endforeach()
 endif()
 target_link_libraries(ttyd PRIVATE ttyd_gx_shader_bin ctrdk_devupdate ctrdk_crash ctrdk_perf ctrdk_gpuprobe ctrdk_supervisor_client ctrdk_gpureset citro3d ctru z m)
 # The image must end below 0x01000000 (PORT_IS_ADDR, sound-id flag bits): fail the build, not the boot.

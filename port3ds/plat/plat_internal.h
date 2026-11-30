@@ -114,6 +114,7 @@ void plat_cpu_limit_init(void);      /* core 1 time limit and the APT hook that 
 void plat_set_gpu_shutdown(void (*fn)(void)); /* the GPU back end's teardown, for message screens */
 void plat_set_gpu_abort(void (*fn)(void));    /* teardown for the crash screen: must not wait for other threads */
 void plat_crash_gpu_down(void);
+void plat_vblank_stop(void); /* vblank.c: stop and join the vblank thread before gspExit/gfxExit */
 
 /* The ctr-devkit supervisor link is on (dev build, debug mode, no kill switch): boot.c. */
 int plat_supervisor_link(void);

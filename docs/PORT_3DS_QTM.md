@@ -242,6 +242,34 @@ The PICA samples only power-of-two textures, and the EFB is sampled as a texture
 - **Not byte-identical.** Shots (EFB 608x480) of `efb608=0` and `1` differ in 13 to 125 isolated pixels per frame (gor_01, battle, pik_00; aaa_00 0 differ in mono): single-pixel triangle-edge ties and +-1 steps, because the clip coordinates are normalised by `REGION_H` (800 against 608) and round differently. The pause menu differs in 660 pixels, mostly the last EFB column x = 607: the bilinear copy there blends the bar row in mode 0, and clamps to the edge in mode 1. With `stereoforce=1` the eye images (240x400) differ in 2000 to 2500 pixels of 72960, almost all by a few levels (the 2x2 average of the same edge noise), at most 103 above 8 levels.
 - **Console test items:** (a) sampling the 608-row target through the 1024-row view must stay in VRAM bounds on hardware: rows 608..1023 of the view are the 416 rows after the colour buffer (a bilinear sample at EFB column 0 of a scaled copy reads half a texel into them; Azahar returns black there); (b) picture, bars black on both screens, stereo eyes; (c) `vramstats` and a scene with a big copy target.
 
+### The packed EFB (switch `efbpack`, branch `vrampack`, 2026-11-30)
+
+The better version of efb608. efb608's differences came from changing the coordinates (the EFB at target row 0 instead
+of 96, a 608-row target, the view's +416 rows): the same triangle edges round differently. efbpack keeps every
+coordinate of the 512x1024 layout (viewport, scissor, texel v, present quad) and changes only which memory exists.
+
+- **Rows.** Viewport y = EFB x + 96; memory row = 1023 - y. Used rows: EFB rows 96..703, plus row 95 and 704 (the
+  bilinear copies at EFB x = 0 and 607 read half a texel there; black, as in mode 0). Rounded to tiles: viewport rows
+  88..711 = memory rows 312..935 = 624 rows. Allocated: colour 624 x 2 KB = 1248 KB; depth 936 KB (D24, `efbpack=2`)
+  or 1248 KB (D24S8, `efbpack=1`). The 2 MB colour view and 1.5 MB depth view are declared to the GPU with the
+  allocations inside them; the rest of each view is free VRAM, never accessed.
+- **Guarantees that nothing outside the rows is touched.** Draws: the scissor clamps to rows 88..711 (`s_clip_y0/y1`;
+  was 0..800) in `scissor_rect` and `scissor_rect_n` (both paths). Clears (no scissor): the rect is clamped to EFB
+  x < 616. Present: the same quad, scissored to screen rows 48..351 (the picture); the bars stay as cleared (black, as
+  mode 0's bar rows). Copies sample rows 95..704 only. Captures (`shots`, `gxdepthshot`) transfer rows 312..935 only.
+  Stereo: the snapshot copies rows 312..935, the depth grid and the warp sample inside the picture. Initial fill:
+  `C3D_SyncMemoryFill` of the allocations only (`C3D_RenderTargetClear` would fill the whole view).
+- **Placement** (first fit; every address checked, any surprise falls back to 0): bank A: [colour view rows 0..311,
+  624 KB free][colour 1248 KB][view rows 936..1023, 176 KB free][screen 281 KB][free 743 KB]; bank B: [depth][free
+  2136 KB (D24) / 1824 KB]. The screen target is outside the colour view; depth's view starts in bank A's free tail.
+- **Copy scratch** shares the screen target's memory (it is used only before the present; the stereo tail never
+  holds a copy). After a strip copy the screen target is cleared again (one PSC fill, only on frames with a strip copy).
+- **Stencil**: unused (no stencil test anywhere), so `efbpack=2` uses D24. The stereo depth grid then views depth as
+  RGB8 (R = bits 16-23) instead of RGBA8; `read_grid` takes `word >> 8`. `gxdepthshot` writes the same words.
+
+VRAM free at boot (Azahar log line): 0: 1510 KB (largest 1024); efbpack=1: about 3366 KB; efbpack=2: 3678 KB (largest
+2112 KB: a 1024x512 RGBA8 copy target fits). A HUD `vramSpaceFree` reading on the console should match.
+
 ### EFB format findings (investigate only)
 
 - **Colour must keep alpha.** The game writes destination alpha and blends with it: `shadowdrv.c:1397-1410` and `battle_stage.c:801-819` set `GXSetAlphaUpdate(GX_TRUE)` and then `GXSetBlendMode(GX_BM_BLEND, GX_BL_DSTALPHA, GX_BL_INVDSTALPHA, ...)`. RGBA copy targets read EFB alpha too. RGB8 would break shadows and battle stages.

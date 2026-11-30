@@ -19,8 +19,13 @@ devupdate switch (docs/PORT_3DS_60FPS.md Step 2 has the exact order). For each s
   3. The `gxthread` window lines (the same lines gx_perf_ab.py reads) are parsed: frame ms, core-0
      busy ms, render ms (render minus its vblank wait) per window, then the mean of the windows.
 
-The scene warps at about game frame 595; windows end at frames 61, 121, ... (every 60). The windows
-that count are the first three that end at or after --settle (default 781: frames 781, 841, 901). The
+Windows end at frames 61, 121, ... (every 60). A scene with a `map=` switch warps at a game frame that is NOT
+fixed: about 595 in Azahar, 770-802 on the console (builds #745, #790). The windows that count are therefore
+the first three that START at least --after-warp frames (default 180) after the frame in the log line
+`warp: <map> (switch) at game frame N`. (Until 2026-11-30 the windows were the fixed frames 781/841/901: on
+the console those were the boot screens before the warp, about 31 draws a frame, and every console number
+taken that way is a boot-screen number: docs/PORT_3DS_60FPS_PATH.md.) A scene with no warp (`intro`) keeps
+the fixed --settle frame. The
 table goes to build/hw-baseline/baseline.md (and results.json, one log per run in the same folder).
 Per-run time on the console: boot and warp about 40-60 s, the windows 30-45 s; budget 1.5-2 minutes a
 run, about 45-60 minutes for all 30.
@@ -48,7 +53,8 @@ C3 = "gxthread=2 gxpipeline=1"
 PAR = "jobw1=1 mapnameidx=1 mapdispjob=1"
 # The A/B configurations of docs/PORT_3DS_CONSOLE_RUNBOOK.md (step D) and docs/PORT_3DS_SWITCHES.md. D is today's
 # defaults: the switches that were once explicit (gxdirty, gxdirect, gximmdirect, gxsdl, gxrecfuse, gxreclgroup, texasync,
-# texfast) are default on; "old" turns them all off again (dlspread is 0 by default, so "old" leaves it alone). Every
+# texfast) are default on; "old" turns those still read off again (gxdirty, gximmdirect and gxsdl have no off
+# path since batch R1; dlspread is 0 by default, so "old" leaves it alone). Every
 # config is D plus its switches. Names are case-insensitive on the command line.
 CONFIGS = {
     "D": "",                                   # the defaults (gxthread=0)
@@ -58,7 +64,7 @@ CONFIGS = {
     "kg1": "gxone=1 gxchunk=1 gpucore=1",      # K + render thread on core 1
     "parD": PAR,                               # D + job worker 1, map name index, mapDisp job
     "allD": f"gpucore=1 {PAR}",                # g1 + parD
-    "old": "gxdirty=0 gxdirect=0 gximmdirect=0 gxsdl=0 gxrecfuse=0 gxreclgroup=0 texasync=0 texfast=0 tex16=1",
+    "old": "gxdirect=0 gxrecfuse=0 gxreclgroup=0 texasync=0 texfast=0 tex16=1",
     "noqtm": "noqtm",                          # QTM question 2 (PORT_3DS_QTM.md section 9)
     "recheap": "place=gx_record:heap",         # QTM question 3
     "vramtex": "vramtex=1 vramstats=60",       # QTM tests 5-7
@@ -85,6 +91,12 @@ CONFIGS = {
     # flip gxthread=2). Kept only to reproduce that hang: never in a default list or in a manifest step without "hazard".
     "C3": C3,
 }
+# efbpack A/B (docs/PORT_3DS_SWITCHES.md, switch efbpack): E1/E2 against D; EV2 (the freed VRAM used) against
+# gpuall-like VT (the same textures tier on the unpacked EFB)
+CONFIGS["E1"] = "efbpack=1"
+CONFIGS["E2"] = "efbpack=2"
+CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
+CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
 HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 # The old C3-based names. They now mean the D-based configs; the old meaning (on C3) hangs the console.
@@ -128,11 +140,27 @@ def run_switches(scene, cfg, window, run_id):
                                 f"hwb={run_id}") if w)
 
 
+WARP = re.compile(r"warp: \S+ .*\(switch\) at game frame (\d+)")
+
+
+def has_warp(scene):
+    return "map=" in SCENES[scene]
+
+
+def windows_after_warp(args):
+    """Window lines to wait for after the warp line: the settle frames, one window of misalignment, the counted ones."""
+    return -(-args.after_warp // WINDOW) + 1 + args.windows
+
+
 def commands(args, scene, cfg, run_id, last_frame):
     sw = run_switches(scene, cfg, WINDOW, run_id)
     net = ["--ip", args.ip] if args.ip else []
     restart = [sys.executable, str(DEVUPDATE), *net, *(["--port", str(args.port)] if args.port else []), "restart", sw]
-    until = rf"hwb={run_id}[\s\S]*gxthread \d frame {last_frame}:"
+    if has_warp(scene):
+        until = (rf"hwb={run_id}[\s\S]*warp: \S+ [^\n]*at game frame \d+"
+                 rf"(?:[\s\S]*?gxthread \d frame \d+:){{{windows_after_warp(args)}}}")
+    else:
+        until = rf"hwb={run_id}[\s\S]*gxthread \d frame {last_frame}:"
     attach = [sys.executable, str(RUN_HW), "--no-send", *net, "--until", until, "--timeout", str(args.timeout),
               "--connect-timeout", str(args.connect_timeout)]
     return sw, restart, attach
@@ -142,8 +170,10 @@ PACE = re.compile(r"pace \d+: 60 vblanks: shown (\d+) repeats (\d+) dropped (\d+
                   r"frame end to screen avg (\d+) max (\d+) us")
 
 
-def parse(text, run_id, first, count):
-    """The window rows of one run: only lines after the boot line that carries this run's id."""
+def parse(text, run_id, first, count, after_warp=None):
+    """The window rows of one run: only lines after the boot line that carries this run's id. after_warp (frames):
+    the scene warps, and a window counts only when it starts that many frames after the warp line's frame (no
+    warp line: no rows). None: a window counts when it ends at or after `first`."""
     lines = text.splitlines()
     start = None
     for i, ln in enumerate(lines):
@@ -154,7 +184,15 @@ def parse(text, run_id, first, count):
     rows = []
     lines = lines[start:]
     pace = []  # the "pace" lines (Debug mode, plat/gpu.c) since the window before this row
+    warp = None
+    if after_warp is not None:
+        first = 1 << 30  # until the warp line is seen
     for i, ln in enumerate(lines):
+        wm = WARP.search(ln) if after_warp is not None and warp is None else None
+        if wm:
+            warp = int(wm.group(1))
+            first = warp + after_warp + WINDOW  # the window's end: its start is `after_warp` frames past the warp
+            continue
         pm = PACE.search(ln)
         if pm:
             pace.append([int(x) for x in pm.groups()])
@@ -171,6 +209,8 @@ def parse(text, run_id, first, count):
             if rm:
                 render = int(rm.group(1)) - int(rm.group(2))  # minus the vblank wait
         row = {"end": int(m.group(2)), "frame": v[0] / 1000.0, "busy": v[1] / 1000.0, "render": render / 1000.0}
+        if warp is not None:
+            row["warp"] = warp
         if pace:
             n = len(pace)
             row.update(shown=sum(p[0] for p in pace) / n, repeats=sum(p[1] for p in pace) / n,
@@ -213,9 +253,13 @@ def run_one(args, scene, cfg, last_frame, first):
         (args.out / f"{tag}.log").write_text(text)
         if "[CRASH]" in text:
             return None, "crash (see the log)"
-        rows = parse(text, run_id, first, args.windows)
+        warped = has_warp(scene)
+        rows = parse(text, run_id, first, args.windows, args.after_warp if warped else None)
         if len(rows) >= args.windows:
             return rows, ""
+        if warped and not WARP.search(text):
+            err = "no 'warp:' line in the log: the scene was never entered (nothing measured)"
+            continue
         err = f"only {len(rows)} windows ({(r.stdout + r.stderr).strip().splitlines()[-1:] or ['?']})"
     return None, err
 
@@ -246,7 +290,10 @@ def main():
     ap.add_argument("--scenes", default=TEN, help=f"comma list from: {', '.join(SCENES)} (default: the ten)")
     ap.add_argument("--configs", default="D", help=f"comma list from: {', '.join(CONFIGS)} (default D; 'list' prints "
                     "the switches of every config)")
-    ap.add_argument("--settle", type=int, default=DEFAULT_SETTLE, help="first game frame a counted window may end at")
+    ap.add_argument("--settle", type=int, default=DEFAULT_SETTLE,
+                    help="scenes with no warp (intro): first game frame a counted window may end at")
+    ap.add_argument("--after-warp", type=int, default=180,
+                    help="scenes with a warp: frames between the warp line's frame and the first counted window's start")
     ap.add_argument("--windows", type=int, default=3, help="windows counted per run")
     ap.add_argument("--timeout", type=float, default=300, help="seconds per run for the windows (after the connection)")
     ap.add_argument("--connect-timeout", type=float, default=120, help="seconds to retry the live log connection")
@@ -273,8 +320,9 @@ def main():
     first = aligned_settle(args.settle, WINDOW)
     last_frame = first + (args.windows - 1) * WINDOW
     if args.dry_run:
-        print(f"# {len(scenes) * len(configs)} runs; windows ending at frames {first}..{last_frame}; "
-              f"each run: restart, then attach to the live log")
+        print(f"# {len(scenes) * len(configs)} runs; {args.windows} windows starting {args.after_warp} frames after "
+              f"the warp line (no warp: ending at frames {first}..{last_frame}); each run: restart, then attach to "
+              "the live log")
         for scene in scenes:
             for cfg in configs:
                 sw, restart, attach = commands(args, scene, cfg, "<id>", last_frame)

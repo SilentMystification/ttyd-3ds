@@ -236,6 +236,7 @@ static void bake_run(u8 pat, void (*fn)(void*), void* arg, u32* dirty, u32* fx) 
 
 __attribute__((noinline, cold)) GxRetState* gx_ret_bake_state(GxRetArena* a, void (*fn)(void*), void* arg,
                                                                u32 exclude) {
+    gx_nspr_flush(); /* a pending sprite run (switch nspr) is not an open primitive: drawn before the bake */
     if (gx_ret_on() == 0 || gx_dl_recording() || gx_prim_is_open()) {
         return NULL;
     }

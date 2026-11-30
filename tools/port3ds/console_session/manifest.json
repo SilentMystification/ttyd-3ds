@@ -13,7 +13,7 @@
     "det": "build/ttyd_det_a.cia"
   },
   "vars": {
-    "BASE_BISECT": "fastboot map=gor_01 story=30 gxbatch=0 gxstatecache=0 gxthreadstats=60 gpudump=887 livelog",
+    "BASE_BISECT": "fastboot map=gor_01 story=30 gxcache=0 gxthreadstats=60 gpudump=887 livelog",
     "KEEP": "retailkeep=map,story,party,battle,btlauto,fastboot,gx*,tex*",
     "S4": "gor_01,pik_00,usu_00,battle",
     "TEN": "gor_01,gon_02,aaa_00,tik_01,hei_01,jin_00,battle,eki_00,usu_00,pik_00"
@@ -38,7 +38,7 @@
       "A4": {"timeout_s": 150},
       "B2": {"switches": "fastboot map=gor_01 story=30 gxthreadstats=60 gpuhangtest=100 gpuhangrecover=1 wdog=30 livelog", "until": "gxthread \\d frame 241:", "timeout_s": 150},
       "B3": {"switches": "fastboot map=gor_01 story=30 gpuhangtest=100 gpuhangrecover=1 gpuhangtimes=4 wdog=15 livelog", "timeout_s": 120},
-      "C": {"base": "fastboot map=gor_01 story=30 gxbatch=0 gxstatecache=0 gxthreadstats=60 gpudump=61 livelog", "until": "gxthread \\d frame 121:|no more resets|\\[CRASH\\]", "timeout_s": 100},
+      "C": {"base": "fastboot map=gor_01 story=30 gxcache=0 gxthreadstats=60 gpudump=61 livelog", "until": "gxthread \\d frame 121:|no more resets|\\[CRASH\\]", "timeout_s": 100},
       "D1": {"timeout_s": 150},
       "D1v": {"until": "gxthread 0 frame 121:", "timeout_s": 150},
       "D3v1": {"timeout_s": 150},

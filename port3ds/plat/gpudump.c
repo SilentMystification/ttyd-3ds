@@ -32,6 +32,7 @@ typedef struct {
 } ListNote;
 
 static ListNote s_last;
+const u32* plat_gpudump_frame_base; /* switch gpuhangloc: the frame's first list word; the dumps then hold the whole frame, not the list since the last split */
 static int s_target_frame = -1; /* switch gpudump=N */
 static int s_hang_done;
 static int s_test_hang = -1; /* switch gpuhangtest=N: the render thread stops before C3D_FrameBegin of game frame N */
@@ -235,6 +236,93 @@ void plat_gpudump_init(void) {
     }
 }
 
+/* ---- the GX call ring ----
+ * citro3d's queue also holds display transfers, texture copies and memory fills, and the list dumps show only the
+ * command list. --wrap of GX_ProcessCommandList, GX_DisplayTransfer, GX_TextureCopy and GX_MemoryFill (CMakeLists.txt)
+ * keeps the last 32 calls of every thread: kind, arguments, tick and the latest submitted record number. The write
+ * index is an atomic counter (calls come from the render and the game thread); a slot is valid when its stamp is the
+ * call number + 1, written last, so the hang dump skips a slot another thread is still writing. */
+#define GXR_N 32
+enum { GXK_LIST, GXK_DISPLAY, GXK_TEXCOPY, GXK_FILL };
+typedef struct {
+    volatile u32 stamp; /* call number + 1; 0 = never written */
+    u32 kind, rec;
+    u64 tick;
+    u32 a[8];
+} GxCall;
+static GxCall s_gxr[GXR_N];
+static u32 s_gxr_n;
+uint32_t plat_gpu_submit_seq(void);
+
+static void gxr_put(u32 kind, const u32* a, u32 na) {
+    u32 n = __atomic_fetch_add(&s_gxr_n, 1, __ATOMIC_RELAXED);
+    GxCall* c = &s_gxr[n % GXR_N];
+    __atomic_store_n(&c->stamp, 0, __ATOMIC_RELEASE);
+    c->kind = kind;
+    c->rec = plat_gpu_submit_seq();
+    c->tick = svcGetSystemTick();
+    memset(c->a, 0, sizeof(c->a));
+    for (u32 i = 0; i < na; i++) {
+        c->a[i] = a[i];
+    }
+    __atomic_store_n(&c->stamp, n + 1, __ATOMIC_RELEASE);
+}
+
+Result __real_GX_ProcessCommandList(u32* buf0a, u32 buf0s, u8 flags);
+Result __real_GX_DisplayTransfer(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 flags);
+Result __real_GX_TextureCopy(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 size, u32 flags);
+Result __real_GX_MemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32* buf1a, u32 buf1v, u32* buf1e,
+                            u16 control1);
+
+Result __wrap_GX_ProcessCommandList(u32* buf0a, u32 buf0s, u8 flags) {
+    u32 a[3] = {(u32)(uintptr_t)buf0a, buf0s, flags};
+    gxr_put(GXK_LIST, a, 3);
+    return __real_GX_ProcessCommandList(buf0a, buf0s, flags);
+}
+Result __wrap_GX_DisplayTransfer(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 flags) {
+    u32 a[5] = {(u32)(uintptr_t)inadr, indim, (u32)(uintptr_t)outadr, outdim, flags};
+    gxr_put(GXK_DISPLAY, a, 5);
+    return __real_GX_DisplayTransfer(inadr, indim, outadr, outdim, flags);
+}
+Result __wrap_GX_TextureCopy(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 size, u32 flags) {
+    u32 a[6] = {(u32)(uintptr_t)inadr, indim, (u32)(uintptr_t)outadr, outdim, size, flags};
+    gxr_put(GXK_TEXCOPY, a, 6);
+    return __real_GX_TextureCopy(inadr, indim, outadr, outdim, size, flags);
+}
+Result __wrap_GX_MemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32* buf1a, u32 buf1v, u32* buf1e,
+                            u16 control1) {
+    u32 a[8] = {(u32)(uintptr_t)buf0a, buf0v, (u32)(uintptr_t)buf0e, control0,
+                (u32)(uintptr_t)buf1a, buf1v, (u32)(uintptr_t)buf1e, control1};
+    gxr_put(GXK_FILL, a, 8);
+    return __real_GX_MemoryFill(buf0a, buf0v, buf0e, control0, buf1a, buf1v, buf1e, control1);
+}
+
+/* The ring to the hang .txt, oldest call first: "gx<n> t=<ms>.<us> rec=<submit seq> <kind> <args>". t is the
+ * system tick in ms: compare calls with each other. */
+static void gxr_dump(FILE* f) {
+    u32 end = __atomic_load_n(&s_gxr_n, __ATOMIC_ACQUIRE);
+    u32 first = end > GXR_N ? end - GXR_N : 0;
+    static const char* const names[] = {"ProcessCommandList buf,size,flags", "DisplayTransfer in,indim,out,outdim,flags",
+                                        "TextureCopy in,indim,out,outdim,size,flags",
+                                        "MemoryFill buf0,val0,end0,ctl0,buf1,val1,end1,ctl1"};
+    static const u32 nargs[] = {3, 5, 6, 8};
+    fprintf(f, "gxring_calls=%lu\n", (unsigned long)end);
+    for (u32 n = first; n < end; n++) {
+        GxCall c = s_gxr[n % GXR_N];
+        if (c.stamp != n + 1 || c.kind > GXK_FILL) {
+            fprintf(f, "gx%lu (being written or overwritten)\n", (unsigned long)n);
+            continue;
+        }
+        u64 us = c.tick / (SYSCLOCK_ARM11 / 1000000u);
+        fprintf(f, "gx%lu t=%lu.%03lu ms rec=%lu %s:", (unsigned long)n, (unsigned long)(us / 1000),
+                (unsigned long)(us % 1000), (unsigned long)c.rec, names[c.kind]);
+        for (u32 i = 0; i < nargs[c.kind]; i++) {
+            fprintf(f, " %08lx", (unsigned long)c.a[i]);
+        }
+        fputc('\n', f);
+    }
+}
+
 static void write_files(const char* tag, const ListNote* n, const char* extra) {
     mkdir("gpuhang", 0777);
     char path[64], stem[48];
@@ -265,6 +353,9 @@ static void write_files(const char* tag, const ListNote* n, const char* extra) {
         if (extra != NULL) {
             fprintf(f, "%s\n", extra);
         }
+        if (strcmp(tag, "hang") == 0) {
+            gxr_dump(f);
+        }
         fclose(f);
     }
     PLOG_I("gpudump: %s record %lu (game frame %lu): %lu words at %08lx, vertex arena %08lx+%lu, index arena %08lx+%lu "
@@ -278,6 +369,10 @@ void plat_gpudump_record(u32 seq, u32 frame, const void* verts, u32 vert_bytes, 
     u32* addr = NULL;
     u32 size = 0, off = 0;
     GPUCMD_GetBuffer(&addr, &size, &off);
+    if (plat_gpudump_frame_base != NULL && addr != NULL && plat_gpudump_frame_base <= addr) {
+        off += (u32)(addr - plat_gpudump_frame_base); /* splits move the buffer start on; the lists are contiguous */
+        addr = (u32*)plat_gpudump_frame_base;
+    }
     ListNote n = {seq, frame, s_last.valid && s_last.seq == seq ? s_last.part + 1 : 0, addr, off, (uintptr_t)verts,
                   (uintptr_t)idx, vert_bytes, idx_bytes, addr != NULL};
     s_last = n;

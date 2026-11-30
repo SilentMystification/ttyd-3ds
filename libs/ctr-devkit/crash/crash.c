@@ -328,12 +328,14 @@ void crash_exit_process(void) {
             close(s_report_fd);
             s_report_fd = -1;
         }
-        if (s_recovery_exit == 2) {
-            s_deadline_exit = 1;
-            s_crash_ms = uptime_ms() | 1u; /* the watchdog times this: it ends the process if aptExit hangs */
-            s_deadline_ms = (s_crash_ms + 4500u) | 1u;
-            aptExit(); /* runs the chainloader set by the recovery service */
-        }
+        /* aptExit in every exit, not only for a chainload: it tells APT the application closes (the HOME Menu
+         * then takes the screen back) and runs the chainloader when the recovery service set one. svcExitProcess
+         * alone ends the process without that, and the console stayed on the crash screen until a restart. The
+         * watchdog ends the process if aptExit hangs (4.5 s; the guard at 8 s). */
+        s_deadline_exit = 1;
+        s_crash_ms = uptime_ms() | 1u;
+        s_deadline_ms = (s_crash_ms + 4500u) | 1u;
+        aptExit();
     }
     svcExitProcess();
     for (;;) {
@@ -402,9 +404,13 @@ static void report_common(void) {
                  (unsigned long)s_wd_counter, (unsigned long)uptime_ms(), s_info.build != NULL ? s_info.build : "?");
     s64 used = 0;
     svcGetSystemInfo(&used, 0, 1);
-    crash_printf("[CRASH] memory: APPLICATION used %lld KiB, linear free %lu KiB%s%s", used / 1024,
-                 (unsigned long)(linearSpaceFree() / 1024), s_info.memory_note != NULL ? ", " : "",
-                 s_info.memory_note != NULL ? s_info.memory_note : "");
+    char big[32] = "";
+    if (s_info.linear_largest != NULL) {
+        snprintf(big, sizeof(big), " (largest block %lu KiB)", (unsigned long)(s_info.linear_largest() / 1024));
+    }
+    crash_printf("[CRASH] memory: APPLICATION used %lld KiB, linear free %lu KiB%s, VRAM free %lu KiB%s%s", used / 1024,
+                 (unsigned long)(linearSpaceFree() / 1024), big, (unsigned long)(vramSpaceFree() / 1024),
+                 s_info.memory_note != NULL ? ", " : "", s_info.memory_note != NULL ? s_info.memory_note : "");
     for (int i = 0; i < 4; i++) {
         if (s_info.lines[i] != NULL) {
             crash_printf("[CRASH] %s", s_info.lines[i]);

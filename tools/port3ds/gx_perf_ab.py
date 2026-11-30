@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Same-build A/B of GX switches over a set of scenes, in Azahar.
 
-    tools/port3ds/gx_perf_ab.py --a "" --b "gxbatch=1" --scenes gor_01,hei_01
+    tools/port3ds/gx_perf_ab.py --a "" --b "gxone=1 gxchunk=1" --scenes gor_01,hei_01
     tools/port3ds/gx_perf_ab.py --a "gxone=1 gxchunk=1" --b "gxone=1 gxchunk=1 gximmfl=1"
 
 Base every A/B on today's defaults (D). Do not carry a `gxthread=2 gxpipeline=1` (C3) A/B over to the console:
@@ -38,7 +38,9 @@ SCENES = {
     "eki_00": "map=eki_00 story=30",
     "usu_00": "map=usu_00 story=30",
     "pik_00": "map=pik_00 story=30",
+    "win_00": "map=win_00 story=30",
     "pause": "map=gor_01 story=30 padscript=wait*700,start*3",
+    "intro": "",  # no map: the boot and title as the player sees them (fastboot presses A through the logos)
 }
 TEN = "gor_01,gon_02,aaa_00,tik_01,hei_01,jin_00,battle,eki_00,usu_00,pik_00"
 

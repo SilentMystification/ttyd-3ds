@@ -70,7 +70,7 @@ void gx_rec_fast_update(void) {
         gx_rec_fast.w |= GX_REC_FAST_OWN; /* switch gxown: the setters take the full test, which calls gx_own_set */
     }
     /* after gxown's bit: gxown on makes `w` > 0, so the hot setters take their record-test body (gx_own_set) */
-    const int fifo_ok = gx_rec_fast.w == 0 && gx_opt_dirty != 0 && !gx_opt_statededup;
+    const int fifo_ok = gx_rec_fast.w == 0 && !gx_opt_statededup;
     /* `w` when not 0 (the record path reads the same values); -1 gxfifo=1's fast body, 3 gxfifo=2's check, 0 */
     gx_rec_fast.fifo = gx_rec_fast.w != 0                ? gx_rec_fast.w
                        : fifo_ok && gx_opt_fifo == 1 ? (uintptr_t)-1
@@ -377,12 +377,10 @@ static inline __attribute__((always_inline)) void run_one(u32 type, const u32* w
         }
         break;
     case GXR_PRIMD: {
-        /* gximmdirect: the vertices are in the game thread's chunks since GXEnd */
+        /* the vertices are in the game thread's chunks since GXEnd */
         u8 slots[8];
         memcpy(slots, w + 6, 8);
-        /* the vertex-state check only counts (the primitive is drawn as written): gximmdirect=2 */
-        gx_draw_prim_ring((u8)w[0], (u16)w[1], (const void*)w[2], (const u8*)w[3], w[4], slots, (int)(w[8] & 1),
-                          gx_opt_immdirect != 2 || vtx_state_hash(&gx, w[0] & 7) == w[9]);
+        gx_draw_prim_ring((u8)w[0], (u16)w[1], (const void*)w[2], (const u8*)w[3], w[4], slots, (int)(w[8] & 1));
         gx_vsh_gimm_translated(w[5]);
         if (gx_rec_mode == 3) {
             check_textures();
@@ -936,12 +934,12 @@ static int dd_same(DdSlot* tbl, u32 gen, u32 id, const u32* w, u32 n) {
     return 0;
 }
 
-/* ---- The same table where calls are applied (switch gxstatecache) ----
+/* ---- The same table where calls are applied (switch gxstatededup) ----
  * `gx` holds what the setters last wrote, so a setter called again with the words in force has nothing to do:
  * it returns before the state version changes, and the next draw does not rebuild the PICA state for it. The
  * table is kept by the setters themselves (gx_state.c's REC macros ask before they write), on whichever thread
  * applies calls; with a translator the record's own table has dropped most repeats already. */
-int gx_opt_statecache;
+int gx_opt_statecache = 1; /* 1, or 2: gxstatecache=2, the TEV memo's verify (Debug mode) */
 int gx_opt_statededup;
 static DdSlot* s_dda;
 static u32 s_dda_gen = 1;
@@ -1673,7 +1671,7 @@ void gx_rec_prim(u8 primfmt, u16 nverts, const void* caller, const PPCWGPipe* sl
     commit(n, 1);
 }
 
-/* gximmdirect: the game thread writes the primitive's vertices into its chunks now, in the ring's PICA layout,
+/* The game thread writes the primitive's vertices into its chunks now, in the ring's PICA layout,
  * reading indexed attributes from their arrays at once, so no snapshot is taken. 0: record it the old way. */
 int gx_rec_prim_direct(u8 primfmt, u16 nverts, const void* caller, const PPCWGPipe* slots) {
     u32 fmt = primfmt & 7;
@@ -1690,9 +1688,6 @@ int gx_rec_prim_direct(u8 primfmt, u16 nverts, const void* caller, const PPCWGPi
     }
     u8 attr_slot[8];
     gx_imm_convert(&gx_game, (u8)fmt, slots, nverts, dst, attr_slot);
-    if (gx_opt_immdirect == 2) {
-        gx_imm_verify(&gx_game, (u8)fmt, slots, nverts, dst, attr_slot);
-    }
     const u8* d = gx_game.vtx_desc;
     u32* c = put(GXR_PRIMD, 10);
     c[0] = primfmt;
@@ -1703,7 +1698,7 @@ int gx_rec_prim_direct(u8 primfmt, u16 nverts, const void* caller, const PPCWGPi
     c[5] = chunk;
     memcpy(c + 6, attr_slot, 8);
     c[8] = d[GX_VA_NRM] != GX_NONE || d[GX_VA_NBT] != GX_NONE;
-    c[9] = gx_opt_immdirect == 2 ? vtx_state_hash(&gx_game, fmt) : 0; /* for the translator's check (verify) */
+    c[9] = 0; /* spare (was gximmdirect=2's vertex-state hash) */
     s_gs.prims++;
     gx_imm_rec_count(1);
     commit(10, 1);
@@ -1899,7 +1894,34 @@ void gx_rec_excl_end(void) {
 }
 
 /* Memory reports (include/plat/memstable.h), on the reporting thread before they apply. */
+static void mem_hook_rec(int kind, const void* p, uint32_t n);
 static void mem_hook(int kind, const void* p, uint32_t n) {
+    mem_hook_rec(kind, p, n);
+    gx_tex_mem_event(kind, p, n, NULL); /* after the release fence: the copies recorded before it are registered */
+}
+
+static void move_hook(void* dst, const void* src, uint32_t n) { gx_tex_mem_event(GX_MEM_MOVE, dst, n, src); }
+
+/* gx_tex.c's copy registry is translator state. 1: the caller may change it now (it translates, or it is the game
+ * thread and everything recorded so far is translated: waited for here); 0: another thread (queue the change). */
+int gx_rec_quiesce(void) {
+    if (gx_tls_translator) {
+        return 1;
+    }
+    if (!t_game) {
+        return 0;
+    }
+    if (gx_rec_mode != 0 && rd_seen() != s_wr) {
+        if (gx_rec_on()) {
+            gx_rec_fence(GXF_RELEASE);
+        } else {
+            wait_translated(s_wr); /* gx_rec_direct: the frame's start translates on this thread */
+        }
+    }
+    return 1;
+}
+
+static void mem_hook_rec(int kind, const void* p, uint32_t n) {
     if (!t_game || gx_tls_translator) {
         return;
     }
@@ -2057,12 +2079,10 @@ void gx_rec_frame(void) {
         s_pipe_waits = 0;
     }
     s_snap_bytes = 0;
-    if (gx_opt_statecache) {
-        PLOG_I("gxthread   statecache: %lu of %lu applied state calls per frame returned early (unchanged)",
-               (unsigned long)(s_dda_skipped / f), (unsigned long)(s_dda_calls / f));
-        s_dda_skipped = s_dda_calls = 0;
-        gx_tev_memo_log(f);
-    }
+    PLOG_I("gxthread   statecache: %lu of %lu applied state calls per frame returned early (unchanged)",
+           (unsigned long)(s_dda_skipped / f), (unsigned long)(s_dda_calls / f));
+    s_dda_skipped = s_dda_calls = 0;
+    gx_tev_memo_log(f);
     gx_bbox_stats_log(f);
     if (s_fuse) {
         PLOG_I("gxrecfuse frame %lu: per frame vtxdesc %lu calls, %lu flushes, %lu recorded | state lists %lu fused "
@@ -2093,6 +2113,7 @@ void gx_rec_frame(void) {
     gx_fifo_log(f);
     gx_immdirect_log(f);
     gx_nobj_log(f);
+    gx_nspr_log(f);
     if (gx_rec_mode == 3) {
         u32 gm = 0;
         for (int i = 0; i < GXG_COUNT; i++) {
@@ -2114,15 +2135,14 @@ void gx_rec_frame(void) {
 
 void gx_rec_init(void) {
     t_game = 1;
-    gx_opt_sdl = plat_switch_int("gxsdl", 1) != 0;
     if (s_dda == NULL) {
-        int sc = plat_switch_int("gxstatecache", 1);
-        s_dda = sc >= 1 && sc <= 2 ? calloc(DD_SLOTS, sizeof(DdSlot)) : NULL;
-        gx_opt_statecache = s_dda != NULL ? sc : 0;
-        gx_opt_statededup = gx_opt_statecache && plat_switch_int("gxstatededup", 0) != 0;
-        if (gx_opt_statecache) {
-            PLOG_I("gxstatecache=%d: unchanged state calls return early, compiled TEV setups are reused%s",
-                   gx_opt_statecache, gx_opt_statecache == 2 ? " (verify)" : "");
+        s_dda = calloc(DD_SLOTS, sizeof(DdSlot));
+        /* gxstatecache=2: the TEV memo's verify, a gate of gxlobj and nmap (docs/PORT_3DS_SWITCHES.md); Debug mode only,
+         * as every switch */
+        gx_opt_statecache = plat_switch_int("gxstatecache", 1) == 2 ? 2 : 1;
+        gx_opt_statededup = s_dda != NULL && plat_switch_int("gxstatededup", 0) != 0;
+        if (gx_opt_statecache == 2) {
+            PLOG_I("gxstatecache=2: every reused TEV setup is compiled again and compared (verify)");
         }
     }
     int mode = plat_switch_int("gxthread", 0);
@@ -2152,6 +2172,9 @@ void gx_rec_init(void) {
         PLOG_W("gxthread=%d: off with gxonehop/gxone (no translator thread in that mode)", mode);
         mode = 0;
     }
+    /* every mode: the copy registry (gx_tex.c) follows the memory reports */
+    plat_memstable_set_hook(mem_hook);
+    plat_memstable_set_move_hook(move_hook);
     if (mode == 0) {
         return;
     }
@@ -2215,7 +2238,6 @@ void gx_rec_init(void) {
     }
     gx_rec_mode = mode;
     gx_rec_fast_update();
-    plat_memstable_set_hook(mem_hook);
     plat_gpu_set_shot_hook(shot_hook);
     PLOG_I("gxthread=%d: GX calls recorded into a %lu KB ring, translated %s%s", mode,
            (unsigned long)(words / 256u), mode == 2 ? "on core 2" : "on the game thread at each fence",

@@ -71,6 +71,8 @@ static void line_sink(const char* line, int len, void* user) {
 
 const char* plat_gpu_phase_line(void); /* gpu.c: render thread phase and last game-thread gpu call */
 
+unsigned plat_linstat_largest(void); /* port_linstat.c: largest free linear block, 0 in a retail build */
+
 static void app_info(CrashAppInfo* out, void* user) {
     (void)user;
     out->lines[0] = plat_gpu_phase_line();
@@ -78,6 +80,7 @@ static void app_info(CrashAppInfo* out, void* user) {
     out->phase = (const char*)s_phase;
     out->scene_label = "map";
     out->scene = s_map;
+    out->linear_largest = plat_linstat_largest;
     out->memory_note = plat_qtm_available() ? "QTM on" : "QTM off";
 }
 

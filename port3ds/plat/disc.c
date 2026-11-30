@@ -1,8 +1,12 @@
 /* Disc image reads (see include/plat/disc.h). */
+#include <dirent.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "plat/disc.h"
+#include "plat/discfmt.h"
 #include "plat_internal.h"
 
 #define QUEUE 64
@@ -27,7 +31,11 @@ static Thread s_thread;
 static uint32_t s_reads;
 static uint64_t s_bytes;
 static uint64_t s_sd_ticks;
-static uint64_t s_size;
+static uint64_t s_size; /* the size of the disc the reads see (not the file, for a compressed image) */
+static Discfmt* s_fmt;  /* NULL: a plain image, read straight from the file */
+static char s_name[DISCFMT_NAME_MAX];
+static char s_near_name[DISCFMT_NAME_MAX]; /* a disc found but refused, for the error screen */
+static char s_near_why[DISCFMT_REASON_MAX];
 
 /* Switch discra=KB: a read-ahead window on the io thread. A small read that begins where the previous read
  * ended (a sequential run of small reads) reads KB kilobytes from there in one call and answers the next
@@ -47,6 +55,20 @@ static int32_t read_now(uint64_t offset, void* buf, uint32_t size) {
     }
     uint32_t got = 0;
     LightLock_Lock(&s_read_lock);
+    if (s_fmt != NULL) {
+        /* A compressed image: the format layer reads and expands the blocks. Bounds are its job. */
+        int32_t g = discfmt_read(s_fmt, offset, buf, size);
+        s_reads++;
+        if (g >= 0) {
+            s_bytes += (uint32_t)g;
+        }
+        LightLock_Unlock(&s_read_lock);
+        if (g < 0) {
+            PLOG_E("disc: read of %lu bytes at %llx failed (%d)", (unsigned long)size, (unsigned long long)offset, (int)g);
+            return -2;
+        }
+        return g;
+    }
     if (s_ra_cap != 0 && size <= RA_MAX_REQ) {
         if (offset >= s_ra_off && offset + size <= s_ra_off + s_ra_len) {
             memcpy(buf, s_ra_buf + (offset - s_ra_off), size);
@@ -203,25 +225,171 @@ int plat_disc_read_async(uint64_t offset, void* buf, uint32_t size, PlatDiscDone
     return 0;
 }
 
-int plat_disc_open(uint64_t* size_out) {
+/* ---- finding the image ---- */
+
+#define MAX_CAND 24    /* disc images considered in the folder */
+#define MAX_SCANNED 96 /* directory entries looked at */
+
+static int32_t file_read_cb(void* ctx, uint64_t off, void* buf, uint32_t n) {
+    uint32_t got = 0;
+    Result r = FSFILE_Read(*(Handle*)ctx, &got, off, buf, n);
+    return R_FAILED(r) ? -1 : (int32_t)got;
+}
+
+static int open_named(const char* name, Handle* h) {
+    char path[DISCFMT_NAME_MAX + 16];
+    snprintf(path, sizeof(path), "/3ds/ttyd/%s", name);
+    return R_FAILED(FSUSER_OpenFileDirectly(h, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, path),
+                                            FS_OPEN_READ, 0))
+               ? -1
+               : 0;
+}
+
+/* The extension is only a hint for the log: a file with a disc extension that is no disc is reported, any other
+ * file that is no disc (options.txt, logs, saves) is skipped without a line. */
+static int disc_extension(const char* name) {
+    static const char* const ext[] = {".iso", ".gcm", ".ciso", ".gcz", ".rvz", ".wia", ".nkit", ".img"};
+    size_t n = strlen(name);
+    for (size_t i = 0; i < sizeof(ext) / sizeof(ext[0]); i++) {
+        size_t e = strlen(ext[i]);
+        if (n > e) {
+            const char* p = name + n - e;
+            size_t k = 0;
+            while (k < e && ((p[k] | 0x20) == ext[i][k])) {
+                k++;
+            }
+            if (k == e) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* sdmc:/3ds/ttyd/disc.txt: one line, the file name to prefer when several images fit this build. */
+static void read_preferred(char* out, int n) {
+    out[0] = '\0';
+    FILE* f = fopen("disc.txt", "r");
+    if (f == NULL) {
+        return;
+    }
+    if (fgets(out, n, f) == NULL) {
+        out[0] = '\0';
+    }
+    fclose(f);
+    size_t l = strlen(out);
+    while (l > 0 && (out[l - 1] == '\n' || out[l - 1] == '\r' || out[l - 1] == ' ')) {
+        out[--l] = '\0';
+    }
+}
+
+/* Looks at every file in the folder, the header only, and picks the image for this build. */
+static int find_image(const char* want_id, int want_rev) {
+    static DiscCand cand[MAX_CAND];
+    int n = 0, scanned = 0;
+    char prefer[DISCFMT_NAME_MAX];
+    read_preferred(prefer, sizeof(prefer));
+    DIR* d = opendir(".");
+    if (d == NULL) {
+        PLOG_E("disc: cannot list sdmc:/3ds/ttyd");
+        return -1;
+    }
+    struct dirent* de;
+    while ((de = readdir(d)) != NULL && scanned < MAX_SCANNED && n < MAX_CAND) {
+        struct stat st;
+        scanned++;
+        if (de->d_name[0] == '.' || strlen(de->d_name) >= DISCFMT_NAME_MAX || stat(de->d_name, &st) != 0 || !S_ISREG(st.st_mode) ||
+            (uint64_t)st.st_size < DISCFMT_HEAD) {
+            continue;
+        }
+        Handle h;
+        if (open_named(de->d_name, &h) != 0) {
+            continue;
+        }
+        DiscfmtInfo info;
+        const char* why = "";
+        Discfmt* f = discfmt_open(file_read_cb, &h, (uint64_t)st.st_size, &info, &why);
+        discfmt_close(f);
+        FSFILE_Close(h);
+        if (f == NULL && !disc_extension(de->d_name) && (info.kind == DISCFMT_UNKNOWN || info.kind == DISCFMT_ISO)) {
+            continue; /* not a disc by its name and no known image magic */
+        }
+        DiscCand* c = &cand[n++];
+        memset(c, 0, sizeof(*c));
+        snprintf(c->name, sizeof(c->name), "%s", de->d_name);
+        c->mtime = (int64_t)st.st_mtime;
+        c->kind = info.kind;
+        if (f == NULL) {
+            if (info.kind == DISCFMT_UNKNOWN || info.kind == DISCFMT_ISO) {
+                snprintf(c->reject, sizeof(c->reject), "%s", why);
+            } else {
+                snprintf(c->reject, sizeof(c->reject), "%s (%s)", why, discfmt_kind_name(info.kind));
+            }
+        } else {
+            memcpy(c->id, info.id, sizeof(c->id));
+            c->revision = info.revision;
+        }
+    }
+    closedir(d);
+    int near = -1;
+    const char* how = "";
+    int pick = discfmt_pick(cand, n, want_id, want_rev, prefer, &near, &how);
+    PLOG_I("disc: %d image file(s) in sdmc:/3ds/ttyd for %s rev %d%s%s", n, want_id != NULL ? want_id : "any region", want_rev,
+           prefer[0] != '\0' ? ", disc.txt prefers " : "", prefer);
+    for (int i = 0; i < n; i++) {
+        if (i == pick) {
+            PLOG_I("disc: candidate %s: %s %s rev %d, chosen (%s)", cand[i].name, discfmt_kind_name(cand[i].kind), cand[i].id, cand[i].revision, how);
+        } else {
+            PLOG_W("disc: candidate %s: rejected, %s", cand[i].name, cand[i].reject);
+        }
+    }
+    if (pick < 0) {
+        /* the first refused disc that could be read, else the first refused file: for the error screen */
+        int w = near >= 0 ? near : (n > 0 ? 0 : -1);
+        if (w >= 0) {
+            snprintf(s_near_name, sizeof(s_near_name), "%s", cand[w].name);
+            snprintf(s_near_why, sizeof(s_near_why), "%s", cand[w].reject);
+            return -2;
+        }
+        return -1;
+    }
+    snprintf(s_name, sizeof(s_name), "%s", cand[pick].name);
+    return 0;
+}
+
+int plat_disc_open_id(const char* want_id, int want_rev, uint64_t* size_out) {
     if (s_open) {
         if (size_out != NULL) {
-            FSFILE_GetSize(s_file, size_out);
+            *size_out = s_size;
         }
         return 0;
     }
     LightLock_Init(&s_read_lock);
     LightLock_Init(&s_queue_lock);
     LightEvent_Init(&s_queue_event, RESET_ONESHOT);
-    Result r = FSUSER_OpenFileDirectly(&s_file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""),
-                                       fsMakePath(PATH_ASCII, PLAT_DISC_PATH), FS_OPEN_READ, 0);
-    if (R_FAILED(r)) {
-        PLOG_E("disc: cannot open sdmc:%s (%08lx)", PLAT_DISC_PATH, (unsigned long)r);
+    int rc = find_image(want_id, want_rev);
+    if (rc != 0) {
+        return rc;
+    }
+    if (open_named(s_name, &s_file) != 0) {
+        PLOG_E("disc: cannot open sdmc:/3ds/ttyd/%s", s_name);
         return -1;
     }
     uint64_t size = 0;
     FSFILE_GetSize(s_file, &size);
-    s_size = size;
+    DiscfmtInfo info;
+    const char* why = "";
+    s_fmt = discfmt_open(file_read_cb, &s_file, size, &info, &why);
+    if (s_fmt == NULL) {
+        PLOG_E("disc: %s: %s", s_name, why);
+        FSFILE_Close(s_file);
+        return -1;
+    }
+    if (info.kind == DISCFMT_ISO) {
+        discfmt_close(s_fmt); /* a plain image is read straight from the file, as before */
+        s_fmt = NULL;
+    }
+    s_size = info.logical_size;
     int ra_kb = plat_switch_int("discra", 0);
     if (ra_kb > 0) {
         s_ra_cap = (uint32_t)ra_kb * 1024u;
@@ -236,11 +404,25 @@ int plat_disc_open(uint64_t* size_out) {
     if (s_thread == NULL) {
         plat_fatal("disc: no file thread");
     }
-    PLOG_I("disc: sdmc:%s, %llu bytes", PLAT_DISC_PATH, (unsigned long long)size);
+    PLOG_I("disc: using sdmc:/3ds/ttyd/%s, %s%s, %llu bytes on the card, disc %llu bytes", s_name, discfmt_kind_name(info.kind),
+           info.nkit ? " (NKit)" : "", (unsigned long long)size, (unsigned long long)s_size);
     if (size_out != NULL) {
-        *size_out = size;
+        *size_out = s_size;
     }
     return 0;
+}
+
+int plat_disc_open(uint64_t* size_out) { return plat_disc_open_id(NULL, 0, size_out); }
+
+const char* plat_disc_name(void) { return s_name; }
+
+int plat_disc_refused(char* name, int name_n, char* why, int why_n) {
+    if (s_near_name[0] == '\0') {
+        return 0;
+    }
+    snprintf(name, (size_t)name_n, "%s", s_near_name);
+    snprintf(why, (size_t)why_n, "%s", s_near_why);
+    return 1;
 }
 
 uint64_t plat_disc_sd_ticks(void) { return s_sd_ticks; }

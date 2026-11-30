@@ -11,7 +11,8 @@
  * 96 pixels in. Presenting is a display transfer of that region scaled by
  * half into a linear 256x400 buffer, then a texture copy that drops the
  * 16 unused columns into the 240x400 framebuffer: the image is centred on
- * the 400x240 top screen with black borders.
+ * the 400x240 top screen with black borders. With switch efbpack only the
+ * picture's rows of that target are allocated (efb_pack_create).
  *
  * EFB coordinates (x right, y down, the game's) map to the rotated target
  * by efb_to_target(); vertex clip positions are rotated in the shader with
@@ -44,6 +45,18 @@ static int s_target_h = 1024;
 static int s_region_h = 800;  /* the part shown, rotated: 800 (the picture centred) or 608 (it fills the target) */
 static int s_efb_xoff = 96;   /* (REGION_H - 608) / 2: TTYD's 608-wide EFB centred */
 static int s_efb608;          /* switch efb608 */
+/* Switch efbpack (temporary A/B, docs/PORT_3DS_SWITCHES.md; 0 off, 1 packed D24S8, 2 packed D24): the EFB target keeps
+ * the 512x1024 geometry of efbpack=0 (the same viewport, scissor and texel coordinates, so the same pixels), but only
+ * the memory rows of viewport rows [EFB_WIN_Y0, EFB_WIN_Y1) are allocated: the 608 EFB rows (96..703), the black row
+ * on each side that the bilinear EFB copies read (95 and 704), rounded out to tiles. The rows outside are other VRAM
+ * and the GPU never touches them: draws are scissored to the window (s_clip_y0/y1), the present is scissored to the
+ * picture, the copies, captures and stereo read the window only. Depth D24 (2): stencil is never used. */
+static int s_efbpack;
+#define EFB_WIN_Y0 88  /* (96 - 1) rounded down to 8 */
+#define EFB_WIN_Y1 712 /* (96 + 608 + 1) rounded up to 8 */
+static int s_clip_y0 = 0, s_clip_y1 = 800; /* viewport rows the scissor clamps to: the allocated rows */
+static u32 s_win_m0 = 0, s_win_rows = 1024; /* allocated memory rows of the EFB target: [m0, m0 + rows) */
+static int s_depth24;                        /* the depth buffer is D24 (3 bytes a pixel), else D24S8 */
 #define TARGET_H s_target_h
 #define VIEW_H 1024
 #define VIEW_V0 (VIEW_H - s_target_h)
@@ -51,7 +64,10 @@ static int s_efb608;          /* switch efb608 */
 #define REGION_H s_region_h
 #define EFB_X_OFFSET s_efb_xoff
 #define MAX_TEX 4096
-#define ARENA_VERTICES (96 * 1024)
+/* Debug-mode census (gpuarena lines, gor_01, pik_00, gon_02 battle): one record held at most 42147 vertices, a single
+ * draw at most 4096 * 6 (gx_draw.c's cap). When a record fills mid-frame, plat_gpu_alloc_vertices ends the segment and
+ * goes on in the other record (bounded, never a crash): the arena is the peak x 1.5, rounded up. */
+#define ARENA_VERTICES (64 * 1024)
 #define RECORD_BYTES (512u << 10) /* two records fill the 1 MiB gx record budget in QTM */
 
 #define INDEX_ARENA (192 * 1024) /* u16 indices of shader-path draws per record */
@@ -110,6 +126,11 @@ typedef struct {
     u32 side_used;
     s32 oh_split;              /* byte offset in data of the last stereo mark (gxonehop=1), -1: none */
     u32 oh_tail_draws, oh_tail_z; /* draws after that mark, and those of them writing depth (stereostats) */
+    int oh_st;                 /* gxstereo: the game thread saw 3D on at the record's start (marks written) */
+    u32* tv_w;                 /* gxstereo=4: the tail start built at the record's end (past `now`), compared when the record comes back */
+    u32 tv_n, tv_n1, tv_full;
+    const void* tv_lay;
+    s32 tv_off;
     void* caps[256];           /* the CMD_OH_CAPTURE bodies the render thread fills (imported at reuse) */
     u32 ncaps;
     /* gxchunk=2: the per-draw words beside each batch chunk (ckref), the chunks' places in ow and ckref, and per draw
@@ -119,6 +140,11 @@ typedef struct {
     u32* ckend;
     u32 nckr, nckref, nckend;
     int ckover; /* a verify buffer overflowed: the record is not compared */
+    /* gxcall: the chunk calls in ow (for the render thread's copy when a run cannot be submitted, and the verify) */
+    struct CkCall* calls;
+    u32 ncall;
+    u32 xcall;  /* the words the calls stand for less their own: the record as copied stays within s_oh_words */
+    u32 owphys; /* physical address of ow */
 } Record;
 
 /* GPU fence for the records (switch gpufence, default 1). The game thread refills a record's vertex and index
@@ -170,6 +196,14 @@ extern int plat_gpudump_filter_on;
 int plat_gpudump_draw_filter_fn(u32 frame, u32 seq, u32 idx); /* switches gpudrawcut / gpudrawskip: 0 drops the draw */
 int plat_gpudump_test_hang_from(u32 frame);
 static void gpudump_note(void);
+/* switch gpuhangloc=N (Debug mode; temporary, see docs/PORT_3DS_SWITCHES.md): the GX queue entry the GPU stops at */
+extern u32 __C3D_Context[]; /* citro3d's context: its first member is the GX queue (gxCmdQueue_s) */
+static void hangloc_begin(int new_record);
+static void hangloc_tick(void);
+static void hangloc_end(void);
+static void hangloc_split_note(u16 entries_before);
+static void hangloc_list_note(const u32* w, u32 nwords);
+static void hangloc_report(void);
 
 static volatile int s_fence_overdue; /* a fence wait passed its first 2 s timeout and is still waiting */
 static int gpu_reset_try(const char* why);
@@ -197,6 +231,7 @@ static void gpu_fence_wait(u32 seq) {
             plat_wd_hold(1);
             plat_gpudump_hang(seq, __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), s_frame_counter,
                               plat_gpu_phase_line());
+            hangloc_report();
             plat_wd_hold(0);
             /* Reset the GPU and let the render thread rebuild citro3d: the wait then ends (done seq moves on). */
             gpu_reset_try("fence wait");
@@ -212,6 +247,7 @@ typedef struct {
     u8 pending_free;
     u8 via_scratch; /* a copy target in linear memory, filled through the VRAM scratch target */
     u8 dt_busy;     /* texdt: transfer jobs (queued, in flight or being verified) that use this memory: not freed meanwhile */
+    u8 pooled;      /* the data is the big-texture pool (tex_init_lin), not citro3d's allocation */
     u32 free_after_frame;
     C3D_RenderTarget* target;
 } TexSlot;
@@ -231,7 +267,8 @@ static int s_uloc_rot0, s_uloc_rot1;
 static int s_uloc_vsh, s_uloc_clip, s_uloc_texrow, s_uloc_texsel, s_uloc_vscale, s_uloc_clrmix, s_uloc_matclr;
 /* GX lighting in the shader (PlatGpuVshLight) */
 static int s_uloc_lit, s_uloc_eyerow, s_uloc_nrmrow, s_uloc_amb, s_uloc_dmode, s_uloc_amode, s_uloc_lpos, s_uloc_ldir,
-    s_uloc_lcol, s_uloc_lka, s_uloc_lkk, s_uloc_lcount;
+    s_uloc_lcol, s_uloc_lka, s_uloc_lkk, s_uloc_lcount, s_uloc_ambmix, s_uloc_lsel;
+static int s_uloc_post, s_uloc_postf; /* post-transform texture matrices (gxvshpost) */
 static u32 s_last_vlight_id; /* the light block last recorded in the current record (0: none) */
 static int s_uloc_tgsrc;
 static PlatGpuVshLight s_last_vlight;
@@ -339,9 +376,26 @@ static int oh_init(void);
 static int s_oh_state_pending; /* the state changed since the words last sent it (mirrors the replay's) */
 static int s_one; /* switch gxone (GX native step 2; the gxone section after oh_import) */
 static int s_chunk; /* switch gxchunk (GX native step 3; the gxchunk section after the gxone section) */
+static int s_call;  /* switch gxcall (GX native step 5: batch chunks called, not copied; the gxcall parts of gxchunk) */
 static int s_immfl; /* switch gximmfl (GX native step 4; the gximmfl section after plat_gpu_chunk_draw) */
+/* switch gxstereo (GX native step 6; gxonehop=1, so gxone/gxchunk/gximmfl): 1 writes the stereo marks only in a
+ * record whose start saw 3D on (stereo_maybe); a mono record then has no mark, no full state sent again after it,
+ * no citro3d flush and no list split at it. 2: marks as 0, and counts what 1 would change (see oh_stereo_log). */
+static int s_gxstereo;
+/* gxstereo=3 (tail start) and 4 (its verify): see the gxstereo section after oh_mark */
+static u32 s_oh_markw = 640; /* arena words kept free at a draw for a mark (3: its tail start) */
+static struct {
+    u32 tail_marks, tail_built, tail_words, tail_bad, nodefer; /* 3: marks left empty, tail starts written, their words,
+                                                                * frames drawn in mono as no start could be built, marks
+                                                                * written in full as the model held a block with no id */
+    u32 marks, skipped, mono_recs;   /* game thread: marks written, marks 1 leaves out, records started in mono */
+    u32 st_frames, late, mono_frames; /* render thread: stereo frames, of them from a mono-started record (2: what 1
+                                        * shows in mono), 3D wanted but no split (1: the frame after 3D went on) */
+} s_gst;
 static int s_ck_tier_linear = 1; /* the frame list is in linear memory (C3D_FrameEnd(0) flushes it) */
 static void ck_verify(Record* r);
+static void st_verify(Record* r);
+static PicaModel *s_tv_a, *s_tv_b, *s_tv_c; /* gxstereo=4 */
 static void ck_log(u32 frames);
 static u32 s_one_cur[3];
 static void one_vfy(int c, const u32* key, const PlatGpuState* st, int key_sends);
@@ -406,6 +460,7 @@ static void wait_idle(void) {
                 plat_wd_hold(1); /* the dump's SD writes (see gpu_fence_wait) */
                 plat_gpudump_hang(s_rseq, __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), s_frame_counter,
                                   plat_gpu_phase_line());
+                hangloc_report();
                 plat_wd_hold(0);
                 gpu_reset_try("render thread stuck");
             }
@@ -447,6 +502,9 @@ static void submit(int present) {
     if (s_onehop) {
         if (s_chunk == 2 || s_immfl == 2) {
             ck_verify(&s_rec[s_cur]); /* before the import: it reads the record's captures */
+        }
+        if (s_gxstereo == 4) {
+            st_verify(&s_rec[s_cur]); /* before the import: it reads the record's captures */
         }
         oh_import(&s_rec[s_cur]); /* the render thread is done with it: its captured words go into the tables */
     }
@@ -496,10 +554,15 @@ static void end_segment(void) {
     }
 }
 
+static u32 s_ar_peak, s_ar_maxdraw, s_ar_frame, s_ar_framepk, s_ar_flush;
 static void flush_segment(void) {
+    s_ar_flush++;
     end_segment();
     s_stats_frame.segments++;
 }
+
+/* Debug counters (plat_gpu_arena_log): the peak of one record's vertices, the largest single draw, the sum of a frame's
+ * vertices over all its records, and the segment flushes (arena or record full) since the last log. */
 
 PlatGpuVertex* plat_gpu_alloc_vertices(uint32_t count) {
     Record* r = &s_rec[s_cur];
@@ -523,6 +586,13 @@ PlatGpuVertex* plat_gpu_alloc_vertices(uint32_t count) {
     PlatGpuVertex* v = r->verts + r->nverts;
     r->nverts += count;
     s_last_alloc = v;
+    s_ar_frame += count;
+    if (r->nverts > s_ar_peak) {
+        s_ar_peak = r->nverts;
+    }
+    if (count > s_ar_maxdraw) {
+        s_ar_maxdraw = count;
+    }
     return v;
 }
 
@@ -771,7 +841,7 @@ static void stream_reap(int all) {
     u32 k = 0;
     for (u32 i = 0; i < s_stream_npending; i++) {
         if (all || s_frame_counter >= s_stream_pending[i].frame) {
-            s_stream_bytes -= linearGetSize(s_stream_pending[i].p);
+            __atomic_fetch_sub(&s_stream_bytes, (u32)linearGetSize(s_stream_pending[i].p), __ATOMIC_RELAXED);
             linearFree(s_stream_pending[i].p);
         } else {
             s_stream_pending[k++] = s_stream_pending[i];
@@ -790,7 +860,7 @@ void* plat_gpu_stream_alloc(uint32_t bytes) {
     stream_reap(0);
     void* p = linearMemAlign(PLAT_GPU_PADDED(bytes), 16);
     if (p != NULL) {
-        s_stream_bytes += linearGetSize(p);
+        __atomic_fetch_add(&s_stream_bytes, (u32)linearGetSize(p), __ATOMIC_RELAXED);
         plat_gpu_pad_tail(p, bytes);
     }
     return p;
@@ -901,6 +971,16 @@ void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
     s_dirty[s_ndirty].lo = lo;
     s_dirty[s_ndirty].hi = hi;
     s_ndirty++;
+}
+
+/* Frees a stream block at once. The caller owns the proof that no frame in flight reads it (gx_vsh.c: the block held
+ * no stream for 8 presented frames, and a released range is held for 3 more before it counts as free). */
+void plat_gpu_stream_free_now(void* p) {
+    if (p == NULL) {
+        return;
+    }
+    __atomic_fetch_sub(&s_stream_bytes, (u32)linearGetSize(p), __ATOMIC_RELAXED);
+    linearFree(p);
 }
 
 void plat_gpu_stream_free(void* p) {
@@ -1085,6 +1165,13 @@ void plat_gpu_set_index_pool(const void* base, uint32_t bytes) {
         return;
     }
     u32 n = s_ixpool_n;
+    for (u32 i = 0; i < n; i++) { /* a slot freed by plat_gpu_unset_index_pool: (NULL, NULL) matches nothing */
+        if (s_ixpool[i].lo == NULL) {
+            __atomic_store_n(&s_ixpool[i].lo, (const u8*)base, __ATOMIC_RELEASE); /* (base, NULL) matches nothing */
+            __atomic_store_n(&s_ixpool[i].hi, (const u8*)base + bytes, __ATOMIC_RELEASE);
+            return;
+        }
+    }
     if (n == IXPOOL_MAX) {
         PLOG_E("gpu: index pool ranges full (%d)", IXPOOL_MAX);
         return;
@@ -1093,6 +1180,18 @@ void plat_gpu_set_index_pool(const void* base, uint32_t bytes) {
     s_ixpool[n].hi = (const u8*)base + bytes;
     __atomic_store_n(&s_ixpool_n, n + 1, __ATOMIC_RELEASE);
 }
+/* The range of a freed index segment leaves the pool: hi first, so a reader on the render thread never sees a
+ * range that is only half gone (it loads lo first, with acquire). */
+void plat_gpu_unset_index_pool(const void* base) {
+    u32 n = __atomic_load_n(&s_ixpool_n, __ATOMIC_ACQUIRE);
+    for (u32 i = 0; i < n; i++) {
+        if (s_ixpool[i].lo == (const u8*)base) {
+            __atomic_store_n(&s_ixpool[i].hi, (const u8*)NULL, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_ixpool[i].lo, (const u8*)NULL, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+}
 /* 1 when [idx, idx + count) lies in one range (or no range is registered: unchecked). */
 static int ixpool_ok(const u16* idx, u32 count) {
     u32 n = __atomic_load_n(&s_ixpool_n, __ATOMIC_ACQUIRE);
@@ -1100,7 +1199,9 @@ static int ixpool_ok(const u16* idx, u32 count) {
         return 1;
     }
     for (u32 i = 0; i < n; i++) {
-        if ((const u8*)idx >= s_ixpool[i].lo && (const u8*)(idx + count) <= s_ixpool[i].hi) {
+        const u8* lo = __atomic_load_n(&s_ixpool[i].lo, __ATOMIC_ACQUIRE);
+        const u8* hi = __atomic_load_n(&s_ixpool[i].hi, __ATOMIC_ACQUIRE);
+        if (lo != NULL && (const u8*)idx >= lo && (const u8*)(idx + count) <= hi) {
             return 1;
         }
     }
@@ -1265,6 +1366,10 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     s_stats.stream_pending = s_stream_npending;
     memset(&s_stats_frame, 0, sizeof(s_stats_frame));
     s_frame_counter++;
+    if (s_ar_frame > s_ar_framepk) {
+        s_ar_framepk = s_ar_frame;
+    }
+    s_ar_frame = 0;
     stream_reap(0);
     if (s_onehop) {
         oh_log();
@@ -1289,6 +1394,87 @@ void plat_gpu_stats(PlatGpuStats* out) { *out = s_stats; }
 
 /* ---- Textures (any thread; citro3d's TexInit only allocates) ---- */
 
+/* ---- Big-texture pool (switch bigtexpool=KB, default 2048; 0 off) ----
+ * A texture of 512 KB or more needs one contiguous block of linear memory, which a fragmented heap does not have
+ * once a map runs (console build #790: a 608x480 picture, 1024x512 RGBA8 = 2 MB, failed every frame with 4.9 MB
+ * free). One block taken at start-up holds one such texture when citro3d's own allocation fails. It is a
+ * citro3d texture of its own (s_pool_tex), so a pooled texture copies its sampler defaults. */
+static C3D_Tex s_pool_tex;
+static int s_pool_on, s_pool_busy;
+static u32 s_pool_uses, s_pool_fails;
+
+static u32 c3d_fmt_bits(u32 f) {
+    switch (f) {
+    case GPU_RGBA8: return 32;
+    case GPU_RGB8: return 24;
+    case GPU_RGBA5551:
+    case GPU_RGB565:
+    case GPU_RGBA4:
+    case GPU_LA8:
+    case GPU_HILO8: return 16;
+    case GPU_L8:
+    case GPU_A8:
+    case GPU_LA4:
+    case GPU_ETC1A4: return 8;
+    default: return 4;
+    }
+}
+
+static void pool_init(void) {
+    u32 kb = (u32)plat_switch_int("bigtexpool", 2048);
+    if (kb == 0) {
+        return;
+    }
+    u32 w = 1024, h = (kb << 10) / (1024u * 4u); /* RGBA8 rows of 1024 */
+    h = h >= 512 ? 512 : h >= 256 ? 256 : 0;
+    if (h != 0 && C3D_TexInit(&s_pool_tex, (u16)w, (u16)h, GPU_RGBA8)) {
+        s_pool_on = 1;
+        PLOG_I("gpu: big-texture pool %lu KB (bigtexpool)", (unsigned long)(s_pool_tex.size >> 10));
+    } else {
+        PLOG_W("gpu: no linear memory for the big-texture pool (%lu KB)", (unsigned long)kb);
+    }
+}
+
+/* C3D_TexInit, else (a big texture) the pool. Caller holds the slot. */
+static bool tex_init_lin(TexSlot* t, u32 width, u32 height, u32 fmt) {
+    if (C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
+        return true;
+    }
+    u32 bytes = width * height * c3d_fmt_bits(fmt) / 8u;
+    if (!s_pool_on || bytes < (512u << 10)) {
+        return false;
+    }
+    LightLock_Lock(&s_tex_lock);
+    int ok = !s_pool_busy && bytes <= s_pool_tex.size;
+    if (ok) {
+        s_pool_busy = 1;
+    }
+    LightLock_Unlock(&s_tex_lock);
+    if (!ok) {
+        s_pool_fails++;
+        return false;
+    }
+    t->tex = s_pool_tex;
+    t->tex.fmt = (GPU_TEXCOLOR)fmt;
+    t->tex.size = bytes;
+    t->tex.width = (u16)width;
+    t->tex.height = (u16)height;
+    t->pooled = 1;
+    s_pool_uses++;
+    PLOG_I("gpu: a %lux%lu texture (format %lu, %lu KB) in the big-texture pool (use %lu)", (unsigned long)width,
+           (unsigned long)height, (unsigned long)fmt, (unsigned long)(bytes >> 10), (unsigned long)s_pool_uses);
+    return true;
+}
+
+/* C3D_TexDelete, or the pool back. s_tex_lock held. */
+static void tex_delete_locked(TexSlot* t) {
+    if (t->pooled) {
+        s_pool_busy = 0;
+    } else {
+        C3D_TexDelete(&t->tex);
+    }
+}
+
 static u32 tex_alloc_slot(void) {
     LightLock_Lock(&s_tex_lock);
     /* Release every texture whose last use has left the GPU first, so its
@@ -1299,7 +1485,7 @@ static u32 tex_alloc_slot(void) {
          * (reap_targets): citro3d deletes targets only outside a frame */
         if (t->pending_free && t->target == NULL && s_frame_counter >= t->free_after_frame &&
             __atomic_load_n(&t->dt_busy, __ATOMIC_ACQUIRE) == 0) {
-            C3D_TexDelete(&t->tex);
+            tex_delete_locked(t);
             memset(t, 0, sizeof(*t));
         }
     }
@@ -1323,9 +1509,13 @@ static u32 tex_alloc_slot(void) {
  * released (C3D_RenderTargetDelete panics inside a frame). */
 static int s_copy_full = 1; /* switch copyfull: a copy fills its whole power-of-two texture (e31fb632) */
 static int s_gx_entries; /* GX queue entries the strip copies of this record use (the queue holds 32) */
+static int s_scratch_pending; /* a strip's TextureCopy that reads the scratch target is queued and not yet drained */
+
+int plat_gpu_copy_fills_target(void) { return s_copy_full; }
 
 static void reap_targets(void) {
     s_gx_entries = 0;
+    s_scratch_pending = 0; /* the record's C3D_FrameBegin waited for the queue */
     RPHASE(4);
     LightLock_Lock(&s_tex_lock);
     for (u32 i = 1; i < MAX_TEX; i++) {
@@ -1352,7 +1542,7 @@ uint32_t plat_gpu_tex_create(uint32_t width, uint32_t height, uint32_t fmt, cons
         return 0;
     }
     TexSlot* t = &s_tex[h];
-    if (!C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
+    if (!tex_init_lin(t, width, height, fmt)) {
         t->live = 0;
         return 0;
     }
@@ -1373,7 +1563,7 @@ uint32_t plat_gpu_tex_create_begin(uint32_t width, uint32_t height, uint32_t fmt
         return 0;
     }
     TexSlot* t = &s_tex[h];
-    if (!C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt)) {
+    if (!tex_init_lin(t, width, height, fmt)) {
         t->live = 0;
         return 0;
     }
@@ -1620,8 +1810,12 @@ uint32_t plat_gpu_tex_create_xfer(uint32_t width, uint32_t height, uint32_t fmt,
         return 0;
     }
     TexSlot* t = &s_tex[h];
-    if (!C3D_TexInit(&t->tex, (u16)width, (u16)height, (GPU_TEXCOLOR)fmt) || t->tex.size != bytes) {
-        if (t->tex.data != NULL) {
+    if (!tex_init_lin(t, width, height, fmt) || t->tex.size != bytes) {
+        if (t->pooled) {
+            LightLock_Lock(&s_tex_lock);
+            tex_delete_locked(t);
+            LightLock_Unlock(&s_tex_lock);
+        } else if (t->tex.data != NULL) {
             C3D_TexDelete(&t->tex);
         }
         memset(t, 0, sizeof(*t));
@@ -1763,6 +1957,83 @@ uint32_t plat_gpu_vram_largest_kb(void) { return vram_largest_kb(); }
 
 static void* s_scratch_mem; /* VRAM for the strip copies (scratch_get); NULL: none */
 #define SCRATCH_BYTES (256 * 1024)
+static int s_scratch_in_screen; /* efbpack: s_scratch_mem is the screen target's colour buffer (copy_to_texture) */
+static C3D_RenderTarget* s_screen;
+
+/* efbpack: the EFB target and the screen target (gpu init, before anything else is in VRAM). VRAM is two 3 MiB banks
+ * (A 0x1F000000, B 0x1F300000); citro3d's rule is kept: colour and depth in different banks.
+ *   bank A: [colour view rows 0..311: free][colour rows 312..935: 1248 KB][colour view rows 936..1023: free]
+ *           [screen 281 KB][free ...]
+ *   bank B: [depth rows 312..935: 936 KB (D24) or 1248 KB (D24S8)][free: one block, 2136 or 1824 KB]
+ *   The depth view's rows 0..311 are the end of bank A (free memory).
+ * "View rows" are declared to the GPU and never accessed; the free blocks in them are given to anything later (copy
+ * targets, the VRAM tier). The screen target is placed outside the colour view (Azahar keeps the view as one surface).
+ * vramAllocAt is first fit, so guard blocks place the colour; every address is checked and any surprise falls back to
+ * efbpack=0. Returns 1 when made. */
+static int efb_pack_create(int depth24) {
+    const u32 m0 = (u32)(TARGET_H - EFB_WIN_Y1), m1 = (u32)(TARGET_H - EFB_WIN_Y0);
+    const u32 dbpp = depth24 ? 3 : 4, crow = TARGET_W * 4, drow = TARGET_W * dbpp;
+    const u32 csize = (m1 - m0) * crow, dsize = (m1 - m0) * drow;
+    const u32 scr_bytes = 240 * 400 * 3;
+    const uintptr_t vlo = OS_VRAM_VADDR, vhi = OS_VRAM_VADDR + OS_VRAM_SIZE;
+    void* g1 = vramAllocAt(m0 * crow, VRAM_ALLOC_A);
+    u8* c = vramAllocAt(csize, VRAM_ALLOC_A);
+    void* g2 = vramAllocAt((u32)(TARGET_H - m1) * crow, VRAM_ALLOC_A);
+    u8* scr = vramAllocAt(scr_bytes, VRAM_ALLOC_A);
+    u8* d = vramAllocAt(dsize, VRAM_ALLOC_B);
+    if (g1 != NULL) {
+        vramFree(g1);
+    }
+    if (g2 != NULL) {
+        vramFree(g2);
+    }
+    uintptr_t cb = (uintptr_t)c - m0 * crow, ce = cb + (uintptr_t)TARGET_H * crow;
+    uintptr_t db = (uintptr_t)d - m0 * drow, de = db + (uintptr_t)TARGET_H * drow;
+    int ok = c != NULL && d != NULL && scr != NULL && (uintptr_t)c >= vlo + m0 * crow && ce <= vhi &&
+             (uintptr_t)d >= vlo + m0 * drow && de <= vhi &&
+             /* no view over the other buffer or the screen (aliased surfaces in Azahar) */
+             ((uintptr_t)d >= ce || (uintptr_t)d + dsize <= cb) && ((uintptr_t)c >= de || (uintptr_t)c + csize <= db) &&
+             ((uintptr_t)scr >= ce || (uintptr_t)scr + scr_bytes <= cb);
+    if (!ok) {
+        PLOG_W("efbpack: VRAM layout not as planned (colour %p depth %p screen %p): efbpack=0", (void*)c, (void*)d,
+               (void*)scr);
+        if (c != NULL) vramFree(c);
+        if (d != NULL) vramFree(d);
+        if (scr != NULL) vramFree(scr);
+        return 0;
+    }
+    static C3D_Tex ct, st;
+    memset(&ct, 0, sizeof(ct));
+    ct.data = (void*)cb;
+    ct.fmt = GPU_RGBA8;
+    ct.width = TARGET_W;
+    ct.height = (u16)TARGET_H;
+    ct.size = (u32)(ce - cb);
+    s_efb = C3D_RenderTargetCreateFromTex(&ct, GPU_TEXFACE_2D, 0, -1);
+    memset(&st, 0, sizeof(st));
+    st.data = scr;
+    st.fmt = GPU_RGB8;
+    st.width = 240;
+    st.height = 400;
+    st.size = scr_bytes;
+    s_screen = C3D_RenderTargetCreateFromTex(&st, GPU_TEXFACE_2D, 0, -1);
+    if (s_efb == NULL || s_screen == NULL) {
+        plat_fatal("gpu: efbpack: no render target objects");
+    }
+    C3D_FrameBufDepth(&s_efb->frameBuf, (void*)db, depth24 ? GPU_RB_DEPTH24 : GPU_RB_DEPTH24_STENCIL8);
+    /* the allocated rows only (C3D_RenderTargetClear would fill the whole view) */
+    C3D_SyncMemoryFill((u32*)c, 0x000000FF, (u32*)(c + csize), GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, (u32*)d, 0,
+                       (u32*)(d + dsize), GX_FILL_TRIGGER | (depth24 ? GX_FILL_24BIT_DEPTH : GX_FILL_32BIT_DEPTH));
+    s_win_m0 = m0;
+    s_win_rows = m1 - m0;
+    s_clip_y0 = EFB_WIN_Y0;
+    s_clip_y1 = EFB_WIN_Y1;
+    s_depth24 = depth24;
+    PLOG_I("efbpack=%d: EFB colour %lu KB at %p (view %p), depth %s %lu KB at %p (view %p), screen at %p", depth24 ? 2 : 1,
+           (unsigned long)(csize >> 10), (void*)c, (void*)cb, depth24 ? "D24" : "D24S8", (unsigned long)(dsize >> 10),
+           (void*)d, (void*)db, (void*)scr);
+    return 1;
+}
 
 uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fmt) {
     GMARK("tex_create_target");
@@ -1772,7 +2043,7 @@ uint32_t plat_gpu_tex_create_target(uint32_t width, uint32_t height, uint32_t fm
     }
     TexSlot* t = &s_tex[h];
     /* VRAM when it has room (the EFB and its depth buffer take 4 of its
-     * 6 MB). citro3d renders only to VRAM textures, so when it has no room
+     * 6 MB, 2.1 to 2.4 with efbpack). citro3d renders only to VRAM textures, so when it has no room
      * the texture is in linear memory and copy_to_texture fills it through
      * the VRAM scratch target in strips. vramfail=1 forces that path. */
     static int s_vramfail = -1;
@@ -1822,7 +2093,7 @@ void plat_gpu_tex_reclaim(void) {
         TexSlot* t = &s_tex[i];
         /* copy targets are released by the render thread (reap_targets) */
         if (t->pending_free && t->target == NULL && __atomic_load_n(&t->dt_busy, __ATOMIC_ACQUIRE) == 0) {
-            C3D_TexDelete(&t->tex);
+            tex_delete_locked(t);
             memset(t, 0, sizeof(*t));
         }
     }
@@ -1838,35 +2109,47 @@ uint32_t plat_gpu_tex_read(uint32_t handle, void* rgba8, uint32_t width, uint32_
     u32 tw = tex->width, th = tex->height;
     if (width > tw) width = tw;
     if (height > th) height = th;
-    if (tex->fmt != GPU_RGBA8) {
-        PLOG_W("gpu: read of a texture in format %d (only RGBA8 copy targets are read)", (int)tex->fmt);
+    if (tex->fmt != GPU_RGBA8 && tex->fmt != GPU_RGB565) {
+        PLOG_W("gpu: read of a texture in format %d (only RGBA8 and RGB565 copy targets are read)", (int)tex->fmt);
         return 0;
     }
+    const int is565 = tex->fmt == GPU_RGB565;
+    const u32 bpp = is565 ? 2u : 4u;
+    const u32 xf = is565 ? GX_TRANSFER_FMT_RGB565 : GX_TRANSFER_FMT_RGBA8;
     /* The GPU wrote this texture: a display transfer copies it to linear
      * memory and untiles it, and the CPU reads that after invalidating its
      * cache (a direct read could see stale cache lines on the console, and
-     * VRAM is not kept current in Azahar). */
-    u32* src = (u32*)linearAlloc(tw * th * 4);
+     * VRAM is not kept current in Azahar). plat_gpu_sync above waited for the GPU (gpufence) and the render
+     * thread is idle, outside a frame, so C3D_SyncDisplayTransfer runs the transfer now and waits for it. */
+    u8* src = (u8*)linearAlloc(tw * th * bpp);
     if (src == NULL) {
         PLOG_W("gpu: no linear memory to read a %lux%lu texture", (unsigned long)tw, (unsigned long)th);
         return 0;
     }
-    GSPGPU_InvalidateDataCache(src, tw * th * 4);
-    C3D_SyncDisplayTransfer((u32*)tex->data, GX_BUFFER_DIM(tw, th), src, GX_BUFFER_DIM(tw, th),
+    GSPGPU_InvalidateDataCache(src, tw * th * bpp);
+    C3D_SyncDisplayTransfer((u32*)tex->data, GX_BUFFER_DIM(tw, th), (u32*)src, GX_BUFFER_DIM(tw, th),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
-    GSPGPU_InvalidateDataCache(src, tw * th * 4);
+                                GX_TRANSFER_IN_FORMAT(xf) | GX_TRANSFER_OUT_FORMAT(xf) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    GSPGPU_InvalidateDataCache(src, tw * th * bpp);
     u8* out = rgba8;
     for (u32 y = 0; y < height; y++) {
+        u32 my = th - 1 - y;
         for (u32 x = 0; x < width; x++) {
-            u32 my = th - 1 - y;
-            u32 v = src[my * tw + x];
             u8* p = out + (y * width + x) * 4;
-            p[0] = (u8)(v >> 24);
-            p[1] = (u8)(v >> 16);
-            p[2] = (u8)(v >> 8);
-            p[3] = (u8)v;
+            if (is565) {
+                u32 v = ((const u16*)src)[my * tw + x];
+                p[0] = (u8)((v >> 11) * 255u / 31u);
+                p[1] = (u8)((v >> 5 & 63u) * 255u / 63u);
+                p[2] = (u8)((v & 31u) * 255u / 31u);
+                p[3] = 255;
+            } else {
+                u32 v = ((const u32*)src)[my * tw + x];
+                p[0] = (u8)(v >> 24);
+                p[1] = (u8)(v >> 16);
+                p[2] = (u8)(v >> 8);
+                p[3] = (u8)v;
+            }
         }
     }
     linearFree(src);
@@ -1999,9 +2282,9 @@ static int scissor_rect(const PlatGpuState* st, int out[4]) {
                        (float)(st->scissor_y1 - st->scissor_y0), &sx, &sy, &sw, &sh);
     /* clamp to the target region; start floors, end ceils */
     float cx0 = sx < 0 ? 0 : sx > REGION_W ? REGION_W : sx;
-    float cy0 = sy < 0 ? 0 : sy > REGION_H ? REGION_H : sy;
+    float cy0 = sy < s_clip_y0 ? s_clip_y0 : sy > s_clip_y1 ? s_clip_y1 : sy;
     float cx1 = sx + sw < 0 ? 0 : sx + sw > REGION_W ? REGION_W : sx + sw;
-    float cy1 = sy + sh < 0 ? 0 : sy + sh > REGION_H ? REGION_H : sy + sh;
+    float cy1 = sy + sh < s_clip_y0 ? s_clip_y0 : sy + sh > s_clip_y1 ? s_clip_y1 : sy + sh;
     int x0 = (int)cx0, y0 = (int)cy0, x1 = (int)cx1, y1 = (int)cy1;
     x1 += (float)x1 < cx1;
     y1 += (float)y1 < cy1;
@@ -2028,6 +2311,14 @@ static void apply_state(const PlatGpuState* st) {
 static void draw_rect_quad(Record* r, u16 x, u16 y, u16 w, u16 h, u32 rgba, u32 depth24, int color, int depth) {
     /* A clear: a screen quad at the clear depth with every test off. */
     (void)r;
+    if (s_efbpack && x + w > s_clip_y1 - EFB_X_OFFSET) {
+        /* efbpack: the clear runs without a scissor; it stays in the allocated rows (EFB x < 616) */
+        int wmax = s_clip_y1 - EFB_X_OFFSET - x;
+        if (wmax <= 0) {
+            return;
+        }
+        w = (u16)wmax;
+    }
     C3D_TexEnv* env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
     C3D_TexEnvSrc(env, C3D_Both, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
@@ -2164,6 +2455,39 @@ static Scratch* scratch_get(u32 width, u32 fmt) {
     return sc;
 }
 
+/* Render thread, inside a record's C3D frame: runs the GX queue so far to its end (C3D_FrameEnd queues it,
+ * C3D_FrameBegin waits until every entry's completion interrupt came) and opens the frame again. It never presents:
+ * the screen targets are unlinked around it, so C3D_FrameEnd transfers and swaps nothing (in the stereo right eye's
+ * tail the left eye's target was already drawn this frame and was shown half done), and linked again with their
+ * `used` flag kept for the record's own C3D_FrameEnd. */
+static C3D_RenderTarget* s_screen; /* (defined with present below) */
+static void mid_frame_drain(void) {
+    C3D_RenderTarget* t[2] = {s_screen, stereo_eye_target(1)};
+    int was[2];
+    for (int i = 0; i < 2; i++) {
+        was[i] = t[i] != NULL && t[i]->linked && (i == 0 || t[1] != t[0]);
+        if (was[i]) {
+            C3D_RenderTargetSetOutput(NULL, t[i]->screen, t[i]->side, 0);
+        }
+    }
+    RPHASE(7);
+    gpudump_note();
+    hangloc_end();
+    frame_end();
+    RPHASE(1);
+    C3D_FrameBegin(0);
+    hangloc_begin(0);
+    for (int i = 0; i < 2; i++) {
+        if (was[i]) {
+            C3D_RenderTargetSetOutput(t[i], t[i]->screen, t[i]->side, t[i]->transferFlags);
+        }
+    }
+    C3D_BindProgram(&s_prog);
+    C3D_SetAttrInfo(&s_attr);
+    s_gx_entries = 0;
+    s_scratch_pending = 0;
+}
+
 static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u32 dst_h) {
     if (handle == 0 || handle >= MAX_TEX) {
         return;
@@ -2201,29 +2525,36 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
         u32 rowbytes = slot->tex.width * 8 * bpp; /* one tile row */
         for (u32 r0 = 0; r0 < lmax; r0 += sc->rows) {
             u32 n = lmax - r0 < sc->rows ? lmax - r0 : sc->rows;
-            if (s_gx_entries + 2 > 24) {
-                /* The GX queue (32 entries) only runs at C3D_FrameEnd: finish the frame so far, and open a new one
-                 * (C3D_FrameBegin waits until the queue is empty). The strips so far are in memory by then. */
-                PLOG_I("gpu: copy target %lu (%lux%lu) needs %lu strips: GX queue full at strip row %lu, new frame",
-                       (unsigned long)handle, (unsigned long)slot->tex.width, (unsigned long)th, (unsigned long)nstrips,
-                       (unsigned long)r0);
-                RPHASE(7);
-                gpudump_note();
-                frame_end();
-                RPHASE(1);
-                C3D_FrameBegin(0);
+            int last_in_screen = s_scratch_in_screen && r0 + sc->rows >= lmax; /* efbpack: one more entry (the clear) */
+            if (s_scratch_pending || s_gx_entries + 2 + last_in_screen > 24) {
+                /* The scratch is drawn again only after the last strip's TextureCopy has read it, and the GX queue
+                 * (32 entries) has room: the queue so far runs to its end first (mid_frame_drain). */
+                if (s_gx_entries + 2 + last_in_screen > 24) {
+                    PLOG_I("gpu: copy target %lu (%lux%lu) needs %lu strips: GX queue full at strip row %lu, drained",
+                           (unsigned long)handle, (unsigned long)slot->tex.width, (unsigned long)th,
+                           (unsigned long)nstrips, (unsigned long)r0);
+                }
+                mid_frame_drain();
                 RPHASE(6);
-                C3D_BindProgram(&s_prog);
-                C3D_SetAttrInfo(&s_attr);
-                s_gx_entries = 0;
             }
             copy_pass(sc->target, slot->tex.width, sc->rows, r0, x, y, w, h, dst_w, dst_h);
-            C3D_FrameSplit(GX_CMDLIST_FLUSH);
+            {
+                u16 nb = ((const gxCmdQueue_s*)(const void*)__C3D_Context)->numEntries;
+                C3D_FrameSplit(GX_CMDLIST_FLUSH);
+                hangloc_split_note(nb);
+            }
             u8* src = (u8*)sc->tex.data + ((sc->rows - n) / 8) * rowbytes;
             u8* dst = (u8*)slot->tex.data + ((th - r0 - n) / 8) * rowbytes;
             u32 bytes = (n / 8) * rowbytes;
             GX_TextureCopy((u32*)src, GX_BUFFER_DIM(bytes, 0), (u32*)dst, GX_BUFFER_DIM(bytes, 0), bytes, 8);
             s_gx_entries += 2;
+            s_scratch_pending = 1;
+        }
+        if (s_scratch_in_screen) {
+            /* efbpack: the scratch is the screen target's memory (the present draws only the picture): its black
+             * bars again, in the GX queue after the last strip's copy and before the present */
+            C3D_RenderTargetClear(s_screen, C3D_CLEAR_COLOR, 0, 0);
+            s_gx_entries += 1;
         }
         C3D_FrameDrawOn(s_efb);
         return;
@@ -2245,9 +2576,8 @@ static char s_named_path[48];
 static int s_named_shot; /* plat_gpu_shot: the next record submitted with a present takes s_named_path */
 static int (*s_shot_hook)(const char* path);
 
-/* The top screen's render target, linked to the framebuffer: citro3d
+/* The top screen's render target (s_screen, declared with the copy scratch), linked to the framebuffer: citro3d
  * transfers it and swaps at C3D_FrameEnd. */
-static C3D_RenderTarget* s_screen;
 #define SCREEN_TRANSFER_FLAGS                                                                                        \
     (GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |                                 \
      GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |                    \
@@ -2280,7 +2610,14 @@ static void present(C3D_RenderTarget* screen) {
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
     C3D_SetViewport(0, 0, 240, 400);
-    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    if (s_efbpack) {
+        /* the same quad and texel coordinates as efbpack=0, written only over the picture (screen rows 48..351
+         * show EFB rows 96..703); the bars stay as the screen target was cleared (black, as the EFB's bar rows) */
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, (u32)(REGION_H - EFB_X_OFFSET - 608) / 2, 240,
+                       (u32)(REGION_H - EFB_X_OFFSET) / 2);
+    } else {
+        C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    }
     C3D_FVUnifSet(GPU_VERTEX_SHADER, s_uloc_rot0, 1, 0, 0, 0);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, s_uloc_rot1, 0, 1, 0, 0);
     /* Viewport y counts up from the last memory row (as GL's), and texel
@@ -2428,6 +2765,12 @@ static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) {
     }
     vunif(s_uloc_clrmix, c->clrmix[0], c->clrmix[1], c->clrmix[2], c->clrmix[3]);
     vunif(s_uloc_matclr, c->matclr[0], c->matclr[1], c->matclr[2], c->matclr[3]);
+    vunif(s_uloc_postf, c->postf[0], c->postf[1], c->postf[2], c->postf[3]);
+    if (c->postf[3] != 0.0f) { /* else the shader does not read them */
+        for (int i = 0; i < 9; i++) {
+            vunif(s_uloc_post + i, c->post[i][0], c->post[i][1], c->post[i][2], c->post[i][3]);
+        }
+    }
 }
 
 /* The light block's rows; returns the light count's int uniform x (n - 1, 0 with none). */
@@ -2452,14 +2795,17 @@ static int vsh_light_rows(VUnif* u, const PlatGpuVshLight* l) {
     vunif(s_uloc_amb, l->amb[0], l->amb[1], l->amb[2], l->amb[3]);
     vunif(s_uloc_dmode, l->dmode[0], l->dmode[1], l->dmode[2], l->dmode[3]);
     vunif(s_uloc_amode, l->amode[0], l->amode[1], l->amode[2], l->amode[3]);
+    vunif(s_uloc_ambmix, l->ambmix[0], l->ambmix[1], l->ambmix[2], l->ambmix[3]);
+    vunif(s_uloc_lsel, l->lsel[0], l->lsel[1], l->lsel[2], l->lsel[3]);
     u32 n = l->count > PLAT_VSH_LIGHTS ? PLAT_VSH_LIGHTS : l->count;
+    /* every w as given (0 in a light block, but the colour's alpha with lit alpha and the matrix palette's rows) */
     for (u32 i = 0; i < (n ? n : 1); i++) {
-        vunif(s_uloc_lpos + i, l->light[i].pos[0], l->light[i].pos[1], l->light[i].pos[2], 0);
-        vunif(s_uloc_ldir + i, l->light[i].dir[0], l->light[i].dir[1], l->light[i].dir[2], 0);
-        vunif(s_uloc_lcol + i, l->light[i].color[0], l->light[i].color[1],
-                      l->light[i].color[2], 0);
-        vunif(s_uloc_lka + i, l->light[i].a[0], l->light[i].a[1], l->light[i].a[2], 0);
-        vunif(s_uloc_lkk + i, l->light[i].k[0], l->light[i].k[1], l->light[i].k[2], 0);
+        vunif(s_uloc_lpos + i, l->light[i].pos[0], l->light[i].pos[1], l->light[i].pos[2], l->light[i].pos[3]);
+        vunif(s_uloc_ldir + i, l->light[i].dir[0], l->light[i].dir[1], l->light[i].dir[2], l->light[i].dir[3]);
+        vunif(s_uloc_lcol + i, l->light[i].color[0], l->light[i].color[1], l->light[i].color[2],
+              l->light[i].color[3]);
+        vunif(s_uloc_lka + i, l->light[i].a[0], l->light[i].a[1], l->light[i].a[2], l->light[i].a[3]);
+        vunif(s_uloc_lkk + i, l->light[i].k[0], l->light[i].k[1], l->light[i].k[2], l->light[i].k[3]);
     }
     /* the loop runs count + 1 times; with no light it runs once over light 0, which the front end zeroes */
     return n ? (int)n - 1 : 0;
@@ -3201,7 +3547,7 @@ static void direct_log(void) {
 #define OH_SIDE_BYTES (192u << 10)
 #define OH_ROOM_BYTES 3072u /* record bytes a shader draw's commands, a CMD_STATE and a mark need at most */
 #define OH_DRAW_WORDS 1024u /* arena words of one shader draw at most (3 blocks, a layout, all rows, the packet) */
-#define OH_MARK_WORDS 640u  /* arena words of a mark at most (all rows, the fog LUT) */
+#define OH_MARK_WORDS s_oh_markw /* arena words of a mark at most (all rows, the fog LUT; gxstereo=3: and the tail start's blocks) */
 #define OH_PENDING 0xFFFFFFFFu
 #define OH_CAPW 76u
 
@@ -3209,7 +3555,16 @@ typedef struct {
     const u32* w;
     u32 n, draws;
     u32 tail; /* gxchunk: the list end after the n words (pica_enc_list_end): the run is a GPU command list */
+    u32 c0, nc; /* gxcall: the run's chunk calls, r->calls[c0 .. c0 + nc) */
 } OhWords;
+/* gxcall: one chunk call in a record's ow (pica_enc_call's words at ow[at .. at + len), the SIZE0 value at ow[sz0]) */
+typedef struct CkCall {
+    u32 at, len, sz0;
+    const u32* cw; /* the chunk: cn words a copy writes, then its return (PICA_RET_WORDS) */
+    u32 cn;
+    u32 half, hep; /* the store half and its epoch at the call (gxcall=2: a half started again is not compared) */
+} CkCall;
+#define CK_CALLS 2048u /* calls per record (more: copied) */
 typedef struct {
     s32 lit, lcount; /* -1: unchanged */
 } OhUnif;
@@ -3226,6 +3581,11 @@ typedef struct {
     s32 lit, lcount;
     const u32* w;
     u32 n;
+    /* gxstereo=3: the tail start, at the last mark only: the first n1 words, then citro3d's flush when `flush`, then the
+     * rest, then the layout block of `lay` (a capture of this record, its words known when the replay gets here).
+     * A mark of the other kinds has n1 == n, no flush, no lay. */
+    u32 n1, flush;
+    const OhCap* lay;
 } OhMark;
 
 /* the recording thread's model of the GPU (mirrors the replay's s_dkey, s_gpu_valid, v_* ...) */
@@ -3238,13 +3598,26 @@ static struct {
     u32 fog[128];
     int fog_valid;
     u32 chunk0, chunk_draws; /* the open run of words starts at chunk0 */
+    u32 call0;               /* gxcall: the open run's first call in r->calls */
     u32* packet;             /* the last draw packet, while a draw may merge into it */
     PlatGpuState given;      /* the last CMD_STATE (gxonehop=1) */
     int given_valid;
     int after_scene, scene_seen;
+    int st_off; /* gxstereo=1: this record writes no stereo mark */
     u32 gdraw, seq;
     u32 held[3], held_ep; /* gxone: the class block ids the GPU holds (valid with gpu_valid), the texture epoch */
 } s_om;
+/* gxstereo=3/4: what the model held at the last mark (the tail start is built from it at the record's end) */
+static struct {
+    int valid;
+    s32 lit, lcount;
+    u32 gpu_valid, held[3], held_ep, v_cull, v_layout;
+    int lay_valid, fog_valid;
+    const void* v_stream;
+    u32 rows_valid[3];
+    u32 rows[96][4];
+    u32 fog[128];
+} s_tm;
 static VshDraw s_oh_md; /* gxonehop=1: the last shader draw, while one may merge into it (s_last_vdraw) */
 static DTab s_otab[DC_N];
 static u32 s_oh_words; /* arena words per record */
@@ -3333,11 +3706,19 @@ static void oh_close(void) {
                  * are; the render thread copies only the n words when it cannot submit the list) */
                 tail = pica_enc_list_end(r->ow + r->now, n, s_om.chunk_draws != 0);
                 r->now += tail;
+                /* gxcall: each call's continuation runs to the end of this list */
+                for (u32 i = s_om.call0; i < r->ncall; i++) {
+                    const CkCall* k = &r->calls[i];
+                    pica_enc_call_patch(r->ow + k->sz0, (r->now - (k->at + k->len)) * 4u);
+                }
             }
-            *c = (OhWords){r->ow + s_om.chunk0, n, s_om.chunk_draws, tail};
+            *c = (OhWords){r->ow + s_om.chunk0, n, s_om.chunk_draws, tail, s_om.call0, r->ncall - s_om.call0};
             s_ost.chunks++;
+        } else {
+            r->ncall = s_om.call0; /* the run is dropped */
         }
     }
+    s_om.call0 = r->ncall;
     if (s_chunk) {
         r->now = (r->now + 3u) & ~3u; /* a list starts on a 16-byte boundary (the gap is never executed) */
     }
@@ -3358,7 +3739,8 @@ static void oh_event(void) {
  * now, never in the middle of a draw's words. */
 static void oh_need_room(u32 bytes, u32 words) {
     Record* r = oh_rec();
-    if (r->used + bytes + OH_ROOM_BYTES + 64 > RECORD_BYTES || r->now + words + OH_DRAW_WORDS + OH_MARK_WORDS > s_oh_words ||
+    if (r->used + bytes + OH_ROOM_BYTES + 64 > RECORD_BYTES ||
+        r->now + r->xcall + words + OH_DRAW_WORDS + OH_MARK_WORDS > s_oh_words ||
         (s_onehop == 2 && r->side_used + OH_ROOM_BYTES > OH_SIDE_BYTES)) {
         flush_segment();
     }
@@ -3373,12 +3755,19 @@ static void oh_record_start(void) {
     r->ncaps = 0;
     r->nckr = r->nckref = r->nckend = 0;
     r->ckover = 0;
+    r->ncall = r->xcall = 0;
     memset(&s_om, 0, sizeof(s_om));
     s_om.v_scales = 0xFFFFFFFFu;
     s_om.c3d = 1;
     s_om.lit = -1;
     s_om.lcount = -1;
     s_om.seq = s_submit_seq + 1;
+    r->oh_st = !s_gxstereo || stereo_maybe();
+    s_om.st_off = s_gxstereo != 0 && s_gxstereo != 2 && !r->oh_st;
+    s_tm.valid = 0;
+    r->tv_w = NULL;
+    r->tv_off = -1;
+    s_gst.mono_recs += !r->oh_st;
     vunif_reset_u(&s_vg);
     s_vg.pend[0] = s_vg.pend[1] = s_vg.pend[2] = 0;
     s_oh_state_pending = 0;
@@ -3394,9 +3783,9 @@ static int oh_class(const PlatGpuState* st) {
 }
 
 /* runs of the rows in mask (3 words), as direct_unif_run writes them */
-static u32* oh_rows_u(u32* w, const u32* mask, const VUnif* u);
-static inline u32* oh_rows(u32* w, const u32* mask) { return oh_rows_u(w, mask, &s_vg); }
-static u32* oh_rows_u(u32* w, const u32* mask, const VUnif* u) {
+static u32* oh_rows_v(u32* w, const u32* mask, const u32 (*val)[4]);
+static inline u32* oh_rows(u32* w, const u32* mask) { return oh_rows_v(w, mask, s_vg.val); }
+static u32* oh_rows_v(u32* w, const u32* mask, const u32 (*val)[4]) {
     u32 i = 0;
     while (i < 96) {
         u32 wd = mask[i >> 5] >> (i & 31);
@@ -3413,30 +3802,82 @@ static u32* oh_rows_u(u32* w, const u32* mask, const VUnif* u) {
             j++;
         }
         w = enc_write(w, GPUREG_VSH_FLOATUNIFORM_CONFIG, 0x80000000u | i);
-        w = enc_add(w, GPUCMD_HEADER(0, 0xF, GPUREG_VSH_FLOATUNIFORM_DATA), &u->val[i][0], (j - i) * 4);
+        w = enc_add(w, GPUCMD_HEADER(0, 0xF, GPUREG_VSH_FLOATUNIFORM_DATA), &val[i][0], (j - i) * 4);
         i = j;
     }
     return w;
 }
 
+static u32* oh_rows_u(u32* w, const u32* mask, const VUnif* u) { return oh_rows_v(w, mask, u->val); }
+
+static u32 oh_tail_build(u32* w0, u32 room, u32* n1, const OhCap** lay);
+static void oh_tail_finish(Record* r);
+
+/* gxstereo=3/4: the model's state at a mark, kept for the tail start (oh_tail_build) */
+static void oh_tail_snap(void) {
+    s_tm.lit = s_om.lit;
+    s_tm.lcount = s_om.lcount;
+    s_tm.gpu_valid = (u32)s_om.gpu_valid;
+    memcpy(s_tm.held, s_om.held, sizeof(s_tm.held));
+    s_tm.held_ep = s_om.held_ep;
+    s_tm.v_cull = s_om.v_cull;
+    s_tm.v_layout = s_om.v_layout;
+    s_tm.v_stream = s_om.v_stream;
+    s_tm.lay_valid = s_om.lay_valid;
+    s_tm.fog_valid = s_om.fog_valid;
+    memcpy(s_tm.rows_valid, s_vg.valid, sizeof(s_tm.rows_valid));
+    memcpy(s_tm.rows, s_vg.val, sizeof(s_tm.rows));
+    if (s_om.fog_valid) {
+        memcpy(s_tm.fog, s_om.fog, sizeof(s_tm.fog));
+    }
+}
+
+/* gxstereo=3: a mark can stay empty when the model's blocks all have ids (or it holds none), as the tail start can then
+ * be built from the ids at the record's end */
+static int oh_tail_defer_ok(void) {
+    if (s_om.gpu_valid == 0) {
+        return 1;
+    }
+    return s_om.gpu_valid == 7 && s_om.held[0] != 0 && s_om.held[1] != 0 && s_om.held[2] != 0;
+}
+
 static void oh_mark(void) {
+    if (s_om.st_off) {
+        s_gst.skipped++; /* gxstereo=1, a mono record: the mark would do nothing at the replay */
+        s_om.after_scene = 0;
+        return;
+    }
+    if (s_gxstereo == 2 && !oh_rec()->oh_st) {
+        s_gst.skipped++;
+    }
+    s_gst.marks++;
     oh_close();
     Record* r = oh_rec();
-    u32* w0 = r->ow + r->now;
-    u32* w = oh_rows(w0, s_vg.valid);
-    if (s_om.fog_valid) {
-        w = enc_write(w, GPUREG_FOG_LUT_INDEX, 0);
-        w = enc_add(w, GPUCMD_HEADER(0, 0xF, GPUREG_FOG_LUT_DATA0), s_om.fog, 128);
+    int defer = s_gxstereo == 3 && oh_tail_defer_ok(); /* the mark writes nothing: the model goes on as if there were none */
+    int snap = s_gxstereo == 4 || defer;
+    s_gst.nodefer += s_gxstereo == 3 && !defer;
+    if (snap) {
+        oh_tail_snap();
     }
-    r->now = (u32)(w - r->ow);
-    if (s_chunk) {
-        r->now = (r->now + 3u) & ~3u; /* the next list starts on a 16-byte boundary */
+    u32* w0 = r->ow + r->now;
+    u32* w = w0;
+    if (!defer) {
+        w = oh_rows(w0, s_vg.valid);
+        if (s_om.fog_valid) {
+            w = enc_write(w, GPUREG_FOG_LUT_INDEX, 0);
+            w = enc_add(w, GPUCMD_HEADER(0, 0xF, GPUREG_FOG_LUT_DATA0), s_om.fog, 128);
+        }
+        r->now = (u32)(w - r->ow);
+        if (s_chunk) {
+            r->now = (r->now + 3u) & ~3u; /* the next list starts on a 16-byte boundary */
+        }
     }
     s_om.chunk0 = r->now; /* the mark's words are not part of the run */
     OhMark* m = oh_put(CMD_OH_MARK, sizeof(OhMark));
     r = oh_rec();
+    s_tm.valid = snap && m != NULL;
     if (m != NULL) {
-        *m = (OhMark){s_om.lit, s_om.lcount, w0, (u32)(w - w0)};
+        *m = (OhMark){s_om.lit, s_om.lcount, w0, (u32)(w - w0), (u32)(w - w0), 0, NULL};
         if (s_onehop == 1) {
             r->oh_split = (s32)((u8*)m - sizeof(CmdHead) - r->data);
         }
@@ -3444,9 +3885,12 @@ static void oh_mark(void) {
     if (s_onehop == 2) {
         rec_put(CMD_OH_MARK, 0); /* the replay drops what it holds there too */
     }
-    s_om.gpu_valid = 0;
-    s_om.lay_valid = 0;
-    s_om.c3d = 1;
+    s_gst.tail_marks += defer;
+    if (!defer) {
+        s_om.gpu_valid = 0;
+        s_om.lay_valid = 0;
+        s_om.c3d = 1;
+    }
     s_om.after_scene = 0;
     r->oh_tail_draws = r->oh_tail_z = 0;
     s_ost.marks++;
@@ -3470,6 +3914,9 @@ static void oh_record_end(int present) {
         oh_mark();
     }
     oh_close();
+    if (s_gxstereo >= 3 && present && s_tm.valid && oh_rec()->oh_split >= 0) {
+        oh_tail_finish(oh_rec());
+    }
     if (!s_om.scene_seen) {
         oh_rec()->oh_split = -1; /* no scene draw: the frame stays mono */
     }
@@ -3520,9 +3967,9 @@ static int scissor_rect_n(const PlatGpuState* st, int* out) {
     efb_to_target_rect(st->scissor_x0, st->scissor_y0, (float)(st->scissor_x1 - st->scissor_x0),
                        (float)(st->scissor_y1 - st->scissor_y0), &sx, &sy, &sw, &sh);
     float cx0 = sx < 0 ? 0 : sx > REGION_W ? REGION_W : sx;
-    float cy0 = sy < 0 ? 0 : sy > REGION_H ? REGION_H : sy;
+    float cy0 = sy < s_clip_y0 ? s_clip_y0 : sy > s_clip_y1 ? s_clip_y1 : sy;
     float cx1 = sx + sw < 0 ? 0 : sx + sw > REGION_W ? REGION_W : sx + sw;
-    float cy1 = sy + sh < 0 ? 0 : sy + sh > REGION_H ? REGION_H : sy + sh;
+    float cy1 = sy + sh < s_clip_y0 ? s_clip_y0 : sy + sh > s_clip_y1 ? s_clip_y1 : sy + sh;
     int x0 = (int)cx0, y0 = (int)cy0, x1 = (int)cx1, y1 = (int)cy1;
     x1 += (float)x1 < cx1;
     y1 += (float)y1 < cy1;
@@ -4126,6 +4573,97 @@ static int oh_state_one(const PlatGpuState* st) {
     return pix;
 }
 
+/* ---- gxstereo=3: the stereo tail's start, written once at the record's end ----
+ * In a stereo frame only the last mark splits the record; the marks before it did nothing at the replay but made the
+ * model forget what the GPU holds, so the next draw sent the flush, 3 class blocks, the layout and the rows again.
+ * With gxstereo=3 a mark leaves the model alone and keeps what it held (oh_tail_snap: the class block ids and texture
+ * epoch, the layout key, the cull word, the rows, the fog LUT, the two uniforms of citro3d). At the record's end the
+ * last mark gets its words: the rows and the fog LUT, citro3d's flush, the blocks of the held ids copied from the
+ * store, the cull word, the layout block. These are the words the old mark and the first draw after it wrote, in
+ * their order; the tail's draws were recorded against the model that did not forget, so they send only what they
+ * change. A start that cannot be built (a store reset or a texture block encoded again since the mark, no layout
+ * entry, no room) leaves the frame in mono (oh_split -1; counted). gxstereo=4 writes the marks as 0 and builds the
+ * start beside them at the end; when the record comes back, st_verify compares it through the register model. */
+#define OH_TAIL_BAD 0xFFFFFFFFu
+static u32 oh_tail_build(u32* w0, u32 room, u32* n1, const OhCap** lay) {
+    u32* w = w0;
+    *lay = NULL;
+    w = oh_rows_v(w, s_tm.rows_valid, s_tm.rows);
+    if (s_tm.fog_valid) {
+        w = enc_write(w, GPUREG_FOG_LUT_INDEX, 0);
+        w = enc_add(w, GPUCMD_HEADER(0, 0xF, GPUREG_FOG_LUT_DATA0), s_tm.fog, 128);
+    }
+    *n1 = (u32)(w - w0);
+    if (*n1 + 8 * 4 + 3 * 64 + 2 * OH_CAPW + 8 > room) {
+        return OH_TAIL_BAD;
+    }
+    if (s_tm.gpu_valid == 7) {
+        for (int c = 0; c < ONE_CLS; c++) {
+            const OneStore* st = &s_one_st[c];
+            u32 id = s_tm.held[c], i = (id & 0xFFFFu) - 1;
+            if (id == 0 || id >> 16 != st->gen || i >= st->used || (c == DC_TEX && st->ep[i] != s_tm.held_ep)) {
+                return OH_TAIL_BAD;
+            }
+            u32 n = st->meta[i] & 0xFFu;
+            if (n > 64) {
+                return OH_TAIL_BAD;
+            }
+            memcpy(w, st->mem + (size_t)i * st->stride, n * 4);
+            w += n;
+        }
+        if (s_tm.v_cull != 0) {
+            w = enc_write(w, GPUREG_FACECULLING_CONFIG, (u32)vsh_cull(s_tm.v_cull) & 3);
+        }
+    }
+    if (s_tm.lay_valid) {
+        u32 k[DK_LAY] = {(u32)(uintptr_t)s_tm.v_stream, s_tm.v_layout};
+        DTab* t = &s_otab[DC_LAY];
+        u32* e = dtab_find(t, k, dkey_hash(k, t->keyw));
+        if (e == NULL) {
+            return OH_TAIL_BAD;
+        }
+        if (e[1] != OH_PENDING) {
+            if (e[1] == 0 || e[1] > OH_CAPW) {
+                return OH_TAIL_BAD;
+            }
+            memcpy(w, e + 3 + t->keyw, e[1] * 4);
+            w += e[1];
+        } else if (e[4 + t->keyw] == s_om.seq) {
+            *lay = (const OhCap*)(uintptr_t)e[3 + t->keyw]; /* captured earlier in this record: its words come at the replay */
+        } else {
+            return OH_TAIL_BAD;
+        }
+    }
+    return (u32)(w - w0);
+}
+
+static void oh_tail_finish(Record* r) {
+    u32 n1 = 0;
+    const OhCap* lay = NULL;
+    u32* w0 = r->ow + r->now; /* past the record's last list: nothing executes these words, the replay copies them */
+    u32 n = r->now < s_oh_words ? oh_tail_build(w0, s_oh_words - r->now, &n1, &lay) : OH_TAIL_BAD;
+    if (n == OH_TAIL_BAD) {
+        s_gst.tail_bad++;
+        if (s_gxstereo == 3) {
+            r->oh_split = -1; /* the frame stays mono */
+        }
+        return;
+    }
+    if (s_gxstereo == 3) {
+        OhMark* m = (OhMark*)(r->data + r->oh_split + sizeof(CmdHead));
+        *m = (OhMark){m->lit, m->lcount, w0, n, n1, 1, lay};
+        s_gst.tail_built++;
+        s_gst.tail_words += n;
+    } else {
+        r->tv_w = w0;
+        r->tv_n = n;
+        r->tv_n1 = n1;
+        r->tv_lay = lay;
+        r->tv_off = r->oh_split;
+        r->tv_full = s_tm.gpu_valid == 7 && s_tm.lay_valid;
+    }
+}
+
 static void one_bad_log(int c, const char* what, const u32* ref, u32 rn, const u32* w, u32 n) {
     if (s_onec.logged >= 16) {
         return;
@@ -4395,11 +4933,13 @@ static int one_init(void) {
 #define CK_VEND 16384u                           /* gxchunk=2: chunk draws per record */
 typedef struct CkReg {
     u32 a0, b0, nd, e; /* start in ow and in ckref, draws, first pair in ckend */
+    u32 call;          /* gxcall: 1 + its index in r->calls (the draw ends in ckend are then in the chunk); 0: copied */
 } CkReg;
 typedef struct {
     u32 off;  /* word offset in s_ck.mem */
     u32 cull; /* the GX cull mode the chunk's cull word is for */
     u16 nd, d0;
+    u32 callw; /* gxcall: the words a call fetches (16-byte padded, then the return) */
 } CkHdr;
 typedef struct {
     u16 end, cnt;  /* words up to the end of this draw's packet; the offset of its count word */
@@ -4415,12 +4955,19 @@ static struct {
     CkDraw* d;
     u32 hcap, hused, dcap, dused, gen;
     u32 smask[3]; /* the scale rows */
+    /* gxcall: the store is two halves (mem and cap are the one in use); a half the GPU may still read (a call to it in
+     * the last 3 presented frames) is not started again */
+    u32* mem0;
+    u32 phys; /* physical address of mem */
+    u32 half, hep[2], callp[2];
+    u8 called[2];
 } s_ck;
 static VUnif s_ck_vu, s_ck_rvu; /* scratch rows: the chunk's, gxchunk=2's per-draw words */
 static struct {
     u32 built, notnow, never, resets, uses, stale, draws, words;
     u32 subs, subcopy, splits; /* render thread */
     u32 vchecks, vdiffer, vone, vunres, vover, logged;
+    u32 calls, callcopy, waits, ccopy, vcalls, vcbad; /* gxcall */
 } s_ckst;
 static PicaModel *s_ck_ma, *s_ck_mb;
 
@@ -4429,13 +4976,27 @@ int plat_gpu_chunk_active(void) { return s_chunk; }
 /* n less its remainder mod 3 (whole triangles), without a divide */
 static inline u32 trim3(u32 n) { return (u32)(((u64)n * 0xAAAAAAABull) >> 33) * 3u; }
 
-static void ck_reset(void) {
+/* 0: the store cannot start again yet (gxcall: the other half was called in the last 3 presented frames) */
+static int ck_reset(void) {
+    if (s_call) {
+        u32 nh = s_ck.half ^ 1u;
+        if (s_ck.called[nh] && plat_gpu_present_count() - s_ck.callp[nh] < 3u) {
+            s_ckst.waits++;
+            return 0;
+        }
+        s_ck.half = nh;
+        s_ck.called[nh] = 0;
+        s_ck.hep[nh]++;
+        s_ck.mem = s_ck.mem0 + nh * s_ck.cap;
+        s_ck.phys = osConvertVirtToPhys(s_ck.mem);
+    }
     s_ck.used = s_ck.hused = s_ck.dused = 0;
     s_ck.gen = (s_ck.gen + 1) & 0xFFFFu;
     if (s_ck.gen == 0) {
         s_ck.gen = 1;
     }
     s_ckst.resets++;
+    return 1;
 }
 
 /* The kept layout block of (stream, layout); NULL while its capture is pending or not made yet. */
@@ -4481,9 +5042,13 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
             return PLAT_GPU_CHUNK_NEVER; /* a draw plat_gpu_vsh_drawp would skip: stays on the per-draw path */
         }
     }
-    if (s_ck.hused >= s_ck.hcap || s_ck.dused + n > s_ck.dcap || s_ck.used + n * CK_DRAW_WORDS + 4 > s_ck.cap) {
-        ck_reset();
-        if (s_ck.used + n * CK_DRAW_WORDS + 4 > s_ck.cap) {
+    if (s_ck.hused >= s_ck.hcap || s_ck.dused + n > s_ck.dcap ||
+        s_ck.used + n * CK_DRAW_WORDS + 4 + PICA_RET_WORDS > s_ck.cap) {
+        if (!ck_reset()) {
+            s_ckst.notnow++;
+            return 0; /* gxcall: the GPU may still read the other half; the batch tries again at its next full use */
+        }
+        if (s_ck.used + n * CK_DRAW_WORDS + 4 + PICA_RET_WORDS > s_ck.cap) {
             s_ckst.never++;
             return PLAT_GPU_CHUNK_NEVER;
         }
@@ -4522,8 +5087,13 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
         nw += 2;
     }
     CkHdr* h = &s_ck.h[s_ck.hused];
-    *h = (CkHdr){s_ck.used, cull, (u16)n, (u16)s_ck.dused};
+    *h = (CkHdr){s_ck.used, cull, (u16)n, (u16)s_ck.dused, 0};
     s_ck.used += nw;
+    if (s_call) {
+        u32 rw = pica_enc_ret(w); /* gxcall: the return; a copy writes only the words up to the last packet */
+        s_ck.used += rw;
+        h->callw = nw + rw;
+    }
     s_ck.dused += n;
     s_ckst.built++;
     return s_ck.gen << 16 | ++s_ck.hused;
@@ -4543,7 +5113,7 @@ static CkReg* ck_ref(Record* r, const CkDraw* d, u32 nd, u32 last, u32 cull, u32
     u32 vl = s_om.v_layout, vsc = s_om.v_scales, vc = s_om.v_cull;
     u32* w = r->ckref + r->nckref;
     CkReg* g = (CkReg*)r->ckr + r->nckr;
-    *g = (CkReg){a0, r->nckref, nd, r->nckend};
+    *g = (CkReg){a0, r->nckref, nd, r->nckend, 0};
     for (u32 j = 0; j < nd; j++) {
         if (!lv || d[j].stream != vs || d[j].layout != vl) {
             u32 ln;
@@ -4637,16 +5207,36 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
         CkReg* g = s_chunk == 2 ? ck_ref(r, d, nd, last, cull, a0) : NULL;
         oh_unif_flush();
         u32* w = r->ow + r->now;
-        memcpy(w, s_ck.mem + h->off, nw * 4);
-        if (last != d[nd - 1].nidx) {
-            w[d[nd - 1].cnt] = last; /* the batch was called in part */
-        }
-        if (g != NULL) {
-            for (u32 j = 0; j < nd; j++) {
-                r->ckend[(g->e + j) * 2] = r->now + d[j].end;
+        if (s_call && nd == h->nd && last == d[nd - 1].nidx && r->ncall < CK_CALLS) {
+            /* gxcall: the whole chunk is called; its words stay where they are (the continuation's size is patched
+             * when the run ends, oh_close) */
+            u32 at = r->now, sz0, hf = s_ck.half;
+            u32 len = pica_enc_call(w, r->owphys + at * 4u, s_ck.phys + h->off * 4u, h->callw * 4u, &sz0);
+            r->calls[r->ncall++] = (CkCall){at, len, at + sz0, s_ck.mem + h->off, nw, hf, s_ck.hep[hf]};
+            if (g != NULL) {
+                g->call = r->ncall;
+                for (u32 j = 0; j < nd; j++) {
+                    r->ckend[(g->e + j) * 2] = d[j].end; /* in the chunk */
+                }
             }
+            s_ck.called[hf] = 1;
+            s_ck.callp[hf] = plat_gpu_present_count();
+            r->now += len;
+            r->xcall += nw > len ? nw - len : 0; /* oh_need_room counts the record as copied (ck_put_calls) */
+            s_ckst.calls++;
+        } else {
+            memcpy(w, s_ck.mem + h->off, nw * 4);
+            if (last != d[nd - 1].nidx) {
+                w[d[nd - 1].cnt] = last; /* the batch was called in part */
+            }
+            if (g != NULL) {
+                for (u32 j = 0; j < nd; j++) {
+                    r->ckend[(g->e + j) * 2] = r->now + d[j].end;
+                }
+            }
+            r->now += nw;
+            s_ckst.callcopy += s_call != 0;
         }
-        r->now += nw;
         s_om.chunk_draws += nd;
         s_ost.draws += nd;
         s_om.lay_valid = 1;
@@ -4740,7 +5330,7 @@ static CkReg* imv_ref(Record* r, u32 scales, u32 cull, const u16* idx, u32 count
     memcpy(&s_ck_rvu, &s_vg, sizeof(VUnif));
     u32* w = r->ckref + r->nckref;
     CkReg* g = (CkReg*)r->ckr + r->nckr;
-    *g = (CkReg){a0, r->nckref, 1, r->nckend};
+    *g = (CkReg){a0, r->nckref, 1, r->nckend, 0};
     if (scales != s_om.v_scales) {
         vsh_scales_rows(&s_ck_rvu, scales);
     }
@@ -4876,19 +5466,229 @@ static int ck_submit(const OhWords* c) {
         return 0;
     }
     if (gpuCmdBufOffset != 0) {
+        u16 nb = ((const gxCmdQueue_s*)(const void*)__C3D_Context)->numEntries;
         C3D_FrameSplit(0);
         s_gx_entries++;
         s_ckst.splits++;
+        hangloc_split_note(nb);
     }
     GX_ProcessCommandList((u32*)c->w, (c->n + c->tail) * 4u, 0);
+    hangloc_list_note(c->w, c->n + c->tail);
     s_gx_entries++;
     s_ckst.subs++;
     return 1;
 }
 
+/* gxcall, render thread: a run that cannot be submitted is copied into citro3d's buffer with each call replaced by
+ * the words a copy writes (the chunk without its return): the register sequence of gxcall=0. */
+static void ck_put_calls(const Record* r, const OhWords* c) {
+    const u32* p = c->w;
+    for (u32 i = c->c0; i < c->c0 + c->nc; i++) {
+        const CkCall* k = &r->calls[i];
+        cmd_put(p, (u32)(r->ow + k->at - p));
+        cmd_put(k->cw, k->cn);
+        p = r->ow + k->at + k->len;
+    }
+    cmd_put(p, (u32)(c->w + c->n - p));
+    s_ckst.ccopy += c->nc;
+}
+
 static void ck_feed2(const u32* w, u32 n) {
     pica_model_feed(s_ck_ma, w, n);
     pica_model_feed(s_ck_mb, w, n);
+}
+
+/* gxstereo=4, game thread, when the record comes back (its captures filled): the tail start built at the record's end
+ * through the register model, against
+ *  A: the words the GPU got from the record's start to the last mark (marks' own words not applied, as the replay does),
+ *     where both know a register: the start must hold what the stream had set;
+ *  C: the old mark's words and the old tail up to its first draw packet (what the old path sends there), where both
+ *     know: the start must hold the same values; and the registers C knows and the start does not (only when the
+ *     start held blocks and a layout), minus the draw packet's own: the draw writes those itself in the new path
+ *     (the cull word and the scale rows when they changed), the log lists them. */
+static struct {
+    u32 checks, a_differ, c_differ, unres, partial, unc_rows, unc_fog, logged;
+    u32 unc[PICA_NREG / 32 + 1];
+} s_stv;
+static u32 pica_cmd_len(const u32* w) { return ((w[1] >> 20 & 0x7FFu) + 3u) & ~1u; }
+static void st_feed_cap(PicaModel* m, const OhCap* b) {
+    const OhCap* src = b->ref != NULL && b->ref->n > 0 ? b->ref : b;
+    if (src->n > 0) {
+        pica_model_feed(m, src->res, src->n);
+    } else {
+        pica_model_reset(m);
+    }
+}
+static void st_verify(Record* r) {
+    if (r->tv_w == NULL || r->tv_off < 0) {
+        return;
+    }
+    s_stv.checks++;
+    PicaModel *a = s_tv_a, *b = s_tv_b, *c = s_tv_c;
+    pica_model_reset(a);
+    pica_model_reset(b);
+    pica_model_reset(c);
+    u8* last = r->data + r->tv_off;
+    for (u8* p = r->data; p < last;) {
+        CmdHead* hd = (CmdHead*)p;
+        u8* body = p + sizeof(CmdHead);
+        p = body + hd->size;
+        switch (hd->type) {
+        case CMD_OH_CAPTURE: st_feed_cap(a, (const OhCap*)body); break;
+        case CMD_OH_WORDS: pica_model_feed(a, ((const OhWords*)body)->w, ((const OhWords*)body)->n); break;
+        case CMD_OH_MARK:
+        case CMD_OH_UNIF:
+        case CMD_STATE:
+        case CMD_STATE_DELTA:
+        case CMD_FOG:
+        case CMD_VSH_CONST:
+        case CMD_VSH_LIGHT: break;
+        default: pica_model_reset(a); break; /* citro3d writes registers the model does not see */
+        }
+    }
+    pica_model_feed(b, r->tv_w, r->tv_n1);
+    pica_model_feed(b, r->tv_w + r->tv_n1, r->tv_n - r->tv_n1);
+    int lay_ok = 1;
+    if (r->tv_lay != NULL) {
+        const OhCap* l = (const OhCap*)r->tv_lay;
+        const OhCap* src = l->ref != NULL && l->ref->n > 0 ? l->ref : l;
+        if (src->n > 0) {
+            pica_model_feed(b, src->res, src->n);
+        } else {
+            lay_ok = 0;
+            s_stv.unres++;
+        }
+    }
+    PicaModelDiff d;
+    pica_model_cmp(a, b, &d);
+    s_stv.a_differ += d.differ != 0;
+    if (d.differ != 0 && s_stv.logged < 16) {
+        s_stv.logged++;
+        PLOG_W("gxstereo=4 verify: frame %lu, tail start against the stream: %lu differ, first %04lx: stream %08lx, start %08lx",
+               (unsigned long)r->frame, (unsigned long)d.differ, (unsigned long)d.first_reg, (unsigned long)d.first_a,
+               (unsigned long)d.first_b);
+    }
+    /* C: the old mark and the old tail up to the first draw packet */
+    const OhMark* m = (const OhMark*)(last + sizeof(CmdHead));
+    pica_model_feed(c, m->w, m->n);
+    int stop = 0;
+    for (u8* p = last + sizeof(CmdHead) + ((CmdHead*)last)->size; p < r->data + r->used && !stop;) {
+        CmdHead* hd = (CmdHead*)p;
+        u8* body = p + sizeof(CmdHead);
+        p = body + hd->size;
+        if (hd->type == CMD_OH_CAPTURE) {
+            const OhCap* cp = (const OhCap*)body;
+            const OhCap* src = cp->ref != NULL && cp->ref->n > 0 ? cp->ref : cp;
+            if (src->n > 0) {
+                pica_model_feed(c, src->res, src->n);
+            } else {
+                stop = 1;
+            }
+        } else if (hd->type == CMD_OH_WORDS) {
+            const OhWords* ow = (const OhWords*)body;
+            for (u32 o = 0; o < ow->n;) {
+                u32 reg = ow->w[o + 1] & 0xFFFFu, len = pica_cmd_len(ow->w + o);
+                if (reg == GPUREG_DRAWARRAYS || reg == GPUREG_DRAWELEMENTS) {
+                    stop = 1;
+                    break;
+                }
+                pica_model_feed(c, ow->w + o, len);
+                o += len;
+            }
+        } else if (hd->type != CMD_OH_FLUSH && hd->type != CMD_OH_UNIF && hd->type != CMD_STATE &&
+                   hd->type != CMD_STATE_DELTA && hd->type != CMD_FOG && hd->type != CMD_VSH_CONST &&
+                   hd->type != CMD_VSH_LIGHT) {
+            stop = 1;
+        }
+    }
+    pica_model_cmp(c, b, &d);
+    s_stv.c_differ += d.differ != 0;
+    if (d.differ != 0 && s_stv.logged < 16) {
+        s_stv.logged++;
+        PLOG_W("gxstereo=4 verify: frame %lu, tail start against the old mark path: %lu differ, first %04lx: old %08lx, "
+               "start %08lx",
+               (unsigned long)r->frame, (unsigned long)d.differ, (unsigned long)d.first_reg, (unsigned long)d.first_a,
+               (unsigned long)d.first_b);
+    }
+    if (!r->tv_full || !lay_ok) {
+        s_stv.partial++; /* the tail resends the blocks or the layout itself: nothing to cover */
+        return;
+    }
+    u8 pkt[PICA_NREG] = {0}; /* the draw packet's registers */
+    for (u32 o = 0; o + 1 < s_tpl_n;) {
+        u32 reg = s_tpl[o + 1] & 0xFFFFu, n = (s_tpl[o + 1] >> 20 & 0x7FFu) + 1u;
+        for (u32 k = 0; k < n && reg + k < PICA_NREG; k++) {
+            pkt[reg + k] = 1;
+        }
+        o += pica_cmd_len(s_tpl + o);
+    }
+    for (u32 i = 0; i < PICA_NREG; i++) {
+        if (c->known[i] && !b->known[i] && !pkt[i]) {
+            s_stv.unc[i >> 5] |= 1u << (i & 31);
+        }
+    }
+    for (u32 i = 0; i < 96; i++) {
+        s_stv.unc_rows += c->unif_known[i] && !b->unif_known[i];
+    }
+    for (u32 i = 0; i < 128; i++) {
+        s_stv.unc_fog += c->fog_known[i] && !b->fog_known[i];
+    }
+}
+static void st_verify_log(void) {
+    char list[160];
+    u32 n = 0, pos = 0;
+    list[0] = 0;
+    for (u32 i = 0; i < PICA_NREG; i++) {
+        if (s_stv.unc[i >> 5] >> (i & 31) & 1) {
+            n++;
+            if (pos < sizeof(list) - 8) {
+                pos += (u32)snprintf(list + pos, sizeof(list) - pos, " %03lx", (unsigned long)i);
+            }
+        }
+    }
+    PLOG_I("gxstereo=4 verify: %lu tail starts checked, differing from the stream %lu, from the old mark path %lu, layout "
+           "words unresolved %lu, starts without blocks or layout %lu; registers the old path sends and the start does "
+           "not (the draw writes them itself) %lu:%s; rows %lu, fog entries %lu",
+           (unsigned long)s_stv.checks, (unsigned long)s_stv.a_differ, (unsigned long)s_stv.c_differ,
+           (unsigned long)s_stv.unres, (unsigned long)s_stv.partial, (unsigned long)n, list, (unsigned long)s_stv.unc_rows,
+           (unsigned long)s_stv.unc_fog);
+    u32 lg = s_stv.logged;
+    memset(&s_stv, 0, sizeof(s_stv));
+    s_stv.logged = lg;
+}
+
+/* gxcall=2: the call's words as the command processor reads them (pica_call_parse): the chunk at ADDR1 with SIZE1, a
+ * return at its end (pica_ret_check), the continuation at ADDR0 right after the call, 16-byte aligned, with SIZE0 to
+ * the end of the run (run_end, words in ow). The chunk's words; NULL (logged) when anything differs. */
+static const u32* ck_call_resolve(const Record* r, const CkCall* k, u32 run_end) {
+    PicaCall pc;
+    u32 n = pica_call_parse(r->ow + k->at, k->len, &pc);
+    u32 body = (k->cn + 3u) & ~3u, cbytes = (body + PICA_RET_WORDS) * 4u;
+    u32 ret = r->owphys + (k->at + k->len) * 4u, cphys = osConvertVirtToPhys(k->cw);
+    const char* why = NULL;
+    if (n != k->len || pc.set != 0xFu) {
+        why = "not a call";
+    } else if (pc.addr[1] << 3 != cphys || (cphys & 15u) != 0) {
+        why = "chunk address";
+    } else if (pc.size[1] << 3 != cbytes || !pica_ret_check(k->cw + k->cn, body + PICA_RET_WORDS - k->cn)) {
+        why = "chunk size or return";
+    } else if (pc.addr[0] << 3 != ret || (ret & 15u) != 0) {
+        why = "continuation address";
+    } else if (pc.size[0] << 3 != (run_end - (k->at + k->len)) * 4u || ((run_end - (k->at + k->len)) & 3u) != 0) {
+        why = "continuation size";
+    }
+    if (why == NULL) {
+        return k->cw;
+    }
+    if (s_ckst.logged < 16) {
+        s_ckst.logged++;
+        PLOG_W("gxcall verify: frame %lu, call at word %lu: %s (size0 %lx addr0 %lx size1 %lx addr1 %lx; chunk %lx, %lu "
+               "bytes; continuation %lx, %lu words)",
+               (unsigned long)r->frame, (unsigned long)k->at, why, (unsigned long)pc.size[0], (unsigned long)pc.addr[0],
+               (unsigned long)pc.size[1], (unsigned long)pc.addr[1], (unsigned long)cphys, (unsigned long)cbytes,
+               (unsigned long)ret, (unsigned long)(run_end - (k->at + k->len)));
+    }
+    return NULL;
 }
 
 /* gxchunk=2, game thread, when the record comes back (its captures filled): both word streams through the model. */
@@ -4939,8 +5739,33 @@ static void ck_verify(Record* r) {
             if (ri < r->nckr && g[ri].a0 == o) {
                 const u32* ends = r->ckend + g[ri].e * 2;
                 u32 b = g[ri].b0;
+                const CkCall* k = g[ri].call != 0 ? &r->calls[g[ri].call - 1] : NULL;
+                const u32* cw = NULL; /* gxcall: the chunk the call's words name (the GPU's path, expanded) */
+                if (k != NULL) {
+                    u32 run_end = (u32)(c->w - r->ow) + c->n + c->tail;
+                    if (s_ck.hep[k->half] != k->hep) {
+                        s_ckst.vunres++; /* the store half started again since: its words are gone */
+                        pica_model_reset(s_ck_ma);
+                        pica_model_reset(s_ck_mb);
+                        o = k->at + k->len;
+                        ri++;
+                        continue;
+                    }
+                    cw = ck_call_resolve(r, k, run_end);
+                    s_ckst.vcalls++;
+                    if (cw == NULL) {
+                        s_ckst.vcbad++;
+                        pica_model_reset(s_ck_ma);
+                        pica_model_reset(s_ck_mb);
+                        o = k->at + k->len;
+                        ri++;
+                        continue;
+                    }
+                    pica_model_feed(s_ck_ma, r->ow + o, k->at - o); /* the pending rows before the call */
+                    o = 0;
+                }
                 for (u32 j = 0; j < g[ri].nd; j++) {
-                    pica_model_feed(s_ck_ma, r->ow + o, ends[2 * j] - o);
+                    pica_model_feed(s_ck_ma, (cw != NULL ? cw : r->ow) + o, ends[2 * j] - o);
                     pica_model_feed(s_ck_mb, r->ckref + b, ends[2 * j + 1] - b);
                     o = ends[2 * j];
                     b = ends[2 * j + 1];
@@ -4965,6 +5790,9 @@ static void ck_verify(Record* r) {
                                (unsigned long)s_ck_ma->draws, (unsigned long)s_ck_mb->draws);
                     }
                 }
+                if (k != NULL) {
+                    o = k->at + k->len; /* the continuation */
+                }
                 ri++;
                 continue;
             }
@@ -4988,6 +5816,13 @@ static void ck_log(u32 f) {
            (unsigned long)s_frame_counter, (unsigned long)(s_ckst.subs / f), (unsigned long)(s_ckst.splits / f),
            (unsigned long)(s_ckst.subcopy / f), (unsigned long)s_ckst.vchecks, (unsigned long)s_ckst.vdiffer,
            (unsigned long)s_ckst.vone, (unsigned long)s_ckst.vunres, (unsigned long)s_ckst.vover);
+    if (s_call) {
+        PLOG_I("gxcall frame %lu: per frame calls %lu, copied uses %lu, calls copied by the render thread %lu; store "
+               "waits %lu, half %lu; verify calls %lu bad %lu (counts since the last line)",
+               (unsigned long)s_frame_counter, (unsigned long)(s_ckst.calls / f), (unsigned long)(s_ckst.callcopy / f),
+               (unsigned long)(s_ckst.ccopy / f), (unsigned long)s_ckst.waits, (unsigned long)s_ck.half,
+               (unsigned long)s_ckst.vcalls, (unsigned long)s_ckst.vcbad);
+    }
     if (s_immfl) {
         /* with gxchunk=1 the verify counts of the line above are the immediate draws' alone */
         PLOG_I("gximmfl frame %lu: per frame draws %lu merged %lu none %lu; front-end checks %lu route differ %lu "
@@ -5004,9 +5839,11 @@ static void ck_log(u32 f) {
 
 /* Start-up, after oh_init (the frame list): the chunk store, the scale rows, gxchunk=2's buffers. */
 static int ck_init(void) {
-    u32 kb = (u32)plat_switch_int("gxchunkkb", 256);
+    /* gxcall: two halves, each the size gxchunk=1 needs (gor_01, pik_00: 54 000-62 600 of 65 536 words) */
+    u32 kdef = s_call ? 512u : 256u;
+    u32 kb = (u32)plat_switch_int("gxchunkkb", (int)kdef);
     if (kb < 64 || kb > 2048) {
-        kb = 256;
+        kb = kdef;
     }
     int h = plat_place_register("gx chunks", kb << 10, 16, PLAT_PREFS(PLAT_TIER_LINEAR, PLAT_TIER_HEAP),
                                 PLAT_PF_GPU_READ);
@@ -5024,6 +5861,26 @@ static int ck_init(void) {
     if (s_ck.mem == NULL || s_ck.h == NULL || s_ck.d == NULL) {
         PLOG_W("gxchunk: no memory for the chunk store: off");
         return 0;
+    }
+    s_ck.mem0 = s_ck.mem;
+    if (s_call) {
+        /* the GPU reads the chunks and the frame list's calls: both in linear memory (physically contiguous, flushed
+         * by C3D_FrameEnd(0)) */
+        for (int i = 0; i < 2 && s_call; i++) {
+            s_rec[i].calls = malloc(CK_CALLS * sizeof(CkCall));
+            s_rec[i].owphys = osConvertVirtToPhys(s_rec[i].ow);
+            if (s_rec[i].calls == NULL || s_rec[i].owphys == 0 || (s_rec[i].owphys & 15u) != 0) {
+                s_call = 0;
+            }
+        }
+        if (!s_call || strcmp(tier, "LINEAR") != 0 || !s_ck_tier_linear) {
+            PLOG_W("gxcall: off (it needs the chunk store and the frame list in linear memory: %s, %s)", tier,
+                   s_ck_tier_linear ? "LINEAR" : "not linear");
+            s_call = 0;
+        } else {
+            s_ck.cap >>= 1; /* two halves */
+            s_ck.phys = osConvertVirtToPhys(s_ck.mem);
+        }
     }
     s_ck_vu.direct = 1;
     s_ck_rvu.direct = 1;
@@ -5054,6 +5911,11 @@ static int ck_init(void) {
     PLOG_I("gxchunk=%d: batch chunks (%lu KB, %s), the frame list submitted as command lists (%s)%s", s_chunk,
            (unsigned long)kb, tier, s_ck_tier_linear ? "linear memory" : "outside linear memory, flushed per record",
            s_chunk == 2 ? ", per-draw words compared through the register model" : "");
+    if (s_call) {
+        PLOG_I("gxcall=%d: whole batch chunks called from the frame list (CMDBUF_JUMP1, return by JUMP0), store in two "
+               "halves of %lu KB%s",
+               s_call, (unsigned long)(s_ck.cap >> 8), s_chunk == 2 ? ", calls expanded for the register-model compare" : "");
+    }
     return 1;
 }
 
@@ -5276,6 +6138,279 @@ static void gpudump_note(void) {
     }
 }
 
+/* ---- gpuhangloc=N: where the GPU stops (Debug mode; temporary: remove after the hang is located) ----
+ *
+ * A hang dump holds the whole command list but not where the PICA stopped. With gpuhangloc=N the render thread cuts each
+ * C3D frame's command list into chunks of N draws (C3D_FrameSplit at a command boundary: one GX_ProcessCommandList entry
+ * per chunk) and keeps a ring of {frame, record, part, chunk, first draw, last draw, GX entry index}. libctru's GX queue
+ * (the first member of citro3d's __C3D_Context; field offsets read in libctru's gxqueue.o) counts submitted (curEntry)
+ * and completed (lastEntry, one per P3D/PPF/PSC0/DMA completion interrupt) entries. The queue is stopped during the
+ * frame and runs at C3D_FrameEnd, so after a hang `lastEntry` is the entry the GPU is stuck in. hangloc_report maps it
+ * to a chunk. Draw numbers are the draw triggers (GPUREG 0x22E / 0x22F writes) of the part's command list from 0: the
+ * numbers tools/port3ds/gpu_cmd_diff.py --draws prints for <tag>_f<frame>_r<seq>[_p<part>].bin of the same part (a part
+ * is one C3D frame of the record: a mid-frame drain starts the next). Splits stop once the record's GX entries reach the
+ * cap ck_submit uses (20 of 32): the rest of that frame is one chunk (counted in the stats line). */
+#define HL_RING 512
+typedef struct {
+    u32 frame, seq, epoch, first, last; /* last < first: no draw in the chunk */
+    u16 part, chunk, entry;
+    u8 final, done;
+} HlChunk;
+static HlChunk s_hl_ring[HL_RING];
+static volatile u32 s_hl_head;  /* chunks pushed in all */
+static volatile u32 s_hl_epoch; /* C3D frames begun; a chunk carries the epoch of the frame it belongs to */
+static u32 s_hl_n;              /* switch gpuhangloc */
+static u32 s_hl_scan, s_hl_draws, s_hl_first, s_hl_chunk, s_hl_part, s_hl_frame, s_hl_seq, s_hl_exh;
+static u32 *s_hl_base, *s_hl_cur;
+extern const u32* plat_gpudump_frame_base; /* gpudump.c: not NULL: record the list from here, not from the last split */
+static u32 s_hl_stat_chunks, s_hl_stat_done, s_hl_stat_frames, s_hl_stat_exh, s_hl_stat_maxdraws, s_hl_stat_present;
+
+static gxCmdQueue_s* hl_queue(void) { return (gxCmdQueue_s*)(void*)__C3D_Context; }
+
+/* Draw triggers in the command words w[0..n) (framing as gpu_cmd_diff.py and gpudump.c's mem_walk); *used: the words of
+ * the complete commands (a command cut at n is left for the next scan). */
+static u32 hl_triggers(const u32* w, u32 n, u32* used) {
+    u32 t = 0, i = 0;
+    while (i + 1 < n) {
+        u32 hdr = w[i + 1], reg = hdr & 0xFFFF, extra = (hdr >> 20) & 0xFF, consec = hdr >> 31;
+        if (i + 2 + extra > n) {
+            break;
+        }
+        if (consec) {
+            t += (reg <= 0x22E && 0x22E <= reg + extra) + (reg <= 0x22F && 0x22F <= reg + extra);
+        } else if (reg == 0x22E || reg == 0x22F) {
+            t += extra + 1;
+        }
+        i += 2 + extra + ((extra + 2) & 1);
+    }
+    *used = i;
+    return t;
+}
+
+static void hl_push(u32 entry, u32 first, u32 last, int final) {
+    HlChunk* c = &s_hl_ring[s_hl_head % HL_RING];
+    *c = (HlChunk){s_hl_frame, s_hl_seq, s_hl_epoch, first, last, (u16)s_hl_part, (u16)s_hl_chunk, (u16)entry, (u8)final, 0};
+    s_hl_chunk++;
+    s_hl_stat_chunks++;
+    __atomic_store_n(&s_hl_head, s_hl_head + 1, __ATOMIC_RELEASE);
+}
+
+/* GPUCMD_Split (libctru, every C3D_FrameSplit) moves gpuCmdBuf on by the words of the list it ends and sets
+ * gpuCmdBufOffset to 0; the lists of a frame follow each other in memory from s_hl_base. s_hl_cur is the list being
+ * scanned, s_hl_scan the words of it counted. */
+static void hl_scan_buffer(void) {
+    u32 used;
+    if (gpuCmdBuf != s_hl_cur) { /* a split since the last scan: the rest of the list it ended, then the new one */
+        u32 words = (u32)(gpuCmdBuf - s_hl_cur);
+        if (words > s_hl_scan) {
+            s_hl_draws += hl_triggers(s_hl_cur + s_hl_scan, words - s_hl_scan, &used);
+        }
+        s_hl_cur = gpuCmdBuf;
+        s_hl_scan = 0;
+    }
+    u32 off = gpuCmdBufOffset;
+    if (off > s_hl_scan) {
+        s_hl_draws += hl_triggers(gpuCmdBuf + s_hl_scan, off - s_hl_scan, &used);
+        s_hl_scan += used;
+    }
+}
+
+/* Render thread, right after C3D_FrameBegin returned (new_record: the first frame of a record, else a drain's). The
+ * previous frame's queue ran to its end, so its chunks completed. */
+static void hangloc_begin(int new_record) {
+    if (!s_hl_n) {
+        return;
+    }
+    u32 ep = s_hl_epoch, h = s_hl_head;
+    for (u32 i = h; i > 0 && i + HL_RING > h; i--) {
+        HlChunk* c = &s_hl_ring[(i - 1) % HL_RING];
+        if (c->epoch != ep) {
+            break;
+        }
+        if (!c->done) {
+            c->done = 1;
+            s_hl_stat_done++;
+        }
+    }
+    s_hl_stat_frames++;
+    if (s_hl_draws > s_hl_stat_maxdraws) {
+        s_hl_stat_maxdraws = s_hl_draws;
+    }
+    Record* r = s_render_rec;
+    s_hl_part = new_record ? 0 : s_hl_part + 1;
+    s_hl_frame = r != NULL ? r->frame : 0;
+    s_hl_seq = r != NULL ? r->seq : 0;
+    s_hl_scan = s_hl_draws = s_hl_first = s_hl_chunk = s_hl_exh = 0;
+    s_hl_base = s_hl_cur = gpuCmdBuf;
+    plat_gpudump_frame_base = gpuCmdBuf; /* the hang dump holds the frame's whole list, so its draw numbers are the chunks' */
+    __atomic_store_n(&s_hl_epoch, ep + 1, __ATOMIC_RELEASE);
+}
+
+/* Render thread, before a replay command: the words written so far are complete commands. */
+static void hangloc_tick(void) {
+    if (!s_hl_n) {
+        return;
+    }
+    hl_scan_buffer();
+    if (s_hl_draws - s_hl_first < s_hl_n) {
+        return;
+    }
+    if (s_gx_entries + 2 > 20) {
+        if (!s_hl_exh) {
+            s_hl_exh = 1;
+            s_hl_stat_exh++;
+        }
+        return; /* the rest of the frame is one chunk */
+    }
+    gxCmdQueue_s* q = hl_queue();
+    u16 nb = q->numEntries;
+    C3D_FrameSplit(0);
+    if (q->numEntries != nb) {
+        s_gx_entries++;
+        hl_push(nb, s_hl_first, s_hl_draws - 1, 0);
+        s_hl_first = s_hl_draws;
+    }
+}
+
+/* ck_submit split the open chunk off (the entries before were nb). */
+static void hangloc_split_note(u16 nb) {
+    if (!s_hl_n) {
+        return;
+    }
+    hl_scan_buffer();
+    if (hl_queue()->numEntries != nb) {
+        hl_push(nb, s_hl_first, s_hl_draws - 1, 0);
+        s_hl_first = s_hl_draws;
+    }
+}
+
+/* ck_submit queued a list of its own (words not in citro3d's buffer): a chunk of its own. */
+static void hangloc_list_note(const u32* w, u32 nwords) {
+    if (!s_hl_n) {
+        return;
+    }
+    u32 used, t = hl_triggers(w, nwords, &used), first = s_hl_draws;
+    s_hl_draws += t;
+    hl_push(hl_queue()->numEntries - 1, first, s_hl_draws - 1, 0);
+    s_hl_first = s_hl_draws;
+}
+
+/* Before C3D_FrameEnd: the open chunk is the list C3D_FrameEnd queues next (its entry is the next index). */
+static void hangloc_end(void) {
+    if (!s_hl_n) {
+        return;
+    }
+    hl_scan_buffer();
+    hl_push(hl_queue()->numEntries, s_hl_first, s_hl_draws - 1, 1);
+    s_hl_first = s_hl_draws;
+    s_hl_stat_present++;
+    if (s_hl_stat_present % 120 == 0) {
+        PLOG_I("hangloc: N=%lu: %lu frames, %lu chunks pushed, %lu completed, frames out of GX entries %lu, most draws in a frame %lu",
+               (unsigned long)s_hl_n, (unsigned long)s_hl_stat_frames, (unsigned long)s_hl_stat_chunks,
+               (unsigned long)s_hl_stat_done, (unsigned long)s_hl_stat_exh, (unsigned long)s_hl_stat_maxdraws);
+    }
+}
+
+/* Game thread, on a GPU timeout, next to plat_gpudump_hang: the chunk the GPU is in, to the log and to
+ * gpuhang/<hang stem>_loc.txt. Once per (frame, completed entries). While the render thread waits in C3D_FrameBegin
+ * the epoch is still the hung frame's. */
+static void hangloc_report(void) {
+    if (!s_hl_n) {
+        return;
+    }
+    static u32 s_key = 0xFFFFFFFFu;
+    const gxCmdQueue_s* q = hl_queue();
+    u32 ep = __atomic_load_n(&s_hl_epoch, __ATOMIC_ACQUIRE), head = __atomic_load_n(&s_hl_head, __ATOMIC_ACQUIRE);
+    u32 total = q->numEntries, cur = q->curEntry, last = q->lastEntry;
+    u32 key = ep * 64u + last;
+    if (key == s_key) {
+        return;
+    }
+    s_key = key;
+    u32 lo = head > HL_RING ? head - HL_RING : 0, n = 0;
+    HlChunk list[40];
+    for (u32 i = lo; i < head && n < 40; i++) {
+        const HlChunk* c = &s_hl_ring[i % HL_RING];
+        if (c->epoch == ep) {
+            list[n++] = *c;
+        }
+    }
+    const HlChunk *done_c = NULL, *stuck = NULL;
+    for (u32 i = 0; i < n; i++) {
+        if (list[i].entry < last) {
+            done_c = &list[i];
+        } else if (stuck == NULL) {
+            stuck = &list[i];
+        }
+    }
+    char hdr[256];
+    snprintf(hdr, sizeof(hdr),
+             "hangloc: GX queue of frame epoch %lu: entries %lu, submitted %lu, completed %lu (record %lu, game frame %lu)",
+             (unsigned long)ep, (unsigned long)total, (unsigned long)cur, (unsigned long)last,
+             n ? (unsigned long)list[0].seq : 0ul, n ? (unsigned long)list[0].frame : 0ul);
+    PLOG_W("%s", hdr);
+    char path[96] = "";
+    FILE* f = NULL;
+    if (n) {
+        mkdir("gpuhang", 0777);
+        if (list[0].part) {
+            snprintf(path, sizeof(path), "gpuhang/hang_f%lu_r%lu_p%lu_loc.txt", (unsigned long)list[0].frame,
+                     (unsigned long)list[0].seq, (unsigned long)list[0].part);
+        } else {
+            snprintf(path, sizeof(path), "gpuhang/hang_f%lu_r%lu_loc.txt", (unsigned long)list[0].frame,
+                     (unsigned long)list[0].seq);
+        }
+        f = fopen(path, "w");
+        if (f != NULL) {
+            fprintf(f, "%s\nN=%lu\nentry < completed: done; entry == completed: the GPU is in it; entry < submitted: sent to GX\n", hdr,
+                    (unsigned long)s_hl_n);
+        }
+    }
+    for (u32 i = 0; i < n; i++) {
+        const HlChunk* c = &list[i];
+        const char* st = c->entry < last    ? "completed"
+                         : c->entry == last ? "STUCK (first not completed)"
+                         : c->entry < cur   ? "submitted"
+                                            : "queued";
+        char line[160];
+        if (c->last >= c->first) {
+            snprintf(line, sizeof(line), "hangloc: part %u chunk %u entry %u draws %lu-%lu (%lu draws)%s: %s", c->part, c->chunk,
+                     c->entry, (unsigned long)c->first, (unsigned long)c->last, (unsigned long)(c->last - c->first + 1),
+                     c->final ? " [frame's last list]" : "", st);
+        } else {
+            snprintf(line, sizeof(line), "hangloc: part %u chunk %u entry %u no draw%s: %s", c->part, c->chunk, c->entry,
+                     c->final ? " [frame's last list]" : "", st);
+        }
+        if (f != NULL) {
+            fprintf(f, "%s\n", line);
+        }
+    }
+    char sum[256];
+    if (stuck != NULL && stuck->entry == last) {
+        snprintf(sum, sizeof(sum), "hangloc: the GPU stops in part %u chunk %u (GX entry %lu): draws %lu-%lu; last completed chunk: ",
+                 stuck->part, stuck->chunk, (unsigned long)last, (unsigned long)stuck->first, (unsigned long)stuck->last);
+        if (done_c != NULL) {
+            snprintf(sum + strlen(sum), sizeof(sum) - strlen(sum), "chunk %u (entry %u, draws %lu-%lu)", done_c->chunk, done_c->entry,
+                     (unsigned long)done_c->first, (unsigned long)done_c->last);
+        } else {
+            snprintf(sum + strlen(sum), sizeof(sum) - strlen(sum), "none");
+        }
+    } else if (stuck != NULL) {
+        snprintf(sum, sizeof(sum),
+                 "hangloc: GX entry %lu is not a chunk list (a copy, transfer or fill); the next chunk is entry %u, draws %lu-%lu",
+                 (unsigned long)last, stuck->entry, (unsigned long)stuck->first, (unsigned long)stuck->last);
+    } else {
+        snprintf(sum, sizeof(sum), "hangloc: all %lu chunk lists of the frame completed (%lu of %lu entries): the GPU is not in a chunk",
+                 (unsigned long)n, (unsigned long)last, (unsigned long)total);
+    }
+    PLOG_W("%s", sum);
+    if (f != NULL) {
+        fprintf(f, "%s\n", sum);
+        fclose(f);
+        PLOG_W("hangloc: chunk list -> %s", path);
+    }
+}
+
 static u64 s_begin_wait_acc; /* render thread: ticks in C3D_FrameBegin over this frame's records */
 static u32 s_begin_records;
 
@@ -5427,6 +6562,9 @@ static void render_record(Record* r) {
             split = stereo_split(r, &tail_cmds, &tail_zwrites);
         }
     }
+    if (s_gxstereo && r->present && s_onehop == 1 && split == NULL && stereo_wanted()) {
+        s_gst.mono_frames++; /* 3D on, but the record has no split (gxstereo=1/3: it started in mono, or 3: no tail start) */
+    }
     int stereo = split != NULL && stereo_begin();
     s_ohv_on = s_onehop == 2 && !stereo; /* gxonehop=2: compare mono records */
     s_ohv_gn = 0;
@@ -5477,6 +6615,7 @@ static void render_record(Record* r) {
                (unsigned long)((svcGetSystemTick() - tw) / (SYSCLOCK_ARM11 / 1000u)));
     }
     s_begin_records++;
+    hangloc_begin(1);
     if (stereo) {
         stereo_prepare();
         s_gx_entries += STEREO_GX_ENTRIES;
@@ -5593,9 +6732,12 @@ static void render_record(Record* r) {
     const PlatGpuVshLight *vl_now = NULL, *split_vl = NULL;
     u8* tail = NULL;
     int eye = 0;
+    StereoTailCost stc = {0}; /* stereostats: the tail's cost per eye */
+    u64 st_t = 0;
 #define STEREO_SPLIT()                       \
     do {                                     \
         LEAVE_VSH();                         \
+        st_t = svcGetSystemTick();           \
         stereo_snapshot();                   \
         stereo_warp(0);                      \
         C3D_SetAttrInfo(&s_attr);            \
@@ -5603,6 +6745,8 @@ static void render_record(Record* r) {
         rot_uniforms();                      \
         restore = 1;                         \
         tail = split;                        \
+        stc.split_ticks = (u32)(svcGetSystemTick() - st_t); \
+        st_t = svcGetSystemTick();           \
         split_state = cur_state;             \
         if (cur_state != NULL) {             \
             split_rstate = s_rstate;         \
@@ -5617,9 +6761,17 @@ eye_again:
         if (p == split) {
             STEREO_SPLIT();
         }
+        hangloc_tick();
         CmdHead* h = (CmdHead*)p;
         u8* body = p + sizeof(CmdHead);
         p = body + h->size;
+        if (eye == 1) {
+            stereo_tail_count(&stc, h->type == CMD_OH_WORDS   ? STC_WORDS
+                                    : h->type == CMD_OH_FLUSH ? STC_FLUSH
+                                    : h->type == CMD_OH_UNIF  ? STC_UNIF
+                                    : h->type == CMD_OH_MARK  ? STC_MARK
+                                                              : STC_OTHER);
+        }
         switch (h->type) {
         case CMD_STATE_DELTA: {
             if (cur_state == NULL) {
@@ -5802,7 +6954,11 @@ eye_again:
                 n_draw += c->draws;
                 after_last_draw = c->draws ? 0 : after_last_draw;
             } else {
-                cmd_put(c->w, c->n);
+                if (c->nc != 0) {
+                    ck_put_calls(r, c); /* gxcall: the calls become the chunks' words (a copy of the run) */
+                } else {
+                    cmd_put(c->w, c->n);
+                }
                 if (c->draws) {
                     C3DX_FLAGS |= C3DXF_DRAWUSED;
                     n_draw += c->draws;
@@ -5838,7 +6994,35 @@ eye_again:
                 /* the split: what the tail needs that its own words do not send */
                 const OhMark* m = (const OhMark*)body;
                 oh_apply_unif(m->lit, m->lcount);
-                cmd_put(m->w, m->n);
+                if (m->n1 > 0) {
+                    cmd_put(m->w, m->n1);
+                }
+                if (m->flush) {
+                    /* gxstereo=3: what CMD_OH_FLUSH does before the first draw of the old tail */
+                    if (!vsh_mode) {
+                        vsh_mode = 1;
+                        C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, true);
+                        s_c3d_unif = 1;
+                    }
+                    c3d_flush();
+                }
+                if (m->n > m->n1) {
+                    cmd_put(m->w + m->n1, m->n - m->n1);
+                }
+                if (m->lay != NULL) {
+                    const OhCap* c = m->lay;
+                    const OhCap* src = c->ref != NULL && c->ref->n > 0 ? c->ref : c;
+                    if (src->n > 0) {
+                        cmd_put(src->res, src->n);
+                    } else {
+                        OhCap t; /* not kept: the setters run again, as at its first capture */
+                        memset(&t, 0, sizeof(t));
+                        t.cls = c->cls;
+                        t.key[0] = c->key[0];
+                        t.key[1] = c->key[1];
+                        oh_capture(&t);
+                    }
+                }
                 s_shadow_stale = 1;
                 s_orst.marks++;
             }
@@ -5877,10 +7061,12 @@ eye_again:
         if (split != NULL) {
             STEREO_SPLIT(); /* the record ends with its 3D part */
         }
+        stc.tail_ticks[eye] = (u32)(svcGetSystemTick() - st_t);
         present(stereo_eye_target(eye));
         if (eye == 0) {
             /* the right eye: its warp, then the same 2D tail from the same state */
             eye = 1;
+            st_t = svcGetSystemTick();
             stereo_warp(1);
             C3D_SetAttrInfo(&s_attr);
             C3D_SetBufInfo(&bi);
@@ -5910,6 +7096,8 @@ eye_again:
                 vsh_apply_const(split_vc);
             }
             p = tail;
+            stc.warp1_ticks = (u32)(svcGetSystemTick() - st_t);
+            st_t = svcGetSystemTick();
             goto eye_again;
         }
     } else if (r->present) {
@@ -5926,6 +7114,7 @@ eye_again:
     }
     RPHASE(7);
     gpudump_note();
+    hangloc_end();
     if (r->present) {
         pace_before_present(r);
     }
@@ -5943,6 +7132,33 @@ eye_again:
         s_begin_records = 0;
     }
     if (r->present) {
+        if (stereo) {
+            stereo_tail_cost(&stc);
+        }
+        if (s_gxstereo) {
+            s_gst.st_frames += stereo;
+            s_gst.late += stereo && !r->oh_st;
+            static u32 s_gst_n;
+            if (++s_gst_n == 600) {
+                s_gst_n = 0;
+                PLOG_I("gxstereo=%d, 600 frames: stereo %lu (from records started in mono %lu), 3D on but mono %lu; "
+                       "records started in mono %lu; marks written %lu, left out%s %lu",
+                       s_gxstereo, (unsigned long)s_gst.st_frames, (unsigned long)s_gst.late,
+                       (unsigned long)s_gst.mono_frames, (unsigned long)s_gst.mono_recs, (unsigned long)s_gst.marks,
+                       s_gxstereo == 2 ? " by gxstereo=1" : "", (unsigned long)s_gst.skipped);
+                if (s_gxstereo >= 3) {
+                    PLOG_I("gxstereo=%d tail start: marks left empty %lu, written in full (a block with no id) %lu, starts "
+                           "built %lu (%lu words), not buildable %lu%s",
+                           s_gxstereo, (unsigned long)s_gst.tail_marks, (unsigned long)s_gst.nodefer,
+                           (unsigned long)s_gst.tail_built, (unsigned long)s_gst.tail_words, (unsigned long)s_gst.tail_bad,
+                           s_gxstereo == 3 ? " (each one a mono frame)" : "");
+                    if (s_gxstereo == 4) {
+                        st_verify_log();
+                    }
+                }
+                memset(&s_gst, 0, sizeof(s_gst));
+            }
+        }
         stereo_frame_done(stereo, s_stats.render_us, s_stats.gpu_us, tail_cmds, tail_zwrites);
     }
     if (r->present && s_shots_every) {
@@ -6242,13 +7458,16 @@ static void capture_depth(u32* buf, const char* path) {
     }
     memcpy(dpath, path, n - 4);
     memcpy(dpath + n - 4, ".dep", 5);
-    const u32 bytes = TARGET_W * (u32)TARGET_H * 4;
-    const u32 dim = GX_BUFFER_DIM(TARGET_W, (u32)TARGET_H);
+    /* the allocated rows only (efbpack); D24 (efbpack=2) as 3-byte pixels, the word's top byte (stencil) 0 */
+    const u32 dbpp = s_depth24 ? 3 : 4, tf = s_depth24 ? GX_TRANSFER_FMT_RGB8 : GX_TRANSFER_FMT_RGBA8;
+    const u32 bytes = TARGET_W * s_win_rows * dbpp;
+    const u32 dim = GX_BUFFER_DIM(TARGET_W, s_win_rows);
+    const u8* b8 = (const u8*)buf;
     GSPGPU_InvalidateDataCache(buf, bytes);
-    C3D_SyncDisplayTransfer((u32*)s_efb->frameBuf.depthBuf, dim, buf, dim,
+    C3D_SyncDisplayTransfer((u32*)((u8*)s_efb->frameBuf.depthBuf + s_win_m0 * TARGET_W * dbpp), dim, buf, dim,
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+                                GX_TRANSFER_IN_FORMAT(tf) | GX_TRANSFER_OUT_FORMAT(tf) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     GSPGPU_InvalidateDataCache(buf, bytes);
     u8* out = malloc(16 + 608 * 480 * 4);
     if (out == NULL) {
@@ -6260,8 +7479,13 @@ static void capture_depth(u32* buf, const char* path) {
         for (int x = 0; x < 608; x++) {
             float tx, ty, tw, th;
             efb_to_target_rect((float)x, (float)y, 1, 1, &tx, &ty, &tw, &th);
-            u32 px = (u32)tx, py = (u32)TARGET_H - 1 - (u32)ty;
-            row[x] = buf[py * TARGET_W + px];
+            u32 px = (u32)tx, py = (u32)TARGET_H - 1 - (u32)ty - s_win_m0;
+            if (s_depth24) {
+                const u8* q = b8 + (py * TARGET_W + px) * 3;
+                row[x] = (u32)q[0] | (u32)q[1] << 8 | (u32)q[2] << 16;
+            } else {
+                row[x] = buf[py * TARGET_W + px];
+            }
         }
         memcpy(out + out_n, row, sizeof(row));
         out_n += sizeof(row);
@@ -6280,19 +7504,17 @@ static void capture_efb(const Record* r, const char* path) {
     /* The GPU copies the EFB to linear memory first: a CPU read of VRAM can
      * miss what the GPU drew (Azahar keeps rendered surfaces on the host GPU
      * until a GPU transfer reads them). */
-    const u32 bytes = TARGET_W * (u32)TARGET_H * 4;
-    static u32* buf;
+    const u32 bytes = TARGET_W * s_win_rows * 4; /* the allocated rows (efbpack) */
+    u32* buf = (u32*)linearAlloc(bytes); /* held for this shot only: freed below, when the pixels are copied out */
     if (buf == NULL) {
-        buf = (u32*)linearAlloc(bytes);
-        if (buf == NULL) {
-            free(out);
-            PLOG_W("shot %s: no linear memory", path);
-            return;
-        }
+        free(out);
+        PLOG_W("shot %s: no linear memory for %lu KiB (linear free %lu KiB)", path, (unsigned long)(bytes >> 10),
+               (unsigned long)(linearSpaceFree() >> 10));
+        return;
     }
     GSPGPU_InvalidateDataCache(buf, bytes);
-    const u32 dim = GX_BUFFER_DIM(TARGET_W, (u32)TARGET_H);
-    C3D_SyncDisplayTransfer((u32*)s_efb->frameBuf.colorBuf, dim, buf, dim,
+    const u32 dim = GX_BUFFER_DIM(TARGET_W, s_win_rows);
+    C3D_SyncDisplayTransfer((u32*)((u8*)s_efb->frameBuf.colorBuf + s_win_m0 * TARGET_W * 4), dim, buf, dim,
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
                                 GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
@@ -6303,7 +7525,7 @@ static void capture_efb(const Record* r, const char* path) {
         for (int x = 0; x < 608; x++) {
             float tx, ty, tw, th;
             efb_to_target_rect((float)x, (float)y, 1, 1, &tx, &ty, &tw, &th);
-            u32 px = (u32)tx, py = (u32)TARGET_H - 1 - (u32)ty;
+            u32 px = (u32)tx, py = (u32)TARGET_H - 1 - (u32)ty - s_win_m0;
             u32 v = buf[py * TARGET_W + px]; /* untiled by the transfer; RGBA8: R in the top byte */
             row[x * 3 + 0] = (u8)(v >> 24);
             row[x * 3 + 1] = (u8)(v >> 16);
@@ -6316,6 +7538,7 @@ static void capture_efb(const Record* r, const char* path) {
     if (s_depth_shots) {
         capture_depth(buf, path);
     }
+    linearFree(buf);
     /* through plat_log_always: in retail mode too, the line tells a runner the shot is queued (determ_ab.py) */
     plat_log_always("shot %s: this record %lu bytes %lu vertices; %lu draws, %lu vertices, %lu states, %lu record bytes, %lu segments", path,
            (unsigned long)r->used, (unsigned long)r->nverts,
@@ -6382,6 +7605,13 @@ static void gpu_abort(void) {
     GX_BindQueue(NULL);
 }
 
+static volatile int s_fini_done;
+static void gpu_fini_main(void* arg) {
+    (void)arg;
+    C3D_Fini();
+    __atomic_store_n(&s_fini_done, 1, __ATOMIC_RELEASE);
+}
+
 static void gpu_shutdown(void) {
     s_apt_discard = 1; /* a record parked by suspend or exit is dropped, not waited for */
     /* A hung GPU (the fence is overdue, or the render thread is still busy after 3 s) never lets C3D_Fini's
@@ -6397,9 +7627,29 @@ static void gpu_shutdown(void) {
         gpu_abort();
         return;
     }
-    wait_idle();
+    wait_idle(); /* the render thread has queued its last record */
     s_apt_off = 1;
-    C3D_Fini();
+    /* The vblank thread (pacing counters: gspIsPresentPending) must be gone before gspExit unmaps GSP shared
+     * memory (exit-to-HOME data abort, build #797). The render thread is idle now, so nothing waits on it. */
+    plat_vblank_stop();
+    /* No GPU frame in flight at gspExit (3dbrew GPU/Pitfalls, "GPU taken away with a frame in flight"):
+     * C3D_Fini waits for the whole GX queue, so the last P3D (command list) and PPF (display transfer) have
+     * completed when it returns. It runs on a helper thread and is waited for at most 4 s; a GPU that does not
+     * finish leaves the stack as it is (no gfxExit), as the hung-GPU path above does. */
+    s_fini_done = 0;
+    Thread t = threadCreate(gpu_fini_main, NULL, 32 * 1024, 0x30, -2, false);
+    if (t == NULL) {
+        gpu_fini_main(NULL);
+    } else {
+        u64 t1 = svcGetSystemTick();
+        while (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE) && svcGetSystemTick() - t1 < 4ull * SYSCLOCK_ARM11) {
+            svcSleepThread(5000000LL);
+        }
+    }
+    if (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE)) {
+        PLOG_W("gpu: C3D_Fini did not finish in 4 s (a frame is still in flight): no gfxExit");
+        return;
+    }
     gfxExit();
 }
 
@@ -6457,6 +7707,7 @@ void plat_gpu_init(void) {
     plat_set_gpu_shutdown(gpu_shutdown);
     plat_set_gpu_abort(gpu_abort);
     plat_gpudump_init();
+    pool_init(); /* before the heap fragments */
     s_rot = plat_switch_int("rot", 0) & 3;
     s_merge = plat_switch_int("gxmerge", 1) != 0;
     s_copy_full = plat_switch_int("copyfull", 1) != 0;
@@ -6464,28 +7715,48 @@ void plat_gpu_init(void) {
     s_target_h = s_efb608 ? 608 : 1024;
     s_region_h = s_efb608 ? 608 : 800;
     s_efb_xoff = s_efb608 ? 0 : 96;
-    s_efb = C3D_RenderTargetCreate(TARGET_W, TARGET_H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    if (s_efb == NULL) {
-        plat_fatal("gpu: no VRAM for the %dx%d EFB", TARGET_W, TARGET_H);
+    s_clip_y1 = s_region_h;
+    s_efbpack = s_efb608 ? 0 : plat_switch_int("efbpack", 0);
+    if (s_efbpack < 0 || s_efbpack > 2) {
+        s_efbpack = 0;
     }
-    C3D_RenderTargetClear(s_efb, C3D_CLEAR_ALL, 0x000000FF, 0);
+    if (s_efbpack && !efb_pack_create(s_efbpack == 2)) {
+        s_efbpack = 0;
+    }
+    if (!s_efbpack) {
+        s_efb = C3D_RenderTargetCreate(TARGET_W, TARGET_H, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+        if (s_efb == NULL) {
+            plat_fatal("gpu: no VRAM for the %dx%d EFB", TARGET_W, TARGET_H);
+        }
+        C3D_RenderTargetClear(s_efb, C3D_CLEAR_ALL, 0x000000FF, 0);
+    }
     if (!C3D_TexInit(&s_blank_tex, 8, 8, GPU_RGBA8)) {
         plat_fatal("gpu: no memory for the blank texture");
     }
     memset(s_blank_tex.data, 0xFF, s_blank_tex.size);
     C3D_TexFlush(&s_blank_tex);
-    s_screen = C3D_RenderTargetCreate(240, 400, GPU_RB_RGB8, -1);
+    if (!s_efbpack) {
+        s_screen = C3D_RenderTargetCreate(240, 400, GPU_RB_RGB8, -1);
+    }
     if (s_screen == NULL) {
         plat_fatal("gpu: no VRAM for the screen target");
     }
     C3D_RenderTargetClear(s_screen, C3D_CLEAR_COLOR, 0, 0);
     C3D_RenderTargetSetOutput(s_screen, GFX_TOP, GFX_LEFT, SCREEN_TRANSFER_FLAGS);
-    /* the scratch target of the strip copies (bank A has room after the EFB and the screen) */
-    s_scratch_mem = vramAllocAt(SCRATCH_BYTES, VRAM_ALLOC_A);
-    if (s_scratch_mem == NULL) {
-        s_scratch_mem = vramAlloc(SCRATCH_BYTES);
+    if (s_efbpack) {
+        /* the strip copies' scratch shares the screen target's memory (288000 bytes): it is used only before the
+         * present, and copy_to_texture clears the screen target again after it */
+        s_scratch_mem = s_screen->frameBuf.colorBuf;
+        s_scratch_in_screen = 1;
+    } else {
+        /* the scratch target of the strip copies (bank A has room after the EFB and the screen) */
+        s_scratch_mem = vramAllocAt(SCRATCH_BYTES, VRAM_ALLOC_A);
+        if (s_scratch_mem == NULL) {
+            s_scratch_mem = vramAlloc(SCRATCH_BYTES);
+        }
     }
-    PLOG_I("gpu: VRAM after the EFB, the screen and a %d KB copy scratch: %lu KB free, largest block %lu KB", SCRATCH_BYTES / 1024,
+    PLOG_I("gpu: VRAM after the EFB, the screen and a %d KB copy scratch%s: %lu KB free, largest block %lu KB",
+           SCRATCH_BYTES / 1024, s_scratch_in_screen ? " (in the screen target)" : "",
            (unsigned long)(vramSpaceFree() / 1024), (unsigned long)vram_largest_kb());
     /* the EFB's color buffer viewed as a texture, for EFB copies */
     memset(&s_efb_tex, 0, sizeof(s_efb_tex));
@@ -6496,7 +7767,8 @@ void plat_gpu_init(void) {
     s_efb_tex.size = TARGET_W * VIEW_H * 4;
     s_efb_tex.param = GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
                       GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
-    StereoInit si = {s_efb, s_screen, &s_attr, 0, 0, SCREEN_TRANSFER_FLAGS, efb_point, TARGET_H, REGION_H};
+    StereoInit si = {s_efb, s_screen, &s_attr, 0, 0, SCREEN_TRANSFER_FLAGS, efb_point, TARGET_H, REGION_H,
+                     (int)s_win_m0, (int)s_win_rows, s_depth24};
 
     s_dvlb = DVLB_ParseFile((u32*)gx_shbin, gx_shbin_size);
     shaderProgramInit(&s_prog);
@@ -6526,9 +7798,22 @@ void plat_gpu_init(void) {
     s_uloc_lka = shaderInstanceGetUniformLocation(s_prog.vertexShader, "lka");
     s_uloc_lkk = shaderInstanceGetUniformLocation(s_prog.vertexShader, "lkk");
     s_uloc_lcount = shaderInstanceGetUniformLocation(s_prog.vertexShader, "lcount");
+    s_uloc_ambmix = shaderInstanceGetUniformLocation(s_prog.vertexShader, "ambmix");
+    s_uloc_lsel = shaderInstanceGetUniformLocation(s_prog.vertexShader, "lsel");
+    s_uloc_post = shaderInstanceGetUniformLocation(s_prog.vertexShader, "post");
+    s_uloc_postf = shaderInstanceGetUniformLocation(s_prog.vertexShader, "postf");
+    if (s_uloc_post < 0 || s_uloc_postf < 0) {
+        plat_fatal("gpu: the shader has no post-transform uniforms");
+    }
+    /* the matrix palette (PlatGpuVshLight.lsel) indexes lpos, ldir, lcol, lka as one array */
+    if (s_uloc_lpos >= 0 && (s_uloc_ldir != s_uloc_lpos + 8 || s_uloc_lcol != s_uloc_lpos + 16 ||
+                             s_uloc_lka != s_uloc_lpos + 24 || s_uloc_lkk != s_uloc_lpos + 32)) {
+        plat_fatal("gpu: the light uniforms are not contiguous (lpos %d ldir %d lcol %d lka %d)", s_uloc_lpos,
+                   s_uloc_ldir, s_uloc_lcol, s_uloc_lka);
+    }
     if (s_uloc_lit < 0 || s_uloc_eyerow < 0 || s_uloc_nrmrow < 0 || s_uloc_amb < 0 || s_uloc_dmode < 0 ||
         s_uloc_amode < 0 || s_uloc_lpos < 0 || s_uloc_ldir < 0 || s_uloc_lcol < 0 || s_uloc_lka < 0 ||
-        s_uloc_lkk < 0 || s_uloc_lcount < 0) {
+        s_uloc_lkk < 0 || s_uloc_lcount < 0 || s_uloc_ambmix < 0 || s_uloc_lsel < 0) {
         PLOG_W("gpu: the shader has no lighting uniforms: lit draws stay on the CPU");
         s_uloc_lit = -1;
     }
@@ -6606,6 +7891,17 @@ void plat_gpu_init(void) {
         PLOG_W("gxchunk: off (it needs gxone=1 and gpufence=1, and no gpudrawcut/gpudrawskip)");
         s_chunk = 0;
     }
+    s_call = plat_switch_int("gxcall", 0);
+    if (s_call < 0 || s_call > 2) {
+        s_call = 0;
+    }
+    if (s_call && !s_chunk) {
+        PLOG_W("gxcall: off (it needs gxchunk=1 or 2)");
+        s_call = 0;
+    }
+    if (s_call == 2) {
+        s_chunk = 2; /* the verify: gxchunk=2's register-file compare, the calls expanded on the CPU */
+    }
     if (s_onehop) {
         s_direct = 1; /* gxonehop implies gxdirect=1 (its verify mode is gxonehop=2) */
     }
@@ -6634,6 +7930,34 @@ void plat_gpu_init(void) {
         s_chunk = 0;
         s_immfl = 0;
     }
+    s_gxstereo = plat_switch_int("gxstereo", 0);
+    if (s_gxstereo < 0 || s_gxstereo > 4) {
+        s_gxstereo = 0;
+    }
+    if (s_gxstereo >= 3 && s_one != 1) {
+        PLOG_W("gxstereo=%d: 1 (the tail start needs gxone=1)", s_gxstereo);
+        s_gxstereo = 1;
+    }
+    if (s_gxstereo == 4 && (s_tv_a = malloc(sizeof(PicaModel))) != NULL && (s_tv_b = malloc(sizeof(PicaModel))) != NULL &&
+        (s_tv_c = malloc(sizeof(PicaModel))) == NULL) {
+        s_tv_a = NULL;
+    }
+    if (s_gxstereo == 4 && s_tv_a == NULL) {
+        PLOG_W("gxstereo=4: 1 (no memory for the register models)");
+        s_gxstereo = 1;
+    }
+    s_oh_markw = s_gxstereo >= 3 ? 640u + 3u * 64u + 2u * OH_CAPW + 64u : 640u;
+    if (s_gxstereo && s_onehop != 1) {
+        PLOG_W("gxstereo: off (it needs gxonehop=1, gxone=1 or gxchunk)");
+        s_gxstereo = 0;
+    }
+    if (s_gxstereo) {
+        PLOG_I("gxstereo=%d: stereo marks %s", s_gxstereo,
+               s_gxstereo == 2   ? "as gxstereo=0, counting what gxstereo=1 leaves out"
+               : s_gxstereo == 3 ? "only in records started with 3D on, empty except the last (its tail start is written at the record's end)"
+               : s_gxstereo == 4 ? "as gxstereo=1; the tail start is built beside and compared through the register model"
+                                 : "only in records started with 3D on");
+    }
     if (s_immfl) {
         PLOG_I("gximmfl=%d: immediate draws straight into the frame list%s", s_immfl,
                s_immfl == 2 ? ", their words compared with the old path's through the register model" : "");
@@ -6643,6 +7967,14 @@ void plat_gpu_init(void) {
     vunif_reset_u(&s_vg);
     if (s_onehop) {
         oh_record_start(); /* the first record */
+    }
+    {
+        int n = plat_switch_int("gpuhangloc", 0); /* Debug mode only (the switch lookup is filtered in retail mode) */
+        s_hl_n = n > 0 ? (u32)n : 0;
+        if (s_hl_n) {
+            PLOG_W("gpuhangloc=%lu: command lists are cut into chunks of %lu draws (one GX entry each, up to 20 per record)",
+                   (unsigned long)s_hl_n, (unsigned long)s_hl_n);
+        }
     }
     s_hang_recover = plat_switch_int("gpuhangrecover", 0) != 0; /* with gpuhangtest=N: the pretend hang ends at a GPU reset */
     s_hang_times = plat_switch_int("gpuhangtimes", 1);          /* how many records pretend to hang */
@@ -6663,4 +7995,13 @@ void plat_gpu_init(void) {
     if (plat_switch_has("gputest")) {
         gpu_selftest();
     }
+}
+
+/* Debug mode (plat_linstat_log): what the record vertex arenas (2 x ARENA_VERTICES) held, since the last call. */
+void plat_gpu_arena_log(void) {
+    PLOG_I("gpuarena: record vertex peak %lu of %lu (%lu KB of %lu KB), largest draw %lu, frame total peak %lu, segment flushes %lu",
+           (unsigned long)s_ar_peak, (unsigned long)ARENA_VERTICES, (unsigned long)(s_ar_peak * sizeof(PlatGpuVertex) >> 10),
+           (unsigned long)(ARENA_VERTICES * sizeof(PlatGpuVertex) >> 10), (unsigned long)s_ar_maxdraw,
+           (unsigned long)s_ar_framepk, (unsigned long)s_ar_flush);
+    s_ar_peak = s_ar_maxdraw = s_ar_framepk = s_ar_flush = 0;
 }

@@ -38,7 +38,7 @@ void plat_sys_disarm(void);           /* the selection moved: a row waiting for 
 const char* plat_sys_status(int which);
 
 void plat_menu_frame(void);
-void plat_uptime_text(char* out, int n); /* "up 1:23:45" since the app started */ /* from the frame hook: runs the options menu while it is open */
+void plat_uptime_text(char* out, int n); /* "uptime 1:23:45" since the app started */ /* from the frame hook: runs the options menu while it is open */
 void plat_console_row(int row, const char* text); /* 1-based row of the 40x30 bottom console, whole line (caller holds the console lock) */
 int plat_console_ready(void);                     /* the bottom console exists */
 

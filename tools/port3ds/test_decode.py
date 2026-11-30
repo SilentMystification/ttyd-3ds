@@ -336,7 +336,7 @@ class MapReader:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--disc", help="the US disc image (default $TTYD_DISC, iso/game.iso)")
+    ap.add_argument("--disc", help="the US disc image (default $TTYD_DISC, else found by header in iso/)")
     ap.add_argument("--papercut", help="paper-cut checkout (default $PAPERCUT, ../paper-cut)")
     ap.add_argument("--exe", help="a built host_decode (default: build it)")
     ap.add_argument("--full", action="store_true", help="compare every texture's pixels (default: a sample)")
@@ -346,8 +346,12 @@ def main():
     t_start = time.time()
 
     here = main_repo()
-    disc = args.disc or os.environ.get("TTYD_DISC") or next(
-        (p for p in (os.path.join(REPO, "iso/game.iso"), os.path.join(here, "iso/game.iso")) if os.path.exists(p)), None)
+    sys.path.insert(0, os.path.join(REPO, "tools", "port3ds"))
+    import discfind
+    disc = args.disc or os.environ.get("TTYD_DISC")
+    if not disc:
+        found = discfind.find("G8ME01", [os.path.join(REPO, "iso"), os.path.join(here, "iso")])
+        disc = str(found) if found else None
     pc = args.papercut or os.environ.get("PAPERCUT") or next(
         (p for p in (os.path.join(REPO, "..", "paper-cut"), os.path.join(here, "..", "paper-cut")) if os.path.isdir(p)), None)
     if pc:
@@ -360,7 +364,7 @@ def main():
             "ok" if r.returncode == 0 else "FAIL", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr.strip())
 
     if not disc or not os.path.exists(disc):
-        res.add("disc image", "SKIP", "no disc image (--disc, $TTYD_DISC or iso/game.iso)")
+        res.add("disc image", "SKIP", "no disc image (--disc, $TTYD_DISC or a US image in iso/)")
         return finish(res, t_start)
     os.environ["TTYD_DISC"] = disc
     scratch = args.keep or tempfile.mkdtemp(prefix="host_decode_test_")

@@ -82,6 +82,7 @@ static float s_slider;
 static u32 s_n_st, s_n_mono, s_prep_us_sum;
 static u64 s_render_st, s_render_mono, s_gpu_st, s_gpu_mono, s_tail_sum, s_tailz_sum;
 static u32 s_prep_us;
+static u64 s_split_t, s_tail_t[2], s_warp1_t, s_kinds[STC_N];
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -118,6 +119,13 @@ int stereo_wanted(void) {
     }
     s_slider = s_force >= 0.0f ? s_force : osGet3DSliderState();
     return s_slider > 0.0f && s_sep_px > 0.0f;
+}
+
+int stereo_maybe(void) {
+    if (s_failed || !opt_get_stereo3d() || s_sep_px <= 0.0f) {
+        return 0;
+    }
+    return (s_force >= 0.0f ? s_force : osGet3DSliderState()) > 0.0f;
 }
 
 static int make_resources(void) {
@@ -200,10 +208,12 @@ static int make_resources(void) {
     }
     memset(&s_depth_tex, 0, sizeof(s_depth_tex));
     s_depth_tex.data = s_in.efb->frameBuf.depthBuf;
-    s_depth_tex.fmt = GPU_RGBA8; /* D24S8 bytes: A = depth bits 0-7, B = 8-15, G = 16-23, R = stencil */
+    /* D24S8 bytes as RGBA8: A = depth bits 0-7, B = 8-15, G = 16-23, R = stencil; D24 bytes as RGB8: B = bits 0-7,
+     * G = 8-15, R = 16-23 (read_grid takes the depth from the sample's word accordingly) */
+    s_depth_tex.fmt = s_in.depth24 ? GPU_RGB8 : GPU_RGBA8;
     s_depth_tex.width = TARGET_W;
     s_depth_tex.height = VIEW_H;
-    s_depth_tex.size = TARGET_W * VIEW_H * 4;
+    s_depth_tex.size = TARGET_W * VIEW_H * (s_in.depth24 ? 3 : 4);
     s_depth_tex.param = GPU_TEXTURE_MAG_FILTER(GPU_NEAREST) | GPU_TEXTURE_MIN_FILTER(GPU_NEAREST) |
                         GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
     PLOG_I("stereo: on (grid %dx%d, depth samples %dx%d); VRAM free %lu KB, linear free %lu KB", s_gw, s_gh, s_sw,
@@ -250,7 +260,8 @@ static void read_grid(void) {
                 int vy = cj * SS + sj; /* viewport row; linear row = s_sh - 1 - vy */
                 const u32* row = s_dlin + (s_sh - 1 - vy) * s_sw;
                 for (int si = 0; si < SS; si++) {
-                    u32 d = row[ci * SS + si] & 0xFFFFFF;
+                    /* RGBA8 word R G B A: D24S8 is G B A (A the low byte), D24 is R G B */
+                    u32 d = s_in.depth24 ? row[ci * SS + si] >> 8 : row[ci * SS + si] & 0xFFFFFF;
                     if (d < m) m = d;
                 }
             }
@@ -335,9 +346,13 @@ static void replace_tex0(C3D_Tex* t) {
 }
 
 void stereo_snapshot(void) {
-    /* 1. the colour: memory rows 224..1023 hold viewport rows 0..799 (the region) */
+    /* 1. the colour: memory rows 224..1023 hold viewport rows 0..799 (the region); with efbpack only the
+     * allocated rows (the picture and one row on each side, all the warp samples) */
     const u32 tile_row = TARGET_W * 8 * 4;
-    const u32 first = (u32)(TARGET_H - REGION_H) / 8, bytes = (u32)(REGION_H / 8) * tile_row;
+    int m0 = TARGET_H - REGION_H, m1 = TARGET_H;
+    if (m0 < s_in.win_m0) m0 = s_in.win_m0;
+    if (m1 > s_in.win_m0 + s_in.win_rows) m1 = s_in.win_m0 + s_in.win_rows;
+    const u32 first = (u32)m0 / 8, bytes = (u32)((m1 - m0) / 8) * tile_row;
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
     GX_TextureCopy((u32*)((u8*)s_in.efb->frameBuf.colorBuf + first * tile_row), GX_BUFFER_DIM(bytes, 0),
                    (u32*)((u8*)s_snap.data + first * tile_row), GX_BUFFER_DIM(bytes, 0), bytes, 8);
@@ -390,6 +405,19 @@ void stereo_relink(void) {
 
 C3D_RenderTarget* stereo_eye_target(int eye) { return eye == 0 ? s_in.screen : s_right; }
 
+void stereo_tail_cost(const StereoTailCost* c) {
+    if (!s_stats_every) {
+        return;
+    }
+    s_split_t += c->split_ticks;
+    s_tail_t[0] += c->tail_ticks[0];
+    s_tail_t[1] += c->tail_ticks[1];
+    s_warp1_t += c->warp1_ticks;
+    for (int k = 0; k < STC_N; k++) {
+        s_kinds[k] += c->kinds[k];
+    }
+}
+
 void stereo_frame_done(int stereo, u32 render_us, u32 gpu_us, u32 tail_cmds, u32 tail_zwrites) {
     if (!s_stats_every) {
         return;
@@ -415,6 +443,16 @@ void stereo_frame_done(int stereo, u32 render_us, u32 gpu_us, u32 tail_cmds, u32
            (unsigned long)s_n_st, (unsigned long)(s_render_st / ns), (unsigned long)(s_gpu_st / ns),
            (unsigned long)(s_prep_us_sum / ns), (unsigned long)(s_tail_sum / ns), (unsigned long)(s_tailz_sum / ns),
            (unsigned long)s_n_mono, (unsigned long)(s_render_mono / nm), (unsigned long)(s_gpu_mono / nm), (double)s_dc);
+    const u64 tus = SYSCLOCK_ARM11 / 1000000u;
+    PLOG_I("stereostats per eye: split (snapshot, left warp) %lu us, tail L %lu us, right warp %lu us, tail R %lu us; "
+           "tail commands: runs %lu flush %lu unif %lu mark %lu other %lu",
+           (unsigned long)(s_split_t / tus / ns), (unsigned long)(s_tail_t[0] / tus / ns),
+           (unsigned long)(s_warp1_t / tus / ns), (unsigned long)(s_tail_t[1] / tus / ns),
+           (unsigned long)(s_kinds[STC_WORDS] / ns), (unsigned long)(s_kinds[STC_FLUSH] / ns),
+           (unsigned long)(s_kinds[STC_UNIF] / ns), (unsigned long)(s_kinds[STC_MARK] / ns),
+           (unsigned long)(s_kinds[STC_OTHER] / ns));
+    s_split_t = s_tail_t[0] = s_tail_t[1] = s_warp1_t = 0;
+    memset(s_kinds, 0, sizeof(s_kinds));
     s_n_st = s_n_mono = s_prep_us_sum = 0;
     s_render_st = s_render_mono = s_gpu_st = s_gpu_mono = s_tail_sum = s_tailz_sum = 0;
 }

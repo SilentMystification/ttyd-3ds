@@ -207,19 +207,19 @@ extern u32 gx_vtx_version; /* gx_state.c: the vertex state same_state compares c
  * 64 bits: never wraps. Each counter is written and read only by the thread that owns its state at the time. */
 extern u64 gx_vdesc_ver[2];
 
-/* Switch gxdirty (default 0; PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 2):
- *   1: a setter compares its arguments with the state it holds and returns at once when they are equal (no
- *      version change); a setter that changes something sets the dirty bit of its class. build_state rebuilds
- *      only the dirty classes into the kept PICA state and gives the back end the regions they fill
- *      (plat_gpu_set_state_dirty); the uniform block rebuilds its clip rows only after a matrix or projection
- *      change and its texture rows only after a texgen or texture matrix change;
- *   2: as 1, and every rebuild the switch-off path would make is also made in full and compared (the kept PICA
- *      state, the transform's flags, the uniform block): `gxdirty verify` lines. */
+/* Dirty classes (gxdirty, PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 2; no switch since R1, PORT_3DS_SWITCHES.md):
+ * a setter compares its arguments with the state it holds and returns at once when they are equal (no version
+ * change); a setter that changes something sets the dirty bit of its class. ensure_state rebuilds only the dirty
+ * classes into the kept PICA state and gives the back end the regions they fill (plat_gpu_set_state_dirty); the
+ * uniform block rebuilds its clip rows only after a matrix or projection change and its texture rows only after a
+ * texgen or texture matrix change.
+ * gx_opt_dirty: 1; 2 (gxone=2 raises it) also makes every rebuild in full and compares (the kept PICA state, the
+ * transform's flags, the uniform block): `gxdirty verify` lines. */
 extern int gx_opt_dirty;
 extern u32 gx_dirty;
 /* Switch gxone (GX native step 2, docs/PORT_3DS_GX_NATIVE.md): 1 the dirty classes are interned by their GX bytes at
  * the draw boundary and the back end gets their ids (plat_gpu_set_state_one); 2 as 1 plus the back end's and
- * gxdirty=2's checks. Implies gxdirty, gxonehop=1 and gxthread=0. */
+ * gx_opt_dirty 2's checks. Implies gxonehop=1 and gxthread=0. */
 extern int gx_opt_one;
 enum {
     GXD_TEV = 1u << 0,    /* TEV stages, order, registers, konst colours, swap tables, indirect */
@@ -227,7 +227,7 @@ enum {
     GXD_PIX = 1u << 2,    /* alpha test, blend, depth, colour and alpha update, pixel format, fog, cull, ... */
     GXD_SCI = 1u << 3,    /* scissor, scissor offset, viewport */
     GXD_CHAN = 1u << 4,   /* colour channels, material and ambient colours, lights, texgens */
-    GXD_STATE = 0x1Fu,    /* the classes build_state reads */
+    GXD_STATE = 0x1Fu,    /* the classes build_dirty reads */
     GXD_CLIP = 1u << 5,   /* position or normal matrix, projection: the uniform block's clip rows (and light) */
     GXD_TEXROW = 1u << 6, /* texture matrix: the uniform block's texture rows */
     GXD_ALL = 0x7Fu
@@ -387,10 +387,11 @@ void gx_rec_init(void);
 void gx_rec_call(u32 id, const u32* w, u32 n);
 extern int gx_dl_has_ops;
 void gx_rec_state_list(const void* list, u32 nbytes); /* a list the game built holds state calls */
-/* Switch gxstatecache (default 1; PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 2):
- *   1: a state call whose words equal the last ones applied for the same piece of state returns before it
- *      touches anything (no version change, so no rebuild), and compiled TEV setups are kept and reused;
- *   2: as 1, and every reused TEV result is compiled again and compared.
+/* Compiled TEV setups are kept and reused (gxstatecache, PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 2; no switch
+ * since R1). gx_opt_statecache: 1; 2 (gxstatecache=2, a verify kept for the gxlobj and nmap gates, Debug mode only)
+ * compiles every reused TEV result again and compares.
+ * Switch gxstatededup: a state call whose words equal the last ones applied for the same piece of state returns
+ * before it touches anything (no version change, so no rebuild).
  * gx_dd_apply_same: 1 when `gx` already holds call `id` with these words (the caller returns); else the words are
  * noted and the caller applies them. Every setter that writes a piece of state the table covers asks first. */
 extern int gx_opt_statecache;
@@ -484,6 +485,8 @@ void gx_draw_frame_end(void);
 /* Something build_state reads changed outside GxState (a texture copy): the next draw rebuilds. */
 void gx_draw_state_lost(void);
 extern u32 gx_stat_draws, gx_stat_vertices, gx_stat_copies;
+extern u32 gx_stat_draws_done;
+#define gx_draws_total() (gx_stat_draws_done + gx_stat_draws) /* monotonic; gx_stat_draws restarts every frame */
 /* A/B switches of the state work (read once by gx_opts_init; default 1 unless noted):
  *   gxstatever (default 0): skip rebuilds whose state is unchanged;
  *   gxfogcache: the fog LUT is recomputed only when the fog parameters change;
@@ -503,12 +506,17 @@ u32 gx_tex_uploads_this_frame(void);
 u32 gx_tex_lookup_gen(void);
 u32 gx_tex_frame_no(void); /* the tier's frame: each entry is checked against its memory once per frame */
 u32 gx_tex_copy_target(const void* addr, u16 w, u16 h, u8 fmt);
+/* A memory report (plat/memstable.h kinds, or GX_MEM_MOVE with `src`) for the copy registry; any thread. */
+enum { GX_MEM_MOVE = 4 };
+void gx_tex_mem_event(int kind, const void* p, u32 n, const void* src);
+int gx_rec_quiesce(void);
 void gx_tex_init(void);
 void gx_state_init(u16 efb_w, u16 efb_h);
 extern int gx_bbox_active;
 extern int gx_opt_vshbbox; /* switch gxvshbbox */
 extern int gx_opt_vshlit;  /* switch gxvshlit */
 extern int gx_opt_vshtg;   /* switch gxvshtg */
+extern int gx_opt_vshlit2, gx_opt_vshpost, gx_opt_vshpal; /* switches gxvshlit2, gxvshpost, gxvshpal (gx_draw.c) */
 void gx_bbox_clear(void);
 void gx_bbox_read(u16* out);
 void gx_bbox_counts(u32* reads, u32* mism);
@@ -524,7 +532,7 @@ void gx_tev_compile(PlatGpuState* st);
 /* One more stage after the compiled ones: PREV lerped toward the fog colour (r | g << 8 | b << 16) by the red of
  * the texture on `unit` (the fog ramp). Returns 0, and changes nothing, when six stages are in use already. */
 int gx_tev_add_fog(PlatGpuState* st, int unit, u32 rgb);
-/* The same through a table of compiled setups (switch gxstatecache): the key is every byte the compile reads. */
+/* The same through a table of compiled setups (gxstatecache): the key is every byte the compile reads. */
 void gx_tev_compile_memo(PlatGpuState* st);
 
 /* ---- dl encoding helpers (gx_state.c) ---- */
@@ -537,8 +545,7 @@ u32 gx_dlcache_open_tok(const void* const* lists, const u32* sizes, u32 n);
 int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u32 n);
 int gx_dlcache_batches_on(void); /* gxbatch on and the cache enabled */
 int gx_dlcache_tok_valid(u32 tok, const void* const* lists, const u32* sizes, u32 n); /* nmap=2: tok still names the lists' live batch */
-/* switch gxsdl (gx_state.c): applies the pre-decoded state calls at the start of a list, returns the bytes covered */
-extern int gx_opt_sdl;
+/* gxsdl (gx_state.c): applies the pre-decoded state calls at the start of a list, returns the bytes covered */
 /* `hint` (or NULL): a u16 that keeps the entry's slot, so the next call of the same list skips the hash and the probe */
 u32 gx_sdl_run(const u8* list, u32 nbytes, u16* hint);
 /* Decodes the leading NOPs and port opcodes of a list into calls (id | count << 8, then the words; at most cap
@@ -706,6 +713,21 @@ void gx_vsh_init(void);
 /* The stream of a cache entry, or NULL with *reason set. */
 GxVshStream* gx_vsh_stream_build(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
                                  const GxAttrFmt (*vat)[GX_VA_MAX_ATTR], u8 fmt_mask, u32* reason);
+/* dlcjob (gx_dlcache.c): the build split in a pure part (any thread) and the placement (game thread). */
+typedef struct {
+    u32 why; /* GXV_R_* (0: buildable; the fields below are set only then) */
+    int posk;
+    int sk[3];
+    u32 nslots, nrm, stride, layout, nidx;
+    int32_t off[6];
+    u8 slot_attr[3];
+    u8 attr_slot[8];
+} GxVshPrep;
+u32 gx_vsh_stream_prep(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
+                       const GxAttrFmt (*vat)[GX_VA_MAX_ATTR], u8 fmt_mask, GxVshPrep* p);
+void gx_vsh_stream_fill(const GxVshPrep* p, const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, u8* out, u16* ix,
+                        u32 first);
+GxVshStream* gx_vsh_stream_place(const GxVshPrep* p, u32 why, u32 nv, const u8* bytes, const u16* ix, u32* reason);
 void gx_vsh_stream_free(GxVshStream* s); /* the vertices are reused only after the frames in flight */
 const void* gx_vsh_stream_base(const GxVshStream* s);
 /* Routes one draw under position matrix `pnmtx`: `reasons` 0 for a shader-eligible
@@ -723,23 +745,24 @@ typedef struct {
 u32 gx_vsh_imm_reasons(u8 prim, u32 n);
 int gx_vsh_imm_room(u32 n);
 const GxVshImm* gx_vsh_imm_build(u8 prim, const GxVertex* v, u32 n);
+/* gxvshpal: the same, with 3 x the vertex's position matrix index in the normal slot's x (y, z 0) */
+const GxVshImm* gx_vsh_imm_build_pal(u8 prim, const GxVertex* v, u32 n);
 /* The ring's vertex layout: byte offsets of position, colour, slots 0..2, normal; returns the stride. */
 u32 gx_vsh_imm_layout(int32_t off[6]);
 void gx_vsh_imm_write(const GxVertex* v, u32 n, const u8* vtx_desc, u8* out, u8 attr_slot[8]);
 u8* gx_vsh_imm_dst(void); /* where the next draw's vertices go (gx_vsh_imm_room checked) */
 const GxVshImm* gx_vsh_imm_done(u8 prim, u32 n, const u8 attr_slot[8]);
-/* gximmdirect while recording: the game thread's chunks (gx_vsh.c). */
+/* Immediate primitives while recording: the game thread's chunks (gx_vsh.c). */
 u8* gx_vsh_gimm_alloc(u32 n, const void** base, u32* first, u32* chunk); /* game thread; NULL: no room */
 void gx_vsh_gimm_translated(u32 chunk);                                   /* translator: one draw of it done */
 const GxVshImm* gx_vsh_imm_at(u8 prim, const void* base, u32 first, u32 n, const u8 attr_slot[8]);
 
-/* ---- Switch gximmdirect (PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 4; default 0) ----
- *   1: GXEnd writes an immediate primitive's vertices straight from the pipe writes (indexed attributes read from
- *      their arrays then) into the ring in its PICA layout, with no GxVertex, when the draw takes the shader path.
- *      While recording (gxthread=1..3) the game thread does it at GXEnd into its own chunks: no array snapshot.
- *   2: as 1, and every draw is also decoded the old way and its ring bytes compared (gximmdirect warnings).
+/* ---- Immediate primitives straight into the ring (gximmdirect, PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 4;
+ * no switch since R1) ----
+ * GXEnd writes an immediate primitive's vertices straight from the pipe writes (indexed attributes read from their
+ * arrays then) into the ring in its PICA layout, with no GxVertex, when the draw takes the shader path. While
+ * recording (gxthread=1..3) the game thread does it at GXEnd into its own chunks: no array snapshot.
  * gx_draw_imm_route (gx_draw.c) routes the draw before it is decoded. */
-extern int gx_opt_immdirect;
 enum { GXI_OLD, GXI_SHADER, GXI_CPU, GXI_NONE };
 int gx_draw_imm_route(u8 prim, u32 n, const void* caller, int ring_given);
 void gx_draw_imm_shader(const GxVshImm* im, u32 n);
@@ -747,7 +770,6 @@ void gx_draw_vertices_cpu(u8 prim, const GxVertex* v, u32 n); /* routed already:
 /* gx_pipe.c: the converter (vertex state g), the eligibility of a recorded primitive, the translator's side */
 int gx_imm_convert(const GxState* g, u8 fmt, const PPCWGPipe* sl, u32 n, u8* out, u8 attr_slot[8]);
 int gx_imm_rec_ok(const GxState* g, u8 prim, u32 n);
-void gx_imm_verify(const GxState* g, u8 fmt, const PPCWGPipe* sl, u32 n, const u8* got, const u8 attr_slot[8]);
 void gx_imm_rec_count(int ok);
 /* ---- Switch gximmfl (GX native step 4, docs/PORT_3DS_GX_NATIVE.md; default 0; needs gxchunk, so gxthread=0) ----
  *   1: GXEnd routes an immediate primitive with the eligibility bits its classes carry (the vertex class's plan, the
@@ -765,6 +787,17 @@ void gx_imm_convert_plan(void* plan, const PPCWGPipe* sl, u32 n, u8* out, u8 att
 int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident, u32* why);
 int gx_pipe_native_begin(const void* ident);
 void gx_nobj_log(u32 frames);          /* the gxthreadstats nobj line */
+/* Sprite runs (switch nspr, gx_nspr.c; the run itself in gx_pipe.c, the rule in gx_nspr_run.h): 0 off, 1 consecutive
+ * GX_QUADS sprites drawn as one primitive, 2 verify (each run compared with its sprites' separate draws, which draw
+ * the picture). Needs gxthread=0. */
+extern int gx_nspr_mode;
+void gx_nspr_init(void);
+void gx_nspr_flush(void);              /* a pending run drawn now */
+void gx_nspr_note_alone(int why);      /* a sprite drawn alone (NSPR_X_*) */
+void gx_nspr_note_run(int why, u32 q, const void* ra); /* a run drawn (NSPR_E_* ended it) */
+void gx_nspr_run_start(void);          /* nspr=2: a run starts (the state it must draw with) */
+void gx_nspr_verify(void* plan, const PPCWGPipe* sl, u32 q, u32 w);
+void gx_nspr_log(u32 frames);          /* the gxthreadstats nspr line */
 u32 gx_vsh_imm_vtx_reasons(const u8* vtx_desc); /* GXV_R_* of a vertex description (part of gx_vsh_imm_reasons) */
 u32 gx_vsh_imm_nidx(u8 prim, u32 n);            /* triangle indices of a primitive (0: none), no divide */
 /* gximmfl: the n vertices at gx_vsh_imm_dst are a draw (gx_vsh_imm_done without its index list): the chunk base,
@@ -772,18 +805,19 @@ u32 gx_vsh_imm_nidx(u8 prim, u32 n);            /* triangle indices of a primiti
 const void* gx_vsh_imm_commit(u32 n, u32* first, u32* layout);
 u32 gx_vsh_imm_emit(u8 prim, u32 first, u32 n, u16* ix); /* the triangle indices gx_vsh_imm_done writes; count */
 void gx_draw_prim_ring(u8 primfmt, u16 n, const void* caller, const u8* base, u32 first, const u8 attr_slot[8],
-                       int has_nrm, int state_same);
+                       int has_nrm);
 void gx_immdirect_log(u32 frames);
 void gx_vsh_count_shader(u32 nverts, u32 nidx);
 void gx_vsh_frame(void); /* frame boundary: hysteresis, decal links, counters */
 void gx_vsh_log(u32 frames);
+void gx_vsh_emu_log(void); /* gx_draw.c: the gxvshlit2/post/pal=2 check's totals */
 /* gx_draw.c: draws a cached entry through the shader when its group takes that path; 0: draw it on the CPU. */
 int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nbytes, u32 nverts, const GxVertex* v,
                 const GxDlcDraw* d, u32 nd);
 int gx_pipe_in_list(void);
 void gx_pipe_cur_list(const void** list, u32* nbytes); /* the display list being run */
 
-/* ---- gxbatch (gx_dlcache.c, default 1): prebuilt batches of cached lists (PORT_3DS_GX_PERF.md, "Core-2 round 2") ----
+/* ---- gxbatch (gx_dlcache.c; no switch since R1, gxbatch=2 verifies): prebuilt batches of cached lists ----
  * A run of consecutive cache hits under one GX state is built once into a batch: its members, the vertex state
  * they were validated under, the GPU draws they merge into and their indices in linear memory. A list call that
  * continues the open batch is a compare; the batch's draws are recorded when it ends, so every other thing that

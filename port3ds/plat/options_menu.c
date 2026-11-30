@@ -7,9 +7,9 @@
  * Bottom console rows (1-based, 40 columns; the menu covers the whole screen
  * while it is open, and the HUD and log come back on close, see plat/menu.c):
  *   1        the tab bar, the current tab in [brackets]
- *   2        the current tab's full title, the uptime ("up 1:23:45"), [Close] button
+ *   2        the current tab's full title, the uptime ("uptime 1:23:45"), [Close] button
  *   3-24     the tab's rows (scrolls when there are more than 22)
- *   26-28    help for the selected row (platform rows)
+ *   26-28    help for the selected row (platform rows, and game items that have help)
  *   29       status: the result of the last action, else a pending-restart note
  *   30       key help
  * Keys: L/R tab, Up/Down move, Left/Right change a value, A changes it too
@@ -47,6 +47,7 @@ static int s_redraw;
 static Entry s_ent[MAX_TAB_ROWS]; /* the current tab's rows */
 static int s_ent_n;
 static char s_note[41];
+static int s_item_armed = -1; /* a game ACTION item waiting for its second A (its index in the item list) */
 static int s_bar_x0[MAX_TABS], s_bar_x1[MAX_TABS]; /* tab bar columns (0-based, end exclusive) for touch */
 
 static int page_count(const PlatOptMenu* m) {
@@ -108,6 +109,7 @@ static void enter_tab(const PlatOptMenu* m, int t) {
     s_scroll = 0;
     s_note[0] = '\0';
     plat_sys_disarm();
+    s_item_armed = -1;
     int page = tab_page(m, t);
     if (page < 0) {
         plat_sys_tab_entered(page == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS : PLAT_SYS_DEBUG);
@@ -200,6 +202,8 @@ static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* l
             snprintf(val, sizeof(val), "< %s >", it->names[plat_opt_get(it->key, it->def)]);
         } else if (it->kind == PLAT_OPT_RANGE) {
             snprintf(val, sizeof(val), "< %d%s >", plat_opt_get(it->key, it->def), it->suffix ? it->suffix : "");
+        } else if (it->kind == PLAT_OPT_ACTION && s_item_armed == e->idx) {
+            snprintf(val, sizeof(val), "A again");
         }
     }
     snprintf(line, (size_t)n, "%c %-21.21s %-16.16s", selected ? '>' : ' ', label, val);
@@ -264,6 +268,8 @@ static void draw(const PlatOptMenu* m) {
         help = plat_sys_rows(tab_page(m, s_tab) == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS : PLAT_SYS_DEBUG,
                              &cnt)[s_ent[s_sel].idx]
                    .help;
+    } else if (s_sel < s_ent_n) {
+        help = m->items[s_ent[s_sel].idx].help;
     }
     draw_help(help);
     int page = tab_page(m, s_tab);
@@ -288,6 +294,19 @@ static void step_value(const PlatOptMenu* m, const Entry* e, int dir) {
         return;
     }
     const PlatOptItem* it = &m->items[e->idx];
+    if (it->kind == PLAT_OPT_ACTION) {
+        if (dir != 0 || it->action == NULL) {
+            return; /* A or a touch only */
+        }
+        s_note[0] = '\0';
+        if (s_item_armed == e->idx) {
+            s_item_armed = -1;
+            it->action(1, s_note, (int)sizeof(s_note)); /* may close the menu (a restart) */
+        } else if (it->action(0, s_note, (int)sizeof(s_note))) {
+            s_item_armed = e->idx;
+        }
+        return;
+    }
     if (it->kind == PLAT_OPT_RESET) {
         if (dir >= 0) {
             for (int i = 0; i < m->item_count; i++) {
@@ -323,6 +342,7 @@ static void select_row(int row) {
     }
     if (row != s_sel) {
         plat_sys_disarm();
+        s_item_armed = -1;
         s_note[0] = '\0';
     }
     s_sel = row;
@@ -458,6 +478,7 @@ void plat_options_menu_run(void) {
         plat_options_tick();
     }
     plat_sys_disarm();
+    s_item_armed = -1;
     plat_options_save();
     plat_input_menu_closed();
     plat_pause_end();

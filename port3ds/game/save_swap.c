@@ -18,6 +18,7 @@
  * if they do not but match as little-endian, the region is an old one, which is already native, so it is left as
  * it is. The next write of the region stores it big-endian. A region that matches neither way (blank, damaged)
  * is taken as big-endian, and the game's own check then reports it. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -88,6 +89,49 @@ static void convert_region(u8* p, int to_disk, int meta) {
         }
     }
     swap_struct(p, t);
+}
+
+/* 1: the region's checksum words match its byte sum, read in either byte order. */
+static int region_sums_ok(const u8* r, u32 data_size, u32 sum_offset) {
+    u32 sum = 0;
+    for (u32 i = 0; i < data_size; i++) {
+        sum += r[i];
+    }
+    u32 b1 = be32(r + sum_offset), b2 = be32(r + sum_offset + 4);
+    u32 l1 = le32(r + sum_offset), l2 = le32(r + sum_offset + 4);
+    return (b1 == sum && b2 == ~b1) || (l1 == sum && l2 == ~l1);
+}
+
+/* The .gci import (card.c port_card_import) asks whether a memory card file is a save this game can load, before it
+ * replaces the player's save with it. name: the file name inside the GCI entry; data, length: the file's data after
+ * the 0x40-byte entry, as on the card (a Dolphin GCI: big-endian; a save of an earlier port build: little-endian).
+ * Returns the number of slots (0..4) whose main or backup copy passes the game's checksum test, or -1 with a short
+ * reason (for the player, <= 30 characters) in why when the file is not a usable TTYD save. */
+int port_card_import_check(const char* name, const u8* data, u32 length, char* why, int n) {
+    if (strncmp(name, "mariost_save_file", 32) != 0) {
+        snprintf(why, (size_t)n, "not a Paper Mario save");
+        return -1;
+    }
+    if (length < SLOT_BASE + SLOT_COUNT * SLOT_SIZE) {
+        snprintf(why, (size_t)n, "save is too small");
+        return -1;
+    }
+    if (!region_sums_ok(data, META_DATA_SIZE, SUM_OFFSET_META)) {
+        snprintf(why, (size_t)n, "save header is damaged");
+        return -1;
+    }
+    int slots = 0;
+    for (u32 s = 0; s < SLOT_COUNT / 2; s++) {
+        const u8* main_copy = data + SLOT_BASE + s * SLOT_SIZE;
+        const u8* backup = main_copy + (SLOT_COUNT / 2) * SLOT_SIZE;
+        slots += region_sums_ok(main_copy, SLOT_DATA_SIZE, SUM_OFFSET_SLOT) ||
+                 region_sums_ok(backup, SLOT_DATA_SIZE, SUM_OFFSET_SLOT);
+    }
+    if (slots == 0) {
+        snprintf(why, (size_t)n, "every save slot is damaged");
+        return -1;
+    }
+    return slots;
 }
 
 /* Converts the card file bytes [offset, offset + length) of buf between disk (big-endian) and native order, in

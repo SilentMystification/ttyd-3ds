@@ -12,6 +12,8 @@ A matching decompilation of Paper Mario: The Thousand-Year Door for the GameCube
 
 This repository does **not** contain any game assets or disassembled game code. You need your own copy of the game to build it.
 
+The New 3DS port of the game, built from this source, has its own player README: [port3ds/README.md](port3ds/README.md).
+
 ## Status
 
 | Version | Release | Units linked from C | Build check |

@@ -224,6 +224,9 @@ static void warp_to(const char* map, const char* bero) {
 
 /* Switch map=<map>[,<bero>] (tests): once the title or the opening's map
  * is up, start a new game there (story=N, party=N as for the menu's warp). */
+#ifndef TTYD_RETAIL
+void plat_linstat_log(uint32_t frame);
+#endif
 static int s_warp_switch_done;
 static void warp_switch(void) {
     static int state = -1; /* -1 unread, 0 off, 1 waiting, 2 done */
@@ -570,6 +573,12 @@ static void frame_hooks(void) {
         st.map[sizeof(st.map) - 1] = '\0';
     }
     plat_hud_frame(&st);
+    plat_mathcount_frame(gp != NULL ? gp->currentMapName : NULL);
+#ifndef TTYD_RETAIL
+    if (s_frames % 60 == 0 && plat_debug()) {
+        plat_linstat_log(s_frames); /* plat/port_linstat.c: free and largest linear block, top call sites */
+    }
+#endif
     /* Switch framemark=N (tests, run_azahar.py --frames N): one log line once frame N's hooks are done (its
      * gwdump records are already out), so a run can end on it without a hand-written regex. */
     static int s_framemark = -1; /* -1 unread, 0 off */

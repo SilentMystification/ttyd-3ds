@@ -16,9 +16,9 @@ real hardware is unverified.
   - The port contains **no game data**. It reads everything from your disc image.
   - The image must be a plain `.iso` (a full GameCube disc image). Compressed or trimmed formats such as RVZ, GCZ,
     CISO or NKit are not read. Convert them to `.iso` first (Dolphin can do this: right-click the game, Convert).
-  - The port checks the game ID. At the moment only the **US release (G8ME01, revision 0)** is built.
-    The JP (G8MJ01) and PAL (G8MP01) builds are planned but not available yet.
-    A build only starts with the disc it was made for.
+  - The port checks the game ID. There is one build per release, revision 0: **US (G8ME01)**, **JP (G8MJ01)** and
+    **PAL (G8MP01)**. A build only starts with the disc it was made for. The JP and PAL builds have had less in-game
+    testing than the US build.
 
 ## Installing
 
@@ -27,9 +27,10 @@ real hardware is unverified.
    - copy `ttyd.cia` to the SD card, open FBI, choose SD, find the file, and choose Install CIA; or
    - in FBI choose Remote Install, then Receive URLs over the network, and send the file from a computer.
 3. Make the folder `sdmc:/3ds/ttyd/` on the SD card if it is not there yet. The port also makes it on first start.
-4. Copy your disc image to **`sdmc:/3ds/ttyd/game.iso`**. The name must be exactly `game.iso`.
-5. Copy the **`res`** folder from the release package to **`sdmc:/3ds/ttyd/res/`** (so that `sdmc:/3ds/ttyd/res/sjis_font.bin` exists). The Japanese build needs it for its system font and stops with a message naming the file if it is missing; the US and PAL builds do not use it.
-6. Start **TTYD 3DS** from the HOME Menu.
+4. Copy your disc image to **`sdmc:/3ds/ttyd/`**. The name does not matter: any file name; the game reads the game ID and revision from the image header, not from the name. Plain `.iso`/`.gcm` (also `.nkit.iso`), `.ciso` and `.gcz` images work; `.rvz` and `.wia` are not supported yet (the log names them as unsupported). Images for the other regions can stay beside it: the game uses the one for the CIA's region. If two images fit, it uses the one named on the first line of `sdmc:/3ds/ttyd/disc.txt`, else the newest file. The log (`latest.log`) lists every image it looked at and why each was refused.
+5. Start **TTYD 3DS** from the HOME Menu.
+
+No other file is needed: the Japanese build draws the GameCube system font from the 3DS's own system font.
 
 The CIA is the supported way to run the port. It sets the memory mode and the clock speed that the game needs.
 The `.3dsx` file for the Homebrew Launcher may be refused for lack of memory. If you see "Not enough memory",
@@ -37,7 +38,7 @@ install the CIA.
 
 ## First boot
 
-- The port opens `game.iso`, checks it, and reads the file table. It then starts the game.
+- The port looks at the disc images in `sdmc:/3ds/ttyd/`, picks the one for this build's region, checks it, and reads the file table. It then starts the game.
 - There is **no separate conversion step** and no progress bar. The port converts models, maps and textures
   from the disc while you play, as the game loads them.
 - You see the game's own logos, then the title screen.
@@ -94,12 +95,13 @@ a note such as **Debug mode applies after Reboot Game**.
 | Settings | Exit to Home Screen | Saves the options, waits for a save in progress, and closes the game as the HOME Menu's **Close** does. A 3dsx can only return to the Homebrew Launcher that started it (the row shows `via hbmenu`) |
 | Settings | Exit to Homebrew Menu | 3dsx: closes the game; the Homebrew Launcher comes back. CIA: closes the game and starts the Homebrew Launcher title (`hblauncher_loader`, title ID 000400000D921E00) when it is installed; otherwise the row shows `not available` |
 | Settings | Debug mode | auto (default), on or off. One switch for every developer function: the Debug tab, the log (`latest.log`), the update server, the supervisor link, the crash watchdog and the test switches in `debug3ds.txt`. Off: none of them runs or uses memory (crashes still show the crash screen and write `crash.txt`). auto: on in a development build (`-dev` in the version), off in a release. Turning it off stops the log and hides the Debug tab at once; the threads stop at the next start. Turning it on in a game that started with it off applies at the next start: the status row then says **Debug mode applies after Reboot Game**. A `debug=` switch in `debug3ds.txt` wins over this row. This row is always there, so Debug mode can always be turned back on |
-| Settings | Game language | PAL version only: English, Deutsch, Francais, Espanol, Italiano. Stored only for now |
+| Settings | Game language | PAL version only: System (default: the 3DS language; a language the game does not have gives English), English, Deutsch, Francais, Espanol, Italiano. The game reads it at start-up: a change applies after **Reboot Game**. The switch `lang=` wins over it |
+| Settings | Import .gci save | Imports a `.gci` save put in `sdmc:/3ds/ttyd/` (see Saves, "Importing a save"). The first **A** looks for one and shows what it found (or why a file cannot be used); the second **A** restarts the game, which imports it at the start |
 | Controls | GC A, B, X, Y, Z, L, R, Start | the 3DS button that presses it: A, B, X, Y, L, R, ZL, ZR, START or none. Several GameCube buttons may share one 3DS button |
 | Controls | C-stick is | C-stick nub (default), or D-pad. With the D-pad as the C-stick the D-pad no longer sends GameCube D-pad presses, and the C-stick nub does nothing |
 | Controls | Reset to defaults | puts the tab back to A, B, X, Y, ZR = Z, L, R, START and the C-stick nub |
-| Display | 3D effect | off or on (default on). Stereoscopic 3D is not in the port yet; the setting is stored for when it is |
-| Display | Bottom screen HUD | off, FPS only (first line, and the time since the game started, "up 1:23:45", on the second), or full (default; Debug mode only, else FPS only; the uptime is then at the end of the fifth line). The menu shows the uptime on its second row too. Only the five HUD lines change; the separators, the log and the build row stay |
+| Display | 3D effect | off or on (default on). On: the 3D slider sets the depth. The scene is drawn once and the second eye's picture is made from the depth buffer. Tested in Azahar; on a console unverified |
+| Display | Bottom screen HUD | off, FPS only (first line, and the time since the game started, "uptime 1:23:45", on the second), or full (default; Debug mode only, else FPS only; the uptime then has the sixth line to itself). The menu shows the uptime on its second row too. Only the six HUD lines change; the separators, the log and the build row stay |
 | Display | Texture filter | game (default), linear, mip or nearest. game: the filtering the game itself asks for. linear: smooth (bilinear) textures everywhere. mip: smooth textures plus smaller pre-shrunk copies (mipmaps) of each texture, which calms the shimmer of distant floors and walls on the small top screen; uses about a third more texture memory and makes a texture's first appearance a little slower. nearest: sharp blocky texels, for comparison. Screen effects, text-sized strips and lookup textures always keep the game's own filtering |
 | Display | Quality | auto (default), high or fast. Stored only; later speed features will read it |
 | Sound | Master volume | 0 to 100 percent in steps of 10 (default 100) |
@@ -129,11 +131,9 @@ a note such as **Debug mode applies after Reboot Game**.
   while the game is closed.
 - **Moving saves between Dolphin and the port.** The port stores the save exactly as the GameCube does, so one
   file works in both. No conversion tool is needed.
-  - To bring a save **into** the port: find the `.gci` file of the game in Dolphin and copy it to
-    `sdmc:/3ds/ttyd/card/`. Dolphin keeps them in its user folder, `GC/USA/Card A/` for the US release
-    (unverified: Dolphin paths). You can also export one with Tools, Memory Card Manager.
-    The file name does not matter. The port finds the save by the name written inside the file.
-    Close the game first, and start it again.
+  - To bring a save **into** the port, use the import (next section). Copying a `.gci` straight into
+    `sdmc:/3ds/ttyd/card/` while the game is closed also works, but makes no backup: the port then uses the newer of
+    two files that hold the same save.
   - To take a save **out**: copy `01-G8ME-mariost_save_file.gci` from the card folder into Dolphin's `Card A`
     folder, or import it in the Memory Card Manager (unverified: Dolphin steps).
   - The save must be from the same region as the port. A save from another region is ignored (see below).
@@ -143,6 +143,51 @@ a note such as **Debug mode applies after Reboot Game**.
   - Tested: saves from the paper-cut PC port (a different program) load, and the game's own checks accept the
     port's saves in the GameCube byte order. A save from a real GameCube or Dolphin has not been tried
     (none was available).
+### Importing a save (.gci)
+
+1. Export the save as a `.gci` file: in Dolphin, Tools > Memory Card Manager, select the save, Export GCI (a "GCI
+   folder" card keeps the files in Dolphin's `GC/<region>/Card A/` folder already; unverified: Dolphin paths). From a
+   real memory card, use a GameCube save tool that writes `.gci`. `.gcs` and `.sav` files must be converted to `.gci`
+   first (Dolphin's Memory Card Manager can import them).
+2. Copy it into **`sdmc:/3ds/ttyd/`**, the folder of the disc image (not into `card/`). Any name that ends in `.gci`
+   (upper or lower case) works.
+3. Start the game, or choose Options > Settings > **Import .gci save** and press **A** twice (the game restarts).
+
+At the start, before the game reads the memory card, the port (`port3ds/game/card.c`, `port_card_import`):
+
+- takes every `*.gci` file in `sdmc:/3ds/ttyd/` (at most 8 at a time) and keeps those that are a save of this
+  build's release (game code G8ME, G8MJ or G8MP and maker 01), have all the blocks their header names, are named
+  `mariost_save_file` inside, and whose header block passes the game's checksum test, with at least one save slot
+  that passes it too. A save in the GameCube byte order (Dolphin) and a save of an earlier port build both qualify;
+- of those, imports the newest (by the time stored in the file);
+- copies the save it replaces (every file in `card/` that holds the same save) to
+  **`sdmc:/3ds/ttyd/backup/<file name>-<YYYYMMDD>-<HHMMSS>.gci`**; if a backup cannot be written, nothing changes;
+- writes the new file to `card/01-<game code>-mariost_save_file.gci` through a temporary file, and only then removes
+  the old files;
+- renames the imported file to `<name>.gci.imported` and any other qualifying file to `<name>.gci.skipped`, so a
+  later start does not import them again. A file that does not qualify is left as it is.
+
+The result is shown on the bottom screen for two minutes, on the row above the build number, in any Debug mode (one
+line of 40 characters: a long file name is cut short; the log has it in full):
+
+| Message | Meaning |
+| --- | --- |
+| Imported NAME, backup made | Imported; the old save is in `backup/` |
+| Imported NAME, no old save | Imported; there was no earlier save |
+| NAME: US save, build is PAL (any two regions) | The save belongs to another release; this build cannot load it |
+| NAME: another game's save | The file is not from this game |
+| NAME: not a Paper Mario save | The file has this game's code but is not the save file |
+| NAME: file is cut short / not a GCI file / cannot be read | The file is damaged or not a GCI |
+| NAME: save header is damaged / every save slot is damaged | The game would show the file as corrupted |
+| Import stopped: backup failed | The SD card could not take the backup; nothing changed |
+| Import failed: cannot write card/ / cannot rename in card/ | The SD card could not take the new file; the old save is kept (after a failed rename the new file is `card/import.tmp`) |
+
+To undo an import, copy the backup into `card/` under the name `01-G8ME-mariost_save_file.gci` (your region's game
+code) while the game is closed, and remove the imported file from `card/`. The log (`latest.log`, Debug mode) has one
+line per file looked at, starting `card: import:`.
+
+### Other save facts
+
 - A save from another region is ignored. The log says, for example, "a JP save (G8MJ), this build reads G8ME saves".
   The game then shows no such save.
 - A file that is shorter than it should be is ignored. The log says so.
@@ -157,9 +202,10 @@ The port shows these and waits for START. Press START to leave.
 | --- | --- |
 | This port needs a New 3DS, New 3DS XL or New 2DS XL. | Use a New 3DS family console. |
 | The SD card cannot be used (missing or write-protected). | Put in the SD card. Make sure it is not write-protected. |
-| No disc image found. Copy your Paper Mario: The Thousand-Year Door disc image (G8ME01) to sdmc:/3ds/ttyd/game.iso | Put the image at that exact path and name. |
-| sdmc:/3ds/ttyd/game.iso cannot be read. | Check the file. Copy it again. |
-| sdmc:/3ds/ttyd/game.iso is not the right game: found X, this build needs G8ME01. | Wrong game or wrong region. If X is not letters (shown as ?), the file is probably a compressed format. Convert it to a plain `.iso`. |
+| No disc image found. Copy your Paper Mario: The Thousand-Year Door disc image (G8ME01) to sdmc:/3ds/ttyd/ | Put the image in that folder. Any file name works. |
+| No disc image for G8ME01 (US) in sdmc:/3ds/ttyd/. NAME: REASON | The folder has disc files, but none is the right game and revision for this build. The line names one file and why it was refused (other region, revision, unsupported format such as RVZ, damaged file). |
+| The disc image cannot be read. | Check the file. Copy it again. |
+| The disc image is not the right game: found X, this build needs G8ME01. | Wrong game or wrong region. This message is rare now: the port skips images of other regions on its own. |
 | This build supports revision 0 of G8ME01; the image is revision N. | Use a revision 0 disc image. |
 | The disc image's file table cannot be read. / is damaged. | The image is damaged or cut short. Dump or copy it again. |
 | Not enough memory: heap ... linear ... Install the CIA and start it from the HOME Menu. | Install the CIA instead of using the `.3dsx`. |

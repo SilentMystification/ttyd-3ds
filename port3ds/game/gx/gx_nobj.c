@@ -25,7 +25,7 @@ static struct {
     u32 v_checks, v_bad, v_skipped;   /* verify */
 } s_ns;
 
-int nobj_available(void) { return gx_opt_immfl != 0 && gx_opt_immdirect != 0; }
+int nobj_available(void) { return gx_opt_immfl != 0; }
 
 void nobj_note_fallback(int reason) {
     if ((unsigned)reason < NOBJ_F_COUNT) {

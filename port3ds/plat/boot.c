@@ -308,6 +308,7 @@ void plat_quit(int relaunch) {
         s_gpu_shutdown(); /* waits for the render thread, then C3D_Fini and gfxExit */
         s_gpu_shutdown = NULL;
     }
+    plat_vblank_stop(); /* also when the GPU stayed up (hung): no thread may use GSP while exit() closes it */
     plat_cpu_limit_restore();
     plat_devupdate_stop();
     plat_sd_flush();
@@ -329,6 +330,7 @@ static void message_screen(const char* text) {
         s_gpu_shutdown(); /* citro3d and gfx down, so the console can take the screen */
         s_gpu_shutdown = NULL;
     }
+    plat_vblank_stop();
     gfxInitDefault();
     consoleInit(GFX_TOP, NULL);
     printf("\n  Paper Mario: The Thousand-Year Door\n  (3DS port v%s, build %s)\n\n", PORT3DS_VERSION, PORT3DS_BUILD_STRING);

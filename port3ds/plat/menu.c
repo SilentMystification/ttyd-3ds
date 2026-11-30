@@ -48,18 +48,18 @@ static float s_fps;
 static PrintConsole s_console;
 
 /* Screen layout (1-based rows of the 40x30 console):
- *   1-5    HUD: frame rate and frame time, CPU and GPU times, RAM, VRAM, QTM
- *   6-8    blank, a line of '-', blank
- *   9-26   the log (18 rows, scrolling)
+ *   1-6    HUD: frame rate and frame time, CPU and GPU times, RAM, VRAM, QTM, uptime
+ *   7-9    blank, a line of '-', blank
+ *   10-26  the log (17 rows, scrolling)
  *   27-29  blank, a line of '-', blank
  *   30     the build: version, build number and hash
- * HUD off blanks rows 1-5 (the touch label stays on row 1); the separators and the build row stay. */
+ * HUD off blanks rows 1-6 (the touch label stays on row 1); the separators and the build row stay. */
 #define COLS 40
+#define HUD_ROWS 6
 #define LOG_ROWS 28 /* rows of log text kept; the last LOG_VIS are on the screen */
-#define LOG_FIRST 9
+#define LOG_FIRST (HUD_ROWS + 4)
 #define LOG_LAST 26
 #define LOG_VIS (LOG_LAST - LOG_FIRST + 1)
-#define HUD_ROWS 5
 #define FOOT_FIRST 27
 
 /* The console writes the bottom frame buffer with the CPU (write-back cache). Normally the game's frames flush
@@ -85,6 +85,8 @@ static char s_hud_line[HUD_ROWS][COLS + 1];
 static char s_log[LOG_ROWS][COLS + 1];
 static int s_log_col; /* characters in the last row */
 static char s_build_row[COLS + 1];
+static char s_notice[COLS + 1]; /* plat_notice: the player's message on row 29, "" when none */
+static uint32_t s_notice_until;  /* plat_uptime_ms() when it goes */
 static const char k_dashes[] = "----------------------------------------";
 /* What is on the screen for rows 1-30 as far as at() knows: a line is rewritten only when it differs. Row 0 of an entry is '\1' when unknown. */
 static char s_shadow[30][COLS + 1];
@@ -135,7 +137,7 @@ static void repaint(int force) {
     }
     at(FOOT_FIRST, "");
     at(FOOT_FIRST + 1, k_dashes);
-    at(FOOT_FIRST + 2, "");
+    at(FOOT_FIRST + 2, s_notice);
     at(FOOT_FIRST + 3, s_build_row);
     log_window();
     for (int r = LOG_FIRST - 1; r < LOG_LAST; r++) {
@@ -148,7 +150,18 @@ void plat_console_init(void) {
         return;
     }
     consoleInit(GFX_BOTTOM, &s_console);
-    snprintf(s_build_row, sizeof(s_build_row), "v%s %s", PORT3DS_VERSION, plat_build_string());
+    {
+        /* plat_build_string() is "#<n> <hash>"; the hash is already in PORT3DS_VERSION, so show only "#<n>". */
+        const char* b = plat_build_string();
+        int n = 0;
+        while (b[n] != '\0' && b[n] != ' ') {
+            n++;
+        }
+#ifndef PORT3DS_REGION_NAME
+#define PORT3DS_REGION_NAME "?"
+#endif
+        snprintf(s_build_row, sizeof(s_build_row), "v%s %.*s %s", PORT3DS_VERSION, n, b, PORT3DS_REGION_NAME);
+    }
     memset(s_shadow, 1, sizeof(s_shadow));
     s_console_up = 1;
     s_log_col = 0;
@@ -210,6 +223,29 @@ static void hud_line(int row, const char* text) {
     snprintf(s_hud_line[row - 1], sizeof(s_hud_line[0]), "%-40.40s", text);
     if (!s_menu_mode && !s_upd) {
         at(row, text);
+    }
+}
+
+#define NOTICE_MS 120000u
+
+/* The notice row: remembered, and drawn unless a menu covers the screen. Caller holds the console lock. */
+static void notice_row(void) {
+    if (s_console_up && !s_menu_mode && !s_upd) {
+        at(FOOT_FIRST + 2, s_notice);
+    }
+}
+
+void plat_notice(const char* text) {
+    PLOG_I("notice: %s", text);
+    int locked = s_console_up;
+    if (locked) {
+        plat_console_lock();
+    }
+    snprintf(s_notice, sizeof(s_notice), "%s", text);
+    s_notice_until = plat_uptime_ms() + NOTICE_MS;
+    notice_row();
+    if (locked) {
+        plat_console_unlock();
     }
 }
 
@@ -418,11 +454,14 @@ static void v_reboot(char* o, int n) {
              : debug_pending() || devupdate_pending() ? "needed"
                                                       : "");
 }
+void plat_options_reboot_game(void) {
+    PLOG_I("menu: Reboot Game (the reset button)");
+    s_reset_request = 4;
+    plat_options_menu_close();
+}
 static void a_reboot(int dir) {
     if (confirm(0, dir)) {
-        PLOG_I("menu: Reboot Game (the reset button)");
-        s_reset_request = 4;
-        plat_options_menu_close();
+        plat_options_reboot_game();
     }
 }
 static void v_exit_home(char* o, int n) {
@@ -662,11 +701,11 @@ int plat_menu_input(uint32_t held, uint32_t down) {
     return plat_options_menu_is_open();
 }
 
-/* "up 1:23:45": time since the app started (svcGetSystemTick, plat_uptime_ms). For the HUD (refreshed twice a
+/* "uptime 1:23:45": time since the app started (svcGetSystemTick, plat_uptime_ms). For the HUD (refreshed twice a
  * second, so no work of its own per frame) and the Options menu's title row. */
 void plat_uptime_text(char* out, int n) {
     uint32_t s = plat_uptime_ms() / 1000u;
-    snprintf(out, (size_t)n, "up %lu:%02lu:%02lu", (unsigned long)(s / 3600u), (unsigned long)(s / 60u % 60u),
+    snprintf(out, (size_t)n, "uptime %lu:%02lu:%02lu", (unsigned long)(s / 3600u), (unsigned long)(s / 60u % 60u),
              (unsigned long)(s % 60u));
 }
 
@@ -691,7 +730,7 @@ void plat_hud_frame(const PlatHudStats* stats) {
     if (mode == PLAT_OPT_HUD_FULL && plat_retail()) {
         mode = PLAT_OPT_HUD_FPS; /* retail mode: no heap walk (mallinfo), VRAM probe or timing rows */
     }
-    char l[HUD_ROWS][48] = {"", "", "", "", ""};
+    char l[HUD_ROWS][48] = {"", "", "", "", "", ""};
     if (mode != PLAT_OPT_HUD_OFF) {
         snprintf(l[0], sizeof(l[0]), "%4.1f fps  %4.1f ms", (double)s_fps, s_fps > 0.0f ? 1000.0 / (double)s_fps : 0.0);
         if (mode == PLAT_OPT_HUD_FULL) {
@@ -746,13 +785,12 @@ void plat_hud_frame(const PlatHudStats* stats) {
         snprintf(l[3], sizeof(l[3]), "vram%5lu/%luK%3lu%% big %luK", vused, (unsigned long)VRAM_TOTAL_KB,
                  vused * 100 / VRAM_TOTAL_KB, s_big);
     }
-    /* the uptime: the free row 2 with FPS only, after QTM on row 5 with full; not with the HUD off */
+    /* the uptime on a row of its own: row 2 with FPS only, row 6 with full; not with the HUD off */
     if (mode != PLAT_OPT_HUD_OFF) {
         char up[24];
         plat_uptime_text(up, (int)sizeof(up));
-        char* row = mode == PLAT_OPT_HUD_FULL ? l[4] : l[1];
-        size_t n = strlen(row);
-        snprintf(row + n, sizeof(l[0]) - n, "%s%s", n ? "  " : "", up);
+        char* row = mode == PLAT_OPT_HUD_FULL ? l[5] : l[1];
+        snprintf(row, sizeof(l[0]), "%s", up);
     }
     /* the touch hint on row 1, where the line leaves room */
     if (strlen(l[0]) <= 30) {
@@ -762,6 +800,10 @@ void plat_hud_frame(const PlatHudStats* stats) {
     }
     for (int r = 0; r < HUD_ROWS; r++) {
         hud_line(1 + r, l[r]);
+    }
+    if (s_notice[0] != '\0' && (int32_t)(now - s_notice_until) >= 0) {
+        s_notice[0] = '\0'; /* plat_notice: its time is up */
+        notice_row();
     }
     plat_console_unlock();
 }

@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. The GPU-hang locator run (docs/PORT_3DS_SWITCHES.md, switch gpuhangloc): pik_00 at defaults (D) with gpuhangloc=32 and gpudump=820 (one frame's command lists, to check the draw numbering), five runs to frame 1201, no retry (a hang is the result). On a GPU hang the log carries 'hangloc:' lines (the chunk the GPU stops in, with its draw range) and gpuhang/hang_f<F>_r<R>_loc.txt sits next to the hang_f<F>_r<R>.bin/.txt/.mem dump; its draw numbers are the --draws numbers of tools/port3ds/gpu_cmd_diff.py on that .bin. gpuhangloc is a Debug-mode switch, so H0 installs the dev CIA (build/3ds/game-dev/ttyd.cia, from tools/port3ds/build.sh --dev). Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/hangloc.json.",
+  "defaults": {"timeout_s": 300, "poll_s": 5, "log_poll_s": 10, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
+               "fallback_settle_s": 15, "retries": 1, "tag": true, "fail_on": ["\\[CRASH\\]"]},
+  "cias": {"dev": "build/3ds/game-dev/ttyd.cia", "release": "build/3ds/game/ttyd.cia"},
+  "vars": {},
+  "extra_configs": {},
+  "steps": [
+    {"id": "H0", "phase": "S", "title": "install the dev CIA (gpuhangloc works in Debug mode only)", "cia": "dev", "switches": "devupdate fastboot livelog",
+     "until": "switches", "timeout_s": 240, "expect": ["hwb=H0"], "retries": 2},
+
+    {"id": "HL", "phase": "H", "title": "GPU-hang locator: pik_00 D + gpuhangloc=32 + gpudump=820, five runs to frame 1201",
+     "type": "baseline", "scenes": "pik_00", "configs": ["D", "D#2", "D#3", "D#4", "D#5"],
+     "settle": 1081, "windows": 3, "extra": "gpuhangloc=32 gpudump=820", "timeout_s": 300, "retries": 0,
+     "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq"], "collect_dirs": ["gpuhang"]}
+  ]
+}

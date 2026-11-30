@@ -87,11 +87,17 @@ typedef struct {
     u32 stride;
     u32 bump;
     u32 nruns;
+    u32 idle_at; /* presented-frame count when the segment was first seen empty (valid when idle) */
+    u8 idle;
     Run runs[SEG_RUNS]; /* free runs below bump, sorted by start */
 } Seg;
 
 static Seg s_seg[MAX_SEGS];
 static u32 s_nseg, s_seg_bytes, s_iseg_bytes;
+/* Debug counters (gx_vsh_log; Debug mode only): bytes of vertex / index ranges held now (allocated, not yet released
+ * for reuse), the peak of that and of the bytes requested in one frame since the last log, blocks freed idle. */
+static u32 s_used_b[2], s_usedpk_b[2], s_req_b[2], s_reqpk_b[2], s_trimmed, s_trimmed_kb;
+#define SEG_IDLE_FRAMES 8 /* an empty segment is freed after this many presented frames (at least 3: the frames in flight) */
 static struct {
     u16 seg;
     u32 start, len, frame;
@@ -102,6 +108,7 @@ static struct {
 static u32 s_phead, s_npending;
 
 static void seg_release(Seg* sg, u32 start, u32 len) {
+    s_used_b[sg->stride == 2] -= len * sg->stride;
     if (start + len == sg->bump) {
         sg->bump = start;
         /* the last free run may now touch the end */
@@ -156,9 +163,18 @@ static int seg_alloc(u32 stride, u32 n, u32* first) {
         return -1;
     }
     pending_reap();
+    u32 k = stride == 2, nb = n * stride;
+    s_used_b[k] += nb;
+    s_req_b[k] += nb;
+    if (s_used_b[k] > s_usedpk_b[k]) {
+        s_usedpk_b[k] = s_used_b[k];
+    }
+    if (s_req_b[k] > s_reqpk_b[k]) {
+        s_reqpk_b[k] = s_req_b[k];
+    }
     for (u32 s = 0; s < s_nseg; s++) {
         Seg* sg = &s_seg[s];
-        if (sg->stride != stride) {
+        if (sg->base == NULL || sg->stride != stride) { /* a freed slot has no base */
             continue;
         }
         for (u32 i = 0; i < sg->nruns; i++) {
@@ -180,17 +196,26 @@ static int seg_alloc(u32 stride, u32 n, u32* first) {
         }
     }
     u32 bytes = cap * stride;
-    if (s_nseg == MAX_SEGS || (stride == 2 ? s_iseg_bytes + bytes > s_iseg_budget : s_seg_bytes + bytes > s_seg_budget)) {
+    u32 slot = s_nseg;
+    for (u32 s = 0; s < s_nseg; s++) {
+        if (s_seg[s].base == NULL) {
+            slot = s;
+            break;
+        }
+    }
+    if (slot == MAX_SEGS || (stride == 2 ? s_iseg_bytes + bytes > s_iseg_budget : s_seg_bytes + bytes > s_seg_budget)) {
+        s_used_b[k] -= nb;
         return -1;
     }
     u8* base = plat_gpu_stream_alloc(bytes);
     if (base == NULL) {
+        s_used_b[k] -= nb;
         return -1;
     }
     if (stride == 2) {
         plat_gpu_set_index_pool(base, bytes); /* DRAWP indices may come from here */
     }
-    Seg* sg = &s_seg[s_nseg];
+    Seg* sg = &s_seg[slot];
     memset(sg, 0, sizeof(*sg));
     sg->base = base;
     sg->stride = stride;
@@ -201,7 +226,47 @@ static int seg_alloc(u32 stride, u32 n, u32* first) {
         s_seg_bytes += bytes;
     }
     *first = 0;
-    return (int)s_nseg++;
+    if (slot == s_nseg) {
+        s_nseg++;
+    }
+    return (int)slot;
+}
+
+/* Gives back the memory of a segment that held no range for SEG_IDLE_FRAMES presented frames. Every range released
+ * into it was held 3 presented frames first (gx_vsh_stream_free), so no frame in flight reads it. The slot stays
+ * (stream indices); seg_alloc reuses it. Same thread as seg_alloc. */
+static void seg_trim(void) {
+    u32 now = plat_gpu_present_count();
+    for (u32 s = 0; s < s_nseg; s++) {
+        Seg* sg = &s_seg[s];
+        if (sg->base == NULL) {
+            continue;
+        }
+        if (sg->bump != 0 || sg->nruns != 0) {
+            sg->idle = 0;
+            continue;
+        }
+        if (!sg->idle) {
+            sg->idle = 1;
+            sg->idle_at = now;
+            continue;
+        }
+        if ((s32)(now - sg->idle_at) < SEG_IDLE_FRAMES) {
+            continue;
+        }
+        u32 bytes = sg->stride == 2 ? ISEG_UNITS * 2u : SEG_VERTS * sg->stride;
+        if (sg->stride == 2) {
+            plat_gpu_unset_index_pool(sg->base);
+            s_iseg_bytes -= bytes;
+        } else {
+            s_seg_bytes -= bytes;
+        }
+        s_trimmed++;
+        s_trimmed_kb += bytes >> 10;
+        plat_gpu_stream_free_now(sg->base);
+        sg->base = NULL;
+        sg->idle = 0;
+    }
 }
 
 /* ---- Counters (per frame, summed for gxstats) ---- */
@@ -385,8 +450,9 @@ static inline void put_s16(u8* p, f32 v, f32 sc) {
     memcpy(p, &x, 2);
 }
 
-GxVshStream* gx_vsh_stream_build(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
-                                 const GxAttrFmt (*vat)[GX_VA_MAX_ATTR], u8 fmt_mask, u32* reason) {
+/* The stream's layout (pure: no allocation, no counters; any thread). 0 when buildable, else the reasons. */
+u32 gx_vsh_stream_prep(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
+                       const GxAttrFmt (*vat)[GX_VA_MAX_ATTR], u8 fmt_mask, GxVshPrep* p) {
     u32 why = 0;
     if (vtx_desc[GX_VA_PNMTXIDX] != GX_NONE) {
         why |= GXV_R_PNMTXIDX;
@@ -407,49 +473,99 @@ GxVshStream* gx_vsh_stream_build(const GxVertex* v, u32 nv, const GxDlcDraw* d, 
         }
         ntri += tri_count(d[i].prim, d[i].count);
     }
-    u8 slot_attr[3];
     u32 nslots = 0;
-    u8 attr_slot[8];
-    memset(attr_slot, 0xFF, sizeof(attr_slot));
+    memset(p->attr_slot, 0xFF, sizeof(p->attr_slot));
     for (int t = 0; t < 8; t++) {
         if (vtx_desc[GX_VA_TEX0 + t] != GX_NONE) {
             if (nslots == 3) {
                 why |= GXV_R_SLOTS;
                 break;
             }
-            attr_slot[t] = (u8)nslots;
-            slot_attr[nslots++] = (u8)t;
+            p->attr_slot[t] = (u8)nslots;
+            p->slot_attr[nslots++] = (u8)t;
         }
     }
     if (ntri == 0 || nv > SEG_VERTS) {
         why |= GXV_R_PRIM;
     }
+    p->why = why;
     if (why != 0) {
-        *reason = why;
-        s_st.build_fail++;
-        for (u32 b = 0; b < GXV_R_COUNT; b++) {
-            s_st.build_reason[b] += (why >> b) & 1;
-        }
-        return NULL;
+        return why;
     }
+    p->nslots = nslots;
     /* exactness */
-    int posk = exact_k(v, nv, offsetof(GxVertex, pos), 3, source_frac(vat, fmt_mask, GX_VA_POS));
-    int sk[3];
+    p->posk = exact_k(v, nv, offsetof(GxVertex, pos), 3, source_frac(vat, fmt_mask, GX_VA_POS));
     u32 s16mask = 0;
     for (u32 i = 0; i < nslots; i++) {
-        sk[i] = exact_k(v, nv, offsetof(GxVertex, tex) + slot_attr[i] * 2 * sizeof(f32), 2,
-                        source_frac(vat, fmt_mask, GX_VA_TEX0 + slot_attr[i]));
-        if (sk[i] >= 0) {
+        p->sk[i] = exact_k(v, nv, offsetof(GxVertex, tex) + p->slot_attr[i] * 2 * sizeof(f32), 2,
+                           source_frac(vat, fmt_mask, GX_VA_TEX0 + p->slot_attr[i]));
+        if (p->sk[i] >= 0) {
             s16mask |= 1u << i;
         }
     }
     /* the normal (float, as decoded) when the list has one: GX lighting in the shader reads it */
-    u32 nrm = vtx_desc[GX_VA_NRM] != GX_NONE || vtx_desc[GX_VA_NBT] != GX_NONE;
-    int32_t off[6];
-    u32 stride = plat_vsh_layout_n(posk >= 0, nslots, s16mask, nrm, off);
-    u32 layout = plat_vsh_layout_word_n(posk >= 0, nslots, s16mask, nrm);
-    u32 nidx = ntri * 3;
-    u32 sbytes = GXV_STREAM_BYTES + nidx * sizeof(u16); /* the cache budget counts the indices wherever they live */
+    p->nrm = vtx_desc[GX_VA_NRM] != GX_NONE || vtx_desc[GX_VA_NBT] != GX_NONE;
+    p->stride = plat_vsh_layout_n(p->posk >= 0, nslots, s16mask, p->nrm, p->off);
+    p->layout = plat_vsh_layout_word_n(p->posk >= 0, nslots, s16mask, p->nrm);
+    p->nidx = ntri * 3;
+    return 0;
+}
+
+/* The stream's vertex bytes (nv x p->stride at out) and triangle indices (p->nidx at ix, from vertex `first`), in
+ * gx_draw_vertices' triangle order. Pure (any thread). */
+void gx_vsh_stream_fill(const GxVshPrep* p, const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, u8* out, u16* ix,
+                        u32 first) {
+    const u32 stride = p->stride, nslots = p->nslots;
+    const int32_t* off = p->off;
+    int posk = p->posk;
+    f32 psc = pow2(posk >= 0 ? posk : 0);
+    for (u32 i = 0; i < nv; i++) {
+        u8* o = out + i * stride;
+        if (posk >= 0) {
+            for (int j = 0; j < 3; j++) {
+                put_s16(o + off[0] + 2 * j, v[i].pos[j], psc);
+            }
+        } else {
+            memcpy(o + off[0], v[i].pos, 12);
+        }
+        for (u32 k = 0; k < nslots; k++) {
+            const f32* tc = v[i].tex[p->slot_attr[k]];
+            if (p->sk[k] >= 0) {
+                f32 sc = pow2(p->sk[k]);
+                put_s16(o + off[2 + k], tc[0], sc);
+                put_s16(o + off[2 + k] + 2, tc[1], sc);
+            } else {
+                memcpy(o + off[2 + k], tc, 8);
+            }
+        }
+        if (p->nrm) {
+            memcpy(o + off[5], v[i].nrm, 12);
+        }
+        const GXColor* c = &v[i].clr[0];
+        o[off[1] + 0] = c->r;
+        o[off[1] + 1] = c->g;
+        o[off[1] + 2] = c->b;
+        o[off[1] + 3] = c->a;
+        for (u32 b = (u32)off[1] + 4; b < stride; b++) {
+            o[b] = 0;
+        }
+    }
+    for (u32 i = 0; i < nd; i++) {
+        ix = emit_tris(d[i].prim, first + d[i].first, d[i].count, ix);
+    }
+}
+
+static void build_failed(u32 why) {
+    s_st.build_fail++;
+    for (u32 b = 0; b < GXV_R_COUNT; b++) {
+        s_st.build_reason[b] += (why >> b) & 1;
+    }
+}
+
+/* The stream's memory for a prepared layout (game thread): the index segment, the struct, the vertex segment, in
+ * that order. NULL with *reason = GXV_R_POOL. */
+static GxVshStream* stream_alloc(const GxVshPrep* p, u32 nv, u32* reason) {
+    u32 nidx = p->nidx;
     u32 ifirst = 0;
     int iseg = seg_alloc(2, nidx, &ifirst); /* the triangle list in linear memory, drawn in place; -1: heap copy */
     GxVshStream* s = malloc(sizeof(GxVshStream) + (iseg < 0 ? nidx * sizeof(u16) : 0));
@@ -463,7 +579,7 @@ GxVshStream* gx_vsh_stream_build(const GxVertex* v, u32 nv, const GxDlcDraw* d, 
         return NULL;
     }
     u32 first;
-    int seg = seg_alloc(stride, nv, &first);
+    int seg = seg_alloc(p->stride, nv, &first);
     if (seg < 0) {
         if (iseg >= 0) {
             seg_release(&s_seg[iseg], ifirst, nidx);
@@ -477,65 +593,78 @@ GxVshStream* gx_vsh_stream_build(const GxVertex* v, u32 nv, const GxDlcDraw* d, 
     s->seg = (u32)seg;
     s->first = first;
     s->nverts = nv;
-    s->layout = layout;
-    s->posk = (u8)(posk >= 0 ? posk : 0);
-    memcpy(s->attr_slot, attr_slot, sizeof(attr_slot));
+    s->layout = p->layout;
+    s->posk = (u8)(p->posk >= 0 ? p->posk : 0);
+    memcpy(s->attr_slot, p->attr_slot, sizeof(p->attr_slot));
     for (u32 i = 0; i < 3; i++) {
-        s->slot_k[i] = (u8)(i < nslots && sk[i] >= 0 ? sk[i] : 0);
+        s->slot_k[i] = (u8)(i < p->nslots && p->sk[i] >= 0 ? p->sk[i] : 0);
     }
     s->nidx = nidx;
     s->lidx = iseg >= 0 ? (const u16*)s_seg[iseg].base + ifirst : NULL;
     s->iseg = iseg >= 0 ? (u32)iseg : 0;
     s->ifirst = ifirst;
-    s->bytes = sbytes + nv * stride;
-    /* vertices */
-    u8* out = s_seg[seg].base + first * stride;
-    f32 psc = pow2(posk >= 0 ? posk : 0);
-    for (u32 i = 0; i < nv; i++) {
-        u8* p = out + i * stride;
-        if (posk >= 0) {
-            for (int j = 0; j < 3; j++) {
-                put_s16(p + off[0] + 2 * j, v[i].pos[j], psc);
-            }
-        } else {
-            memcpy(p + off[0], v[i].pos, 12);
-        }
-        for (u32 k = 0; k < nslots; k++) {
-            const f32* tc = v[i].tex[slot_attr[k]];
-            if (sk[k] >= 0) {
-                f32 sc = pow2(sk[k]);
-                put_s16(p + off[2 + k], tc[0], sc);
-                put_s16(p + off[2 + k] + 2, tc[1], sc);
-            } else {
-                memcpy(p + off[2 + k], tc, 8);
-            }
-        }
-        if (nrm) {
-            memcpy(p + off[5], v[i].nrm, 12);
-        }
-        const GXColor* c = &v[i].clr[0];
-        p[off[1] + 0] = c->r;
-        p[off[1] + 1] = c->g;
-        p[off[1] + 2] = c->b;
-        p[off[1] + 3] = c->a;
-        for (u32 b = (u32)off[1] + 4; b < stride; b++) {
-            p[b] = 0;
-        }
-    }
-    plat_gpu_stream_commit(out, nv * stride);
-    /* indices, in gx_draw_vertices' triangle order */
-    u16* ix0 = s->lidx != NULL ? (u16*)(uintptr_t)s->lidx : s->idx;
-    u16* ix = ix0;
-    for (u32 i = 0; i < nd; i++) {
-        ix = emit_tris(d[i].prim, first + d[i].first, d[i].count, ix);
-    }
-    if (s->lidx != NULL) {
-        plat_gpu_stream_commit(ix0, nidx * sizeof(u16));
-    }
+    /* the cache budget counts the indices wherever they live */
+    s->bytes = GXV_STREAM_BYTES + nidx * sizeof(u16) + nv * p->stride;
+    return s;
+}
+
+static void stream_done(u32 nv, int pos_s16, u32* reason) {
     s_st.built++;
     s_st.built_verts += nv;
-    s_st.built_s16_pos += posk >= 0;
+    s_st.built_s16_pos += pos_s16;
     *reason = 0;
+}
+
+GxVshStream* gx_vsh_stream_build(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
+                                 const GxAttrFmt (*vat)[GX_VA_MAX_ATTR], u8 fmt_mask, u32* reason) {
+    GxVshPrep p;
+    u32 why = gx_vsh_stream_prep(v, nv, d, nd, vtx_desc, vat, fmt_mask, &p);
+    if (why != 0) {
+        *reason = why;
+        build_failed(why);
+        return NULL;
+    }
+    GxVshStream* s = stream_alloc(&p, nv, reason);
+    if (s == NULL) {
+        return NULL;
+    }
+    u8* out = s_seg[s->seg].base + s->first * p.stride;
+    u16* ix0 = s->lidx != NULL ? (u16*)(uintptr_t)s->lidx : s->idx;
+    gx_vsh_stream_fill(&p, v, nv, d, nd, out, ix0, s->first);
+    plat_gpu_stream_commit(out, nv * p.stride);
+    if (s->lidx != NULL) {
+        plat_gpu_stream_commit(ix0, p.nidx * sizeof(u16));
+    }
+    stream_done(nv, p.posk >= 0, reason);
+    return s;
+}
+
+/* dlcjob: a stream prepared and filled elsewhere (gx_vsh_stream_prep, then gx_vsh_stream_fill with first 0 into
+ * `bytes` and `ix`) placed into stream memory on the game thread: the same allocation order and counters as
+ * gx_vsh_stream_build, the vertex bytes copied, the indices moved to the segment's first vertex. why: the prep's
+ * reasons (0: buildable). */
+GxVshStream* gx_vsh_stream_place(const GxVshPrep* p, u32 why, u32 nv, const u8* bytes, const u16* ix, u32* reason) {
+    if (why != 0) {
+        *reason = why;
+        build_failed(why);
+        return NULL;
+    }
+    GxVshStream* s = stream_alloc(p, nv, reason);
+    if (s == NULL) {
+        return NULL;
+    }
+    u8* out = s_seg[s->seg].base + s->first * p->stride;
+    memcpy(out, bytes, nv * p->stride);
+    u16* ix0 = s->lidx != NULL ? (u16*)(uintptr_t)s->lidx : s->idx;
+    u32 first = s->first;
+    for (u32 i = 0; i < p->nidx; i++) {
+        ix0[i] = (u16)(ix[i] + first);
+    }
+    plat_gpu_stream_commit(out, nv * p->stride);
+    if (s->lidx != NULL) {
+        plat_gpu_stream_commit(ix0, p->nidx * sizeof(u16));
+    }
+    stream_done(nv, p->posk >= 0, reason);
     return s;
 }
 
@@ -657,7 +786,7 @@ int gx_vsh_imm_room(u32 n) {
     return 0;
 }
 
-/* The ring layout of n assembled vertices (gx_vsh_imm_build's writer; gximmdirect=2 compares with it). */
+/* The ring layout of n assembled vertices (gx_vsh_imm_build's writer). */
 void gx_vsh_imm_write(const GxVertex* v, u32 n, const u8* vtx_desc, u8* out, u8 attr_slot[8]) {
     u8 slot_attr[3] = {0, 0, 0};
     u32 nslots = 0;
@@ -735,6 +864,19 @@ const GxVshImm* gx_vsh_imm_build(u8 prim, const GxVertex* v, u32 n) {
     return gx_vsh_imm_done(prim, n, attr_slot);
 }
 
+/* gxvshpal: an unlit draw with per-vertex position matrices. Its normal is not read (no lighting, no texgen from
+ * it), so the slot carries the shader's palette index: 3 x the matrix index (the rows' offset), exact in a float. */
+const GxVshImm* gx_vsh_imm_build_pal(u8 prim, const GxVertex* v, u32 n) {
+    u8 attr_slot[8];
+    u8* dst = gx_vsh_imm_dst();
+    gx_vsh_imm_write(v, n, gx.vtx_desc, dst, attr_slot);
+    for (u32 i = 0; i < n; i++) {
+        f32 ix[3] = {(f32)(3u * (v[i].pnmtx % GX_POS_MTX_COUNT)), 0.0f, 0.0f};
+        memcpy(dst + i * s_imm_stride + s_imm_off[5], ix, 12);
+    }
+    return gx_vsh_imm_done(prim, n, attr_slot);
+}
+
 /* ---- gximmdirect while recording (gxthread=1..3): the game thread's own chunks ----
  * The game thread writes a primitive's vertices at GXEnd into these, the
  * translator draws them from here (or rebuilds GxVertex from them for the CPU
@@ -748,6 +890,19 @@ static struct {
     u32 last_frame;   /* translator: presented-frame count when it last translated one (atomic) */
 } s_gimm[IMM_CHUNKS];
 static int s_gimm_cur = -1;
+
+/* The ring's chunks that no draw wrote to for SEG_IDLE_FRAMES presented frames (the current one stays). */
+static void imm_trim(void) {
+    u32 now = plat_gpu_present_count();
+    for (int i = 0; i < IMM_CHUNKS; i++) {
+        if (i != s_imm_cur && s_imm[i].base != NULL && (s32)(now - s_imm[i].last_frame) >= SEG_IDLE_FRAMES) {
+            plat_gpu_stream_free_now(s_imm[i].base);
+            s_imm[i].base = NULL;
+            s_trimmed++;
+            s_trimmed_kb += (IMM_CHUNK_VERTS * s_imm_stride) >> 10;
+        }
+    }
+}
 
 u8* gx_vsh_gimm_alloc(u32 n, const void** base, u32* first, u32* chunk) {
     if (n == 0 || n > IMM_MAX_VERTS) {
@@ -776,6 +931,15 @@ u8* gx_vsh_gimm_alloc(u32 n, const void** base, u32* first, u32* chunk) {
         }
         if (found < 0) {
             return NULL;
+        }
+        for (int i = 0; i < IMM_CHUNKS; i++) { /* chunks that nothing wrote to or read for SEG_IDLE_FRAMES presents */
+            if (i != found && s_gimm[i].base != NULL && __atomic_load_n(&s_gimm[i].pending, __ATOMIC_ACQUIRE) == 0 &&
+                (s32)(now - __atomic_load_n(&s_gimm[i].last_frame, __ATOMIC_RELAXED)) >= SEG_IDLE_FRAMES) {
+                plat_gpu_stream_free_now(s_gimm[i].base);
+                s_gimm[i].base = NULL;
+                s_trimmed++;
+                s_trimmed_kb += (IMM_CHUNK_VERTS * s_imm_stride) >> 10;
+            }
         }
         s_gimm_cur = found;
         s_gimm[found].used = 0;
@@ -1306,6 +1470,10 @@ static void census_log(void) {
 
 void gx_vsh_frame(void) {
     s_frames_total++;
+    pending_reap();
+    seg_trim();
+    imm_trim();
+    s_req_b[0] = s_req_b[1] = 0;
     if (s_check_at != 0 && gx_perf_frame_no() == s_check_at) {
         census_log();
     }
@@ -1474,6 +1642,32 @@ void gx_vsh_log(u32 frames) {
            (unsigned long)a->build_fail, (unsigned long)s_nseg, (unsigned long)(s_seg_bytes / 1024),
            (unsigned long)gs.stream_kb, (unsigned long)(s_npending - s_phead), (unsigned long)a->rec_full,
            (unsigned long)a->group_full, why);
+    {
+        u32 held[2] = {0, 0}, nblk[2] = {0, 0};
+        for (u32 i = 0; i < s_nseg; i++) {
+            if (s_seg[i].base != NULL) {
+                u32 k = s_seg[i].stride == 2;
+                nblk[k]++;
+                held[k] += k ? ISEG_UNITS * 2u : SEG_VERTS * s_seg[i].stride;
+            }
+        }
+        u32 imm = 0, gimm = 0;
+        for (int i = 0; i < IMM_CHUNKS; i++) {
+            imm += s_imm[i].base != NULL;
+            gimm += s_gimm[i].base != NULL;
+        }
+        PLOG_I("gxstats   vsh blocks: vertex segs %lu hold %lu KB (in use now %lu KB, peak %lu KB, peak requested in a frame %lu KB) | "
+               "index segs %lu hold %lu KB (in use now %lu KB, peak %lu KB, peak requested in a frame %lu KB) | imm chunks %lu "
+               "gimm chunks %lu (x %lu KB) | freed idle so far %lu blocks %lu KB",
+               (unsigned long)nblk[0], (unsigned long)(held[0] >> 10), (unsigned long)(s_used_b[0] >> 10),
+               (unsigned long)(s_usedpk_b[0] >> 10), (unsigned long)(s_reqpk_b[0] >> 10), (unsigned long)nblk[1],
+               (unsigned long)(held[1] >> 10), (unsigned long)(s_used_b[1] >> 10), (unsigned long)(s_usedpk_b[1] >> 10),
+               (unsigned long)(s_reqpk_b[1] >> 10), (unsigned long)imm, (unsigned long)gimm,
+               (unsigned long)((IMM_CHUNK_VERTS * s_imm_stride) >> 10), (unsigned long)s_trimmed, (unsigned long)s_trimmed_kb);
+        s_usedpk_b[0] = s_used_b[0];
+        s_usedpk_b[1] = s_used_b[1];
+        s_reqpk_b[0] = s_reqpk_b[1] = 0;
+    }
     /* since boot: CPU-path draws by reason (a census over a sweep: which features the game uses at all) */
     static u64 total[GXV_R_COUNT];
     n = 0;

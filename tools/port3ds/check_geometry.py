@@ -21,6 +21,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
@@ -65,10 +68,12 @@ def elf_read(d, loads, addr, size):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--elf", required=True, type=Path, help="port ELF built before the arrays left the sources")
-    ap.add_argument("--iso", type=Path, default=gen_disc_data.REPO / "iso" / "game.iso")
+    ap.add_argument("--iso", type=Path, help="default: the disc found by header (discfind.py)")
     ap.add_argument("--version", default="G8ME01")
     ap.add_argument("--nm", default=NM)
     args = ap.parse_args()
+    if args.iso is None:
+        args.iso = discfind.default_iso(args.version)
 
     cfg = gen_disc_data.REPO / "config" / args.version
     all_syms = gen_disc_data.symbols_all(cfg / "symbols.txt")

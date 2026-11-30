@@ -45,6 +45,7 @@
 #include "gx_bigmem.h"
 #include "gx_internal.h"
 #include "gx_lobj.h"
+#include "plat/job.h"
 #include "plat/memstable.h"
 #include "plat/plat.h"
 
@@ -56,7 +57,8 @@
 #define DLC_DYNAMIC_AFTER 4
 #define DLC_MAX_RANGES 12
 
-enum { E_FREE = 0, E_BUILT, E_NOCACHE, E_DYNAMIC };
+/* E_PENDING (dlcjob): built by a job; drawn uncached (the plain decode) until installed at a frame end */
+enum { E_FREE = 0, E_BUILT, E_NOCACHE, E_DYNAMIC, E_PENDING };
 
 typedef GxDlcDraw DlcDraw;
 
@@ -81,6 +83,7 @@ typedef struct {
     u8 changes;    /* times the content was found changed */
     u8 fmt_mask;   /* vertex formats the list uses */
     u8 nranges;
+    u8 cstride;    /* dlcblob: bytes of one compact vertex (0: GxVertex as is) */
     u16 ndraws;
     u32 nverts;
     u32 last_frame;
@@ -101,6 +104,7 @@ typedef struct {
     u16 bat_head;     /* gxbatch: chain of the batches that start with this entry (index + 1) */
     u16 bat;          /* gxbatch: a batch that holds this entry (index + 1): while it is in use the entry is too */
     u16 sdl;          /* gxsdl: the slot of the list's pre-decoded state calls (index + 1), a hint checked on use */
+    u16 jrec;         /* dlcjob: the entry's job record while E_PENDING (half << 12 | index, + 1), else 0 */
 } DlcEntry;
 
 static DlcEntry* s_e; /* DLC_ENTRIES, heap (gx_bigmem.h) */
@@ -117,6 +121,9 @@ static int s_trust;         /* switch gxtrust (default 1): skip the hashes of en
 static u32 s_scribble_at;   /* switch gxscribble=N: at frame N, change a byte of a trusted array without telling the registry */
 static const DlcEntry* s_scribbled;
 static u32 s_budget;
+static int s_blob; /* switch dlcblob: 1 compact vertices in the entry blobs, 2 also checks every expansion */
+static GxVertex* s_exp;
+static u32 s_exp_cap, s_blob_err, s_blob_built, s_blob_full_bytes, s_blob_comp_bytes;
 static u32 s_spread; /* switch dlspread=N (default 0: off): at most N new entries are built per frame; the other lists draw uncached that frame */
 static u32 s_used_bytes, s_live;
 
@@ -124,7 +131,10 @@ static u32 s_used_bytes, s_live;
 int gx_dlc_capturing;
 u16* gx_dlc_idx; /* GX_DLC_IDX_CAP, heap */
 u32 gx_dlc_nidx;
-static GxVertex* s_cap_v; /* DLC_CAP_VERTS, heap */
+static GxVertex* s_cap_buf; /* DLC_CAP_VERTS, heap */
+static GxVertex* s_cap_v;   /* where the capture goes: s_cap_buf, or (dlcjob) the staging half */
+static u32 s_cap_room = DLC_CAP_VERTS; /* vertices that fit at s_cap_v */
+static int s_cap_jobbed;    /* dlcjob: the capture is in the staging half */
 static DlcDraw s_cap_d[DLC_CAP_DRAWS];
 static u32 s_cap_nv, s_cap_nd;
 static u8 s_cap_fmt_mask;
@@ -139,6 +149,7 @@ static u32 s_cap_epoch;         /* the registry's epoch when the decode began */
 static struct {
     u32 calls, hits, built, changed, variant, nocache, dynamic_calls, too_big, sparse, evicted, alloc_fail;
     u32 deferred; /* dlspread: builds left for a later frame */
+    u32 pending;  /* dlcjob: calls of an entry a job builds (drawn uncached) */
     u32 relinks; /* lru_skip_batched: entries moved back to the front */
     u32 hit_verts;
     u32 verified, mismatched, full;
@@ -149,17 +160,27 @@ static inline DlcEntry* E(u16 i) { return i ? &s_e[i - 1] : NULL; }
 static inline u16 IDX(const DlcEntry* e) { return (u16)(e - s_e + 1); }
 
 /* gxbatch (below) */
-static int s_bat_on;        /* switch gxbatch: 0 off, 1 on, 2 verify */
+static int s_bat_on;        /* 0 off (no cache, gxscribble, gxthread=3, no memory), 1 on, 2 verify (gxbatch=2) */
 static u32 s_dlc_epoch = 1; /* bumped whenever any entry's gen is */
 static void bat_kill_chain(DlcEntry* e);
 static void bat_init(void);
 static int bat_open_chain(DlcEntry* e);
 static void bat_log(u32 frames);
+/* dlcjob (below) */
+static int s_job;
+static void dlcj_init(void);
+static void dlcj_forget(DlcEntry* e);
+static void dlcj_cap_begin(void);
+static void dlcj_cap_spill(void);
+static int dlcj_take(DlcEntry* e, const GxState* st);
 static u32 s_bat_log_every, s_bat_log_frames; /* the gxbatch line every gxthreadstats (or gxstats) frames */
 
 /* Frees an entry's decoded vertices and its stream (whose vertices the GPU
  * may still read: gx_vsh_stream_free holds them for the frames in flight). */
 static void free_blob(DlcEntry* e) {
+    if (e->jrec) {
+        dlcj_forget(e); /* its job is done (joined) or will skip it: the blob can go */
+    }
     e->gen++;
     s_dlc_epoch++;
     if (e->bat_head) {
@@ -192,9 +213,14 @@ static void init(void) {
     }
     s_e = gx_big_alloc("gxcache entries", sizeof(DlcEntry) * DLC_ENTRIES);
     gx_dlc_idx = gx_big_alloc("gxcache indices", sizeof(u16) * GX_DLC_IDX_CAP);
-    s_cap_v = gx_big_alloc("gxcache capture", sizeof(GxVertex) * DLC_CAP_VERTS);
+    s_cap_buf = gx_big_alloc("gxcache capture", sizeof(GxVertex) * DLC_CAP_VERTS);
+    s_cap_v = s_cap_buf;
     s_budget = (u32)plat_switch_int("gxcachekb", 8192) * 1024u;
     s_trust = plat_switch_int("gxtrust", 1) != 0;
+    s_blob = plat_switch_int("dlcblob", 0);
+    if (s_blob < 0 || s_blob > 2) {
+        s_blob = 0;
+    }
     s_scribble_at = (u32)plat_switch_int("gxscribble", 0);
     s_spread = (u32)plat_switch_int("dlspread", 0);
     s_lobj = s_enabled > 0 && gx_lobj_switch();
@@ -211,6 +237,7 @@ static void init(void) {
     PLOG_I("gxcache: %s, budget %lu KB, %d entries, trust %d", s_enabled == 2 ? "verify" : s_enabled ? "on" : "off",
            (unsigned long)(s_budget / 1024), DLC_ENTRIES, s_trust);
     bat_init();
+    dlcj_init();
 }
 
 int gx_dlcache_enabled(void) {
@@ -302,7 +329,8 @@ static void entry_drop(DlcEntry* e) {
  * over a cyclic working set larger than itself never hits). */
 static int evictable(const DlcEntry* e) {
     /* a batch draws its members without stamping them: a member of a recently used batch is in use */
-    return e != NULL && gx_perf_frame_no() - e->last_frame > 1 && !(e->bat && gx_batch_recent(e->bat));
+    return e != NULL && gx_perf_frame_no() - e->last_frame > 1 && !(e->bat && gx_batch_recent(e->bat)) &&
+           e->state != E_PENDING; /* dlcjob: a job writes its blob */
 }
 
 /* gxbatch: a batch's draws do not move its members in the LRU list or stamp them, so the tail can be an entry
@@ -372,11 +400,127 @@ static DlcEntry* entry_new(const void* list, u32 nbytes) {
 static inline DlcDraw* e_draws(const DlcEntry* e) { return (DlcDraw*)e->blob; }
 static inline DlcRange* e_ranges(const DlcEntry* e) { return (DlcRange*)(e_draws(e) + e->ndraws); }
 static inline GxAttrFmt* e_vat(const DlcEntry* e) { return (GxAttrFmt*)(e_ranges(e) + e->nranges); }
-static inline GxVertex* e_verts(const DlcEntry* e) {
+static inline u8* e_vbase(const DlcEntry* e) {
     uintptr_t p = (uintptr_t)(e_vat(e) + (u32)__builtin_popcount(e->fmt_mask) * GX_VA_MAX_ATTR);
-    return (GxVertex*)((p + 7) & ~(uintptr_t)7);
+    return (u8*)((p + 7) & ~(uintptr_t)7);
 }
-static inline u16* e_idx(const DlcEntry* e) { return (u16*)(e_verts(e) + e->nverts); }
+static inline u16* e_idx(const DlcEntry* e) {
+    return (u16*)(e_vbase(e) + e->nverts * (e->cstride ? (u32)e->cstride : (u32)sizeof(GxVertex)));
+}
+
+/* ---- Compact vertices (switch dlcblob=1) ----
+ * Only the attributes the vertex description has, as the exact decoded values; the rest of a GxVertex is
+ * what read_vertex gives an absent attribute (zero tex, white colour, the entry's matrix indices), so the
+ * expansion equals the decode. Order: pos f32[3], nrm f32[3], tex f32[2] per present coordinate, colour (4)
+ * per present colour, pnmtx, texmtx per present index, padded to 4 bytes. */
+
+typedef struct {
+    u8 nrm, pn;
+    s8 tex[8], clr[2], tm[8];
+    u8 o_nrm, o_pn;
+    u8 o_tex[8], o_clr[2], o_tm[8];
+    u8 stride;
+} CvLay;
+
+static void cv_layout(const u8* desc, CvLay* L) {
+    u32 off = 12;
+    L->nrm = desc[GX_VA_NRM] != GX_NONE || desc[GX_VA_NBT] != GX_NONE;
+    L->o_nrm = (u8)off;
+    off += L->nrm ? 12 : 0;
+    for (int t = 0; t < 8; t++) {
+        L->tex[t] = desc[GX_VA_TEX0 + t] != GX_NONE;
+        L->o_tex[t] = (u8)off;
+        off += L->tex[t] ? 8 : 0;
+    }
+    for (int c = 0; c < 2; c++) {
+        L->clr[c] = desc[GX_VA_CLR0 + c] != GX_NONE;
+        L->o_clr[c] = (u8)off;
+        off += L->clr[c] ? 4 : 0;
+    }
+    L->pn = desc[GX_VA_PNMTXIDX] != GX_NONE;
+    L->o_pn = (u8)off;
+    off += L->pn;
+    for (int t = 0; t < 8; t++) {
+        L->tm[t] = desc[GX_VA_TEX0MTXIDX + t] != GX_NONE;
+        L->o_tm[t] = (u8)off;
+        off += L->tm[t];
+    }
+    L->stride = (u8)((off + 3) & ~3u);
+}
+
+static void cv_pack(const CvLay* L, const GxVertex* v, u32 n, u8* out) {
+    for (u32 i = 0; i < n; i++, v++, out += L->stride) {
+        memcpy(out, v->pos, 12);
+        if (L->nrm) {
+            memcpy(out + L->o_nrm, v->nrm, 12);
+        }
+        for (int t = 0; t < 8; t++) {
+            if (L->tex[t]) {
+                memcpy(out + L->o_tex[t], v->tex[t], 8);
+            }
+        }
+        for (int c = 0; c < 2; c++) {
+            if (L->clr[c]) {
+                memcpy(out + L->o_clr[c], &v->clr[c], 4);
+            }
+        }
+        if (L->pn) {
+            out[L->o_pn] = v->pnmtx;
+        }
+        for (int t = 0; t < 8; t++) {
+            if (L->tm[t]) {
+                out[L->o_tm[t]] = v->texmtx[t];
+            }
+        }
+    }
+}
+
+/* The entry's vertices as GxVertex, in a scratch buffer valid until the next call. */
+static const GxVertex* e_verts(const DlcEntry* e) {
+    if (e->cstride == 0) {
+        return (const GxVertex*)e_vbase(e);
+    }
+    if (e->nverts > s_exp_cap) {
+        free(s_exp);
+        s_exp_cap = (e->nverts + 255) & ~255u;
+        s_exp = malloc(sizeof(GxVertex) * s_exp_cap);
+        if (s_exp == NULL) {
+            s_exp_cap = 0;
+            PLOG_E("gxcache: dlcblob scratch alloc failed");
+            return NULL;
+        }
+    }
+    CvLay L;
+    cv_layout(e->vtx_desc, &L);
+    const u8* in = e_vbase(e);
+    GxVertex* o = s_exp;
+    for (u32 i = 0; i < e->nverts; i++, o++, in += L.stride) {
+        memcpy(o->pos, in, 12);
+        if (L.nrm) {
+            memcpy(o->nrm, in + L.o_nrm, 12);
+        } else {
+            memset(o->nrm, 0, 12);
+        }
+        o->has_nrm = L.nrm;
+        o->pnmtx = L.pn ? in[L.o_pn] : e->cur_pnmtx;
+        for (int t = 0; t < 8; t++) {
+            o->texmtx[t] = L.tm[t] ? in[L.o_tm[t]] : e->cur_texmtx[t];
+            if (L.tex[t]) {
+                memcpy(o->tex[t], in + L.o_tex[t], 8);
+            } else {
+                o->tex[t][0] = o->tex[t][1] = 0.0f;
+            }
+        }
+        for (int c = 0; c < 2; c++) {
+            if (L.clr[c]) {
+                memcpy(&o->clr[c], in + L.o_clr[c], 4);
+            } else {
+                o->clr[c] = (GXColor){255, 255, 255, 255};
+            }
+        }
+    }
+    return s_exp;
+}
 
 /* Hash of the array elements the list reads: for each vertex, each indexed
  * attribute's element at its recorded index. Only what the decode read is
@@ -559,6 +703,17 @@ static inline __attribute__((always_inline)) int call_slow_body(const GxState* s
             lru_front(e);
             goto decode_plain;
         }
+        if (e->state == E_PENDING) {
+            if (!same_state_full(st, e)) {
+                continue;
+            }
+            /* dlcjob: its entry is being built; drawn by the plain decode meanwhile (what a miss draws) */
+            s_st.pending++;
+            e->last_frame = frame;
+            lru_unlink(e);
+            lru_front(e);
+            goto decode_plain;
+        }
         if (e->state == E_DYNAMIC) {
             s_st.dynamic_calls++;
             e->last_frame = frame;
@@ -609,6 +764,9 @@ static inline __attribute__((always_inline)) int call_slow_body(const GxState* s
                 s_cap_nv = s_cap_nd = 0;
                 s_cap_fmt_mask = 0;
                 s_cap_abort = 0;
+                s_cap_v = s_cap_buf;
+                s_cap_room = DLC_CAP_VERTS;
+                s_cap_jobbed = 0;
                 gx_dlc_nidx = 0;
                 gx_dlc_capturing = 1;
                 goto decode_plain;
@@ -620,7 +778,9 @@ static inline __attribute__((always_inline)) int call_slow_body(const GxState* s
                 /* the pass group decides: the shader draws the stream, or the CPU replays as before */
                 gx_vsh_rec_hint = &e->vsh_rec;
                 gx_bbx_hint = &e->bbx;
-                if (gx_draw_vsh(e->vsh, e->vsh_reason, e->list, e->nbytes, e->nverts, e_verts(e), e_draws(e), e->ndraws)) {
+                /* the vertices are read only for a bounding-box query; a compact entry expands them then */
+                const GxVertex* ev = e->cstride == 0 || gx_bbox_active || gx_opt_vshbbox == 2 ? e_verts(e) : NULL;
+                if (gx_draw_vsh(e->vsh, e->vsh_reason, e->list, e->nbytes, e->nverts, ev, e_draws(e), e->ndraws)) {
                     if (gx_perf_on > 0) {
                         gx_perf.dl_verts += e->nverts;
                     }
@@ -679,6 +839,9 @@ static inline __attribute__((always_inline)) int call_slow_body(const GxState* s
     s_cap_nv = s_cap_nd = 0;
     s_cap_fmt_mask = 0;
     s_cap_abort = 0;
+    if (s_job) {
+        dlcj_cap_begin();
+    }
     gx_dlc_nidx = 0;
 decode_plain:
     if (s_lobj && first != 0) {
@@ -814,15 +977,17 @@ static inline BatMember* b_members(const Batch* b) { return (BatMember*)b->blob;
 static inline BatDraw* b_draws(const Batch* b) { return (BatDraw*)(b_members(b) + b->n); }
 static inline GxAttrFmt* b_vat(const Batch* b) { return (GxAttrFmt*)(b_draws(b) + b->ndraws); }
 
+#define BAT_INDEX_KB 512u /* the index pool in linear memory */
+
 static void bat_init(void) {
-    s_bat_on = plat_switch_int("gxbatch", 1);
-    if (s_bat_on < 0 || s_bat_on > 2 || s_enabled != 1 || s_scribble_at != 0 || plat_switch_int("gxthread", 0) == 3) {
+    if (s_enabled != 1 || s_scribble_at != 0 || plat_switch_int("gxthread", 0) == 3) {
         s_bat_on = 0;
-    }
-    if (!s_bat_on) {
         return;
     }
-    u32 kb = (u32)plat_switch_int("gxbatchkb", 512);
+    /* gxbatch=2: the verify, kept as a gate of gxlobj and nmap (docs/PORT_3DS_SWITCHES.md); Debug mode only, as every
+     * switch. No other value of gxbatch is read since R1. */
+    s_bat_on = plat_switch_int("gxbatch", 1) == 2 ? 2 : 1;
+    const u32 kb = BAT_INDEX_KB;
     s_ix_cap = kb * 1024u / sizeof(u16);
     s_ix = plat_gpu_stream_alloc(s_ix_cap * sizeof(u16));
     if (s_ix != NULL) {
@@ -1655,6 +1820,9 @@ GxVertex* gx_dlc_cap_reserve(u8 fmt, u32 n) {
         }
         return NULL;
     }
+    if (s_cap_nv + n > s_cap_room) {
+        dlcj_cap_spill(); /* dlcjob: the staging half is full: the rest of the capture goes the old way */
+    }
     s_cap_fmt_mask |= (u8)(1u << (fmt & 7));
     return &s_cap_v[s_cap_nv];
 }
@@ -1882,7 +2050,15 @@ void gx_dlc_cap_finish(const GxState* st, u32 kind) {
     u32 nfmt = (u32)__builtin_popcount(s_cap_fmt_mask);
     u32 head = s_cap_nd * sizeof(DlcDraw) + nr * sizeof(DlcRange) + nfmt * sizeof(st->vat[0]);
     head = (head + 7) & ~7u;
-    u32 total = head + s_cap_nv * sizeof(GxVertex) + s_cap_nv * nr * sizeof(u16) + 8;
+    CvLay lay;
+    u32 vbytes = sizeof(GxVertex);
+    if (s_blob) {
+        cv_layout(st->vtx_desc, &lay);
+        vbytes = lay.stride;
+    }
+    u32 total = head + s_cap_nv * vbytes + s_cap_nv * nr * sizeof(u16) + 8;
+    s_blob_full_bytes += s_cap_nv * (u32)sizeof(GxVertex);
+    s_blob_comp_bytes += s_cap_nv * vbytes;
     if (total > s_budget / 4) {
         s_st.too_big++;
         if (e != NULL) {
@@ -1942,7 +2118,28 @@ void gx_dlc_cap_finish(const GxState* st, u32 kind) {
             v += GX_VA_MAX_ATTR;
         }
     }
-    memcpy(e_verts(e), s_cap_v, s_cap_nv * sizeof(GxVertex));
+    e->cstride = s_blob ? lay.stride : 0;
+    int jobbed = 0; /* dlcjob (never with dlcblob): the job copies the vertices */
+    if (s_blob) {
+        cv_pack(&lay, s_cap_v, s_cap_nv, e_vbase(e));
+        s_blob_built++;
+        if (s_blob == 2) {
+            const GxVertex* x = e_verts(e);
+            for (u32 i = 0; x != NULL && i < s_cap_nv; i++) {
+                if (!same_vertex(&x[i], &s_cap_v[i])) {
+                    if (s_blob_err++ == 0) {
+                        PLOG_W("gxcache: dlcblob vertex %lu of list %p expands differently", (unsigned long)i, e->list);
+                    }
+                    break;
+                }
+            }
+        }
+    } else {
+        jobbed = s_cap_jobbed && dlcj_take(e, st);
+        if (!jobbed) {
+            memcpy(e_vbase(e), s_cap_v, s_cap_nv * sizeof(GxVertex));
+        }
+    }
     memcpy(e_idx(e), gx_dlc_idx, s_cap_nv * nr * sizeof(u16));
     e->arr_hash = nr ? gather_hash(ranges, nr, gx_dlc_idx, s_cap_nv) : 0;
     lru_unlink(e);
@@ -1955,19 +2152,307 @@ void gx_dlc_cap_finish(const GxState* st, u32 kind) {
     }
     e->vsh = NULL;
     e->vsh_reason = 0;
+    if (jobbed) {
+        e->state = E_PENDING; /* the job copies the vertices and makes the stream; installed at a frame end */
+        goto out;
+    }
     if (gx_vsh_on) {
-        e->vsh = gx_vsh_stream_build(e_verts(e), e->nverts, e_draws(e), e->ndraws, st->vtx_desc,
+        e->vsh = gx_vsh_stream_build(s_cap_v, e->nverts, e_draws(e), e->ndraws, st->vtx_desc,
                                      (const GxAttrFmt(*)[GX_VA_MAX_ATTR])e_vat(e), e->fmt_mask, &e->vsh_reason);
         if (e->vsh != NULL) {
             s_used_bytes += e->vsh->bytes;
         }
     }
     if (gx_perf_on > 0 && sizeof(GxVertex) % sizeof(f32) == 0) {
-        exactness(e_verts(e), e->nverts, st->vtx_desc[GX_VA_TEX0] != GX_NONE);
+        exactness(s_cap_v, e->nverts, st->vtx_desc[GX_VA_TEX0] != GX_NONE);
     }
 out:
     if (gx_perf_on > 0) {
         gx_perf.t_cache += plat_ticks() - t0;
+    }
+}
+
+/* ---- dlcjob: entry builds on the job workers (switch dlcjob, default 0; PORT_3DS_GX_PERF.md "dlcjob") ----
+ *
+ * A first-seen list is decoded and drawn as before (the plain decode: the picture of a miss), but its capture
+ * goes into this frame's staging half instead of s_cap_buf. At the list's end the game thread does what reads
+ * game memory or the cache's tables (ranges, eviction, the entry, its blob, the index copy, the array hash, the
+ * trust request: all at the same moment as with dlcjob=0) and leaves the entry E_PENDING; the bulk (the vertex
+ * copy into the blob, the stream's layout and exactness, its vertex bytes and triangle indices) is a job's. At
+ * the frame's end the jobs of the frame are submitted; at the next frame's end they are joined (a job the worker
+ * has not started runs on the joining thread) and their entries installed: stream memory taken in the same
+ * order as gx_vsh_stream_build, the bytes copied, E_BUILT. Until then a call of the list draws the plain
+ * decode (dlspread's rule: a miss and a hit draw the same picture). Under determ the install frame is fixed.
+ *
+ * Jobs touch only their records, the staging half and the blob the game thread gave them; no allocation, no
+ * GPU call, no game memory. A pending entry is never evicted; if its blob must go anyway (free_blob), the
+ * half's jobs are joined first.
+ *
+ * dlcjob=2: at the install the game thread makes the entry again the old way (vertices from the capture, the
+ * stream's layout and bytes) and compares it with the job's, byte for byte (`dlcjob:` line, mismatched). */
+#define DLCJ_RECS 2048 /* per half (dlspread 1500 a frame fits); the index fits 12 bits of jrec */
+#define DLCJ_JOBS 8    /* jobs per frame (the ring holds 64) */
+
+typedef struct {
+    DlcEntry* e;          /* NULL: the entry went before the install (the job skips it) */
+    const GxVertex* src;  /* the capture, in the staging half */
+    GxVertex* dst;        /* the blob's vertices */
+    const GxDlcDraw* d;   /* the blob's draws */
+    const GxAttrFmt* vat; /* the blob's attribute formats */
+    u8* out;              /* the stream's vertex bytes (nv x max stride), in the staging half */
+    u16* ix;              /* its triangle indices from vertex 0 (3 x nv), in the staging half */
+    u32 nv, nd;
+    u8 fmt_mask, vsh;
+    u8 vtx_desc[GX_VA_MAX_ATTR];
+    u32 why; /* written by the job */
+    GxVshPrep prep;
+} DlcJob;
+
+typedef struct {
+    u8* base;
+    u32 cap, used;
+    DlcJob* rec; /* DLCJ_RECS */
+    u32 nrec;
+    PlatJob h[DLCJ_JOBS];
+    u32 njobs; /* submitted, not joined */
+} DlcHalf;
+
+typedef struct {
+    u32 half, begin, end;
+} DlcJobArg;
+
+static DlcHalf s_jh[2];
+static DlcJobArg s_jarg[2][DLCJ_JOBS];
+static u32 s_jcur;       /* the half this frame captures into */
+static u32 s_jmax_stride; /* the widest stream vertex */
+static u8* s_jref;        /* dlcjob=2: the old way's stream bytes and indices */
+static struct {
+    u32 queued, installed, spilled, no_room, forgotten, joins_forced, verified, mismatched;
+    u64 install_ticks;
+} s_jst;
+
+static void dlcj_init(void) {
+    s_job = s_enabled > 0 ? plat_switch_int("dlcjob", 0) : 0;
+    if (s_job < 0 || s_job > 2) {
+        s_job = 1;
+    }
+    if (s_job && s_blob) {
+        PLOG_W("dlcjob: off (the jobs copy full GxVertex records; dlcblob packs them)");
+        s_job = 0;
+    }
+    if (!s_job) {
+        return;
+    }
+    int32_t off[6];
+    s_jmax_stride = plat_vsh_layout_n(0, 3, 0, 1, off); /* floats, three slots, the normal */
+    u32 kb = (u32)plat_switch_int("dlcjobkb", 1536);
+    kb = kb < 256 ? 256 : kb;
+    for (u32 h = 0; h < 2; h++) {
+        s_jh[h].cap = kb * 1024u;
+        s_jh[h].base = gx_big_alloc(h ? "dlcjob staging 1" : "dlcjob staging 0", s_jh[h].cap);
+        s_jh[h].rec = gx_big_alloc(h ? "dlcjob records 1" : "dlcjob records 0", sizeof(DlcJob) * DLCJ_RECS);
+    }
+    if (s_job == 2) {
+        s_jref = gx_big_alloc("dlcjob verify", DLC_CAP_VERTS * (s_jmax_stride + 3 * sizeof(u16)));
+    }
+    PLOG_I("dlcjob: %s, staging 2 x %lu KB, %d records a half, %lu workers", s_job == 2 ? "verify" : "on",
+           (unsigned long)kb, DLCJ_RECS, (unsigned long)plat_job_workers());
+}
+
+static inline u32 dlcj_align(u32 n) { return (n + 7) & ~7u; }
+
+/* A new capture: into the staging half when it has room for some vertices. */
+static void dlcj_cap_begin(void) {
+    DlcHalf* h = &s_jh[s_jcur];
+    u32 room = h->cap - h->used;
+    if (h->nrec < DLCJ_RECS && room >= 64 * sizeof(GxVertex)) {
+        s_cap_v = (GxVertex*)(h->base + h->used);
+        u32 n = room / (u32)sizeof(GxVertex);
+        s_cap_room = n < DLC_CAP_VERTS ? n : DLC_CAP_VERTS;
+        s_cap_jobbed = 1;
+    } else {
+        s_cap_v = s_cap_buf;
+        s_cap_room = DLC_CAP_VERTS;
+        s_cap_jobbed = 0;
+        s_jst.no_room++;
+    }
+}
+
+/* The staging half cannot hold the rest: the capture moves to s_cap_buf (and is built the old way). */
+static void dlcj_cap_spill(void) {
+    memcpy(s_cap_buf, s_cap_v, s_cap_nv * sizeof(GxVertex));
+    s_cap_v = s_cap_buf;
+    s_cap_room = DLC_CAP_VERTS;
+    s_cap_jobbed = 0;
+    s_jst.spilled++;
+}
+
+/* The finished capture of entry e (blob header written) becomes a job record. 0: no room (built the old way). */
+static int dlcj_take(DlcEntry* e, const GxState* st) {
+    DlcHalf* h = &s_jh[s_jcur];
+    u32 nv = e->nverts;
+    u32 vbytes = dlcj_align(nv * (u32)sizeof(GxVertex));
+    u32 obytes = dlcj_align(nv * s_jmax_stride);
+    u32 ibytes = dlcj_align(3 * nv * (u32)sizeof(u16));
+    if ((const u8*)s_cap_v != h->base + h->used || h->nrec >= DLCJ_RECS || h->used + vbytes + obytes + ibytes > h->cap) {
+        s_jst.no_room++;
+        return 0;
+    }
+    DlcJob* r = &h->rec[h->nrec];
+    r->e = e;
+    r->src = s_cap_v;
+    r->dst = (GxVertex*)e_vbase(e); /* full records: dlcjob is off with dlcblob */
+    r->d = e_draws(e);
+    r->vat = e_vat(e);
+    r->out = h->base + h->used + vbytes;
+    r->ix = (u16*)(r->out + obytes);
+    r->nv = nv;
+    r->nd = e->ndraws;
+    r->fmt_mask = e->fmt_mask;
+    r->vsh = (u8)(gx_vsh_on != 0);
+    memcpy(r->vtx_desc, st->vtx_desc, sizeof(r->vtx_desc));
+    r->why = 0;
+    h->used += vbytes + obytes + ibytes;
+    e->jrec = (u16)((s_jcur << 12 | h->nrec) + 1);
+    h->nrec++;
+    s_jst.queued++;
+    return 1;
+}
+
+static void dlcj_build(DlcJob* r) {
+    memcpy(r->dst, r->src, r->nv * sizeof(GxVertex));
+    if (!r->vsh) {
+        return;
+    }
+    r->why = gx_vsh_stream_prep(r->src, r->nv, r->d, r->nd, r->vtx_desc, (const GxAttrFmt(*)[GX_VA_MAX_ATTR])r->vat,
+                                r->fmt_mask, &r->prep);
+    if (r->why == 0) {
+        gx_vsh_stream_fill(&r->prep, r->src, r->nv, r->d, r->nd, r->out, r->ix, 0);
+    }
+}
+
+static void dlcj_run(void* arg) {
+    const DlcJobArg* a = arg;
+    DlcJob* rec = s_jh[a->half].rec;
+    for (u32 i = a->begin; i < a->end; i++) {
+        if (rec[i].e != NULL) {
+            dlcj_build(&rec[i]);
+        }
+    }
+}
+
+static void dlcj_join(u32 half) {
+    DlcHalf* h = &s_jh[half];
+    if (h->njobs != 0) {
+        plat_job_join_all(h->h, h->njobs);
+        h->njobs = 0;
+    }
+}
+
+static void dlcj_forget(DlcEntry* e) {
+    u32 half = (u32)(e->jrec - 1) >> 12, i = (u32)(e->jrec - 1) & 0xFFF;
+    if (s_jh[half].njobs != 0) {
+        s_jst.joins_forced++;
+        dlcj_join(half); /* a job may be writing the blob */
+    }
+    s_jh[half].rec[i].e = NULL;
+    e->jrec = 0;
+    s_jst.forgotten++;
+}
+
+/* dlcjob=2: the entry made the old way from the same capture, compared with the job's. */
+static void dlcj_verify(const DlcJob* r, const DlcEntry* e) {
+    s_jst.verified++;
+    int bad = memcmp(e_verts(e), r->src, r->nv * sizeof(GxVertex)) != 0;
+    if (r->vsh) {
+        GxVshPrep p;
+        u32 why = gx_vsh_stream_prep(r->src, r->nv, e_draws(e), e->ndraws, e->vtx_desc,
+                                     (const GxAttrFmt(*)[GX_VA_MAX_ATTR])e_vat(e), e->fmt_mask, &p);
+        bad |= why != r->why;
+        if (!bad && why == 0) {
+            const GxVshPrep* q = &r->prep;
+            bad |= p.posk != q->posk || p.nslots != q->nslots || p.nrm != q->nrm || p.stride != q->stride ||
+                   p.layout != q->layout || p.nidx != q->nidx || memcmp(p.attr_slot, q->attr_slot, 8) != 0 ||
+                   memcmp(p.off, q->off, sizeof(p.off)) != 0;
+            for (u32 k = 0; !bad && k < p.nslots; k++) {
+                bad |= p.sk[k] != q->sk[k] || p.slot_attr[k] != q->slot_attr[k];
+            }
+            if (!bad) {
+                u8* ob = s_jref;
+                u16* ib = (u16*)(s_jref + r->nv * s_jmax_stride);
+                gx_vsh_stream_fill(&p, r->src, r->nv, e_draws(e), e->ndraws, ob, ib, 0);
+                bad |= memcmp(ob, r->out, r->nv * p.stride) != 0 || memcmp(ib, r->ix, p.nidx * sizeof(u16)) != 0;
+                const GxVshStream* s = e->vsh;
+                if (!bad && s != NULL) {
+                    /* what the install placed: the same bytes, the indices from the segment's first vertex */
+                    const u8* sv = (const u8*)gx_vsh_stream_base(s) + s->first * p.stride;
+                    const u16* si = s->lidx != NULL ? s->lidx : s->idx;
+                    bad |= memcmp(sv, ob, r->nv * p.stride) != 0;
+                    for (u32 i = 0; !bad && i < p.nidx; i++) {
+                        bad |= si[i] != (u16)(ib[i] + s->first);
+                    }
+                    bad |= s->layout != p.layout || s->nidx != p.nidx || s->nverts != r->nv;
+                }
+            }
+        }
+    }
+    if (bad && s_jst.mismatched++ == 0) {
+        PLOG_W("dlcjob: entry of list %p (%lu bytes) differs from the old build", e->list, (unsigned long)e->nbytes);
+    }
+}
+
+static void dlcj_install(u32 half) {
+    DlcHalf* h = &s_jh[half];
+    for (u32 i = 0; i < h->nrec; i++) {
+        DlcJob* r = &h->rec[i];
+        DlcEntry* e = r->e;
+        if (e == NULL) {
+            continue;
+        }
+        e->jrec = 0;
+        e->state = E_BUILT;
+        if (r->vsh) {
+            e->vsh = gx_vsh_stream_place(&r->prep, r->why, r->nv, r->out, r->ix, &e->vsh_reason);
+            if (e->vsh != NULL) {
+                s_used_bytes += e->vsh->bytes;
+            }
+        }
+        if (s_job == 2) {
+            dlcj_verify(r, e);
+        }
+        if (gx_perf_on > 0 && sizeof(GxVertex) % sizeof(f32) == 0) {
+            exactness(e_verts(e), e->nverts, e->vtx_desc[GX_VA_TEX0] != GX_NONE);
+        }
+        s_jst.installed++;
+    }
+    h->nrec = 0;
+    h->used = 0;
+}
+
+/* Frame end: last frame's jobs joined and installed, this frame's submitted, the halves swap. */
+static void dlcj_frame(void) {
+    u64 t0 = plat_ticks();
+    u32 prev = s_jcur ^ 1;
+    dlcj_join(prev);
+    dlcj_install(prev);
+    DlcHalf* h = &s_jh[s_jcur];
+    if (h->nrec != 0) {
+        u32 per = (h->nrec + DLCJ_JOBS - 1) / DLCJ_JOBS; /* a constant divisor: a shift */
+        u32 b = 0;
+        h->njobs = 0;
+        while (b < h->nrec) {
+            u32 e = b + per < h->nrec ? b + per : h->nrec;
+            DlcJobArg* a = &s_jarg[s_jcur][h->njobs];
+            *a = (DlcJobArg){s_jcur, b, e};
+            h->h[h->njobs++] = plat_job_submit(dlcj_run, a);
+            b = e;
+        }
+    }
+    s_jcur = prev;
+    u64 dt = plat_ticks() - t0;
+    s_jst.install_ticks += dt;
+    if (gx_perf_on > 0) {
+        gx_perf.t_cache += dt;
     }
 }
 
@@ -2073,6 +2558,9 @@ static void lobj_check(void) {
 }
 
 void gx_dlcache_frame(void) {
+    if (s_job) {
+        dlcj_frame();
+    }
     if (s_lobj == 2 && (++s_lobj_frames & 63) == 0) {
         lobj_check();
     }
@@ -2118,6 +2606,11 @@ void gx_dlcache_log(u32 frames) {
            (unsigned long)(a->relinks / f), (unsigned long)(a->deferred / f),
            (unsigned long)s_live, (unsigned long)(s_used_bytes / 1024),
            (unsigned long)(s_budget / 1024));
+    if (s_blob) {
+        PLOG_I("gxstats   dlcblob=%d: %lu entries built compact, vertices %lu KB instead of %lu KB, %lu expansion errors",
+               s_blob, (unsigned long)s_blob_built, (unsigned long)(s_blob_comp_bytes / 1024),
+               (unsigned long)(s_blob_full_bytes / 1024), (unsigned long)s_blob_err);
+    }
     PlatMemStableStats ms;
     plat_memstable_stats(&ms);
     PLOG_I("gxstats   trust: %lu hits unhashed (%lu%%), grants %lu, stale %lu | registry: %lu ranges %lu KB, per frame "
@@ -2127,6 +2620,17 @@ void gx_dlcache_log(u32 frames) {
            (unsigned long)ms.ranges,
            (unsigned long)ms.covered_kb, (unsigned long)(ms.fills / f), (unsigned long)(ms.writes / f),
            (unsigned long)(ms.releases / f), (unsigned long)ms.revokes, (unsigned long)f, (unsigned long)ms.dropped);
+    if (s_job) {
+        PLOG_I("gxstats   dlcjob: queued %lu installed %lu pending calls/frame %lu | spilled %lu no room %lu forgotten %lu "
+               "(forced joins %lu) | verified %lu mismatched %lu | frame-end %lu us/frame",
+               (unsigned long)s_jst.queued, (unsigned long)s_jst.installed, (unsigned long)(a->pending / f),
+               (unsigned long)s_jst.spilled, (unsigned long)s_jst.no_room, (unsigned long)s_jst.forgotten,
+               (unsigned long)s_jst.joins_forced, (unsigned long)s_jst.verified, (unsigned long)s_jst.mismatched,
+               (unsigned long)(s_jst.install_ticks / (PLAT_TICKS_PER_SEC / 1000000u) / f));
+        u32 mism = s_jst.mismatched;
+        memset(&s_jst, 0, sizeof(s_jst));
+        s_jst.mismatched = mism; /* kept: the total since boot */
+    }
     if (s_scribbled) {
         PLOG_I("gxstats   scribble: %lu trusted hits on the scribbled entry, %lu mismatched, %lu stale in these frames",
                (unsigned long)a->scribble_hits, (unsigned long)a->mismatched, (unsigned long)a->stale);

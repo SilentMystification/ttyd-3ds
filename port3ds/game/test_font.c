@@ -1,5 +1,5 @@
 /* fonttest=sjis: draws fixed Shift-JIS strings with the SDK's ROM font (OSInitFont, OSGetFontTexture, OSGetFontWidth
- * through the port's SJIS font, tools/port3ds/gen_sjis_font.py) over every frame, in any region build.
+ * through the port's SJIS font, drawn from the system font: game/os_font.c) over every frame, in any region build.
  * It switches the font encoding to SJIS only while loading and drawing, so the game's own text is unaffected.
  *
  * An event script with one looping user function queues the draw each frame (the display list is emptied at the start

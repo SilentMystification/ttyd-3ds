@@ -11,16 +11,17 @@
  *
  * ANSI (G8ME01, G8MP01) is that 5x7 font. The Japanese release uses the SJIS
  * encoding: a font with the IPL's glyph set and layout (24x24 cells, nine
- * 512x512 sheets) rendered by tools/port3ds/gen_sjis_font.py from Noto Sans
- * CJK JP (SIL OFL), read at run time from the resource file res/sjis_font.bin (plat/res.h; shipped next to the
- * binary, not inside it). OSSetFontEncode switches to it
- * in any build (the fonttest=sjis switch).
+ * 512x512 sheets), drawn at run time from the console's own system font
+ * (plat/sysfont.h, the 3DS shared font), so no font ships with the port. The
+ * cell layout comes from tools/port3ds/gen_sjis_map.py. OSSetFontEncode
+ * switches to it in any build (the fonttest=sjis switch).
  */
 #include <dolphin/os.h>
 #include <string.h>
 
 #include "plat/plat.h"
-#include "plat/res.h"
+#include "plat/sysfont.h"
+#include "sjis_map_gen.h"
 #include "version.h"
 
 #define CELL 24
@@ -36,9 +37,6 @@ static OSFontHeader* s_font;      /* ANSI */
 static OSFontHeader* s_font_sjis; /* SJIS */
 static u16 s_encode = 0xFFFF;     /* current encoding; 0xFFFF until first asked */
 
-/* The SJIS font (tools/port3ds/gen_sjis_font.py), the resource file res/sjis_font.bin; NULL until read. */
-#define SJIS_FONT_FILE "sjis_font.bin"
-static const u8* sjis_font_bin;
 #define SJIS_SHEETS 9
 
 /* 5x7 glyphs for 0x20..0x7E, one byte per row, bit 4 = leftmost column. */
@@ -173,46 +171,33 @@ u16 OSSetFontEncode(u16 encode) {
 
 /* ---- SJIS ---- */
 
-/* sjis_font_bin (tools/port3ds/gen_sjis_font.py): "SJF2", header bytes H, sheet bytes S, Zenkaku2Code count Z, zlib
- * size P (u32 each), Z u16 Zenkaku2Code, then the zlib stream of the OSFontHeader + widths (H) and 2-bit sheets (S). */
-int uncompress(u8* dest, unsigned long* destLen, const u8* source, unsigned long sourceLen); /* zlib */
+/* The font as OSLoadFont leaves it (header and widths, then the 2-bit sheets), built from the console's system font:
+ * 24x24 cells, 21 columns x 21 rows per 512x512 sheet, 9 sheets, glyph index order = the SDK's GetFontCode
+ * (sjis_map_gen.h, tools/port3ds/gen_sjis_map.py). A cell whose character the system font lacks stays empty. */
+#define SJIS_CELL 24
+#define SJIS_SHEET 512
+#define SJIS_COLS (SJIS_SHEET / SJIS_CELL)                          /* 21 */
+#define SJIS_PER_SHEET (SJIS_COLS * SJIS_COLS)                      /* 441 */
+#define SJIS_HEADER_BYTES (48 + PORT_SJIS_WIDTH_ENTRIES)            /* 0xEE4 */
+#define SJIS_SHEET_BYTES (SJIS_SHEETS * SJIS_SHEET * SJIS_SHEET / 4) /* 0x90000, 2 bits a pixel */
+_Static_assert(sizeof(OSFontHeader) == 48, "OSFontHeader layout");
+_Static_assert(PORT_SJIS_GLYPHS <= SJIS_SHEETS * SJIS_PER_SHEET, "SJIS sheets");
 
-static void sjis_font_need(void);
-
-static u32 blob_u32(int i) {
-    sjis_font_need();
-    const u8* p = sjis_font_bin + 4 + i * 4;
-    return p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24;
-}
-#define BLOB_H blob_u32(0)
-#define BLOB_S blob_u32(1)
-#define BLOB_Z blob_u32(2)
-#define BLOB_P blob_u32(3)
-
-static void sjis_font_need(void) {
-    if (sjis_font_bin != NULL) {
-        return;
-    }
-    size_t n = 0;
-    const u8* p = plat_res_get(SJIS_FONT_FILE, &n);
-    if (p == NULL || n <= 20 || memcmp(p, "SJF2", 4) != 0) {
-        plat_fatal("The Japanese system font file is missing or damaged:\n%s\n"
-                   "Copy the res folder from the release package to sdmc:/3ds/ttyd/res/",
-                   plat_res_path(SJIS_FONT_FILE));
-    }
-    sjis_font_bin = p;
+static int sjis_half(int g) {
+    return (g >= PORT_SJIS_HALF_ASCII && g < PORT_SJIS_HALF_ASCII + 95) ||
+           (g >= PORT_SJIS_HALF_KANA && g < PORT_SJIS_HALF_KANA + 63);
 }
 
 /* Glyph index of a one- or two-byte Shift-JIS code: OSFont.c's GetFontCode. */
 static int sjis_glyph(u32 code) {
     if (code >= 0x20 && code <= 0x7E) {
-        return 0x20C + (int)(code - 0x20);
+        return PORT_SJIS_HALF_ASCII + (int)(code - 0x20);
     }
     if (code >= 0xA1 && code <= 0xDF) {
-        return 0x26B + (int)(code - 0xA1);
+        return PORT_SJIS_HALF_KANA + (int)(code - 0xA1);
     }
     if (code < 0x100) {
-        return 0x20C;
+        return PORT_SJIS_HALF_ASCII;
     }
     u32 trail = code & 0xFF;
     if (trail < 0x40 || trail > 0xFC || trail == 0x7F) {
@@ -226,11 +211,9 @@ static int sjis_glyph(u32 code) {
         return 0x2BE + (int)((code >> 8) - 0x88) * 188 + j;
     }
     if (code >= 0x8140 && code < 0x879E) {
-        sjis_font_need();
         u32 i = ((code >> 8) - 0x81) * 188 + (u32)j;
-        if (i < BLOB_Z) {
-            const u8* zen = sjis_font_bin + 20 + i * 2;
-            return zen[0] | zen[1] << 8;
+        if (i < PORT_SJIS_ZENKAKU) {
+            return port_sjis_zenkaku[i];
         }
     }
     return 0;
@@ -244,23 +227,79 @@ static int sjis_trail(u32 c) {
     return c >= 0x40 && c <= 0xFC && c != 0x7F;
 }
 
+static void sjis_header(OSFontHeader* h) {
+    h->fontType = 1; /* SJIS */
+    h->firstChar = 0;
+    h->lastChar = PORT_SJIS_GLYPHS - 1;
+    h->invalChar = PORT_SJIS_HALF_ASCII;
+    h->ascent = 20;
+    h->descent = 4;
+    h->width = SJIS_CELL;
+    h->leading = 2;
+    h->cellWidth = SJIS_CELL;
+    h->cellHeight = SJIS_CELL;
+    h->sheetSize = SJIS_SHEET * SJIS_SHEET / 2; /* I4 bytes of one sheet */
+    h->sheetFormat = 4;
+    h->sheetColumn = SJIS_COLS;
+    h->sheetRow = SJIS_COLS;
+    h->sheetWidth = SJIS_SHEET;
+    h->sheetHeight = SJIS_SHEET;
+    h->widthTable = sizeof(OSFontHeader);
+    h->sheetImage = SJIS_HEADER_BYTES;
+    h->sheetFullSize = SJIS_SHEETS * SJIS_SHEET * SJIS_SHEET / 2;
+    h->c0 = 0x00;
+    h->c1 = 0x55;
+    h->c2 = 0xAA;
+    h->c3 = 0xFF;
+}
+
 /* The font as OSLoadFont leaves it: header, widths and 2-bit sheets (sheetImage 0xEE4) in fontData. */
 static u32 sjis_load(OSFontHeader* fontData) {
-    sjis_font_need();
     s_font_sjis = fontData;
-    unsigned long n = BLOB_H + BLOB_S;
-    const u8* z = sjis_font_bin + 20 + BLOB_Z * 2;
-    if (uncompress((u8*)fontData, &n, z, BLOB_P) != 0 || n != BLOB_H + BLOB_S) {
-        plat_fatal("the SJIS ROM font does not unpack");
+    memset(fontData, 0, SJIS_HEADER_BYTES + SJIS_SHEET_BYTES);
+    sjis_header(fontData);
+    u8* widths = (u8*)fontData + fontData->widthTable;
+    u8* sheets = (u8*)fontData + fontData->sheetImage;
+    for (int g = 0; g < PORT_SJIS_WIDTH_ENTRIES; g++) {
+        widths[g] = g >= PORT_SJIS_HALF_ASCII ? 12 : SJIS_CELL;
     }
-    return fontData->sheetImage + BLOB_S;
+    static u8 cell[SJIS_CELL * SJIS_CELL];
+    int drawn = 0, missing = 0;
+    for (int g = 0; g < PORT_SJIS_GLYPHS; g++) {
+        u32 ucs = port_sjis_ucs[g];
+        if (ucs == 0) {
+            continue;
+        }
+        int half = sjis_half(g);
+        int adv = plat_sysfont_glyph(ucs, cell, SJIS_CELL, SJIS_CELL, !half);
+        if (adv < 0) {
+            missing += ucs != 0x20 && ucs != 0x3000;
+            continue;
+        }
+        widths[g] = half ? (u8)(adv + 1 < 4 ? 4 : adv + 1 > SJIS_CELL ? SJIS_CELL : adv + 1) : SJIS_CELL;
+        u8* base = sheets + (g / SJIS_PER_SHEET) * (SJIS_SHEET * SJIS_SHEET / 4);
+        int n = g % SJIS_PER_SHEET, cx = (n % SJIS_COLS) * SJIS_CELL, cy = (n / SJIS_COLS) * SJIS_CELL;
+        for (int y = 0; y < SJIS_CELL; y++) {
+            for (int x = 0; x < SJIS_CELL; x++) {
+                int v = (cell[y * SJIS_CELL + x] * 3 + 127) / 255;
+                if (v) {
+                    int px = cx + x, py = cy + y;
+                    base[(SJIS_SHEET / 8) * 16 * (py / 8) + (px / 8) * 16 + (py % 8) * 2 + (px % 8) / 4] |=
+                        (u8)(v << (6 - (px % 4) * 2));
+                }
+            }
+        }
+        drawn++;
+    }
+    PLOG_I("os_font: SJIS ROM font from the system font: %d glyphs drawn, %d not in the system font", drawn, missing);
+    return fontData->sheetImage + SJIS_SHEET_BYTES;
 }
 
 /* As OSInitFont: the 2-bit sheets expanded to I4 through the colour table, in place (from the end, as the SDK's
  * ExpandFontSheet), the sheet moved up to a 32-byte boundary. */
 static BOOL sjis_init(OSFontHeader* fontData) {
     sjis_load(fontData);
-    u32 sbytes = BLOB_S;
+    u32 sbytes = SJIS_SHEET_BYTES;
     u8* src = (u8*)fontData + fontData->sheetImage;
     fontData->sheetImage = (fontData->sheetImage + 31) & ~31u;
     u8* dst = (u8*)fontData + fontData->sheetImage;

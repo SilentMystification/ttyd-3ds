@@ -1,9 +1,5 @@
 # HANDOFF: wip/nanim (native character renderer, switch `nanim`)
 
-**Not pushed:** git push and the GitHub API both return 403 (the Claude GitHub App has no write access to the
-repository). Commits exist only in this session's container; patch at the session scratchpad (`nanim.patch`,
-`nanim.bundle`).
-
 Branch `wip/nanim` from `wip/port3ds` (e7566d12). Code only: no disc, no emulator in this environment. Design and
 as-built notes: `docs/PORT_3DS_NATIVE_RENDER.md`, section "Step 3 as built: `nanim`".
 

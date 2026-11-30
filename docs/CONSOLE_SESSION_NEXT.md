@@ -70,7 +70,11 @@ the same hang switches and the `vstrideold` pair as the first hang question.
 Decision per row after the session (the lifecycle in `docs/AGENT_RULES.md`: winner stays as plain code, loser and its
 `=2` verify are deleted, the removal row in `docs/PORT_3DS_SWITCHES.md` is filled): `pacing`, `gpuclean`, `gpustore`,
 `vstrideold`, `efbpack`, `efb608`, `vramtable`, `nspr`, `sincosfast`, `nmap`, `npcmemo`. `gpuhangloc` is removed after
-the hang is located. The first-pass rule for a pair: the winner has the lower frame ms and work ms in the two scenes
+the hang is located. Item 8 (`gpucore=1`): every `pace` line also carries the retrace wake latency (vblank thread's tick
+against the tick the sleeping thread runs again), for the game thread and the render thread's vblank wait: `wake g A/M/L
+r A/M/L` (average us, max us, wakes later than 1 ms in the window; g = game thread, r = render thread). `baseline.md` shows them as the wake columns. Move the vblank
+thread to core 1 only if the game wake average is over 0.2 ms or `late` is not 0 in B0/PC; otherwise `gpucore=1` has no
+latency to win. The first-pass rule for a pair: the winner has the lower frame ms and work ms in the two scenes
 with the same or lower GPU ms, and no `GPU hang` or `[CRASH]` line; the D repeat inside each group shows the noise.
 
 ## gxsubmit

@@ -658,11 +658,16 @@ static void bench_frame(u64 now) {
 
 static void wait_retrace_raw(void) {
     u32 target = s_retrace_count;
+    int slept = 0;
     BOOL level = OSDisableInterrupts();
     while (s_retrace_count == target) {
         OSSleepThread(&s_retrace_queue);
+        slept = 1;
     }
     OSRestoreInterrupts(level);
+    if (slept) {
+        plat_vblank_wake_game(plat_ticks()); /* Debug mode: the wake latency against the vblank thread's tick */
+    }
 }
 
 static void wait_retrace(void) {

@@ -168,7 +168,8 @@ def commands(args, scene, cfg, run_id, last_frame):
 
 
 PACE = re.compile(r"pace \d+: 60 vblanks: shown (\d+) repeats (\d+) dropped (\d+) \| game frames (\d+) \| "
-                  r"frame end to screen avg (\d+) max (\d+) us(?:.*? \| gpu avg (\d+) us)?")
+                  r"frame end to screen avg (\d+) max (\d+) us(?:.*? \| gpu avg (\d+) us)?"
+                  r"(?: \| wake g (\d+)/(\d+)/(\d+) r (\d+)/(\d+)/(\d+))?")
 # the end of the gxthread frame line (plat/gpu.c submit waits, gx_rec_frame): per frame averages in us
 WORK = re.compile(r"\| work (\d+) wait render (\d+) wait gpu (\d+) gpu (\d+)\s*$")
 
@@ -225,6 +226,12 @@ def parse(text, run_id, first, count, after_warp=None):
                        gpu=int(wm2.group(4)) / 1000.0)
         if pace and any(p[6] for p in pace):
             row["pgpu"] = sum(p[6] for p in pace) / len(pace) / 1000.0
+        if pace and any(p[7] or p[8] or p[10] or p[11] for p in pace):  # retrace wake latency (us in the log, ms here)
+            n = len(pace)
+            row.update(wgavg=sum(p[7] for p in pace) / n / 1000.0, wgmax=max(p[8] for p in pace) / 1000.0,
+                       wglate=sum(p[9] for p in pace) / n,
+                       wravg=sum(p[10] for p in pace) / n / 1000.0, wrmax=max(p[11] for p in pace) / 1000.0,
+                       wrlate=sum(p[12] for p in pace) / n)
         pace = []
         rows.append(row)
         if len(rows) == count:
@@ -275,7 +282,8 @@ def run_one(args, scene, cfg, last_frame, first):
 
 def table(results, configs, scenes):
     out = ["| scene | config | frame ms | core-0 busy ms | work ms | wait ms | gpu ms | render ms | frame min-max | windows | "
-           "shown/60 vb | repeats | dropped | latency ms (max) | pace gpu ms |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "shown/60 vb | repeats | dropped | latency ms (max) | pace gpu ms | game wake ms (max) | game late >1 ms/60 | "
+           "render wake ms (max) | render late >1 ms/60 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for scene in scenes:
         for cfg in configs:
             res = results.get(f"{scene}/{cfg}")
@@ -289,6 +297,10 @@ def table(results, configs, scenes):
                     f"{mean(pr, 'lat'):.1f} ({max(r['latmax'] for r in pr):.1f})") if pr else "- | - | - | -"
             pg = [r["pgpu"] for r in rows if "pgpu" in r]
             pace += f" | {sum(pg) / len(pg):.1f}" if pg else " | -"
+            wk = [r for r in rows if "wgavg" in r]
+            pace += (f" | {mean(wk, 'wgavg'):.2f} ({max(r['wgmax'] for r in wk):.2f}) | {mean(wk, 'wglate'):.1f} | "
+                     f"{mean(wk, 'wravg'):.2f} ({max(r['wrmax'] for r in wk):.2f}) | {mean(wk, 'wrlate'):.1f}"
+                     if wk else " | - | - | - | -")
             wr = [r for r in rows if "work" in r]
             new = " | ".join(f"{mean(wr, k):.1f}" for k in ("work", "wait", "gpu")) if wr else "- | - | -"
             out.append(f"| {scene} | {cfg} | {mean(rows, 'frame'):.1f} | {mean(rows, 'busy'):.1f} | {new} | "

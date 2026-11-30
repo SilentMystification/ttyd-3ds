@@ -6758,11 +6758,15 @@ void plat_gpu_pace_vblank(u64 now) {
     s_pace_pub.games = games;
     s_pace_pub.lat_avg_us = lat_avg;
     s_pace_pub.lat_max_us = (u32)(s_pv.lat_max / us);
+    PlatWake wg, wr;
+    plat_vblank_wake_take(&wg, &wr);
     PLOG_I("pace %d: 60 vblanks: shown %lu repeats %lu dropped %lu | game frames %lu | frame end to screen avg %lu "
-           "max %lu us | render waits per vblank: gpu %lu us, vblank %lu us (%lu waits) | gpu avg %lu us",
+           "max %lu us | render waits per vblank: gpu %lu us, vblank %lu us (%lu waits) | gpu avg %lu us | wake g %lu/%lu/%lu r %lu/%lu/%lu", /* game and render thread: avg us / max us / wakes over 1 ms */
            s_pacing, (unsigned long)s_pv.shown, (unsigned long)s_pv.repeats, (unsigned long)s_pv.dropped,
            (unsigned long)games, (unsigned long)lat_avg, (unsigned long)(s_pv.lat_max / us),
-           (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws, (unsigned long)gpu_avg);
+           (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws, (unsigned long)gpu_avg,
+           (unsigned long)wg.avg_us, (unsigned long)wg.max_us, (unsigned long)wg.late,
+           (unsigned long)wr.avg_us, (unsigned long)wr.max_us, (unsigned long)wr.late);
     u32 keep = s_pv.shown_through;
     u64 gkeep = s_pv.gpu_sum0;
     memset(&s_pv, 0, sizeof(s_pv));

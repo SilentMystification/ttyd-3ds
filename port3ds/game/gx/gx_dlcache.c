@@ -47,6 +47,7 @@
 #include "gx_lobj.h"
 #include "plat/job.h"
 #include "plat/memstable.h"
+#include "plat/owner.h"
 #include "plat/plat.h"
 #include "port3ds/mapcost.h"
 /* mapcost (Debug mode): laps inside gx_dlcache_run_lists' batch code, only while that call runs in a map callback */
@@ -182,6 +183,7 @@ static u32 s_bat_log_every, s_bat_log_frames; /* the gxbatch line every gxthread
 /* Frees an entry's decoded vertices and its stream (whose vertices the GPU
  * may still read: gx_vsh_stream_free holds them for the frames in flight). */
 static void free_blob(DlcEntry* e) {
+    PLAT_OWNER("dlcache free_blob");
     if (e->jrec) {
         dlcj_forget(e); /* its job is done (joined) or will skip it: the blob can go */
     }
@@ -2444,6 +2446,7 @@ static void dlcj_install(u32 half) {
 
 /* Frame end: last frame's jobs joined and installed, this frame's submitted, the halves swap. */
 static void dlcj_frame(void) {
+    PLAT_OWNER("dlcj_frame");
     u64 t0 = plat_ticks();
     u32 prev = s_jcur ^ 1;
     dlcj_join(prev);

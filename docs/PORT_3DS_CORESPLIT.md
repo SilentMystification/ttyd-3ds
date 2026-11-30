@@ -254,3 +254,69 @@ pipelined or not (only if split busy exceeds the frame on the console).
    Recommendation: build without it; ask again only with console numbers.
 3. **Console session for section 5 items 1-4** (most are in docs/CONSOLE_SESSION_NEXT.md already)? They set the
    per-core target that every estimate here depends on.
+
+## 7. S3 audit (2026-12-01, branch `cs_s3`): who writes GPU-read memory
+
+Method: code read of every function in `port3ds/plat/gpu.c`, `port3ds/game/gx/*.c` and `plat/job.c` that writes a command
+word or memory the PICA reads (frame list, record, vertex/index streams, texture memory, uniform and state blocks), plus
+`gxowner=1` runs (below). Thread names as the log shows them: **game** = core 0 (main loop, all game code, today also the
+whole GX layer and the frame-list writer under B), **render** = `render_thread` (core 2, 0x2E: C3D replay, with `gxsubmit`
+only submit), **job** = `plat/job.c` workers (core 2 / core 1 with `jobw1`), **translator** = `gx_rec.c` R2 thread (only
+`gxthread=1..3`, to be deleted in S2), **audio2** = the audio thread (it frees game memory, so it reports to memstable).
+Owner under gxsplit: **G** = game thread (core 0, GX state side), **B** = gxback (core 2, words side; inline on the game
+thread until S6), **R** = render thread, **any** = made safe for every thread (lock or queue).
+
+### Table
+
+| Function / global | Writes | Threads that call it today (B, gxthread=0) | Owner under gxsplit | Safety today and what S4-S6 must do |
+|---|---|---|---|---|
+| `plat_gpu_set_state*`, `plat_gpu_draw`, `plat_gpu_vsh_const(_d)`, `plat_gpu_vsh_light`, `plat_gpu_vsh_draw/drawp/drawl`, `plat_gpu_imm_begin/end`, `plat_gpu_vsh_idx_reserve`, `plat_gpu_alloc_vertices` (the `s_rec`/frame-list writer, `s_last_*`, `s_ndirty`) | record words, frame list, vertex/index arena | game only | B | single writer by construction; not sampled by `gxowner` (per-draw: 25 K calls a frame, a check costs 0.1 ms); `plat_gpu_clear`, `copy_tex`, `frame_end` (same writer, once per pass) carry the check and stand for it |
+| `plat_gpu_frame_end`, `plat_gpu_clear`, `plat_gpu_copy_tex`, `plat_gpu_sync`, `s_presents`, `s_frame_counter` | CMD_FRAME_END, clears/copies, `submit()` | game only | B (the `GXCopyDisp` event) | `plat_gpu_present_count` is read by the stream pool on any thread (aligned u32 load: fine) |
+| `plat_gpu_one_block`, `plat_gpu_one_reset`, `plat_gpu_set_state_one` (class stores `s_one_*`) | per-class PICA word blocks | game only | B | single owner; `gxowner` site `plat_gpu_one_block` |
+| `plat_gpu_chunk_build/draw`, chunk store (`s_ck*`) | batch chunk words, copied into the frame list | game only | B | single owner; site `plat_gpu_chunk_build` |
+| `plat_gpu_stream_alloc`, `plat_gpu_stream_free`, `stream_reap`, `s_stream_pending`, `s_stream_npending` | linear stream blocks, the free queue | game (via gx_vsh seg_alloc, gx_dlcache s_ix) | any | **race fixed here: `s_stream_lock` (LightLock)**; `stream_reap` skips the lock while nothing is held (the usual case: nothing calls `plat_gpu_stream_free` today) |
+| `plat_gpu_stream_free_now`, `plat_gpu_stream_commit` (`s_dirty`) | block release, cache-clean ranges | game only | B | `s_dirty` is per-record writer state (B); `free_now` is reached only under the pool lock (seg_trim) or from the game-thread-only `imm_trim` |
+| `gx_vsh.c` segment pool: `s_seg`, `s_pending`, `s_phead`, `s_npending`, `seg_alloc/release`, `pending_reap`, `seg_trim`, `imm_trim`, `s_used_b/req_b/trimmed` | pool bookkeeping, segment memory the GPU reads | `seg_alloc`: game (stream place, from dlcache install); `gx_vsh_stream_free`: game (dlcache eviction `free_blob`); `pending_reap`/`seg_trim`/`imm_trim`: game (`gx_vsh_frame`) | any (stream place and eviction on G or B, frame trim on B) | **race fixed here: `s_pool_lock` (PlatLock = LightLock)** around every mutation; order pool lock then stream lock; `gx_vsh_stream_base` and the `s_seg[x].base` reads of a live stream need no lock (a segment is trimmed only when empty) |
+| `gx_vsh_stream_prep/fill` (`dlcj_run`) | the job's private staging blocks (`DlcHalf.base`) | **job** (dlcjob=1) | J (private buffers) | no shared state: joined and installed by `dlcj_frame` on the game thread; `gx_vsh_stream_place` copies/places on game |
+| `gx_vsh_gimm_alloc`, `gx_vsh_gimm_translated`, `s_gimm` | R2 immediate chunks | game + translator (gxthread only) | deleted with R2 (S2) | atomics today; goes away |
+| `gx_vsh_imm_*` (`s_imm`, `s_imm_out`, `s_imm_cur`) | immediate vertex chunks | game only | B | single owner |
+| `gx_draw.c`: `build_one`, `ensure_state`, `gx_draw_imm_shader`, `gx_draw_batch_end`, `gx_draw_frame_begin`, `gx_vsh_route` state, class tables (`gx_cls_*`) | state classes, route, calls into `plat_gpu_*` | game only | B (words) / G (dirty bits, getters) | the S4 boundary; sites `gx_draw_frame_begin`, `gx_draw_batch_end` |
+| `gx_dlcache.c`: `free_blob`, entry table, `s_ix` (batch index pool), `dlcj_frame/install/forget` | blobs, streams, batch index pool, job records | game; jobs read their own records | G (table, deltas) / B (stream place and free) | `free_blob` is the eviction that calls `gx_vsh_stream_free`; sites `dlcache free_blob`, `dlcj_frame` |
+| `gx_tex.c`: bind/upload (`plat_gpu_tex_create*`, `s_tex_lock`), `gx_tex_frame_end`, copy registry (`copy_apply`) | texture memory, copy targets | game; **audio2** (via `gx_tex_mem_event` -> memstable report) | B (registry), report side **any** | `gx_tex_mem_event` is already thread-safe: `gx_rec_quiesce` lets only the game (or translator) thread apply, any other thread queues under `s_qlock` and the game thread drains. Under gxsplit `gx_rec_quiesce` must name B. Site `gx_tex_mem_event (copy_apply)` is on the direct branch only |
+| `pre_decode`, `pre_runner`, `s_pre*` (texasync) | private decode/tile buffers, staging block (`plat_gpu_stage_alloc`, `s_dt_lock`) | **job** and game (a bind that finds the entry not started decodes on game; CAS on `PreTex.state` picks one) | J (private), result consumed by B at the bind | no GPU-visible write on the job except the staging block, which `plat_gpu_stage_*` guards with `s_dt_lock`; `plat_gpu_tex_create_xfer` (the GPU-visible part) runs on the binder |
+| `plat_gpu_tex_create*`, `tex_free`, `plat_gpu_tex_reclaim`, `s_tex` | texture memory | game; render thread frees pending (`pending_free`) | any | `s_tex_lock` already guards them; vramtex hooks (`__wrap_C3D_*`) take `vramtex s_lock` on whichever thread calls C3D |
+| `render_thread` C3D replay, `C3D_FrameBegin/End`, vramtex promotion | PICA command buffers | render only | R | reads records that B finished; no shared mutation except the lock-guarded tables above |
+| `plat_gpu_shot`, `plat_gpu_peek_argb` | EFB readback | game | B (fence) | fences as in section 4 |
+
+Not found: any path where the render thread or a job calls a record writer, `build_one`, a class store or the segment
+pool. Threads that do touch GPU-read memory without being the owner: only the **job** workers (their own staging blocks)
+and **audio2** (a memory report, queued).
+
+### Debug check `gxowner=1` (default 0; Debug mode only)
+
+`PLAT_OWNER("site")` (`port3ds/include/plat/owner.h`, `plat/owner.c`) at the top of a site records the thread of its first
+call (thread-local-storage address, no system call) and logs `gxowner: <site> owner thread <name>`; a call from another
+thread logs `gxowner: VIOLATION <site>: owner thread A, called from B` once per site. Off: one load and one branch per
+call. Thread names come from `plat_thread_register`. Sites (coarse on purpose; per-draw functions stay unchecked): the
+`plat_gpu_*` sites named in the table, `gx_vsh seg_alloc`, `gx_vsh_stream_free`, `gx_vsh_frame`, `gx_draw_frame_begin`,
+`gx_draw_batch_end`, `dlcache free_blob`, `dlcj_frame`, `gx_tex_frame_end`, `gx_tex_mem_event (copy_apply)`.
+The mid-run finding: with the check placed at the top of `gx_tex_mem_event`, **audio2** appeared as a foreign thread (it
+reports freed memory); the check moved to the direct branch because the queue branch is the designed hand-off.
+
+### Locks (cheap, bounded)
+
+- `s_stream_lock` (`gpu.c`) guards `s_stream_pending`/`s_stream_npending`; `stream_reap` returns before the lock when
+  nothing is held. The full-queue path syncs with the lock held (no entry can arrive that the sync did not cover).
+- `s_pool_lock` (`gx_vsh.c`, `PlatLock` in `plat/thread.h`, a `LightLock`: no system call uncontended) guards the segment
+  pool and `s_pending`. Held for microseconds; `gx_vsh_stream_free` holds it across `plat_gpu_sync` only in its
+  full-queue path (the render thread never takes it). Order: pool lock, then stream lock.
+- Not covered: `linearMemAlign`/`linearFree` themselves (libctru's allocator; the texture creators call it under
+  `s_tex_lock`, the stream allocator under `s_stream_lock`/`s_pool_lock`, so two different locks can run it at once).
+  Check libctru before gxsplit moves allocation to a second thread.
+
+### Results (Azahar, dev build, config B = gxone gxchunk gximmfl nmap nanim nspr gxfifo nmapfast npcmemo hitfast gxsubmit)
+
+- `gxowner=1`, gor_01 and pik_00, 1000 frames each: 14 sites logged, owner **game** for all, **0 foreign-thread lines**.
+- determ base against branch (B), shots 780-785: gor_01 6 of 6 identical, pik_00 6 of 6 identical.
+- LTO non-retail build, `gx_perf_ab --repeat 2 --to 960`, gor_01, B: core-0 busy base 30.3 ms, branch 30.3 ms (lock and
+  owner-check cost below the 0.1 ms resolution; limit 0.2 ms).

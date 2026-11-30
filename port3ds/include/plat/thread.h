@@ -34,6 +34,16 @@ void plat_mutex_lock(PlatMutex* m);
 int plat_mutex_trylock(PlatMutex* m); /* 1 when taken */
 void plat_mutex_unlock(PlatMutex* m);
 
+/* Short lock for a few rare calls (LightLock): taking or releasing an uncontended one is one exclusive load/store pair,
+ * no system call; a contended one sleeps in the kernel (no spinning against a lower-priority holder on the same core).
+ * Not recursive. A static one is initialised with PLAT_LOCK_INIT. */
+typedef struct {
+    int32_t v;
+} PlatLock;
+#define PLAT_LOCK_INIT {1} /* the value LightLock_Init sets: unlocked */
+void plat_lock(PlatLock* l);
+void plat_unlock(PlatLock* l);
+
 #ifdef __cplusplus
 }
 #endif

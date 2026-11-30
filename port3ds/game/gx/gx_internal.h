@@ -484,6 +484,10 @@ void gx_tex_invalidate_all(void);
 void gx_tex_frame_end(void);
 u32 gx_tex_uploads_this_frame(void);
 u32 gx_tex_copy_target(const void* addr, u16 w, u16 h, u8 fmt);
+/* A memory report (plat/memstable.h kinds, or GX_MEM_MOVE with `src`) for the copy registry; any thread. */
+enum { GX_MEM_MOVE = 4 };
+void gx_tex_mem_event(int kind, const void* p, u32 n, const void* src);
+int gx_rec_quiesce(void);
 void gx_tex_init(void);
 void gx_state_init(u16 efb_w, u16 efb_h);
 extern int gx_bbox_active;

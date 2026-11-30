@@ -1,0 +1,80 @@
+/* Ablation switch (Debug mode only): ablate=a,b,c leaves the named blocks of the game thread out, to bound what they
+ * cost in a build (docs/PORT_3DS_60FPS_PATH.md, "LTO ablation bounds"). Measurement runs only: game state and the
+ * picture change. Names are in port3ds/include/port3ds/gamepar.h. */
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "plat/plat.h"
+#include "port3ds/gamepar.h"
+
+extern const char* const port_gt_name[GT_NSLOT];
+extern const char* const port_gt_name2[GT2_NSLOT];
+
+int port_abl_on = -1;
+static u64 s_gt;
+static u64 s_gt2;
+static int s_cball;
+static u32 s_cb[16];
+static int s_ncb;
+
+int port_abl_probe(void) {
+    char buf[256];
+    port_abl_on = 0;
+    if (!plat_debug() || plat_switch_value("ablate", buf, sizeof(buf)) <= 0) {
+        return 0;
+    }
+    for (char* tok = strtok(buf, ","); tok != NULL; tok = strtok(NULL, ",")) {
+        int hit = 0;
+        if (strcmp(tok, "cball") == 0) {
+            s_cball = hit = 1;
+        } else if (strncmp(tok, "cb:", 3) == 0 && s_ncb < 16) {
+            s_cb[s_ncb++] = (u32)strtoul(tok + 3, NULL, 16) & ~1u; /* thumb bit */
+            hit = 1;
+        }
+        for (int i = 0; !hit && i < GT_NSLOT; i++) {
+            if (strcmp(tok, port_gt_name[i]) == 0) {
+                s_gt |= 1ull << i;
+                hit = 1;
+            }
+        }
+        for (int i = 0; !hit && i < GT2_NSLOT; i++) {
+            if (strcmp(tok, port_gt_name2[i]) == 0) {
+                s_gt2 |= 1ull << i;
+                hit = 1;
+            }
+        }
+        PLOG_I("ablate: %s %s", tok, hit ? "skipped" : "UNKNOWN");
+    }
+    port_abl_on = 1;
+    return 1;
+}
+
+int port_abl_test(int kind, int id) {
+    if (port_abl_on < 0) {
+        port_abl_probe();
+        if (port_abl_on == 0) {
+            return 0;
+        }
+    }
+    return (int)(((kind == 0 ? s_gt : s_gt2) >> id) & 1);
+}
+
+int port_abl_cb_skip(const void* callback) {
+    if (port_abl_on < 0) {
+        port_abl_probe();
+    }
+    if (port_abl_on <= 0) {
+        return 0;
+    }
+    if (s_cball) {
+        return 1;
+    }
+    u32 a = (u32)(uintptr_t)callback & ~1u;
+    for (int i = 0; i < s_ncb; i++) {
+        if (s_cb[i] == a) {
+            return 1;
+        }
+    }
+    return 0;
+}

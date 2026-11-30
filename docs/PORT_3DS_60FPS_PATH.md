@@ -867,3 +867,94 @@ Raw logs: `build/azahar-gor/game_log.txt`, `build/azahar-pik/game_log.txt` (not 
 Switch `npcmemo=1` (`=2` verify), default 0; code `port3ds/game/gx/gx_memo.c`, API `port3ds/include/port3ds/gxmemo.h`, call sites in `mapdrv.c` and `animdrv.c` (all under `TARGET_PORT`). A skip needs an equal key and the GX state words the earlier call wrote (compared byte by byte, not a version) still in place, and no recording on.
 Memoized: `mapSetMaterialTev` (with the `GXSetTevOp` inside it) for flags without the shadow/projection/highlight/charge-shine/callback bits and draw modes other than 8 and 9 with a texture; `mapSetMaterialLight` when no paper/craft/no-amb flag is set and no character light is hit (key: flags, character ambient colour); `animSetMaterial_Texture` for 1-2 textures (key: every descriptor and animation word it reads). Never memoized: the matrix, retrace and scroll branches of the TEV function, and every lit `mapSetMaterialLight` (it reads light objects, camera and position). Vertex layout in `renderProc`: not a skip (the arrays change per shape) but one direct write of the end state in place of the 13 calls; vertex versions are bumped once and only on a change.
 Azahar, dev build, config N: verify (`npcmemo=2`) gor_01, pik_00, battle: 0 differ. Unchanged share of calls (gor_01): tev 92 %, chan 94 %, tex 23 %.
+
+## LTO ablation bounds (branch `ablate`, 2026-12-01)
+
+Question: true upper bounds, in the LTO build, of what each draw owner and the game logic cost core 0. Data only; no optimisation.
+
+**Build and method.** Azahar, LTO build (`tools/port3ds/build.sh --no-cia`, build 921 `36e2f4a6`, `ttyd.3dsx`), Debug mode on (the build is not `TTYD_RETAIL`), mono, fast boot, `gxthread=0`.
+Config N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1`; no `gxown`, no census hook is on in any timed run. `gx_perf_ab.py --repeat 2` (minimum kept), windows ending in frames 842-961, core-0 `busy`, ms per frame.
+Delta = busy(N) - busy(N + ablation) = upper bound of what the block costs (it also includes everything the skipped block makes the rest of the frame do or not do).
+
+**The old `gxownskip` could not be used.** It needs `gxown=N`, which turns on the census hooks in every setter (busy 143.9 ms in gor_01 with it, against 46.2 clean), so an ablation through it measures the census, not the build. New Debug-mode switch instead (`port3ds/game/ablate.c`, `port3ds/include/port3ds/gamepar.h`):
+`ablate=a,b,c` (comma list, no spaces). Names: `cball` (every dispDraw callback; the per-entry GX state set-up stays), `cb:<hex>` (one dispDraw callback by ELF address; the census `[GXOWN]` rows give the addresses of a build), a `marioStMain` slot name of `gametime.c` (`npc`, `mario`, `battle`, `anim`, `evtmgr`, ...), a second-level name (`partyMain`, `marioMove`, `dispDraw`, ...). Off (and always in Debug mode off): one load and branch per site. It is a measurement tool under the Debug-mode master switch, so the switch lifecycle exception for debug tools applies (`docs/PORT_3DS_SWITCHES.md`).
+Callback addresses of this build: npcDisp 1b6778, mapDispMapGrp 1939a4, mapDispMapObj 19390c, shadowDisp 19e4c4, statusWinDisp 362750, marioDisp 2ba844, mobjDisp 1bb2ac, party 346f84, iconDisp 189018, bgDisp 1765b8, envDisp 1d4cf0, envDisp2 1d6ffc, imgCapture 1c21a0; battle: btlUnitPartsDisp 1127e8, battle UI 131df8 14e404 14ef48 14ed18 154580 157ae8, stage and other 13d934 13dac8 137a3c 137e84.
+
+**Game state.** Skipping a draw callback changes the picture only, but not strictly "only the picture": the skipped callback does not run its own game-side work (for example `npcDisp`'s pose and animation evaluation, `animprejob` state), so draw-side caches stay cold; the batch counts in the runs below stay equal to the baseline (243 / 358 / 130 batches) for every callback ablation except `map`. Skipping a logic block (`ablate=<slot>`) changes game state by definition. `evtmgr` (and anything built on it) is not a valid bound: with it skipped the scenes re-queue scripts and busy doubles (88.8 / 82.6 ms; batches 584 / 574); discarded. In battle `battle` and `npc` crash the game (unmapped reads, 1,020 and 744 fault lines): no number.
+
+**Baseline is far above the doc's number.** Busy of config N on this HEAD: gor_01 46.2, pik_00 51.0, battle 21.4 ms, against 33.1 / 33.6 / 15.3 ms in "Core 0 census after nmap" (build #904). The dev build (`--dev`, no LTO) on this HEAD gives gor_01 48.8 ms, so LTO saves only 5 % here and the gap to #904 is not LTO. Cause not investigated; the merges since #904 are `vstride`, `vramtable`, `gametime`, `mapcost`, `npcset`, `npcmemo` (the first two change the draw path; both default off or an identity change, but this is where to look). The "map" row below is where most of the excess sits.
+
+### gor_01 (story=30), busy N = 46.2 ms
+
+| Owner / block | busy A | busy B | delta ms (upper bound) | census est. clean (item 5.3) |
+|---|---|---|---|---|
+| all draw callbacks (`cball`) | 46.2 | 6.3 | 39.9 | callbacks 26.3 (sum of the rows) |
+| `dispDraw` entirely (callbacks + per-entry set-up) | 46.2 | 5.9 | 40.3 | - |
+| map (`mapDispMapObj`, `mapDispMapGrp`) | 46.2 | 22.7 | 23.5 | 9.00 |
+| npc (`npcDisp`) | 46.2 | 38.0 | 8.2 | 8.94 |
+| shadows | 46.2 | 41.8 | 4.4 | 4.12 |
+| window (`statusWinDisp`) | 46.2 | 45.2 | 1.0 | 1.23 |
+| mario | 46.2 | 45.4 | 0.8 | 1.09 |
+| mobj | 46.2 | 45.4 | 0.8 | 0.88 |
+| party | 46.2 | 45.5 | 0.7 | 0.85 |
+| icons | 46.2 | 46.0 | 0.2 | 0.10 |
+| fades/bg/env | 46.2 | 46.1 | 0.1 | 0.04 |
+| logic: `partyMain` + `marioMove` | 46.2 | 43.7 | 2.5 | in "game logic" |
+| logic: `marioMain` slot (includes the two above) | 46.2 | 41.9 | 4.3 | - |
+| logic: `npcMain` | 46.2 | 35.0 | 11.2 | - |
+| logic: `mobjMain` | 46.2 | 45.0 | 1.2 | - |
+| logic: `animMain` | 46.2 | 46.3 | -0.1 | - |
+| everything left with all draw callbacks off (logic + glue + per-frame set-up) | - | 6.3 | - | game logic census 6.3, census "glue" 6.8 |
+
+Owner deltas sum to 39.7 ms against 39.9 for `cball`: the owners are additive and there is no hidden shared cost between them.
+
+### pik_00 (story=30), busy N = 51.0 ms
+
+| Owner / block | busy A | busy B | delta ms (upper bound) | census est. clean |
+|---|---|---|---|---|
+| all draw callbacks (`cball`) | 51.0 | 7.7 | 43.3 | - |
+| `dispDraw` entirely | 51.0 | 7.2 | 43.8 | - |
+| map | 51.0 | 17.7 | 33.3 | 13.73 |
+| npc | 51.0 | 49.0 | 2.0 | 2.11 |
+| shadows | 51.0 | 49.1 | 1.9 | 2.01 |
+| window | 51.0 | 49.8 | 1.2 | 1.25 |
+| mario | 51.0 | 49.9 | 1.1 | 1.07 |
+| mobj | 51.0 | 48.0 | 3.0 | 3.05 |
+| party | 51.0 | 50.1 | 0.9 | 0.85 |
+| icons | 51.0 | 50.8 | 0.2 | 0.05 |
+| fades/bg/env | 51.0 | 50.9 | 0.1 | 0.05 |
+| logic: `partyMain` + `marioMove` | 51.0 | 47.5 | 3.5 | - |
+| logic: `marioMain` slot | 51.0 | 46.0 | 5.0 | - |
+| logic: `npcMain` | 51.0 | 48.3 | 2.7 | - |
+| logic: `mobjMain` | 51.0 | 47.4 | 3.6 | - |
+| logic: `animMain` | 51.0 | 51.0 | 0.0 | - |
+| left with all draw callbacks off | - | 7.7 | - | game logic census 8.1, census "glue" 9.4 |
+
+Owner deltas sum to 43.7 ms against 43.3 for `cball`.
+
+### Battle (gon_02, battle=1, btlauto=perfect), busy N = 21.4 ms
+
+| Owner / block | busy A | busy B | delta ms (upper bound) | census est. clean |
+|---|---|---|---|---|
+| all draw callbacks (`cball`) | 21.4 | 2.4 | 19.0 | callbacks 6.9 (sum of the rows) |
+| `dispDraw` entirely | 21.4 | 2.3 | 19.1 | - |
+| map | 21.4 | 8.2 | 13.2 | 2.59 |
+| battle units (`btlUnitPartsDisp`) | 21.4 | 18.0 | 3.4 | 1.90 |
+| window | 21.4 | 20.3 | 1.1 | 0.66 |
+| shadows | 21.4 | 20.6 | 0.8 | 0.49 |
+| battle UI (6 callbacks) | 21.4 | 20.5 | 0.9 | 0.35 |
+| stage and other (4 callbacks) | 21.4 | 21.4 | 0.0 | 0.89 |
+| fades/bg/env | 21.4 | 21.4 | 0.0 | 0.02 |
+| logic: `partyMain` + `marioMove`, `marioMain` slot | 21.4 | 21.5 | -0.1 | - |
+| logic: `battleMain`, `npcMain` | crash | crash | no number | - |
+| left with all draw callbacks off | - | 2.4 | - | game logic census 1.8, census "glue" 8.4 |
+
+Owner deltas sum to 19.4 ms against 19.0 for `cball`. The battle window is frames 842-961 (the census used 901-1021; fight state differs a little).
+
+### Reading
+
+1. **The census estimate holds for every owner except the map**: npc, shadows, window, mario, mobj, party, icons agree within about 1 ms (and within 15 % where the owner is above 1 ms) in gor_01 and pik_00. Battle owners are 1.2-1.8x the estimate (units 3.4 against 1.9, UI 0.9 against 0.35); the stage rows are 0.
+2. **The map costs 23.5 / 33.3 / 13.2 ms (gor_01 / pik_00 / battle), 2.6 / 2.4 / 5.1 times the census estimate.** This is the large result: it is 51 / 65 / 62 % of busy on this HEAD. It matches the excess of the baseline over build #904 (13 / 17 / 6 ms), so either the map path regressed since #904 or the census under-counted it; the next step is to run the `mapcost` timers on this HEAD, and to build #904 against HEAD with the same harness.
+3. **Draw is 86 / 85 / 89 % of busy (39.9 / 43.3 / 19.0 ms of 46.2 / 51.0 / 21.4); what remains with every callback off is 6.3 / 7.7 / 2.4 ms**: that is the upper bound of game logic plus glue (per-frame set-up, `dispSort`, per-entry blend set-up, frame end), 14 / 15 / 11 % of busy. It agrees with the game logic census (6.3 / 8.1 / 1.8). The census "glue and logic" rows (6.8 / 9.4 / 8.4) were too large in battle, as item 5.4 found.
+4. **Logic blocks are small except `npcMain` in gor_01 (11.2 ms; 2.7 in pik_00)**. In gor_01 that is more than all of the "remainder" above, so skipping `npcMain` also removes work the draw callbacks do (npcs that are not updated stop animating, so `npcDisp` is cheaper); read it as a bound on npc update plus its draw side effects, not as logic alone. `partyMain` + `marioMove` are 2.5 / 3.5 ms. `mobjMain` 1.2 / 3.6. `animMain` 0.
+5. **Not measured**: effects (none on screen in these scenes), fades and window transitions, stereo; `cb:` rows of single owners inside a callback (for example the share of `mapSetMaterial*` inside `npcDisp`). One scene run per cell with two runs; the two runs of one cell differed by less than 0.2 ms where both were visible (gor_01 baseline 46.3 and 46.2). Raw lines: `build/azahar-ab-a/game_log.txt` of each run (overwritten); the numbers are copied above.

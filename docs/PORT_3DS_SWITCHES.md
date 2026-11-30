@@ -465,3 +465,5 @@ stereo read the window only). The copy scratch lives in the screen target's memo
 `pacing`: plat/gpu.c, "Frame pacing". 0: C3D_FrameSync (next vblank of both screens) before the first record of each
 frame. 1: no wait before the replay; one top-screen vblank wait before the present's C3D_FrameEnd, only while the last
 swap is still pending. The `pace` log line and the HUD's `shown` / `lat` fields are Debug-mode counters, not switches.
+
+`ablate=a,b,c`: port3ds/game/ablate.c, default off. Debug-mode ablation (cb:addr, cball, GT slot, GT2 name) for measurement runs; game state changes. A debug tool under the Debug-mode master switch, so no removal is needed (docs/PORT_3DS_60FPS_PATH.md, "LTO ablation bounds").

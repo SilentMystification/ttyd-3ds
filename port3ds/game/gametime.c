@@ -16,11 +16,11 @@ static u64 s_sum2[GT2_NSLOT];
 static u32 s_cnt2[GT2_NSLOT];
 static u64 s_busy;
 
-static const char* const k_name[GT_NSLOT] = {
+const char* const port_gt_name[GT_NSLOT] = {
     "pre", "seq", "card", "bg", "shadow", "anim", "battle", "cam", "window", "map", "hit", "evtmgr", "mapDisp",
     "mario", "mobj", "npc", "fade", "img", "light", "offscreen", "item", "case", "icon", "ext", "psnd",
     "win", "statusWin", "env", "countDown", "nameEnt", "winMgr", "eff", "tail", "camDraw"};
-static const char* const k_name2[GT2_NSLOT] = {"evtmgrCmd", "camLetterBox", "dispSort", "dispDraw", "sysDummyDraw", "portAnimPreEnd", "dispReInit", "marioUseParty", "marioMotion", "marioMove", "marioChkOverhead", "marioChkGnd", "marioChkGnd2", "marioChkToge", "marioPreDisp", "marioBalloonMain", "marioBottomless", "marioForceMoveMain", "partyMain", "marioCamMain", "marioMainEnd"};
+const char* const port_gt_name2[GT2_NSLOT] = {"evtmgrCmd", "camLetterBox", "dispSort", "dispDraw", "sysDummyDraw", "portAnimPreEnd", "dispReInit", "marioUseParty", "marioMotion", "marioMove", "marioChkOverhead", "marioChkGnd", "marioChkGnd2", "marioChkToge", "marioPreDisp", "marioBalloonMain", "marioBottomless", "marioForceMoveMain", "partyMain", "marioCamMain", "marioMainEnd"};
 
 int port_gt_probe(void) {
     s_every = (u32)plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0));
@@ -74,7 +74,7 @@ void port_gt_frame(u64 busy_ticks) {
     int n = 0;
     line[0] = '\0';
     for (int i = 0; i < GT_NSLOT; i++) {
-        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%lu", k_name[i], (unsigned long)us_of(s_sum[i]));
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%lu", port_gt_name[i], (unsigned long)us_of(s_sum[i]));
         if (n > 170 || i == GT_NSLOT - 1) {
             PLOG_I("[GAMETIME] us:%s", line);
             n = 0;
@@ -87,7 +87,7 @@ void port_gt_frame(u64 busy_ticks) {
         if (s_cnt2[i] == 0) {
             continue;
         }
-        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%lu/%lu", k_name2[i], (unsigned long)us_of(s_sum2[i]),
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%lu/%lu", port_gt_name2[i], (unsigned long)us_of(s_sum2[i]),
                       (unsigned long)((s_cnt2[i] + s_frames / 2) / s_frames));
         if (n > 170) {
             PLOG_I("[GAMETIME] sub us/calls:%s", line);

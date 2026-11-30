@@ -93,12 +93,25 @@ enum {
 };
 /* second level: totals of callees, inside the slots above (camDraw, marioMain, evtmgrMain) */
 enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_ANIMPREEND, GT2_DISPREINIT, GT2_M_MARIOUSEPARTY, GT2_M_MARIOMOTION, GT2_M_MARIOMOVE, GT2_M_MARIOCHKOVERHEAD, GT2_M_MARIOCHKGND, GT2_M_MARIOCHKGND2, GT2_M_MARIOCHKTOGE, GT2_M_MARIOPREDISP, GT2_M_MARIOBALLOONMAIN, GT2_M_MARIOBOTTOMLESS, GT2_M_MARIOFORCEMOVEMAIN, GT2_M_PARTYMAIN, GT2_M_MARIOCAMMAIN, GT2_M_MARIOMAINEND, GT2_NSLOT };
+/* ---- Ablation (Debug mode only; port3ds/game/ablate.c) ----
+ * Switch ablate=a,b,c: the named blocks are not run (measurement runs only: game state and picture change).
+ * Names: a marioStMain slot (the names of gametime.c: npc, mario, evtmgr, ...), a second-level name (partyMain,
+ * marioMove, dispDraw, ...), cb:<hex> (a dispDraw callback by address), cball (every dispDraw callback; the
+ * per-entry GX state set-up stays). Off: one load and branch per site. */
+extern int port_abl_on; /* -1 unread, 0 off, 1 on */
+int port_abl_probe(void);
+int port_abl_test(int kind, int id); /* kind 0: GT slot, 1: GT2 id */
+int port_abl_cb_skip(const void* callback);
+static inline int port_abl_skip1(int slot) { return port_abl_on != 0 && port_abl_test(0, slot); }
+static inline int port_abl_skip2(int id) { return port_abl_on != 0 && port_abl_test(1, id); }
 u64 port_gt_t0(void);
 /* A second-level timer around a call (Debug mode, census on; gametime2=1 adds the per-event-command one). */
 #define GT2(id, call)                              \
     do {                                           \
         u64 gt2_t0 = port_gt_on > 0 ? port_gt_t0() : 0; \
-        call;                                      \
+        if (!port_abl_skip2(id)) {                 \
+            call;                                  \
+        }                                          \
         if (port_gt_on > 0)                        \
             port_gt_add2(id, gt2_t0);              \
     } while (0)

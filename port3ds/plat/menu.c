@@ -3,19 +3,15 @@
  * One 40x30 libctru console (layout at the LOG_FIRST define below): a HUD block on top,
  * the scrolling log in the middle, a build row at the bottom. The HUD refreshes twice a
  * second with trylock only (the game thread never waits); the HUD option (off, FPS only,
- * full) decides what it shows. A menu (Options, or the developer Select menu) or the
+ * full) decides what it shows. The Options menu or the
  * updater screen covers the screen; the log keeps collecting in a buffer and the close
  * repaints everything from the buffers, changed lines only, so there is no blank frame.
  * Touching the HUD rows (they show an [Options] label when there is room) opens Options.
  *
- * Two menus share the menu area:
- *  - the player Options menu (plat/options_menu.c), opened with SELECT or by
- *    touching the HUD rows. The game is paused while it is open.
- *  - this file's developer Select menu, with the switch "devmenu", the Options
- *    "Debug mode" setting (on, or auto in a development build), see
- *    dev_menu_enabled(): ZL+SELECT opens and closes it. L/R change
- *    tab, Up/Down move, Left/Right/A change a value or run an action, B
- *    closes. While it is open the game sees no input but keeps running.
+ * The Options menu (plat/options_menu.c: tabs Settings, the game's pages, Debug) opens with SELECT or by
+ * touching the HUD rows; ZL + SELECT opens it at the Debug tab while Debug mode is on (plat.h plat_debug).
+ * The game is paused while it is open. This file has the platform's rows of the Settings and Debug tabs
+ * (Reboot Game, the exits, Debug mode; log level, dev server, supervisor, warp), see plat_sys_rows.
  *
  * Test aid: switch shotbottom=N saves the bottom screen as shots/bNNNNN.ppm
  * every N ticks (game frames, and menu polls while the Options menu is open).
@@ -39,11 +35,7 @@
 extern u32 __ctru_heap_size, __ctru_linear_heap_size;
 #define VRAM_TOTAL_KB 6144
 
-enum { TAB_GENERAL, TAB_DEBUG, TAB_COUNT };
-
 static int s_console_up;
-static int s_open, s_tab, s_row;
-static int s_exit_armed;
 static volatile int s_reset_request;
 static char s_warp_map[16], s_warp_bero[16];
 static volatile int s_warp_pending;
@@ -84,7 +76,6 @@ static void present_bottom(void) {
 
 static int s_menu_mode;
 static int s_upd, s_upd_draw, s_upd_prev_menu; /* the updater screen is up; it is drawing; a menu was open under it */
-static void draw_menu(void);
 
 /* What the screen should show, kept as text so a menu can cover it and the close can
  * repaint it exactly: the HUD's lines and the last LOG_ROWS rows of the log
@@ -256,9 +247,6 @@ void plat_updater_screen(int on) {
     plat_console_unlock();
     if (!on && s_menu_mode) {
         plat_options_menu_redraw();
-        if (s_open) {
-            draw_menu();
-        }
     }
 }
 
@@ -292,22 +280,6 @@ void plat_updater_draw(const char* title, const char* build, const char* line, i
 void plat_console_row(int row, const char* text) { at(row, text); }
 int plat_console_ready(void) { return s_console_up; }
 
-/* The developer menu: the "devmenu" switch, or the Options "Debug mode" setting
- * (on always, off never, auto = on in development builds only). Players get Options. */
-static int dev_menu_enabled(void) {
-    if (plat_switch_has("devmenu")) {
-        return 1;
-    }
-    int mode = plat_opt_get(PLAT_OPT_KEY_DEBUGMODE, PLAT_OPT_DEBUG_AUTO);
-    if (mode == PLAT_OPT_DEBUG_ON) {
-        return 1;
-    }
-    if (mode == PLAT_OPT_DEBUG_OFF) {
-        return 0;
-    }
-    return plat_is_dev_build();
-}
-
 int plat_reset_requested(void) {
     if (s_reset_request) {
         s_reset_request--; /* held for a few frames, as a button press is */
@@ -330,258 +302,315 @@ int plat_take_warp_request(char* map, uint32_t map_size, char* bero, uint32_t be
     return 1;
 }
 
+/* ---- The platform's rows of the Options menu's Settings and Debug tabs (plat/options_menu.c draws them) ----
+ *
+ * Reboot Game: the GameCube reset button. The menu holds the reset button for a few frames (plat_reset_requested,
+ * read by PADRead as OSGetResetButtonState), so the game's own reset path runs (mariost.c: press and release set
+ * resetType; L_gcResetCheck blanks the screen, stops sound and the disc thread and waits for the memory card),
+ * then OSResetSystem (game/os.c) relaunches this title through plat_quit(1) (aptSetChainloaderToSelf: the CIA
+ * starts again; a 3dsx goes back to the Homebrew Launcher, which may start it again). As on the GameCube, the game
+ * ignores the button where it does so itself (battleDisableHResetCheck). The relaunch reads options.txt again, so a
+ * setting that needs a restart (Debug mode, Dev server) applies.
+ * Exit to Home Screen: options saved, the card queue drained, then the normal exit (plat_quit: render thread, GPU,
+ * update server, SD writes, log, then exit() and the APT teardown). A CIA returns to the HOME Menu; a 3dsx can only
+ * return to the Homebrew Launcher that started it.
+ * Exit to Homebrew Menu: a 3dsx does the normal exit (back to the Homebrew Launcher); a CIA jumps to the Homebrew
+ * Launcher loader title when it is installed (aptSetChainloader, done by aptExit at the exit), else the row says
+ * "not available". */
+static int s_armed = -1; /* the Settings row waiting for its second A */
+static int s_hb_state = -1; /* CIA: 1 the Homebrew Launcher title is installed, 0 not; -1 not looked yet */
+static u64 s_hb_tid;
+/* Titles that start the Homebrew Launcher (installed CIAs, SD card). */
+static const u64 k_hb_titles[] = {
+    0x000400000D921E00ULL, /* "Homebrew Launcher" loader (hblauncher_loader) */
+};
+static CtrdkSvStatus s_sv; /* the supervisor's state when the Debug tab was entered or after an install */
+static int s_sv_known;
+
+void plat_sys_disarm(void) { s_armed = -1; }
+
+/* Settings rows that end the game: a first A arms the row (it shows "A again"), the second runs it. */
+static int confirm(int row, int dir) {
+    if (dir != 0) {
+        return 0;
+    }
+    if (s_armed == row) {
+        s_armed = -1;
+        return 1;
+    }
+    s_armed = row;
+    plat_options_menu_status("Press A again to confirm, B to cancel");
+    return 0;
+}
+
+static void hb_lookup(void) {
+    if (s_hb_state >= 0 || envIsHomebrew()) {
+        return;
+    }
+    s_hb_state = 0;
+    if (R_FAILED(amInit())) {
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(k_hb_titles) / sizeof(k_hb_titles[0]) && !s_hb_state; i++) {
+        AM_TitleEntry e;
+        u64 tid = k_hb_titles[i];
+        if (R_SUCCEEDED(AM_GetTitleInfo(MEDIATYPE_SD, 1, &tid, &e))) {
+            s_hb_state = 1;
+            s_hb_tid = tid;
+        }
+    }
+    amExit();
+}
+
+/* The clean exit: what a HOME Menu close does, after the options and any save in progress are written.
+ * chain_tid: a title for APT to start when this one has ended (0: none). Does not return. */
+static void leave(u64 chain_tid, const char* what) {
+    PLOG_I("menu: %s", what);
+    plat_options_save();
+    for (int i = 0; i < 1000 && plat_save_busy(); i++) {
+        svcSleepThread(10000000LL); /* the card thread finishes the write in progress: up to 10 s */
+    }
+    if (chain_tid != 0) {
+        aptSetChainloader(chain_tid, MEDIATYPE_SD); /* aptExit (at exit) does the application jump */
+    }
+    plat_quit(0);
+}
+
+static const char* debug_mode_name(void) {
+    if (PLAT_RETAIL_BUILD) {
+        return "off";
+    }
+    static const char* const k_names[] = {"auto", "on", "off"};
+    int v = plat_opt_get(PLAT_OPT_KEY_DEBUGMODE, PLAT_OPT_DEBUG_AUTO);
+    return k_names[v >= 0 && v <= 2 ? v : 0];
+}
+/* The Debug mode asked for differs from the one this launch booted in: the rest of it applies at the next start. */
+static int debug_pending(void) { return !PLAT_RETAIL_BUILD && plat_debug_wanted() == plat_retail_booted(); }
+static int devupdate_pending(void) { return plat_debug() && plat_devupdate_wanted() != plat_devupdate_enabled(); }
+
+static void v_reboot(char* o, int n) {
+    snprintf(o, (size_t)n, "%s",
+             s_armed == 0                             ? "A again"
+             : debug_pending() || devupdate_pending() ? "needed"
+                                                      : "");
+}
+static void a_reboot(int dir) {
+    if (confirm(0, dir)) {
+        PLOG_I("menu: Reboot Game (the reset button)");
+        s_reset_request = 4;
+        plat_options_menu_close();
+    }
+}
+static void v_exit_home(char* o, int n) {
+    snprintf(o, (size_t)n, "%s", s_armed == 1 ? "A again" : envIsHomebrew() ? "via hbmenu" : "");
+}
+static void a_exit_home(int dir) {
+    if (confirm(1, dir)) {
+        leave(0, "exit to the HOME Menu");
+    }
+}
+static void v_exit_hb(char* o, int n) {
+    hb_lookup();
+    snprintf(o, (size_t)n, "%s",
+             !envIsHomebrew() && s_hb_state != 1 ? "not available"
+             : s_armed == 2                      ? "A again"
+                                                 : "");
+}
+static void a_exit_hb(int dir) {
+    hb_lookup();
+    if (!envIsHomebrew() && s_hb_state != 1) {
+        if (dir == 0) {
+            plat_options_menu_status("Homebrew Launcher title not installed");
+        }
+        return;
+    }
+    if (confirm(2, dir)) {
+        leave(envIsHomebrew() ? 0 : s_hb_tid, "exit to the Homebrew Menu");
+    }
+}
+static void v_debug(char* o, int n) { snprintf(o, (size_t)n, "< %s >", debug_mode_name()); }
+static void a_debug(int dir) {
+    if (PLAT_RETAIL_BUILD) {
+        plat_options_menu_status("Retail build: Debug mode is always off");
+        return;
+    }
+    int v = plat_opt_get(PLAT_OPT_KEY_DEBUGMODE, PLAT_OPT_DEBUG_AUTO);
+    plat_opt_set(PLAT_OPT_KEY_DEBUGMODE, (v + (dir < 0 ? 2 : 1)) % 3); /* plat_debug_option_changed: off at once */
+    if (plat_debug_forced()) {
+        plat_options_menu_status("Stored; a debug= switch decides now");
+    }
+}
+
 static const char* const s_level_names[] = {"error", "warn", "info", "debug"};
+static void v_loglevel(char* o, int n) { snprintf(o, (size_t)n, "< %s >", s_level_names[plat_log_level() & 3]); }
+static void a_loglevel(int dir) { plat_log_set_level((plat_log_level() + (dir < 0 ? 3 : 1)) % 4); }
+static void v_hudfull(char* o, int n) {
+    snprintf(o, (size_t)n, "< %s >", opt_get_hud_mode() == PLAT_OPT_HUD_FULL ? "on" : "off");
+}
+static void a_hudfull(int dir) {
+    (void)dir;
+    plat_opt_set(PLAT_OPT_KEY_HUD, opt_get_hud_mode() == PLAT_OPT_HUD_FULL ? PLAT_OPT_HUD_FPS : PLAT_OPT_HUD_FULL);
+}
+static void v_devserver(char* o, int n) { snprintf(o, (size_t)n, "< %s >", plat_devupdate_wanted() ? "on" : "off"); }
+static void a_devserver(int dir) {
+    (void)dir;
+    plat_opt_set(PLAT_OPT_KEY_DEVUPDATE, !plat_devupdate_wanted());
+    plat_options_save(); /* now: the next start (a HOME Menu start too) reads it */
+}
 
-static int rows_in_tab(void) { return 5; }
-
-/* Debug row 3: the ctr-devkit supervisor (development only; docs/CTR_DEVKIT_PLAN.md "Supervisor"). A installs
- * (or updates) it from the CIA put in the queue folder with `devupdate.py files put`, or removes it. */
+/* The ctr-devkit supervisor (docs/CTR_DEVKIT_PLAN.md "Supervisor"), the Luma module that restarts the game for
+ * the PC: A installs (or updates) it from the CIA put in the queue folder with `devupdate.py files put`, or removes
+ * it. The boot switch svinstall does the same install without the console (plat/boot.c). */
 #define SV_CIA "sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia"
-static char s_sv_msg[24];
-static void supervisor_toggle(void) {
-    CtrdkSvStatus st;
+static void sv_refresh(void) {
+    ctrdk_supervisor_status(&s_sv); /* AM and PM calls: on entry to the tab and after an action, not every draw */
+    s_sv_known = 1;
+}
+static void v_supervisor(char* o, int n) {
+    if (!s_sv_known) {
+        sv_refresh();
+    }
+    snprintf(o, (size_t)n, "%s", !s_sv.installed ? "not installed" : s_sv.running ? "running" : "installed");
+}
+static void a_supervisor(int dir) {
+    if (dir != 0) {
+        return;
+    }
     CtrdkSvResult res;
     u64 tid = 0;
-    ctrdk_supervisor_status(&st);
+    sv_refresh();
+    int was = s_sv.installed;
     APT_GetProgramID(&tid);
-    if (st.installed) {
+    if (was) {
         ctrdk_supervisor_uninstall(&res);
     } else {
         ctrdk_supervisor_install(SV_CIA, tid, 0, &res);
     }
-    snprintf(s_sv_msg, sizeof(s_sv_msg), "%s %08lx", res.stage ? res.stage : "ok", (unsigned long)res.result);
-    PLOG_I("menu: supervisor %s: %s%s", st.installed ? "remove" : "install", s_sv_msg,
-           res.reboot_needed ? " (installed, not started: reboot)" : "");
+    char msg[41];
+    snprintf(msg, sizeof(msg), "%s: %s %08lx%s", was ? "remove" : "install", res.stage ? res.stage : "ok",
+             (unsigned long)res.result, res.reboot_needed ? " (reboot)" : "");
+    plat_options_menu_status(msg);
+    PLOG_I("menu: supervisor %s", msg);
+    sv_refresh();
+}
+static void v_warpto(char* o, int n) {
+    snprintf(o, (size_t)n, "%s", s_map_count ? s_maps[s_map_index] : "(no list yet)");
+}
+static void a_warpto(int dir) {
+    if (s_map_count) {
+        s_map_index = (s_map_index + (dir < 0 ? s_map_count - 1 : 1)) % s_map_count;
+    }
+}
+static void a_warpnow(int dir) {
+    if (dir == 0 && s_map_count) {
+        snprintf(s_warp_map, sizeof(s_warp_map), "%s", s_maps[s_map_index]);
+        s_warp_bero[0] = '\0';
+        __atomic_store_n(&s_warp_pending, 1, __ATOMIC_RELEASE);
+        plat_options_menu_close();
+        PLOG_I("menu: warp to %s", s_warp_map);
+    }
+}
+static void a_relaunch(int dir) {
+    if (dir == 0) {
+        plat_relaunch();
+    }
 }
 
-static void draw_menu(void) {
-    if (!s_console_up || !plat_console_trylock()) {
-        return;
+static const PlatSysRow k_settings_rows[] = {
+    {"Reboot Game",
+     "As the GameCube reset button: the game finishes a save in progress and starts again. Settings marked "
+     "'needed' apply then.",
+     v_reboot, a_reboot},
+    {"Exit to Home Screen",
+     "Saves the options and closes the game, as the HOME Menu's Close does. A 3dsx returns to the Homebrew Menu.",
+     v_exit_home, a_exit_home},
+    {"Exit to Homebrew Menu",
+     "3dsx: closes the game. CIA: closes it and starts the Homebrew Launcher title, when it is installed.", v_exit_hb,
+     a_exit_hb},
+    {"Debug mode",
+     "auto: on in development builds. Off: no log, dev server, supervisor link, watchdog, test switches or Debug tab.",
+     v_debug, a_debug},
+};
+static const PlatSysRow k_debug_rows[] = {
+    {"Log level", "What latest.log and the bottom screen log keep: error, warn, info or debug.", v_loglevel,
+     a_loglevel},
+    {"HUD full stats", "The HUD's full view: frame times, heap, VRAM and QTM rows (the HUD setting 'full').", v_hudfull,
+     a_hudfull},
+    {"Dev server",
+     "Unattended access (devupdate, TCP 5050), kept in options.txt, so a HOME Menu start has it too.", v_devserver,
+     a_devserver},
+    {"Luma module",
+     "ctr-devkit supervisor. A: install from queue/ctrdk-supervisor.cia, or remove. Boot switch svinstall: install.",
+     v_supervisor, a_supervisor},
+    {"Warp to", "The map for Warp now. Warping can break the story: not in a save you care about.", v_warpto,
+     a_warpto},
+    {"Warp now", "Goes to the map above at once.", NULL, a_warpnow},
+    {"Relaunch now", "Restarts at once with the current switches (as devupdate.py restart).", NULL, a_relaunch},
+};
+
+const PlatSysRow* plat_sys_rows(int which, int* count) {
+    if (which == PLAT_SYS_SETTINGS) {
+        *count = (int)(sizeof(k_settings_rows) / sizeof(k_settings_rows[0]));
+        return k_settings_rows;
     }
-    char line[48];
-    snprintf(line, sizeof(line), " Options  %s %s  (L/R tab)", s_tab == TAB_GENERAL ? "[General]" : " General ",
-             s_tab == TAB_DEBUG ? "[Debug]" : " Debug ");
-    plat_console_menu_mode(1);
-    at(1, line);
-    at(2, "");
-    for (int r = 0; r < 28; r++) {
-        line[0] = '\0';
-        const char* cur = r == s_row ? ">" : " ";
-        if (s_tab == TAB_GENERAL) {
-            switch (r) {
-            case 0:
-                snprintf(line, sizeof(line), "%s HUD: %s", cur,
-                         (const char* const[]){"off", "fps", "full"}[opt_get_hud_mode()]);
-                break;
-            case 1: snprintf(line, sizeof(line), "%s Return to title", cur); break;
-            case 2:
-                snprintf(line, sizeof(line), "%s Exit to HOME Menu%s", cur, s_exit_armed ? " (A again)" : "");
-                break;
-            case 3: {
-                char addr[24];
-                plat_devupdate_address(addr, sizeof(addr));
-                snprintf(line, sizeof(line), "%s Update server: %s %s", cur, plat_devupdate_wanted() ? "on" : "off",
-                         plat_devupdate_wanted() != plat_devupdate_enabled() ? "(after relaunch)" : addr);
-                break;
-            }
-            case 4: snprintf(line, sizeof(line), "%s Relaunch (A)", cur); break;
-            default: break;
-            }
-        } else {
-            switch (r) {
-            case 0: snprintf(line, sizeof(line), "%s Log level: %s", cur, s_level_names[plat_log_level()]); break;
-            case 1:
-                snprintf(line, sizeof(line), "%s Warp to: %s", cur,
-                         s_map_count ? s_maps[s_map_index] : "(no map list yet)");
-                break;
-            case 2: snprintf(line, sizeof(line), "%s Warp now", cur); break;
-            case 3: {
-                CtrdkSvStatus st;
-                ctrdk_supervisor_status(&st);
-                snprintf(line, sizeof(line), "%s Supervisor: %s %s", cur,
-                         !st.installed ? "off" : st.running ? "running" : "installed", s_sv_msg);
-                break;
-            }
-            case 4: {
-                /* Retail mode (all debugging off): logging stops at once; the rest at the next launch */
-                int want = plat_retail_setting();
-                snprintf(line, sizeof(line), "%s Retail mode: %s%s", cur, want ? "on" : "off",
-                         PLAT_RETAIL_BUILD ? " (retail build)" : want != plat_retail_booted() ? " (after relaunch)" : "");
-                break;
-            }
-            default: break;
-            }
-        }
-        at(3 + r, line);
-    }
-    plat_console_unlock();
+    *count = (int)(sizeof(k_debug_rows) / sizeof(k_debug_rows[0]));
+    return k_debug_rows;
 }
 
-static void clear_menu(void) {
-    if (!s_console_up) {
-        return;
+void plat_sys_tab_entered(int which) {
+    if (which == PLAT_SYS_DEBUG) {
+        s_sv_known = 0; /* looked up again at the first draw */
     }
-    plat_console_lock(); /* the repaint must happen: wait for the log writer */
-    plat_console_menu_mode(0);
-    plat_console_unlock();
 }
 
-static void activate(int dir) {
-    if (s_tab == TAB_GENERAL) {
-        switch (s_row) {
-        case 0: plat_opt_set(PLAT_OPT_KEY_HUD, (opt_get_hud_mode() + (dir < 0 ? 2 : 1)) % 3); break;
-        case 1:
-            if (dir == 0) {
-                s_reset_request = 4;
-                s_open = 0;
-                PLOG_I("menu: return to title");
-            }
-            break;
-        case 2:
-            if (dir == 0) {
-                if (s_exit_armed) {
-                    PLOG_I("menu: exit");
-                    plat_quit(0);
-                }
-                s_exit_armed = 1;
-            }
-            break;
-        case 3: plat_opt_set(PLAT_OPT_KEY_DEVUPDATE, !plat_devupdate_wanted()); break;
-        case 4:
-            if (dir == 0) {
-                plat_relaunch();
-            }
-            break;
-        default: break;
-        }
-    } else {
-        switch (s_row) {
-        case 0: plat_log_set_level(plat_log_level() + (dir < 0 ? -1 : 1)); break;
-        case 1:
-            if (s_map_count) {
-                s_map_index = (s_map_index + (dir < 0 ? s_map_count - 1 : 1)) % s_map_count;
-            }
-            break;
-        case 2:
-            if (dir == 0 && s_map_count) {
-                snprintf(s_warp_map, sizeof(s_warp_map), "%s", s_maps[s_map_index]);
-                s_warp_bero[0] = '\0';
-                __atomic_store_n(&s_warp_pending, 1, __ATOMIC_RELEASE);
-                s_open = 0;
-                PLOG_I("menu: warp to %s", s_warp_map);
-            }
-            break;
-        case 3:
-            if (dir == 0) {
-                supervisor_toggle();
-            }
-            break;
-        case 4: plat_retail_set(!plat_retail_setting()); break;
-        default: break;
-        }
+const char* plat_sys_status(int which) {
+    static char s_line[41];
+    if (debug_pending() && !plat_debug_forced()) {
+        return which == PLAT_SYS_SETTINGS ? "Debug mode applies after Reboot Game" : "";
     }
+    if (devupdate_pending()) {
+        return which >= 0 ? "Dev server applies after Reboot Game" : "";
+    }
+    if (which == PLAT_SYS_DEBUG && plat_devupdate_enabled()) {
+        char addr[24];
+        plat_devupdate_address(addr, sizeof(addr));
+        snprintf(s_line, sizeof(s_line), "Dev server: %s", addr[0] ? addr : "no network address");
+        return s_line;
+    }
+    return "";
 }
 
 int plat_menu_input(uint32_t held, uint32_t down) {
     if (plat_options_menu_is_open()) {
         return 1; /* opened this frame; the frame hook runs it */
     }
-    int touch_button = 0;
+    int open = 0, debug_tab = 0;
     if (down & PLAT_KEY_TOUCH) {
         touchPosition tp;
         hidTouchRead(&tp);
-        touch_button = tp.py < 8 * HUD_ROWS; /* the HUD rows */
+        open = tp.py < 8 * HUD_ROWS; /* the HUD rows */
     }
     if (down & PLAT_KEY_SELECT) {
-        if (dev_menu_enabled() && (held & PLAT_KEY_ZL)) {
-            s_open = 1;
-            s_exit_armed = 0;
-        } else {
-            touch_button = 1;
-        }
+        open = 1;
+        debug_tab = plat_debug() && (held & PLAT_KEY_ZL); /* ZL + SELECT: straight to the Debug tab */
     }
-    if (s_open) {
-        return 1; /* opened this frame; the frame hook runs it (the game is paused, like the Options menu) */
+    if (!open) {
+        return 0;
     }
-    if (touch_button) {
+    if (debug_tab) {
+        plat_options_menu_open_debug();
+    } else {
         plat_options_menu_open();
-        return plat_options_menu_is_open();
     }
-    return 0;
+    return plat_options_menu_is_open();
 }
 
-/* One key press of the developer menu. */
-static void dev_menu_keys(uint32_t down) {
-    if (down & (PLAT_KEY_B | PLAT_KEY_SELECT)) {
-        s_open = 0;
-        return;
-    }
-    if (down & (PLAT_KEY_L | PLAT_KEY_R)) {
-        s_tab = (s_tab + 1) % TAB_COUNT;
-        s_row = 0;
-        s_exit_armed = 0;
-    }
-    if (down & PLAT_KEY_DUP) {
-        s_row = (s_row + rows_in_tab() - 1) % rows_in_tab();
-        s_exit_armed = 0;
-    }
-    if (down & PLAT_KEY_DDOWN) {
-        s_row = (s_row + 1) % rows_in_tab();
-        s_exit_armed = 0;
-    }
-    if (down & PLAT_KEY_DLEFT) {
-        activate(-1);
-    }
-    if (down & PLAT_KEY_DRIGHT) {
-        activate(1);
-    }
-    if (down & PLAT_KEY_A) {
-        activate(0);
-    }
-}
-
-/* The developer menu runs as a loop in the frame hook like the Options menu: the game thread is paused
- * (watchdog held, top screen greyed, sound muted) until it closes. */
-static void dev_menu_run(void) {
-    PLOG_I("menu: developer menu open (game paused)");
-    plat_set_phase("developer menu");
-    plat_pause_begin();
-    uint32_t prev = plat_input_modal_poll(); /* the opening keys may still be down */
-    int rep[4] = {0, 0, 0, 0};
-    static const uint32_t rep_keys[4] = {PLAT_KEY_DUP, PLAT_KEY_DDOWN, PLAT_KEY_DLEFT, PLAT_KEY_DRIGHT};
-    int dirty = 1;
-    while (s_open) {
-        if (dirty) {
-            draw_menu(); /* trylock: when the log writer holds the console it is tried again next loop */
-        }
-        svcSleepThread(16666667);
-        if (!plat_frame_poll()) {
-            plat_options_save();
-            plat_shutdown();
-        }
-        uint32_t held = plat_input_modal_poll();
-        uint32_t down = held & ~prev;
-        prev = held;
-        for (int i = 0; i < 4; i++) {
-            if (held & rep_keys[i]) {
-                rep[i]++;
-                if (rep[i] > 20 && rep[i] % 4 == 0) {
-                    down |= rep_keys[i];
-                }
-            } else {
-                rep[i] = 0;
-            }
-        }
-        if (down) {
-            dev_menu_keys(down);
-            dirty = 1;
-        }
-        plat_options_tick();
-    }
-    clear_menu();
-    plat_input_menu_closed();
-    plat_pause_end();
-    PLOG_I("menu: developer menu closed");
+/* "up 1:23:45": time since the app started (svcGetSystemTick, plat_uptime_ms). For the HUD (refreshed twice a
+ * second, so no work of its own per frame) and the Options menu's title row. */
+void plat_uptime_text(char* out, int n) {
+    uint32_t s = plat_uptime_ms() / 1000u;
+    snprintf(out, (size_t)n, "up %lu:%02lu:%02lu", (unsigned long)(s / 3600u), (unsigned long)(s / 60u % 60u),
+             (unsigned long)(s % 60u));
 }
 
 void plat_hud_frame(const PlatHudStats* stats) {
@@ -645,6 +674,14 @@ void plat_hud_frame(const PlatHudStats* stats) {
         snprintf(l[3], sizeof(l[3]), "vram%5lu/%luK%3lu%% big %luK", vused, (unsigned long)VRAM_TOTAL_KB,
                  vused * 100 / VRAM_TOTAL_KB, s_big);
     }
+    /* the uptime: the free row 2 with FPS only, after QTM on row 5 with full; not with the HUD off */
+    if (mode != PLAT_OPT_HUD_OFF) {
+        char up[24];
+        plat_uptime_text(up, (int)sizeof(up));
+        char* row = mode == PLAT_OPT_HUD_FULL ? l[4] : l[1];
+        size_t n = strlen(row);
+        snprintf(row + n, sizeof(l[0]) - n, "%s%s", n ? "  " : "", up);
+    }
     /* the touch hint on row 1, where the line leaves room */
     if (strlen(l[0]) <= 30) {
         char head[sizeof(l[0])];
@@ -657,14 +694,19 @@ void plat_hud_frame(const PlatHudStats* stats) {
     plat_console_unlock();
 }
 
-/* From the frame hook (plat/input.c): the player Options menu runs here, so the
- * game thread (and game time) stands still while it is open. */
+static void clear_menu(void) {
+    if (!s_console_up) {
+        return;
+    }
+    plat_console_lock(); /* the repaint must happen: wait for the log writer */
+    plat_console_menu_mode(0);
+    plat_console_unlock();
+}
+
+/* From the frame hook (plat/input.c): the Options menu runs here, so the
+ * game thread (and game time) stands still while it is open. Closed: one flag test. */
 void plat_menu_frame(void) {
     if (!plat_options_menu_is_open()) {
-        if (s_open) {
-            dev_menu_run();
-            s_last_hud_ms = 0;
-        }
         return;
     }
     plat_options_menu_run();

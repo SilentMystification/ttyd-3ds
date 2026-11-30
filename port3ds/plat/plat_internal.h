@@ -54,6 +54,7 @@ int plat_devupdate_enabled(void);
 int plat_devupdate_wanted(void);     /* the option as set (or its default): what the next launch does */
 void plat_devupdate_address(char* out, size_t n); /* "ip:port" while the server runs, else "" */
 void plat_relaunch(void);            /* restart the title now with the current switches (does not return) */
+int plat_save_busy(void);            /* 1 while the card layer has a save write queued or running */
 void plat_devupdate_init(void);      /* starts the server when the switch is on */
 void plat_devupdate_stop(void);
 void plat_devupdate_frame(void);     /* game thread, each frame: pauses there during an update */

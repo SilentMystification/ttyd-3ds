@@ -198,9 +198,9 @@ The supervisor acts only when the PC asks, or after the PC armed the watchdog. A
 
 ### Install, update, uninstall
 
-- **Never in a release.** The supervisor CIA is never inside the game's CIA, and `tools/port3ds/release.py` packages only `ttyd.cia`, `ttyd.3dsx` and `res/`. The game only installs it from a file that the developer puts on the SD card. In TTYD that file is `sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia`, sent with `devupdate.py files put`. The Select-menu row is in the developer menu (ZL+SELECT), which a release player does not see by default.
+- **Never in a release.** The supervisor CIA is never inside the game's CIA, and `tools/port3ds/release.py` packages only `ttyd.cia`, `ttyd.3dsx` and `res/`. The game only installs it from a file that the developer puts on the SD card. In TTYD that file is `sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia`, sent with `devupdate.py files put`. The row ("Luma module") is on the Options menu's Debug tab, which exists only in Debug mode: a release player does not see it by default.
 - **Install:** `ctrdk_supervisor_install()` installs it to NAND through AM. It refuses any CIA whose title ID is not `0004013000FD8A02`, so it never writes another title to NAND. Then it writes `supervisor.cfg` (port, the game's title ID) and starts it.
-- **Update** (phase 1): put the new CIA, then Select menu row "Supervisor" A (remove), then A (install). Install ends a running old supervisor first (`PMAPP_TerminateTitle`, 3 s).
+- **Update** (phase 1): put the new CIA, then Options menu Debug tab row "Luma module" A (remove), then A (install). Install ends a running old supervisor first (`PMAPP_TerminateTitle`, 3 s).
 - **Update** (phase 2, remote): `devupdate.py supervisor push ctrdk-supervisor.cia`. The supervisor installs its own title to NAND (its code is already loaded; F15), launches the game if it is not running, replies, and exits. Then the game's `ensure()` starts the new one within 10 s.
 - **Uninstall:** `ctrdk_supervisor_uninstall()` ends it, deletes the NAND title (the fixed title ID only) and removes `supervisor.cfg`.
 - **If the supervisor crashes:** it ends itself quietly (F7) and the console goes on. Nothing starts it at boot (F2), so a broken supervisor can never stop the console from booting. The worst case is that the next `ensure()` starts it again, and it crashes again, once per game launch.
@@ -322,6 +322,6 @@ Luma3DS needs no option change: the module is a NAND title (F1).
 1. Build the supervisor: `tools/port3ds/build.sh libs/ctr-devkit/supervisor`. It gives `build/3ds/supervisor/ctrdk-supervisor.cia`.
 2. Push a game build that has the Select-menu row (this commit or later), as usual.
 3. Send the supervisor to the SD card: `devupdate.py --ip $N3DS_IP files put build/3ds/supervisor/ctrdk-supervisor.cia`. It goes to `sdmc:/3ds/ttyd/queue/`.
-4. On the console: ZL+SELECT opens the developer menu. Press R for the Debug tab, go to "Supervisor: off" and press A. The row then shows `running ok 00000000`, and the log has `menu: supervisor install: ok 00000000`.
+4. On the console: ZL+SELECT opens the Options menu at the Debug tab. Go to "Luma module: not installed" and press A. The status row then shows `install: ok 00000000`, the row `running`, and the log has `menu: supervisor install: ok 00000000`.
 5. From the PC: `devupdate.py --ip $N3DS_IP supervisor ping`. Expect: `pong supervisor ... state=running`.
 6. To remove it: the same row, A (it shows `off`).

@@ -46,6 +46,18 @@ typedef struct HitVector {
     Vec normal; // 0x48
 } HitVector;
 
+#ifdef TARGET_PORT
+/* Port only (switch hitfast): a triangle's bounding box (centre, half extent) and quantised unit normal, one per HitVector, 32 bytes (a cache
+   line half on the ARM11). Filled by hitCalcVtxPosition, read by hitCheckVecFilter's triangle loops. */
+typedef struct HitBox {
+    f32 c[3]; /* centre */
+    f32 e[3]; /* half extent, grown by the test slack */
+    s8 nq[3]; /* normal / |normal| * 127, rounded; all 0 when the triangle is degenerate or not finite */
+    s8 pad;
+    u32 pad2;
+} HitBox;
+#endif
+
 struct HitCheckQuery {
     BOOL singleSided;   // 0x0
     s32 user0;          // 0x4
@@ -94,6 +106,9 @@ struct HitEntry {
     struct HitEntry* sibling; // 0xDC
 #if VERSION >= VERSION_JP
     struct HitEntry* nextActive; // 0xE0, next entry in the hitActiveListTop list (not in the demo)
+#endif
+#ifdef TARGET_PORT
+    HitBox* boxes; // port only: one HitBox per HitVector, or NULL (switch hitfast off, or out of memory)
 #endif
 };
 

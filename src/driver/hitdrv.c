@@ -24,6 +24,134 @@
 #define PGTN(f, n)
 #endif
 
+
+#ifdef TARGET_PORT
+#include "plat/plat.h"
+#include <stdlib.h>
+#include <math.h>
+#include <malloc.h>
+#define HF_ABS(v) ((v) < 0.0f ? -(v) : (v))
+/* Switch hitfast (default 0; 1 = fast paths, 2 = verify: both paths on every ray, the original's answer is used and
+   the differences are counted). Read once. */
+static s32 s_hitfast = -1;
+static u32 s_hf_calls, s_hf_differ;
+static s32 hitfastMode(void) {
+    if (s_hitfast < 0) {
+        s32 m = plat_switch_int("hitfast", 0);
+        s_hitfast = (m < 0 || m > 2) ? 0 : m;
+        if (s_hitfast != 0) {
+            PLOG_I("hitfast=%d: collision rays skip entries and triangles that cannot be hit%s", (int)s_hitfast,
+                   s_hitfast == 2 ? " (verify: both paths run, differences counted)" : "");
+        }
+    }
+    return s_hitfast;
+}
+
+#define HF_E 0.05f /* slack on every box test: float error of the exact tests is below 1e-3, see hf_miss_* */
+
+/* The box of one triangle (world space): centre and half extent of its three vertices (half extent grown by HF_E),
+   and its normal quantised to 1/127. */
+static void hitBoxSet(HitBox* b, const HitVector* v) {
+    const f32* p0 = &v->v0.x;
+    const f32* p1 = &v->v1.x;
+    const f32* p2 = &v->v2.x;
+    f32 sum = 0.0f;
+    f32 len2;
+    s32 k;
+    for (k = 0; k < 3; k++) {
+        f32 a = p0[k], c = p1[k], d = p2[k];
+        f32 lo = a < c ? a : c;
+        f32 hi = a < c ? c : a;
+        lo = lo < d ? lo : d;
+        hi = hi > d ? hi : d;
+        b->c[k] = 0.5f * (lo + hi);
+        b->e[k] = 0.5f * (hi - lo) + HF_E;
+        sum += a + c + d;
+    }
+    b->nq[0] = b->nq[1] = b->nq[2] = 0;
+    len2 = v->normal.x * v->normal.x + v->normal.y * v->normal.y + v->normal.z * v->normal.z;
+    if (len2 > 0.0f && len2 - len2 == 0.0f && sum - sum == 0.0f) {
+        f32 inv = 127.0f / sqrtf(len2);
+        f32 qx = v->normal.x * inv, qy = v->normal.y * inv, qz = v->normal.z * inv;
+        b->nq[0] = (s8)(qx + (qx < 0.0f ? -0.5f : 0.5f));
+        b->nq[1] = (s8)(qy + (qy < 0.0f ? -0.5f : 0.5f));
+        b->nq[2] = (s8)(qz + (qz < 0.0f ? -0.5f : 0.5f));
+    } else {
+        b->e[0] = b->e[1] = b->e[2] = 1.0e30f; /* not finite: never rejected */
+    }
+}
+
+static HitBox* hitBoxAlloc(s32 numVectors) {
+    if (hitfastMode() == 0 || numVectors <= 0) {
+        return NULL;
+    }
+    return (HitBox*)memalign(32, (size_t)numVectors * sizeof(HitBox));
+}
+
+/* Sphere test of the entry walk, squared and with 0.1 % slack: true only when the original's
+   PSVECDistance(endPos, centerWorld) > reach + radius is certainly true (it then also holds with the square root). */
+static inline BOOL hf_sph_out(const Vec* e, const HitEntry* en, f32 reach) {
+    f32 r = reach + en->radius;
+    f32 dx = e->x - en->centerWorld.x;
+    f32 dy = e->y - en->centerWorld.y;
+    f32 dz = e->z - en->centerWorld.z;
+    return r >= 0.0f && dx * dx + dy * dy + dz * dz > r * r * 1.001f;
+}
+
+/* Straight-down and straight-up rays (tempfunc, tempfunc2): the exact test accepts only a point (x, z) inside the
+   triangle's XZ shadow, at a hit height inside [ylo, yhi]. Used only for triangles whose normal is at least 0.09 off
+   the horizontal, where the plane height error stays under 0.02 (and the XZ edge test is not degenerate). */
+static inline BOOL hf_miss_ud(const HitBox* b, const Vec* p, f32 ylo, f32 yhi) {
+    if (b->nq[1] < 13 && b->nq[1] > -13) {
+        return FALSE;
+    }
+    if (HF_ABS(p->x - b->c[0]) > b->e[0] || HF_ABS(p->z - b->c[2]) > b->e[2]) {
+        return TRUE;
+    }
+    return b->c[1] + b->e[1] + 0.05f < ylo || b->c[1] - b->e[1] - 0.05f > yhi;
+}
+
+typedef struct HfRay {
+    Vec m;   /* segment midpoint (endPos) */
+    Vec hs;  /* half the segment: dir * reach */
+    Vec ha;  /* |hs| */
+    s32 di[3]; /* dir scaled to at most 4096 in its largest component */
+    s32 thr;   /* guard: |nq . di| must be at least this (sin of the angle between ray and plane >= 0.03) */
+} HfRay;
+
+/* Horizontal and general rays (checkTriVec_xz, tempfunc3): the exact test accepts only a hit point on the segment
+   inside the triangle. Separating-axis test of the segment against the triangle's box (grown by HF_E; the cross
+   axes' float error is below 3e-3 of |h| for map coordinates under 1e4, the margin is 5e-2 of it). A reject stands
+   only for rays that are not nearly parallel to the plane (there the hit point moves a lot for a small float
+   error); the guard runs only for a rejected triangle, in integers. */
+static inline BOOL hf_miss_gen(const HitBox* b, const HfRay* r) {
+    f32 mx = r->m.x - b->c[0];
+    f32 my = r->m.y - b->c[1];
+    f32 mz = r->m.z - b->c[2];
+    f32 ex = b->e[0], ey = b->e[1], ez = b->e[2];
+    s32 dq;
+    if (!(HF_ABS(my) > ey + r->ha.y || HF_ABS(mx) > ex + r->ha.x || HF_ABS(mz) > ez + r->ha.z ||
+          HF_ABS(my * r->hs.z - mz * r->hs.y) > ey * r->ha.z + ez * r->ha.y ||
+          HF_ABS(mz * r->hs.x - mx * r->hs.z) > ez * r->ha.x + ex * r->ha.z ||
+          HF_ABS(mx * r->hs.y - my * r->hs.x) > ex * r->ha.y + ey * r->ha.x)) {
+        return FALSE;
+    }
+    dq = b->nq[0] * r->di[0] + b->nq[1] * r->di[1] + b->nq[2] * r->di[2];
+    return (dq < 0 ? -dq : dq) >= r->thr;
+}
+
+/* Horizontal rays (dir.y == 0, checkTriVec_xz): the hit point has the ray's height, and the exact test accepts a
+   point only inside the triangle projected along the ray, whose height range is the triangle's. For floor-like and
+   ceiling-like triangles (normal at least 0.09 off the horizontal, so the ray is not edge-on to them) that rejects
+   with one compare, without the guard. */
+static inline BOOL hf_miss_xz(const HitBox* b, const HfRay* r) {
+    if ((b->nq[1] >= 13 || b->nq[1] <= -13) && HF_ABS(r->m.y - b->c[1]) > b->e[1]) {
+        return TRUE;
+    }
+    return hf_miss_gen(b, r);
+}
+#endif
+
 // prototypes for asm stopgap forward references
 static void hitDamageReturnSet(HitEntry* hit, HitDamageReturn* damage, BOOL recursion);
 static void hitObjGetPosSub(HitEntry* hit, Vec* position, s32* counter, BOOL recursion);
@@ -129,6 +257,10 @@ void hitReInit(void) {
                 if (hit->vectors != NULL) {
                     _mapFree(hit->vectors);
                 }
+#ifdef TARGET_PORT
+                free(hit->boxes);
+                hit->boxes = NULL;
+#endif
             }
             _mapFree(entry->hitEntries);
             entry->hitEntries = NULL;
@@ -173,6 +305,9 @@ static HitEntry* _hitEnt(MapFileJoint* joint, HitEntry* parent, Mtx parentMtx, s
     hit->sibling = NULL;
     hit->child = NULL;
     hit->vectors = NULL;
+#ifdef TARGET_PORT
+    hit->boxes = NULL;
+#endif
 
     if (joint->drawMode != NULL) {
         hit->attributes = joint->drawMode->hitAttributes;
@@ -222,6 +357,9 @@ static HitEntry* _hitEnt(MapFileJoint* joint, HitEntry* parent, Mtx parentMtx, s
 
         if (numVectors > 0) {
             hit->vectors = _mapAlloc(sizeof(HitVector) * numVectors);
+#ifdef TARGET_PORT
+            hit->boxes = hitBoxAlloc(numVectors);
+#endif
             hit->vectorCount = hitCalcVtxPosition(hit);
         }
     }
@@ -676,6 +814,11 @@ static s32 hitCalcVtxPosition(HitEntry* hit) {
                     PSVECSubtract(&vec->v0, &vec->v1, &vec->edge1);
                     PSVECSubtract(&vec->v1, &vec->v2, &vec->edge2);
                     PSVECCrossProduct(&vec->edge0, &vec->edge1, &vec->normal);
+#ifdef TARGET_PORT
+                    if (hit->boxes != NULL) {
+                        hitBoxSet(&hit->boxes[count - 1], vec);
+                    }
+#endif
                 }
             }
         } else {
@@ -735,6 +878,11 @@ static s32 hitCalcVtxPosition(HitEntry* hit) {
                     PSVECSubtract(&v2->v0, &v2->v1, &v2->edge1);
                     PSVECSubtract(&v2->v1, &v2->v2, &v2->edge2);
                     PSVECCrossProduct(&v2->edge0, &v2->edge1, &v2->normal);
+#ifdef TARGET_PORT
+                    if (hit->boxes != NULL) {
+                        hitBoxSet(&hit->boxes[count], v2);
+                    }
+#endif
                     if (v2->normal.x || v2->normal.y || v2->normal.z) {
                         count++;
                     }
@@ -1091,9 +1239,13 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) {
  * The demo version above walks every object instead.
  */
 #ifdef TARGET_PORT
-#define hitCheckVecFilter hitCheckVecFilter_body
 #endif
+#ifdef TARGET_PORT
+/* fast: switch hitfast (cheap squared sphere reject before the filter, per-triangle box reject before the exact test) */
+static HitEntry* hitCheckVecFilter_impl(HitCheckQuery* query, HitFilterCallback callback, int fast) {
+#else
 HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { // 1:1
+#endif
     f32 temp;
     HitVector* vector;
     Vec position;
@@ -1107,6 +1259,11 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     f32 minDist;
     HitVector* vec;
     f32 reach;
+#ifdef TARGET_PORT
+    HfRay hf;
+    HitBox* bx;
+    BOOL hfLim = FALSE;
+#endif
 
 #ifdef TARGET_PORT
     if (port_gamecnt_on()) {
@@ -1124,9 +1281,40 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     PSVECScale(&query->targetDir, &endPos, reach);
     PSVECAdd(&query->targetPos, &endPos, &endPos);
     entry = hitActiveListTop;
+#ifdef TARGET_PORT
+    if (fast) {
+        /* a segment of limited length (targetDistance >= 0); an unlimited ray gets the entry skip only */
+        hfLim = query->targetDistance >= 0.0f && reach - reach == 0.0f;
+        hf.m = endPos;
+        PSVECScale(&query->targetDir, &hf.hs, reach);
+        hf.ha.x = HF_ABS(hf.hs.x);
+        hf.ha.y = HF_ABS(hf.hs.y);
+        hf.ha.z = HF_ABS(hf.hs.z);
+        {
+            f32 dm = query->targetDir.x < 0.0f ? -query->targetDir.x : query->targetDir.x;
+            f32 dy = query->targetDir.y < 0.0f ? -query->targetDir.y : query->targetDir.y;
+            f32 dz = query->targetDir.z < 0.0f ? -query->targetDir.z : query->targetDir.z;
+            f32 sc;
+            dm = dy > dm ? dy : dm;
+            dm = dz > dm ? dz : dm;
+            sc = 4096.0f / dm; /* dm > 0: the direction is not zero */
+            hf.di[0] = (s32)(query->targetDir.x * sc);
+            hf.di[1] = (s32)(query->targetDir.y * sc);
+            hf.di[2] = (s32)(query->targetDir.z * sc);
+            hf.thr = (s32)(3.81f * sc * sqrtf(PSVECSquareMag(&query->targetDir))) + 16;
+        }
+    }
+#endif
     if (query->targetDir.y == 0.0f) {
         while (entry != NULL) {
             PGT(vis);
+#ifdef TARGET_PORT
+            if (fast && hf_sph_out(&endPos, entry, reach)) {
+                entry = entry->nextActive;
+                continue;
+            }
+            bx = fast ? entry->boxes : NULL;
+#endif
             if (callback == NULL || callback(query, entry)) {
                 PGT(fil);
                 if (!(PSVECDistance(&endPos, &entry->centerWorld) > reach + entry->radius)) {
@@ -1139,6 +1327,11 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                     }
                     vec = entry->vectors;
                     for (i = 0; i < entry->vectorCount; i++, vec++) {
+#ifdef TARGET_PORT
+                        if (bx != NULL && hfLim && hf_miss_xz(&bx[i], &hf)) {
+                            continue;
+                        }
+#endif
                         if ((query->singleSided == 0) ||
                             !(PSVECDotProduct(&vec->normal, &query->targetDir) >= 0.0f)) {
                             PGT(tested);
@@ -1159,6 +1352,13 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
         if (query->targetDir.y == -1.0f) {
             while (entry != NULL) {
                 PGT(vis);
+#ifdef TARGET_PORT
+                if (fast && hf_sph_out(&endPos, entry, reach)) {
+                    entry = entry->nextActive;
+                    continue;
+                }
+                bx = fast ? entry->boxes : NULL;
+#endif
                 if (callback == NULL || callback(query, entry)) {
                     PGT(fil);
                     if (!(PSVECDistance(&endPos, &entry->centerWorld) > reach + entry->radius)) {
@@ -1171,6 +1371,13 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                         }
                         vector = entry->vectors;
                         for (i = 0; i < entry->vectorCount; i++, vector++) {
+#ifdef TARGET_PORT
+                            if (bx != NULL && hf_miss_ud(&bx[i], &query->targetPos,
+                                                         hfLim ? query->targetPos.y - hf.ha.y * 2.0f : -1.0e30f,
+                                                         query->targetPos.y)) {
+                                continue;
+                            }
+#endif
                             if (query->singleSided == 0 || !(vector->normal.y <= 0.0f)) {
                                 PGT(tested);
                                 if (tempfunc(query, vector) && (minDist < 0.0f || minDist > query->targetDistance)) {
@@ -1189,6 +1396,13 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
         } else if (query->targetDir.y == 1.0f) {
             while (entry != NULL) {
                 PGT(vis);
+#ifdef TARGET_PORT
+                if (fast && hf_sph_out(&endPos, entry, reach)) {
+                    entry = entry->nextActive;
+                    continue;
+                }
+                bx = fast ? entry->boxes : NULL;
+#endif
                 if (callback == NULL || callback(query, entry)) {
                     PGT(fil);
                     if (!(PSVECDistance(&endPos, &entry->centerWorld) > reach + entry->radius)) {
@@ -1201,6 +1415,12 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                         }
                         vector = entry->vectors;
                         for (i = 0; i < entry->vectorCount; i++, vector++) {
+#ifdef TARGET_PORT
+                            if (bx != NULL && hf_miss_ud(&bx[i], &query->targetPos, query->targetPos.y,
+                                                         hfLim ? query->targetPos.y + hf.ha.y * 2.0f : 1.0e30f)) {
+                                continue;
+                            }
+#endif
                             if (query->singleSided == 0 || !(vector->normal.y >= 0.0f)) {
                                 PGT(tested);
                                 if (tempfunc2(query, vector) && (minDist < 0.0f || minDist > query->targetDistance)) {
@@ -1223,6 +1443,13 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     check_entries:
         while (entry != NULL) {
             PGT(vis);
+#ifdef TARGET_PORT
+            if (fast && hf_sph_out(&endPos, entry, reach)) {
+                entry = entry->nextActive;
+                continue;
+            }
+            bx = fast ? entry->boxes : NULL;
+#endif
             if (callback == NULL || callback(query, entry)) {
                 PGT(fil);
                 if (!(PSVECDistance(&endPos, &entry->centerWorld) > (reach + entry->radius))) {
@@ -1235,6 +1462,11 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                     }
                     vector = entry->vectors;
                     for (i = 0; i < entry->vectorCount; i++, vector++) {
+#ifdef TARGET_PORT
+                        if (bx != NULL && hfLim && hf_miss_gen(&bx[i], &hf)) {
+                            continue;
+                        }
+#endif
                         if (query->singleSided == 0 || !(PSVECDotProduct(&vector->normal, &query->targetDir) >= 0.0f)) {
                             PGT(tested);
                             if (tempfunc3(query, vector) && (minDist < 0.0f || minDist > query->targetDistance)) {
@@ -1262,7 +1494,31 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
 }
 #endif
 #ifdef TARGET_PORT
-#undef hitCheckVecFilter
+/* hitfast=2: runs the original and the fast path on copies of the query and compares the answer (hit flag, entry,
+   distance, hit position, normal, the whole query) byte for byte; the original's answer is the one the game gets. */
+static HitEntry* hitCheckVecFilter_run(HitCheckQuery* query, HitFilterCallback callback) {
+    s32 mode = hitfastMode();
+    HitCheckQuery qa;
+    HitEntry *ra, *rb;
+    if (mode != 2) {
+        return hitCheckVecFilter_impl(query, callback, mode);
+    }
+    qa = *query;
+    ra = hitCheckVecFilter_impl(query, callback, 0);
+    rb = hitCheckVecFilter_impl(&qa, callback, 1);
+    s_hf_calls++;
+    if (ra != rb || (ra != NULL && memcmp(query, &qa, sizeof(HitCheckQuery)) != 0)) {
+        s_hf_differ++;
+        if (s_hf_differ <= 8) {
+            PLOG_W("hitfast verify: differ at call %lu (orig %p fast %p)", (unsigned long)s_hf_calls, (void*)ra, (void*)rb);
+        }
+    }
+    if ((s_hf_calls & 0xFFF) == 0) {
+        PLOG_I("[HITFAST] verify: %lu rays, differ %lu", (unsigned long)s_hf_calls, (unsigned long)s_hf_differ);
+    }
+    return ra;
+}
+
 /* Debug-mode collision census (port3ds/game/gametime.c): calls, ticks, entries and triangles walked, per running slot. */
 HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) {
     HitEntry* r;
@@ -1270,7 +1526,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) {
     int cls;
     u32 w[9];
     if (port_gt_on <= 0) {
-        return hitCheckVecFilter_body(query, callback);
+        return hitCheckVecFilter_run(query, callback);
     }
     port_gt_acc = (PortGtHv){0};
     cls = query->targetDir.y == 0.0f ? 0 : (query->targetDir.x == 0.0f && query->targetDir.z == 0.0f ? (query->targetDir.y == -1.0f ? 1 : (query->targetDir.y == 1.0f ? 2 : 3)) : 3);
@@ -1284,7 +1540,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) {
         h = (h ^ w[k]) * 0x100000001B3ull;
     }
     t0 = port_gt_t0();
-    r = hitCheckVecFilter_body(query, callback);
+    r = hitCheckVecFilter_run(query, callback);
     port_gt_hv_end(cls, t0, h, r != NULL, __builtin_return_address(0));
     return r;
 }

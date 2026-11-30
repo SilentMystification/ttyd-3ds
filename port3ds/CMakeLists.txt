@@ -279,19 +279,17 @@ target_include_directories(ttyd_port_game PRIVATE ${TTYD_INCLUDES} "${TTYD_REPO_
 # The GX vertex shader (port3ds/shaders/gx.v.pica), embedded as gx_shbin.
 ctr_add_shader_library(ttyd_gx_shader OUTPUT gx.shbin "${CMAKE_CURRENT_LIST_DIR}/shaders/gx.v.pica")
 dkp_add_embedded_binary_library(ttyd_gx_shader_bin ttyd_gx_shader)
-# The SJIS ROM font (tools/port3ds/gen_sjis_font.py, Noto Sans CJK JP under the SIL OFL; build.sh makes it on the
-# host, where Pillow is) is a resource file, not part of the binary: it is copied to <build dir>/res/ (release.py
-# packages that folder; the player copies it to sdmc:/3ds/ttyd/res/) and read at run time by port3ds/plat/res.c.
-# Without it the JP build stops with a message naming the file; other regions only lose the fonttest=sjis switch.
-set(TTYD_SJIS_FONT "${TTYD_REPO_DIR}/build/fonts/sjis_font.bin")
-if(EXISTS "${TTYD_SJIS_FONT}")
-    configure_file("${TTYD_SJIS_FONT}" "${CMAKE_BINARY_DIR}/res/sjis_font.bin" COPYONLY)
-else()
-    if(TTYD_VERSION STREQUAL G8MJ01)
-        message(FATAL_ERROR "build/fonts/sjis_font.bin is missing: run tools/port3ds/gen_sjis_font.py (needs Pillow)")
-    endif()
-    message(WARNING "build/fonts/sjis_font.bin is missing: no res/sjis_font.bin (tools/port3ds/gen_sjis_font.py)")
+# The SJIS ROM font's cell layout (tools/port3ds/gen_sjis_map.py, standard library only): which character goes in
+# which cell. The glyphs themselves are drawn at run time from the console's system font (port3ds/plat/sysfont.c);
+# the port ships no font.
+execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${TTYD_REPO_DIR}/tools/port3ds/gen_sjis_map.py"
+    "${TTYD_GEN_DIR}/sjis_map_gen.h.tmp" RESULT_VARIABLE _gen_rc)
+if(NOT _gen_rc EQUAL 0)
+    message(FATAL_ERROR "gen_sjis_map.py failed")
 endif()
+configure_file("${TTYD_GEN_DIR}/sjis_map_gen.h.tmp" "${TTYD_GEN_DIR}/sjis_map_gen.h" COPYONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${TTYD_REPO_DIR}/tools/port3ds/gen_sjis_map.py" "${TTYD_REPO_DIR}/libs/dolsdk2004/src/os/OSFont.c")
 
 # Output-register discipline (each output written once, in full, outside
 # branches; no b15): the PICA200 hangs otherwise, Azahar does not.

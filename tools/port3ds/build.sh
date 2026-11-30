@@ -115,16 +115,6 @@ if [ -f "$repo/.git" ]; then
     gitmount="-v $common:$common:ro"
 fi
 
-# The game embeds the SJIS ROM font (CMakeLists.txt). It is rendered on the host, where Pillow is, into
-# build/fonts/ (untracked); the font is downloaded once (pinned, SHA-256 checked).
-if [ "$project" = "." ]; then
-    sjis="$repo/build/fonts/sjis_font.bin"
-    if [ ! -f "$sjis" ] || [ "$repo/tools/port3ds/gen_sjis_font.py" -nt "$sjis" ]; then
-        python3 -I "$repo/tools/port3ds/gen_sjis_font.py" ||
-            echo "build.sh: warning: no SJIS ROM font (needs Python Pillow); the JP build will not configure" >&2
-    fi
-fi
-
 # Machine-wide limit on concurrent builds (BUILD_MAX, default 2): one flock'd slot file per build, held on fd 9
 # until this script ends (the OS drops the lock if it dies). Each build runs ninja with BUILD_JOBS cores.
 # BUILD_JOBS unset: all host threads when no other build holds a slot, else 8.

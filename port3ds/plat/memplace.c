@@ -361,7 +361,8 @@ void plat_memplace_init(void) {
         [PLAT_PLACE_LOG] = {"log", 320u << 10, PLAT_PF_CPU_SHARED, {PLAT_TIER_QTM, PLAT_TIER_HEAP, PLAT_TIER_NONE}},
         /* 2 x 192 K u16 indices. Linear: the GPU reads them. In QTM only by place=gx_index:qtm with qtmgpu, and
          * only when room was made (place=log:heap,gx_state:heap,audio_state:heap). */
-        [PLAT_PLACE_GX_INDEX] = {"gx index", 768u << 10, PLAT_PF_GPU_READ, {PLAT_TIER_LINEAR, PLAT_TIER_NONE, PLAT_TIER_NONE}},
+        [PLAT_PLACE_GX_INDEX] = {"gx index", 2u * (((PLAT_GPU_PADDED(384u << 10)) + 63u) & ~63u), PLAT_PF_GPU_READ,
+                                 {PLAT_TIER_LINEAR, PLAT_TIER_NONE, PLAT_TIER_NONE}}, /* each arena with its GPU tail */
     };
     /* gpuplace=1: GPU-read data first in QTM, CPU-only data after it or in the heap (see the top of this file) */
     static const struct {

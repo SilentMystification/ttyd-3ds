@@ -306,7 +306,10 @@ void plat_gpudump_hang(u32 seq, u32 done, u32 game_frame, const char* phase_line
         snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "\nnote=last list is record %lu, the GPU is on %lu",
                  (unsigned long)n.seq, (unsigned long)(done + 1));
     }
+    u64 t0 = svcGetSystemTick();
     write_files("hang", &n, extra);
+    PLOG_W("gpudump: the hang dump took %lu ms (the watchdog is held meanwhile)",
+           (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u)));
 }
 
 /* Test aid (switch gpuhangtest=N): true for the record of game frame N. The render thread stops where

@@ -78,6 +78,12 @@ void plat_memplace_vram_open(uint32_t budget); /* memplace.c: gpuplace opens the
 uint32_t plat_gpu_submit_seq(void);             /* gpu.c: the last record handed to the render thread */
 uint32_t plat_gpu_done_seq(void);               /* gpu.c: the last record done on the GPU (gpufence) */
 void plat_gpu_clean(const void* p, uint32_t bytes); /* gpu.c: CPU-written data the GPU reads, out of the CPU cache (switch gpustore) */
+/* GPU-read buffers (vertex and index arenas, streams, index pools): every allocation ends on a 16-byte boundary and
+ * has PLAT_GPU_TAIL zeroed bytes after it, so a fetch past the last vertex or index (the hardware's read-ahead)
+ * reads zeros of the same allocation, never other memory. PLAT_GPU_PADDED gives the bytes to allocate. */
+#define PLAT_GPU_TAIL 256u
+#define PLAT_GPU_PADDED(bytes) ((((uint32_t)(bytes) + 15u) & ~15u) + PLAT_GPU_TAIL)
+void plat_gpu_pad_tail(void* p, uint32_t bytes); /* gpu.c: zero and clean [bytes, PLAT_GPU_PADDED(bytes)) of p */
 uint32_t plat_gpu_vram_largest_kb(void);              /* gpu.c: the largest block vramAlloc can still give (probes; not every frame) */
 void plat_tex_epoch_bump(void);      /* gpu.c (gxone): a texture object's data or size changed; any thread */
 void plat_pause_grey(void);          /* pause look: the top screen's last frame, greyed and darker (both eyes); the game's next frame replaces it */

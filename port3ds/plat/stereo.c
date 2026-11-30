@@ -144,8 +144,13 @@ static int make_resources(void) {
     s_dlin = linearAlloc((u32)(s_sw * s_sh * 4));
     s_nverts = (u32)((s_gw + 1) * (s_gh + 1));
     s_nidx = (u32)(s_gw * s_gh * 6);
-    s_idx = linearAlloc(s_nidx * sizeof(u16));
-    PlatGpuVertex* mesh = linearAlloc(4 * s_nverts * sizeof(PlatGpuVertex));
+    const u32 ib = s_nidx * sizeof(u16), mb = 4 * s_nverts * sizeof(PlatGpuVertex);
+    s_idx = linearAlloc(PLAT_GPU_PADDED(ib));
+    PlatGpuVertex* mesh = linearAlloc(PLAT_GPU_PADDED(mb));
+    if (s_idx != NULL && mesh != NULL) {
+        plat_gpu_pad_tail(s_idx, ib);
+        plat_gpu_pad_tail(mesh, mb);
+    }
     for (int b = 0; b < 2 && mesh != NULL; b++) {
         for (int e = 0; e < 2; e++) {
             s_mesh[b][e] = mesh + (2 * b + e) * s_nverts;

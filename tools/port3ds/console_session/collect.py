@@ -26,14 +26,28 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import hw_baseline  # noqa: E402
 
-PAIRS = [  # (A, B, question) of the runbook's D1 table
-    ("D", "C3", "translator thread on core 2 (gxthread=2 gxpipeline=1)"),
-    ("C3", "K", "one GX_ProcessCommandList per run (gxone gxchunk)"),
+PAIRS = [  # (A, B, question) of the runbook's D1 table (all on D: C3, gxthread=2, hangs the console GPU)
+    ("D", "K", "one GX_ProcessCommandList per run (gxone gxchunk)"),
     ("K", "I", "gximmfl=1"),
-    ("C3", "gpucore1", "render thread on core 1"),
+    ("D", "g1", "render thread on core 1"),
     ("K", "kg1", "K with the render thread on core 1"),
-    ("C3", "par", "job worker 1, map name index, mapDisp job"),
-    ("gpucore1", "all", "the three together"),
+    ("D", "parD", "job worker 1, map name index, mapDisp job"),
+    ("g1", "allD", "the three together"),
+    ("D", "P", "pacing=1"),
+    ("K", "KP", "pacing=1 on K"),
+    ("D", "gpuplace", "gpuplace tier policy"),
+    ("D", "gpuclean", "one linear-heap store per record"),
+    ("D", "gpustore", "svc store instead of GSP flushes"),
+    ("D", "efb608", "608-row EFB target"),
+    ("D", "front0", "group front0 (KEEP all if D is faster or equal)"),
+    ("D", "vsh0", "group vsh0"),
+    ("D", "gxvsh0", "gxvsh=0"),
+    ("D", "trust0", "group trust0"),
+    ("D", "copy0", "group copy0"),
+    ("D", "gxcache0", "gxcache=0"),
+    ("D", "fence0", "gpufence=0"),
+    ("D", "lean1", "group lean1 (DELETE both if not faster)"),
+    ("D", "sync1", "gpusyncall=1"),
     ("D", "old", "the new defaults against the old"),
     ("D", "noqtm", "QTM question 2: is QTM worth it"),
     ("D", "recheap", "QTM question 3: the record in the heap"),
@@ -178,6 +192,45 @@ def pairs_section(agg):
     head = "B - A in ms (frame, core-0 busy, render); * = outside the D repeat noise (busy) or frame above 0.5 ms"
     nz = ", ".join(f"{s}: busy {v['busy']:.2f} ms" for s, v in noise.items()) or "no D repeat run"
     return f"{head}\n\nNoise (D against the repeat of D): {nz}\n\n" + md_table(["pair", "question", "difference", "scenes outside noise"], rows)
+
+
+HANG_RX = r"GPU hang|fence wait for seq"
+VRAM_RX = r"vramstats: frame \d+:.*VRAM free \d+ KB|vramtex: (VRAM|tier block)"
+
+
+def run_lines_section(records, out):
+    """Every baseline run (PASS or FAIL): hang lines, the last frame reached, the pace means and the last VRAM line.
+    The smoke list and the hang repro (smoke.json) read this table; a hung run is a FAIL and has no windows."""
+    rows, data = [], {}
+    for r in records:
+        if r.get("kind") != "baseline":
+            continue
+        txt = read(r)
+        tag = r.get("tag") or ""
+        i = txt.rfind(f"hwb={tag}") if tag else -1
+        scope = txt[i:] if i >= 0 else txt
+        hangs = len(re.findall(HANG_RX, scope))
+        frames = [int(x) for x in re.findall(r"gxthread \d frame (\d+):", scope)]
+        pace = [[int(x) for x in m.groups()] for m in hw_baseline.PACE.finditer(scope)]
+        vram = [ln.strip() for ln in scope.splitlines() if re.search(VRAM_RX, ln)]
+        vfree = re.search(r"VRAM free (\d+) KB", vram[-1]) if vram else None
+        crash = "[CRASH]" in scope
+        n = len(pace)
+        pc = (f"{sum(p[0] for p in pace) / n:.1f}/{sum(p[1] for p in pace) / n:.1f}/{sum(p[2] for p in pace) / n:.1f}"
+              f" lat {sum(p[4] for p in pace) / n / 1000:.1f} ms") if n else "-"
+        data[r["id"]] = {"status": r["status"], "hang_lines": hangs, "last_frame": max(frames) if frames else None,
+                         "crash": crash, "pace_lines": n, "vram_free_kb": int(vfree.group(1)) if vfree else None,
+                         "vram_last": vram[-1] if vram else ""}
+        rows.append((r["id"], r["status"], hangs, "yes" if crash else "", max(frames) if frames else "-", pc,
+                     vfree.group(1) if vfree else "-", (r.get("why") or "")[:60].replace("|", "/")))
+    if not rows:
+        return ""
+    out["runs"] = data
+    hung = [k for k, v in data.items() if v["hang_lines"] or v["crash"]]
+    head = (f"{len(rows)} runs; {len(hung)} with a hang line or a crash" + (f": {', '.join(hung)}" if hung else "") +
+            ". Pace = shown/repeats/dropped per 60 vblanks (mean of the run), frame end to screen latency.")
+    return head + "\n\n" + md_table(["run", "status", "hang lines", "crash", "last frame", "pace", "VRAM free KB",
+                                       "why not PASS"], rows)
 
 
 def bisect_section(records, out):
@@ -395,6 +448,11 @@ def collect(session, results, doc, root):
         patches["gx_perf"] = ("docs/PORT_3DS_GX_PERF.md", table, pr)
     else:
         md += ["## hw_baseline", "", "No baseline run passed.", ""]
+
+    # every baseline run: hang lines, last frame, pace, VRAM (the smoke list and the hang repro)
+    rl = run_lines_section(records, data)
+    if rl:
+        md += ["## Runs: hang lines, pace, VRAM", "", rl, ""]
 
     # hang survival and bisect
     hs = hangsurv_section(records, data)

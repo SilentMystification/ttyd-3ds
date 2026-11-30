@@ -78,7 +78,7 @@ def main():
             inject = [
                 {"match": "probefresh", "fault": "crash"},            # A2a: the probe dies in its first run, the retry resumes
                 {"match": "hwb=A4.gor_01.D-1", "fault": "hang_forever"},  # a hung baseline run: timeout, recovery, retry
-                {"match": "hwb=D1.gor_01.C3-1", "fault": "nostart"},      # no first heartbeat: loop's own terminate + launch
+                {"match": "hwb=D1.gor_01.K-1", "fault": "nostart"},      # no first heartbeat: loop's own terminate + launch
             ]
             (tmp / "inject.json").write_text(json.dumps(inject))
             procs.append(subprocess.Popen([PY, str(HERE / "fakegame.py"), "--port", str(game_port), "--inject", str(tmp / "inject.json")],
@@ -122,7 +122,7 @@ def main():
             b = json.loads((out / "steps/C/bisect.json").read_text())
             ok &= check("bisect found draw 417 and confirmed it", b["culprit"] == 417 and b["confirmed"], str(b["status"]))
             ok &= check("bisect used at most 14 runs", b["runs"] <= 14, str(b["runs"]))
-            ok &= check("the nostart run was recovered by the loop (D1 C3 passed)", steps.get("D1.gor_01.C3", {}).get("status") == "PASS")
+            ok &= check("the nostart run was recovered by the loop (D1 K passed)", steps.get("D1.gor_01.K", {}).get("status") == "PASS")
         res = out / "results"
         ok &= check("report.md written", (res / "report.md").is_file())
         ok &= check("patches written", len(list((res / "patches").glob("*.patch"))) >= 3, str(list((res / "patches").glob("*.patch"))))

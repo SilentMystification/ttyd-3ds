@@ -6,6 +6,7 @@
 #include "gx_internal.h"
 #include "gx_nobj_bake.h"
 #include "plat/plat.h"
+#include "port3ds/posecost.h"
 
 /* A mesh's tuples widened to pipe slots for the conversion plan (heap, on first use; NOBJ_MAX_BAKE_VERTS x
  * NOBJ_MAX_SLOTS slots, 192 KB). The u16 view of a slot is its low bytes. */
@@ -46,7 +47,14 @@ int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
         }
     }
     u32 why;
-    int k = gx_draw_indexed_fl(vtxfmt, widen(m->tuples, m->nverts * m->slots, s_exp), m->nverts, m->idx, m->nidx, ident, &why);
+    const uint64_t pc_t0 = PC_T();
+    const PPCWGPipe* pc_sl = widen(m->tuples, m->nverts * m->slots, s_exp);
+    PC_ADD(PC_WIDEN, pc_t0);
+    PC_N(PCN_NVERTS, m->nverts);
+    PC_N(PCN_NIDX, m->nidx);
+    const uint64_t pc_t1 = PC_T();
+    int k = gx_draw_indexed_fl(vtxfmt, pc_sl, m->nverts, m->idx, m->nidx, ident, &why);
+    PC_ADD(PC_IDXFL, pc_t1);
     if (k == GXI_SHADER) {
         s_ns.draws++;
         s_ns.verts += m->nverts;

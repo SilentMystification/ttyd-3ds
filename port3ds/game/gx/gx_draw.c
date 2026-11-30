@@ -23,6 +23,7 @@
 #include "plat/owner.h"
 #include "plat/plat.h"
 #include "port3ds/mapcost.h"
+#include "port3ds/posecost.h"
 
 int gx_split_dbg;
 GxSplitCnt gx_sc;
@@ -3602,9 +3603,14 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
     if (GXW.cull == GX_CULL_ALL) {
         return GXI_NONE;
     }
+    if (PC_ABL(PCA_IDX)) {
+        return GXI_NONE; /* ablate=pc_idx: no vertex conversion, commit or index list for a nanim draw */
+    }
     u8 attr_slot[8];
     u8* dst = gx_vsh_imm_dst();
+    const uint64_t pc_tc = PC_T();
     gx_imm_convert_plan(plan, sl, n, dst, attr_slot);
+    PC_ADD(PC_CONV, pc_tc);
     u32 first, layout;
     const void* base = gx_vsh_imm_commit(n, &first, &layout);
     u32 scales = 0;

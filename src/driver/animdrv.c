@@ -5007,6 +5007,8 @@ void animPoseMain(s32 poseId) {
     if (port_abl_pose && s_in_camdraw) {
         return; // ablate=poseeval (Debug mode, measurement): no pose evaluation inside camDraw
     }
+    PC_N(PCN_POSEMAIN, 1);
+    PC_N(PCN_POSEMAINCAM, s_in_camdraw);
     if (s_apj_open) {
         s_apj_stats.calls++;
         portAnimPreRecord(poseId);
@@ -5014,7 +5016,13 @@ void animPoseMain(s32 poseId) {
             return;
         }
     }
-    portAnimPoseMainBody(poseId, NULL);
+    {
+        const u64 pc_t0 = PC_T();
+        portAnimPoseMainBody(poseId, NULL);
+        if (s_in_camdraw) {
+            PC_ADD(PC_POSEMAIN, pc_t0);
+        }
+    }
 }
 #endif
 /**
@@ -6534,7 +6542,7 @@ static u32 nanimTuples(const AnimationPoseData* data, const AnimPoseShapeDraw* d
 /* renderProc, after the vertex description and arrays of shape draw `draw` are set: 1 when it was drawn natively
  * (the caller skips its GX loops), 0 when the caller draws it through GX. */
 /* noinline: renderProc calls it twice; LTO would otherwise copy it into renderProc's loop twice */
-static __attribute__((noinline)) BOOL nanimDraw(const AnimationPoseData* data, const AnimPoseShapeDraw* draw) {
+static __attribute__((noinline)) BOOL nanimDrawBody(const AnimationPoseData* data, const AnimPoseShapeDraw* draw) {
     if (s_nanim < 0) {
         s_nanim = plat_switch_int("nanim", 0);
         if (s_nanim < 0 || s_nanim > 2) {
@@ -6601,7 +6609,36 @@ static __attribute__((noinline)) BOOL nanimDraw(const AnimationPoseData* data, c
         nobj_note_fallback(NOBJ_F_VERIFY);
         return FALSE;
     }
-    return nobj_draw(m, GX_VTXFMT0, &s_nanim_ident);
+    {
+        const u64 pc_t0 = PC_T();
+        const int r = nobj_draw(m, GX_VTXFMT0, &s_nanim_ident);
+        PC_ADD(PC_NOBJ, pc_t0);
+        return r;
+    }
+}
+
+/* nanimDrawBody with the Debug counters (posecnt=1) and the ablation ablate=pc_nat (the draw is dropped). */
+static BOOL nanimDraw(const AnimationPoseData* data, const AnimPoseShapeDraw* draw) {
+    if (port_pc_on <= 0 && !PC_ABL(PCA_NAT)) {
+        return nanimDrawBody(data, draw);
+    }
+    if (PC_ABL(PCA_NAT)) {
+        return TRUE;
+    }
+    const u64 t0 = PC_T();
+    const BOOL r = nanimDrawBody(data, draw);
+    PC_ADD(PC_NANIM, t0);
+    PC_N(PCN_DRAWCALLS, (u32)draw->drawCallCount);
+    {
+        const AnimDrawCallEntry* dc = &data->drawCalls[draw->firstDrawCall];
+        u32 v = 0;
+        for (s32 c = 0; c < draw->drawCallCount; c++) {
+            v += (u16)dc[c].count;
+        }
+        PC_N(PCN_GXVERTS, v);
+    }
+    PC_N(r ? PCN_NATIVE : PCN_GXFALL, 1);
+    return r;
 }
 #endif
 /**
@@ -6609,6 +6646,10 @@ static __attribute__((noinline)) BOOL nanimDraw(const AnimationPoseData* data, c
  * and the file's colours and texture coordinates, then sends its polygons.
  */
 static void renderProc(s32 shapeId, s32 unused) {
+#ifdef TARGET_PORT
+    const u64 pc_trp = PC_T();
+    PC_N(PCN_RPCALL, shapeId != -1);
+#endif
     AnimationPoseData* cd;
     s32 texIndex;
     int i;
@@ -6636,6 +6677,10 @@ static void renderProc(s32 shapeId, s32 unused) {
         GXTexObj* texObj;
         CameraEntry* camera;
         s32 index;
+#ifdef TARGET_PORT
+        const u64 pc_tm = PC_T();
+        if (!PC_ABL(PCA_MTX)) {
+#endif
 #if VERSION <= VERSION_DEMO_JP
         Mtx* model = g_modeling_mtx;
         camera = camGetCurPtr();
@@ -6650,6 +6695,10 @@ static void renderProc(s32 shapeId, s32 unused) {
         GXLoadPosMtxImm(camMtx, 0);
         MTXInvXpose(camMtx, invCamMtx);
         GXLoadNrmMtxImm(invCamMtx, 0);
+#endif
+#ifdef TARGET_PORT
+        }
+        PC_ADD(PC_RPMTX, pc_tm);
 #endif
         GXSetCurrentMtx(0);
 
@@ -6696,7 +6745,17 @@ static void renderProc(s32 shapeId, s32 unused) {
                 s32* firstId;
                 AnimDrawCallEntry* drawCall;
                 texCount = draw->texCount;
-                if ((u32)wp->curPose->disableDraw == 0) {
+#ifdef TARGET_PORT
+                PC_N(PCN_DRAWS, 1);
+                const u64 pc_tmat = PC_T();
+#define PORT_PC_MAT && !PC_ABL(PCA_MAT)
+#else
+#define PORT_PC_MAT
+#endif
+                if ((u32)wp->curPose->disableDraw == 0 PORT_PC_MAT) {
+#ifdef TARGET_PORT
+                    PC_N(PCN_DRAWSMAT, 1);
+#endif
                     lightPos = (Vec){0.0f, 0.0f, 0.0f};
                     MTXMultVec(*g_modeling_mtx, &lightPos, &lightPos);
                     lightPos2 = lightPos;
@@ -6713,6 +6772,9 @@ static void renderProc(s32 shapeId, s32 unused) {
                     }
                     mapSetMaterialTev(texCount, draw->drawMode, wp->curPose->materialFlag, *g_modeling_mtx);
                 }
+#ifdef TARGET_PORT
+                PC_ADD(PC_RPMAT, pc_tmat);
+#endif
                 pose = wp->curPose;
                 if ((u32)pose->typeFlags != 0) {
                     GXTexObj* currTexObj;
@@ -6793,6 +6855,7 @@ static void renderProc(s32 shapeId, s32 unused) {
                 }
 #ifdef TARGET_PORT
                 // npcmemo: the 13 layout calls, or none when the GX state already holds this layout (gx_memo.c, GXMEMO_LAYOUT)
+                const u64 pc_tl = PC_T();
                 {
                     u32 lkey[3 + 8];
                     u32 ln = 0;
@@ -6826,6 +6889,7 @@ static void renderProc(s32 shapeId, s32 unused) {
                         }
                     }
                 }
+                PC_ADD(PC_RPLAY, pc_tl);
                 if (tc2 == 1) { // just use texIndex[0]
 #else
                 GXClearVtxDesc();
@@ -6849,6 +6913,9 @@ static void renderProc(s32 shapeId, s32 unused) {
                         continue;
                     }
 #endif
+#ifdef TARGET_PORT
+                    const u64 pc_tg = PC_T();
+#endif
                     for (j = 0; j < drawCallCount; j++, drawCall++) {
                         u16 *posIndexPtr, *nrmIndexPtr, *clr0IndexPtr, *texIndexPtr;
                         firstDrawId = drawCall->first;
@@ -6870,6 +6937,9 @@ static void renderProc(s32 shapeId, s32 unused) {
                             texIndexPtr += 2;
                         }
                     }
+#ifdef TARGET_PORT
+                    PC_ADD(PC_GXLOOP, pc_tg);
+#endif
                 } else { // enumerate texIndex
 #ifndef TARGET_PORT
                     for (jj = 0; jj < tc2; jj++) {
@@ -6882,6 +6952,9 @@ static void renderProc(s32 shapeId, s32 unused) {
                     if (nanimDraw(data, draw)) {
                         continue;
                     }
+#endif
+#ifdef TARGET_PORT
+                    const u64 pc_tg2 = PC_T();
 #endif
                     for (jj = 0; jj < drawCallCount; jj++, drawCall++) {
                         s32 fd2;
@@ -6904,10 +6977,16 @@ static void renderProc(s32 shapeId, s32 unused) {
                             }
                         }
                     }
+#ifdef TARGET_PORT
+                    PC_ADD(PC_GXLOOP, pc_tg2);
+#endif
                 }
             }
         }
     }
+#ifdef TARGET_PORT
+    PC_ADD(PC_RP, pc_trp);
+#endif
 }
 
 // dispProc
@@ -6933,7 +7012,14 @@ static void dispProc(s32 parentId, s32 groupId, s32 xluStage, s32 nextKeyframe, 
     pose = wp->curPose;
     data = wp->curPoseData;
     group = &data->groups[groupId];
+#ifdef TARGET_PORT
+    PC_N(PCN_GROUPS, 1);
+#endif
     if (pose->groupVisibility[group->visibilityId]) {
+#ifdef TARGET_PORT
+        PC_N(PCN_GROUPSVIS, 1);
+        const u64 pc_tn = PC_T();
+#endif
         pose = wp->curPose;
         node = (AnimPoseNode*)((u32*)pose->nodes + group->nodeId);
         if (group->useSSC) {
@@ -6954,6 +7040,9 @@ static void dispProc(s32 parentId, s32 groupId, s32 xluStage, s32 nextKeyframe, 
         } else {
             pushGXModelMtx_TransformNode__(node);
         }
+#ifdef TARGET_PORT
+        PC_ADD(PC_NODE, pc_tn);
+#endif
         if (wp->curPose->flags & ANIM_POSE_FLAG_WORLD_POSITIONS) {
             Vec pos = {0.0f, 0.0f, 0.0f};
             pos.x = (*g_modeling_mtx)[0][3];
@@ -7077,6 +7166,8 @@ static inline f32 _animCamAngle(void) {
 void _animPoseDrawMtx(AnimationPose* pose, Mtx matrix, s32 xluMode, f32 rotY, f32 scale) {
 #ifdef TARGET_PORT
     PORT_APJ_SETTLE((s32)(pose - wp->poses));
+    const u64 pc_t0 = PC_T();
+    PC_N(PCN_POSEDRAW, 1);
 #endif
     Mtx result;
     Mtx tmp2;
@@ -7190,15 +7281,32 @@ void _animPoseDrawMtx(AnimationPose* pose, Mtx matrix, s32 xluMode, f32 rotY, f3
     wp->curPose = pose;
     wp->curAnimData = anim;
     wp->curPoseData = data;
-    if ((s32)wp->useFloatScratch != 0) {
-        DCFlushRange(wp->vtxArrayPos, animPoseGetBaseData(pose)->bufferPosNum * sizeof(Vec));
-        DCFlushRange(wp->vtxArrayNrm, animPoseGetBaseData(pose)->bufferNrmNum * sizeof(Vec));
-    } else {
-        DCFlushRange(pose->vtxArrayPos, animPoseGetBaseData(pose)->bufferPosNum * sizeof(Vec));
-        DCFlushRange(pose->vtxArrayNrm, animPoseGetBaseData(pose)->bufferNrmNum * sizeof(Vec));
+#ifdef TARGET_PORT
+    const u64 pc_t1 = PC_T();
+    if (!PC_ABL(PCA_FLUSH))
+#endif
+    {
+        if ((s32)wp->useFloatScratch != 0) {
+            DCFlushRange(wp->vtxArrayPos, animPoseGetBaseData(pose)->bufferPosNum * sizeof(Vec));
+            DCFlushRange(wp->vtxArrayNrm, animPoseGetBaseData(pose)->bufferNrmNum * sizeof(Vec));
+        } else {
+            DCFlushRange(pose->vtxArrayPos, animPoseGetBaseData(pose)->bufferPosNum * sizeof(Vec));
+            DCFlushRange(pose->vtxArrayNrm, animPoseGetBaseData(pose)->bufferNrmNum * sizeof(Vec));
+        }
+        GXInvalidateVtxCache();
     }
-    GXInvalidateVtxCache();
+#ifdef TARGET_PORT
+    PC_ADD(PC_FLUSH, pc_t1);
+    PC_N(PCN_POSEDISP, 1);
+    if (!PC_ABL(PCA_DISP)) {
+        const u64 pc_t2 = PC_T();
+        dispProc(-1, data->groupCount - 1, keyframeIdx, nextKeyframeIdx, keyframeBlend);
+        PC_ADD(PC_DISP, pc_t2);
+    }
+    PC_ADD(PC_POSE, pc_t0);
+#else
     dispProc(-1, data->groupCount - 1, keyframeIdx, nextKeyframeIdx, keyframeBlend);
+#endif
 }
 
 /** Stores the three paper texture matrices for the next draw (NULL for none). */

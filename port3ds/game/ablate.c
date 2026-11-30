@@ -23,6 +23,7 @@ static int s_ncb;
 int port_abl_probe(void) {
     char buf[256];
     port_abl_on = 0;
+    port_pc_on = plat_debug() && plat_switch_int("posecnt", 0) != 0;
     if (!plat_debug() || plat_switch_value("ablate", buf, sizeof(buf)) <= 0) {
         return 0;
     }
@@ -34,6 +35,15 @@ int port_abl_probe(void) {
             port_abl_gxw = hit = 1;
         } else if (strcmp(tok, "poseeval") == 0) {
             port_abl_pose = hit = 1;
+        } else if (strncmp(tok, "pc_", 3) == 0) {
+            static const struct { const char* n; int bit; } pc[] = {{"pc_disp", PCA_DISP}, {"pc_mtx", PCA_MTX}, {"pc_mat", PCA_MAT},
+                {"pc_nat", PCA_NAT}, {"pc_idx", PCA_IDX}, {"pc_flush", PCA_FLUSH}};
+            for (unsigned i = 0; i < sizeof(pc) / sizeof(pc[0]); i++) {
+                if (strcmp(tok, pc[i].n) == 0) {
+                    port_pc_abl |= pc[i].bit;
+                    hit = 1;
+                }
+            }
         } else if (strncmp(tok, "cb:", 3) == 0 && s_ncb < 16) {
             s_cb[s_ncb++] = (u32)strtoul(tok + 3, NULL, 16) & ~1u; /* thumb bit */
             hit = 1;

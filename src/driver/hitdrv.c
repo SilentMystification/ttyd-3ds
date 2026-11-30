@@ -15,9 +15,13 @@
 // lists stay in the GameCube's byte order on ports (the GX layer reads them so), so collision reads them big-endian.
 #ifdef TARGET_PORT
 #include "port3ds/gamepar.h"
+#define PGT(f) do { if (port_gt_on > 0) port_gt_acc.f++; } while (0)
+#define PGTN(f, n) do { if (port_gt_on > 0) port_gt_acc.f += (u32)(n); } while (0)
 #define HIT_DL_U16(p) ((u16)(((const u8*)(p))[0] << 8 | ((const u8*)(p))[1]))
 #else
 #define HIT_DL_U16(p) (*(u16*)(p))
+#define PGT(f)
+#define PGTN(f, n)
 #endif
 
 // prototypes for asm stopgap forward references
@@ -1086,6 +1090,9 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) {
  * Horizontal, straight-down and straight-up rays use the cheaper special-case tests.
  * The demo version above walks every object instead.
  */
+#ifdef TARGET_PORT
+#define hitCheckVecFilter hitCheckVecFilter_body
+#endif
 HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { // 1:1
     f32 temp;
     HitVector* vector;
@@ -1119,8 +1126,12 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     entry = hitActiveListTop;
     if (query->targetDir.y == 0.0f) {
         while (entry != NULL) {
+            PGT(vis);
             if (callback == NULL || callback(query, entry)) {
+                PGT(fil);
                 if (!(PSVECDistance(&endPos, &entry->centerWorld) > reach + entry->radius)) {
+                    PGT(sph);
+                    PGTN(tri, entry->vectorCount);
                     if (entry->joint->drawMode->cullMode == 1) {
                         query->singleSided = 1;
                     } else {
@@ -1130,6 +1141,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                     for (i = 0; i < entry->vectorCount; i++, vec++) {
                         if ((query->singleSided == 0) ||
                             !(PSVECDotProduct(&vec->normal, &query->targetDir) >= 0.0f)) {
+                            PGT(tested);
                             if (checkTriVec_xz(query, vec) && (minDist < 0.0f || minDist > query->targetDistance)) {
                                 minDist = query->targetDistance;
                                 closest = entry;
@@ -1146,8 +1158,12 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     } else if (query->targetDir.x == 0.0f && query->targetDir.z == 0.0f) {
         if (query->targetDir.y == -1.0f) {
             while (entry != NULL) {
+                PGT(vis);
                 if (callback == NULL || callback(query, entry)) {
+                    PGT(fil);
                     if (!(PSVECDistance(&endPos, &entry->centerWorld) > reach + entry->radius)) {
+                        PGT(sph);
+                        PGTN(tri, entry->vectorCount);
                         if (entry->joint->drawMode->cullMode == 1) {
                             query->singleSided = 1;
                         } else {
@@ -1156,6 +1172,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                         vector = entry->vectors;
                         for (i = 0; i < entry->vectorCount; i++, vector++) {
                             if (query->singleSided == 0 || !(vector->normal.y <= 0.0f)) {
+                                PGT(tested);
                                 if (tempfunc(query, vector) && (minDist < 0.0f || minDist > query->targetDistance)) {
                                     minDist = query->targetDistance;
                                     closest = entry;
@@ -1171,8 +1188,12 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
             }
         } else if (query->targetDir.y == 1.0f) {
             while (entry != NULL) {
+                PGT(vis);
                 if (callback == NULL || callback(query, entry)) {
+                    PGT(fil);
                     if (!(PSVECDistance(&endPos, &entry->centerWorld) > reach + entry->radius)) {
+                        PGT(sph);
+                        PGTN(tri, entry->vectorCount);
                         if (entry->joint->drawMode->cullMode == 1) {
                             query->singleSided = 1;
                         } else {
@@ -1181,6 +1202,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                         vector = entry->vectors;
                         for (i = 0; i < entry->vectorCount; i++, vector++) {
                             if (query->singleSided == 0 || !(vector->normal.y >= 0.0f)) {
+                                PGT(tested);
                                 if (tempfunc2(query, vector) && (minDist < 0.0f || minDist > query->targetDistance)) {
                                     minDist = query->targetDistance;
                                     closest = entry;
@@ -1200,8 +1222,12 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     } else {
     check_entries:
         while (entry != NULL) {
+            PGT(vis);
             if (callback == NULL || callback(query, entry)) {
+                PGT(fil);
                 if (!(PSVECDistance(&endPos, &entry->centerWorld) > (reach + entry->radius))) {
+                    PGT(sph);
+                    PGTN(tri, entry->vectorCount);
                     if (entry->joint->drawMode->cullMode == 1) {
                         query->singleSided = 1;
                     } else {
@@ -1210,6 +1236,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                     vector = entry->vectors;
                     for (i = 0; i < entry->vectorCount; i++, vector++) {
                         if (query->singleSided == 0 || !(PSVECDotProduct(&vector->normal, &query->targetDir) >= 0.0f)) {
+                            PGT(tested);
                             if (tempfunc3(query, vector) && (minDist < 0.0f || minDist > query->targetDistance)) {
                                 minDist = query->targetDistance;
                                 closest = entry;
@@ -1232,6 +1259,34 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     query->hitPos = position;
     query->hitNormal = normal;
     return closest;
+}
+#endif
+#ifdef TARGET_PORT
+#undef hitCheckVecFilter
+/* Debug-mode collision census (port3ds/game/gametime.c): calls, ticks, entries and triangles walked, per running slot. */
+HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) {
+    HitEntry* r;
+    u64 t0, h;
+    int cls;
+    u32 w[9];
+    if (port_gt_on <= 0) {
+        return hitCheckVecFilter_body(query, callback);
+    }
+    port_gt_acc = (PortGtHv){0};
+    cls = query->targetDir.y == 0.0f ? 0 : (query->targetDir.x == 0.0f && query->targetDir.z == 0.0f ? (query->targetDir.y == -1.0f ? 1 : (query->targetDir.y == 1.0f ? 2 : 3)) : 3);
+    memcpy(&w[0], &query->targetPos, 12); /* the query's inputs: pos, dir, distance, user words, and the filter */
+    memcpy(&w[3], &query->targetDir, 12);
+    memcpy(&w[6], &query->targetDistance, 4);
+    w[7] = (u32)query->user0 ^ ((u32)query->user1 * 31u);
+    w[8] = (u32)(AddrWord)callback;
+    h = 0xCBF29CE484222325ull;
+    for (int k = 0; k < 9; k++) {
+        h = (h ^ w[k]) * 0x100000001B3ull;
+    }
+    t0 = port_gt_t0();
+    r = hitCheckVecFilter_body(query, callback);
+    port_gt_hv_end(cls, t0, h, r != NULL, __builtin_return_address(0));
+    return r;
 }
 #endif
 
@@ -1349,6 +1404,11 @@ BOOL hitCheckVecHitObjXZ(HitCheckQuery* query, HitEntry* entry) { // 1:1
         query->singleSided = 0;
     }
     vector = entry->vectors;
+#ifdef TARGET_PORT
+    if (port_gt_on > 0) {
+        port_gt_objxz((u32)entry->vectorCount, __builtin_return_address(0));
+    }
+#endif
     for (i = 0; i < entry->vectorCount; i++, vector++) {
         if ((query->singleSided == 0 || !(PSVECDotProduct(&vector->normal, &query->targetDir) >= 0.0f)) &&
             checkTriVec_xz(query, vector)) {
@@ -1412,9 +1472,16 @@ HitEntry* hitCheckSphereFilter(HitFilterCallback callback, f32 x, f32 y, f32 z,
     objectId = -1;
     query = &temp;
     center = (Vec){x, y, z};
+#ifdef TARGET_PORT
+    u64 port_t0 = port_gt_on > 0 ? port_gt_t0() : 0;
+    u32 port_vis = 0;
+#endif
     for (i = 0; i < map->count; mapEntry++, i++) {
         hitObj = mapEntry->hitEntries;
         for (j = 0; j < mapEntry->hitNumJoints; j++, hitObj++) {
+#ifdef TARGET_PORT
+            port_vis++;
+#endif
             if ((hitObj->attributes & HIT_ATTR_MOBJ) && (hitObj->joint->partCount != 0)) {
                 entryFlags = hitObj->flags;
                 if (!(entryFlags & HIT_FLAG_OFF) && !(entryFlags & HIT_FLAG_DELETED)) {
@@ -1433,6 +1500,11 @@ HitEntry* hitCheckSphereFilter(HitFilterCallback callback, f32 x, f32 y, f32 z,
             }
         }
     }
+#ifdef TARGET_PORT
+    if (port_gt_on > 0) {
+        port_gt_sphere(port_vis, objectId < 0 ? 0 : (u32)map[entryId].hitEntries[objectId].vectorCount, port_t0, __builtin_return_address(0));
+    }
+#endif
     if (objectId < 0) {
         return 0;
     }

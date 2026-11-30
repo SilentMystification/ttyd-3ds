@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "ctrdk/crash.h"
+#include "ctrdk/supervisor.h"
 #include "plat_internal.h"
 
 static volatile const char* s_phase = "boot";
@@ -115,6 +116,21 @@ static void hook_log(void* u) {
     plat_log_crash_close();
 }
 
+/* Hang reports: the supervisor's debugger reads the threads' registers (ctr-devkit; dev builds with the
+ * supervisor link only, docs/CTR_DEVKIT_PLAN.md "Debugger"). */
+static int remote_threads(CrashRemoteThread* out, int max, uint32_t* snap, void* u) {
+    (void)u;
+    if (!plat_supervisor_link()) {
+        return -1;
+    }
+    CtrdkSvThread t[14];
+    int n = ctrdk_supervisor_snapshot(t, 14, snap);
+    for (int i = 0; i < n && i < max; i++) {
+        out[i] = (CrashRemoteThread){t[i].tid, t[i].pc, t[i].lr, t[i].sp};
+    }
+    return n;
+}
+
 static char s_test[16];
 
 /* Early, from main (before the log writer and the watchdog): the config and
@@ -132,6 +148,7 @@ void plat_crash_setup(void) {
     cfg.screen_wait_seconds = wait > 0 ? wait : -1;
     cfg.wrap_svcbreak = true;
     cfg.on_recovery = plat_devupdate_recovery_hook(); /* NULL without the devupdate switch */
+    cfg.remote_threads = remote_threads;
     if (plat_switch_value("crashtest", s_test, sizeof(s_test))) {
         cfg.test = s_test;
     }

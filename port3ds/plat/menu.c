@@ -332,7 +332,7 @@ int plat_take_warp_request(char* map, uint32_t map_size, char* bero, uint32_t be
 
 static const char* const s_level_names[] = {"error", "warn", "info", "debug"};
 
-static int rows_in_tab(void) { return 5; }
+static int rows_in_tab(void) { return s_tab == TAB_DEBUG ? 6 : 5; }
 
 /* Debug row 3: the ctr-devkit supervisor (development only; docs/CTR_DEVKIT_PLAN.md "Supervisor"). A installs
  * (or updates) it from the CIA put in the queue folder with `devupdate.py files put`, or removes it. */
@@ -344,14 +344,28 @@ static void supervisor_toggle(void) {
     u64 tid = 0;
     ctrdk_supervisor_status(&st);
     APT_GetProgramID(&tid);
-    if (st.installed) {
-        ctrdk_supervisor_uninstall(&res);
+    bool present = st.installed || st.sd_cxi || st.nand_installed;
+    if (present) {
+        ctrdk_supervisor_uninstall(&res); /* also the way out of a block: the files go too */
     } else {
         ctrdk_supervisor_install(SV_CIA, tid, 0, &res);
     }
     snprintf(s_sv_msg, sizeof(s_sv_msg), "%s %08lx", res.stage ? res.stage : "ok", (unsigned long)res.result);
-    PLOG_I("menu: supervisor %s: %s%s", st.installed ? "remove" : "install", s_sv_msg,
+    PLOG_I("menu: supervisor %s: %s%s", present ? "remove" : "install", s_sv_msg,
            res.reboot_needed ? " (installed, not started: reboot)" : "");
+}
+
+/* Debug row 5: the supervisor's power-on start (ctr-devkit "Power-on start": a Luma3DS ExHeader override of the
+ * HOME Menu; default off; escapes: SELECT at boot, L+R at boot, sdmc:/3ds/ctrdk/noautostart). */
+static int s_as_state = -2; /* -2 not read yet */
+static char s_as_msg[10];
+static void autostart_toggle(void) {
+    char why[200];
+    int want = s_as_state == 1 ? 0 : 1;
+    int r = ctrdk_supervisor_autostart(want, why, sizeof(why));
+    s_as_state = r < 0 ? ctrdk_supervisor_autostart(-1, why + 100, 100) : r;
+    snprintf(s_as_msg, sizeof(s_as_msg), "%s", r < 0 ? "refused" : "");
+    PLOG_I("menu: supervisor autostart %s: %d %s", want ? "on" : "off", r, why);
 }
 
 static void draw_menu(void) {
@@ -399,9 +413,18 @@ static void draw_menu(void) {
                 CtrdkSvStatus st;
                 ctrdk_supervisor_status(&st);
                 snprintf(line, sizeof(line), "%s Supervisor: %s %s", cur,
-                         !st.installed ? "off" : st.running ? "running" : "installed", s_sv_msg);
+                         st.blocked ? "blocked" : st.running ? "running" : st.installed ? "installed"
+                         : (st.sd_cxi || st.nand_installed) ? "no route" : "off", s_sv_msg);
                 break;
             }
+            case 5:
+                if (s_as_state == -2) {
+                    char why[160];
+                    s_as_state = plat_supervisor_link() ? ctrdk_supervisor_autostart(-1, why, sizeof(why)) : -1;
+                }
+                snprintf(line, sizeof(line), "%s Luma module autostart: %.3s %.8s", cur,
+                         s_as_state == 1 ? "on" : s_as_state == 0 ? "off" : "n/a", s_as_msg);
+                break;
             case 4: {
                 /* Retail mode (all debugging off): logging stops at once; the rest at the next launch */
                 int want = plat_retail_setting();
@@ -477,6 +500,11 @@ static void activate(int dir) {
             }
             break;
         case 4: plat_retail_set(!plat_retail_setting()); break;
+        case 5:
+            if (dir == 0 && plat_supervisor_link()) {
+                autostart_toggle();
+            }
+            break;
         default: break;
         }
     }

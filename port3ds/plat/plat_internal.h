@@ -101,4 +101,7 @@ void plat_set_gpu_shutdown(void (*fn)(void)); /* the GPU back end's teardown, fo
 void plat_set_gpu_abort(void (*fn)(void));    /* teardown for the crash screen: must not wait for other threads */
 void plat_crash_gpu_down(void);
 
+/* The ctr-devkit supervisor link is on (dev build, debug mode, no kill switch): boot.c. */
+int plat_supervisor_link(void);
+
 #endif

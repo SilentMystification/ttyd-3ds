@@ -2364,7 +2364,8 @@ static inline void callPackedLists(MapFileMesh* mesh) {
  * makeDisplayList recorded; stage 2, lit/non-display-list parts: mapSetMaterialL without the light objects, keyed by
  * its inputs, and the cull mode with the vertex description) and its packed lists' batch. Per frame: the texture
  * matrices and the last-stage colour (KCOLOR0) through the game's own functions, the light objects through the
- * game's own loop (stage 2), the deltas, the batch's chunk. Everything else in _mapDispMapObj stays as it is.
+ * game's own loop (stage 2), the deltas, the class records (stage 1b: the PICA class ids kept per part and context,
+ * put in force without interning), the batch's chunk. Everything else in _mapDispMapObj stays as it is.
  * Built on an object's first draw after makeDisplayList; freed by makeDisplayList, mapUnLoad and bmapUnLoad.
  */
 #include "port3ds/gx_ret.h"
@@ -2376,6 +2377,7 @@ typedef struct {
     GxRetState* st;  // stage 1: vertex description + material list; stage 2: cull mode + vertex description
     GxRetState* mat; // stage 2: mapSetMaterialL without the light objects, for key
     GxRetMesh mesh;
+    GxRetCls cls; // stage 1b: class records by (context, konst colour 0)
     u32 key[NM_KEYW];
     u8 reason; // GX_RET_R_*: GX_RET_R_NONE when baked
     u8 rebakes;
@@ -2580,12 +2582,16 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
         s32 count = 0;
         u32 key[NM_KEYW];
         u32 nk = 0;
+        u32 ctx = 0;
         BOOL haveLights = FALSE;
         int r = why != GX_RET_R_NONE ? why : p->reason;
+        if (r == GX_RET_R_NONE) {
+            ctx = gx_ret_ctx(); // the state around the part, before its own calls
+        }
         mapSetTextureMatrix(mat);
         mapSetMaterialLastStageBlend(obj->flags, obj->color, mat->blendColor);
-        if (p->lit && r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS)) {
-            r = GX_RET_R_DYN; // set after the build (a highlight, a shadow): never baked, per-frame inputs
+        if (r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS)) {
+            r = GX_RET_R_DYN; // set after the build (a highlight, a shadow, a tev callback): per-frame inputs, lit or display-list part
         }
         if (p->lit && r == GX_RET_R_NONE) {
             count = mapSetLight(obj, lights);
@@ -2613,7 +2619,10 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
                 GXCallDisplayList(obj->displayList[i], obj->displayListSize[i]);
             }
             gx_ret_vend((u32)(obj - mapGetWork()->entries[obj->groupIndex].objects) << 4 | (u32)i);
+            gx_ret_classes(&p->cls, ctx); // the native class path from the same state
+            gx_ret_vclasses((u32)(obj - mapGetWork()->entries[obj->groupIndex].objects) << 4 | (u32)i);
             gx_ret_vmesh(&p->mesh);
+            gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
             gx_ret_count(GX_RET_R_VERIFY);
         } else if (r == GX_RET_R_NONE) {
             if (p->lit) {
@@ -2621,7 +2630,9 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
                 gx_ret_apply(p->mat);
             }
             gx_ret_apply(p->st);
+            gx_ret_classes(&p->cls, ctx);
             gx_ret_draw_mesh(&p->mesh);
+            gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
             gx_ret_count(GX_RET_R_NONE);
         } else {
             if (dl) {

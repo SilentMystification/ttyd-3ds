@@ -19,6 +19,7 @@
 
 #include "gx_bigmem.h"
 #include "gx_internal.h"
+#include "gx_ret_cls.h"
 #include "plat/plat.h"
 
 int gx_unit_of_map[GX_MAX_TEXMAP];
@@ -378,28 +379,33 @@ static void assign_units(void) {
 }
 
 /* The parts of the PICA state, by the GX state they read (build_dirty rebuilds only the dirty ones). */
-static void build_tex_units(PlatGpuState* st) { /* the units (TEV order), the texture maps and TLUTs */
+/* the units (TEV order), the texture maps and TLUTs: the texture tier's lookups for the units given */
+static void tex_units_from(PlatGpuTexUnit* units3, int units, const int* umap, const int* ucoord, int fogu, u32 fogt) {
     for (int u = 0; u < 3; u++) {
-        PlatGpuTexUnit* tu = &st->tex[u];
-        if (u == s_fog_unit) {
-            tu->handle = s_fog_tex;
+        PlatGpuTexUnit* tu = &units3[u];
+        if (u == fogu) {
+            tu->handle = fogt;
             tu->wrap_s = tu->wrap_t = 0; /* clamp to edge */
             tu->min_linear = tu->mag_linear = 1;
             continue;
         }
-        if (u >= s_units) {
+        if (u >= units) {
             continue;
         }
         u16 w, h;
-        int map = s_unit_map[u];
+        int map = umap[u];
         tu->handle = gx_tex_handle_for(map, &w, &h);
         const GxTexObj* t = &gx.tex_map[map];
         static const u8 wrap[3] = {0 /*CLAMP_TO_EDGE*/, 2 /*REPEAT*/, 3 /*MIRRORED_REPEAT*/};
         tu->wrap_s = wrap[t->wrap_s % 3];
         tu->wrap_t = wrap[t->wrap_t % 3];
-        tu->proj = u == 0 && gx.texgen[s_unit_coord[0]].func == GX_TG_MTX3x4;
+        tu->proj = u == 0 && gx.texgen[ucoord[0]].func == GX_TG_MTX3x4;
         gx_tex_unit_sampler(tu, t, map); /* min/mag filter, mip filter, LOD bias (the texfilter option) */
     }
+}
+
+static inline __attribute__((always_inline)) void build_tex_units(PlatGpuState* st) {
+    tex_units_from(st->tex, s_units, s_unit_map, s_unit_coord, s_fog_unit, s_fog_tex);
 }
 
 static void build_tev(PlatGpuState* st) { /* TEV */
@@ -528,6 +534,7 @@ static void build_full(PlatGpuState* st) {
 /* ---- The dirty classes only, into the kept state ---- */
 int gx_opt_dirty = 1;
 u32 gx_dirty = GXD_ALL;
+u32 gx_build_serial, gx_cls_epoch = 1;
 #define PIX_FROM offsetof(PlatGpuState, alpha_test_enable)
 #define PIX_TO offsetof(PlatGpuState, scissor_x0)
 static struct {
@@ -536,6 +543,7 @@ static struct {
 
 static void build_one(u32 d);
 static void build_dirty(u32 d) {
+    gx_build_serial++;
     if (gx_opt_one) {
         build_one(d);
         return;
@@ -702,6 +710,7 @@ static int one_tab_init(OneTab* t, u32 cap, u32 kcap, u32 outw) {
 }
 
 static void one_tab_clear(OneTab* t) {
+    gx_cls_epoch++; /* nmap's class records name entries and ids of the tables */
     memset(t->slot, 0, (size_t)(t->smask + 1) * 8);
     t->n = 0;
     t->kused = 0;
@@ -2044,6 +2053,262 @@ static int empty_target(void) {
     /* empty scissor or viewport: the PICA200 hangs on them */
     return s_state.scissor_x1 <= s_state.scissor_x0 || s_state.scissor_y1 <= s_state.scissor_y0 || gx.vp[2] == 0.0f ||
            gx.vp[3] == 0.0f;
+}
+
+/* ---- nmap stage 1b: class records (docs/PORT_3DS_NATIVE_RENDER.md, port3ds/game/gx/gx_ret.c) ----
+ * A record is everything build_one leaves behind for one GX state: the kept PICA state (s_state without the fog LUT),
+ * the three class ids and the TEV table bookkeeping, the texture units and the transform's flags. Taken once after a
+ * build (gx_cls_capture), kept in a pool where equal records are one, and put in force again without looking at the
+ * GX state (gx_cls_install): the ids go to the back end, which compares only them. Records name table entries and
+ * ids: a cleared table ends them all (gx_cls_epoch). Texture handles come from the texture tier's lookups: a record's
+ * units are looked up again once per frame (the tier's own once-per-frame check) and after the tier freed a handle;
+ * a different handle refuses the record. */
+#define CLS_ST_A offsetof(PlatGpuState, fog_lut_id)
+#define CLS_ST_B (sizeof(PlatGpuState) - offsetof(PlatGpuState, scissor_x0))
+struct GxClsRec {
+    u32 hash, tex_gen, tex_frame, pad; /* not content */
+    u32 ids[3];
+    s32 tev_e;
+    u32 tevb_k[2];
+    int tevb_valid;
+    int units, fog_unit, color_chan, need_both, need_nrm;
+    u32 fog_tex;
+    f32 fog_a, fog_b;
+    int ucoord[3], umap[3], uom[GX_MAX_TEXMAP], uos[GX_MAX_TEV];
+    u8 unlit[2], mrgb[2], ma[2], pad2[2];
+    u32 lut_id; /* the fog LUT's id when fog_enable */
+    u8 st_a[(CLS_ST_A + 3) & ~3u];
+    u8 st_b[(CLS_ST_B + 3) & ~3u];
+};
+#define CLS_FROM offsetof(GxClsRec, ids)
+#define CLS_WORDS ((sizeof(GxClsRec) - CLS_FROM) / 4)
+_Static_assert(sizeof(GxClsRec) % 4 == 0 && CLS_FROM % 4 == 0, "record words");
+#define CLS_POOL_MAX 512u
+#define CLS_CHUNK 64u
+static GxClsRec* s_cls_chunk[CLS_POOL_MAX / CLS_CHUNK];
+static u32* s_cls_slot; /* 2 words per slot: hash, record index + 1 */
+static u32 s_cls_n, s_cls_pool_epoch;
+static GxClsRec* s_cls_cur; /* the record in force (NULL: a build after it) */
+static u32 s_cls_cur_bs;    /* gx_build_serial when it was put in force */
+GxClsStats gx_cls_st;
+
+int gx_cls_on(void) { return gx_opt_one && gx_opt_dirty == 1 && gx_opt_fogcache; }
+
+static inline GxClsRec* cls_at(u32 i) { return &s_cls_chunk[i / CLS_CHUNK][i % CLS_CHUNK]; }
+
+/* the record of what is in force now, into r (content only) */
+static void cls_fill(GxClsRec* r) {
+    memset(r, 0, sizeof(*r));
+    memcpy(r->ids, s_one_ids, sizeof(r->ids));
+    r->tev_e = s_one_tev_e;
+    r->tevb_k[0] = s_one_tevb_k[0];
+    r->tevb_k[1] = s_one_tevb_k[1];
+    r->tevb_valid = s_one_tevb_valid;
+    r->units = s_units;
+    r->fog_unit = s_fog_unit;
+    r->color_chan = s_color_chan;
+    r->need_both = s_need_both;
+    r->need_nrm = s_need_nrm;
+    r->fog_tex = s_fog_tex;
+    r->fog_a = s_fog_a;
+    r->fog_b = s_fog_b;
+    memcpy(r->ucoord, s_unit_coord, sizeof(r->ucoord));
+    memcpy(r->umap, s_unit_map, sizeof(r->umap));
+    memcpy(r->uom, gx_unit_of_map, sizeof(r->uom));
+    memcpy(r->uos, gx_unit_of_stage, sizeof(r->uos));
+    memcpy(r->unlit, s_unlit, 2);
+    memcpy(r->mrgb, s_mat_vtx_rgb, 2);
+    memcpy(r->ma, s_mat_vtx_a, 2);
+    r->lut_id = s_state.fog_enable ? s_state.fog_lut_id : 0;
+    memcpy(r->st_a, &s_state, CLS_ST_A);
+    memcpy(r->st_b, &s_state.scissor_x0, CLS_ST_B);
+}
+
+static void cls_pool_clear(void) {
+    memset(s_cls_slot, 0, CLS_POOL_MAX * 2 * 2 * 4);
+    s_cls_n = 0;
+    s_cls_cur = NULL;
+    gx_cls_st.pool_resets++;
+}
+
+/* After ensure_state built the state of the draw: its record (equal records are one); NULL without memory. */
+GxClsRec* gx_cls_capture(void) {
+    if (s_cls_slot == NULL) {
+        s_cls_slot = calloc(CLS_POOL_MAX * 2 * 2, 4);
+        if (s_cls_slot == NULL) {
+            return NULL;
+        }
+    }
+    if (s_cls_pool_epoch != gx_cls_epoch) { /* records of an older epoch name cleared entries */
+        cls_pool_clear();
+        s_cls_pool_epoch = gx_cls_epoch;
+    }
+    static GxClsRec t;
+    cls_fill(&t);
+    const u32* tw = (const u32*)((const u8*)&t + CLS_FROM);
+    u32 h = gxrc_hash(tw, CLS_WORDS);
+    const u32 mask = CLS_POOL_MAX * 2 - 1;
+    u32 i = h & mask;
+    for (;; i = (i + 1) & mask) {
+        u32* s = s_cls_slot + 2 * i;
+        if (s[1] == 0) {
+            break;
+        }
+        GxClsRec* r = cls_at(s[1] - 1);
+        if (s[0] == h && memcmp((const u8*)r + CLS_FROM, tw, CLS_WORDS * 4) == 0) {
+            gx_cls_st.shared++;
+            s_cls_cur = r;
+            s_cls_cur_bs = gx_build_serial;
+            return r;
+        }
+    }
+    if (s_cls_n >= CLS_POOL_MAX) {
+        gx_cls_epoch++; /* full: every record ends; this one starts the next epoch */
+        cls_pool_clear();
+        s_cls_pool_epoch = gx_cls_epoch;
+        i = h & mask;
+    }
+    if (s_cls_chunk[s_cls_n / CLS_CHUNK] == NULL) {
+        s_cls_chunk[s_cls_n / CLS_CHUNK] = malloc(CLS_CHUNK * sizeof(GxClsRec));
+        if (s_cls_chunk[s_cls_n / CLS_CHUNK] == NULL) {
+            return NULL;
+        }
+    }
+    u32 n = s_cls_n++;
+    GxClsRec* r = cls_at(n);
+    *r = t;
+    r->hash = h;
+    r->tex_gen = gx_tex_lookup_gen();
+    r->tex_frame = gx_tex_frame_no();
+    s_cls_slot[2 * i] = h;
+    s_cls_slot[2 * i + 1] = n + 1;
+    s_cls_cur = r;
+    s_cls_cur_bs = gx_build_serial;
+    gx_cls_st.captured++;
+    return r;
+}
+
+/* The texture units of r looked up again (once per frame per record, and after the tier freed a handle). */
+static int cls_tex_ok(GxClsRec* r) {
+    u32 g = gx_tex_lookup_gen(), f = gx_tex_frame_no();
+    if (__builtin_expect(r->tex_gen == g && r->tex_frame == f, 1)) {
+        return 1;
+    }
+    PlatGpuTexUnit tu[3];
+    memset(tu, 0, sizeof(tu));
+    tex_units_from(tu, r->units, r->umap, r->ucoord, r->fog_unit, r->fog_tex);
+    gx_cls_st.texchecks++;
+    if (memcmp(tu, r->st_a + offsetof(PlatGpuState, tex), sizeof(tu)) != 0) {
+        gx_cls_st.texbad++;
+        return 0;
+    }
+    r->tex_gen = g;
+    r->tex_frame = f;
+    return 1;
+}
+
+/* Puts r in force for the GX state in force (the caller's key says it is r's): 0 refused (texture handles moved, the
+ * fog LUT of r is gone); the caller then builds. */
+int gx_cls_install(GxClsRec* r) {
+    if (!cls_tex_ok(r)) {
+        return 0;
+    }
+    if (r == s_cls_cur && s_cls_cur_bs == gx_build_serial) {
+        /* in force already: nothing since needs building; the uniform block still sees the classes that changed (a
+         * light object, a channel colour), as ensure_state passes them on */
+        s_vsh_dirty |= gx_dirty & GXD_STATE;
+        gx_dirty &= ~GXD_STATE;
+        gx_cls_st.same++;
+        return 1;
+    }
+    PlatGpuState* st = &s_state;
+    gx_batch_flush(); /* an open batch's draws come before the state changes (as bat_open closes it first) */
+    if (r->lut_id != 0 && r->lut_id != st->fog_lut_id) {
+        if (!s_fog.valid || r->lut_id != s_fog.id) {
+            gx_cls_st.lutgone++;
+            return 0;
+        }
+        memcpy(st->fog_lut, s_fog.lut, sizeof(s_fog.lut));
+        st->fog_lut_id = s_fog.id;
+    } else if (r->st_a[offsetof(PlatGpuState, fog_enable)] && r->lut_id == 0) {
+        return 0; /* fog without a LUT id (gxfogcache off) */
+    }
+    memcpy(st, r->st_a, CLS_ST_A);
+    memcpy(&st->scissor_x0, r->st_b, CLS_ST_B);
+    memcpy(s_one_ids, r->ids, sizeof(s_one_ids));
+    s_one_tev_e = r->tev_e;
+    s_one_tevb_k[0] = r->tevb_k[0];
+    s_one_tevb_k[1] = r->tevb_k[1];
+    s_one_tevb_valid = r->tevb_valid;
+    s_units = r->units;
+    s_fog_unit = r->fog_unit;
+    s_color_chan = r->color_chan;
+    s_need_both = r->need_both;
+    s_need_nrm = r->need_nrm;
+    s_fog_tex = r->fog_tex;
+    s_fog_a = r->fog_a;
+    s_fog_b = r->fog_b;
+    memcpy(s_unit_coord, r->ucoord, sizeof(r->ucoord));
+    memcpy(s_unit_map, r->umap, sizeof(r->umap));
+    memcpy(gx_unit_of_map, r->uom, sizeof(r->uom));
+    memcpy(gx_unit_of_stage, r->uos, sizeof(r->uos));
+    memcpy(s_unlit, r->unlit, 2);
+    memcpy(s_mat_vtx_rgb, r->mrgb, 2);
+    memcpy(s_mat_vtx_a, r->ma, 2);
+    plat_gpu_set_state_one(st, PLAT_GPU_R_TEV | PLAT_GPU_R_TEX | PLAT_GPU_R_PIX | PLAT_GPU_R_SCI, s_one_ids);
+    gx_dirty &= ~GXD_STATE;
+    s_vsh_dirty |= GXD_STATE; /* the uniform block looks at the classes again (as after a build) */
+    s_cls_cur = r;
+    s_cls_cur_bs = gx_build_serial;
+    gx_cls_st.installed++;
+    return 1;
+}
+
+void gx_cls_build(void) {
+    gx_batch_flush(); /* an open batch's draws come before the state changes (as bat_open closes it first) */
+    ensure_state();
+}
+
+/* nmap=2: the state in force (a record put in force, or a capture) against a full build from the GX state, which
+ * stays in force. The build is not counted as one for the context (it changes no GX state). Returns a bit set:
+ * 1 TEV, 2 TEX, 4 PIX block differs, 8 kept PICA state, 16 units or transform flags; *ncmp the blocks compared. */
+u32 gx_cls_verify(u32* ncmp, u32* where) {
+    static GxClsRec a, b;
+    cls_fill(&a);
+    u32 bs = gx_build_serial;
+    gx_batch_flush();
+    gx_dirty |= GXD_STATE;
+    ensure_state();
+    gx_build_serial = bs;
+    s_cls_cur = NULL;
+    cls_fill(&b);
+    u32 bad = 0;
+    *ncmp = 0;
+    *where = 0;
+    for (int c = 0; c < 3; c++) {
+        u32 wa[64], wb[64];
+        u32 na = plat_gpu_one_words(c, a.ids[c], wa), nb = plat_gpu_one_words(c, b.ids[c], wb);
+        if (na == 0 || nb == 0) {
+            continue; /* an id without a block (direct encode, texture epoch moved): not compared */
+        }
+        (*ncmp)++;
+        if (na != nb || memcmp(wa, wb, na * 4) != 0) {
+            bad |= 1u << c;
+            u32 k = 0;
+            while (k < na && k < nb && wa[k] == wb[k]) {
+                k++;
+            }
+            *where = (u32)c << 16 | k;
+        }
+    }
+    if (memcmp(a.st_a, b.st_a, sizeof(a.st_a)) != 0 || memcmp(a.st_b, b.st_b, sizeof(a.st_b)) != 0 ||
+        a.lut_id != b.lut_id) {
+        bad |= 8;
+    }
+    if (memcmp(&a.units, &b.units, offsetof(GxClsRec, lut_id) - offsetof(GxClsRec, units)) != 0) {
+        bad |= 16;
+    }
+    return bad;
 }
 
 /* ---- Shader path (switch gxvsh): what the state lets the PICA do, and its uniforms ---- */

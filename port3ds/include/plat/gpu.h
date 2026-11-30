@@ -178,6 +178,9 @@ int plat_gpu_one_active(void); /* 0: off (the caller uses plat_gpu_set_state_dir
 uint32_t plat_gpu_one_block(int cls, const PlatGpuState* state);
 uint32_t plat_gpu_one_capacity(int cls); /* blocks the class's store holds */
 void plat_gpu_one_reset(int cls);        /* every id of the class becomes invalid */
+/* The PICA words of block id (for a verify): their count, 0 when the id names no block now (stale, or a texture block
+ * of an older texture epoch). At most 64 words. */
+uint32_t plat_gpu_one_words(int cls, uint32_t id, uint32_t* dst);
 /* As plat_gpu_set_state_dirty, with the ids of the classes in force (ids[PLAT_GPU_C_*]; 0: not interned, the class
  * is compared and encoded from the state). */
 void plat_gpu_set_state_one(const PlatGpuState* state, uint32_t regions, const uint32_t ids[3]);

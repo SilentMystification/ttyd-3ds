@@ -86,6 +86,7 @@ static struct {
 
 static CacheEntry s_cache[CACHE_SIZE];
 static u32 s_frame = 1;
+static u32 s_free_gen; /* handles freed (gx_tex_lookup_gen) */
 static u32 s_uploads;
 static u8* s_rgba;      /* decode scratch (1024x1024 RGBA8) */
 static u8* s_tiled;     /* level 0 of a texture with a mip chain (1024x1024 RGBA8), with the mip scratch; a texture
@@ -1174,6 +1175,7 @@ static struct {
 
 static void entry_free(CacheEntry* e) {
     if (e->handle != 0) {
+        s_free_gen++;
         plat_gpu_tex_free(e->handle);
         CacheExtra* x = &s_x[e - s_cache];
         s_freed_kb += (x->bytes0 + x->bytes_mip) >> 10;
@@ -2380,6 +2382,10 @@ void gx_tex_frame_end(void) {
 
 u32 gx_tex_uploads_this_frame(void) { return s_uploads; }
 
+u32 gx_tex_lookup_gen(void) { return s_free_gen + s_copy_gen; }
+
+u32 gx_tex_frame_no(void) { return s_frame; }
+
 /* ---- Copies ---- */
 
 /* Registers a GXCopyTex destination; returns the render-target handle. */
@@ -2418,6 +2424,7 @@ u32 gx_tex_copy_target(const void* addr, u16 w, u16 h, u8 fmt) {
         copy_changed(); /* a new address joins the registry: the fast cache's non-copy hits may be shadowed */
     }
     if (slot->handle != 0 && (slot->w != pw || slot->h != ph || (slot->fmt == GX_TF_RGB565) != (fmt == GX_TF_RGB565))) {
+        s_free_gen++;
         plat_gpu_tex_free(slot->handle);
         slot->handle = 0;
     }

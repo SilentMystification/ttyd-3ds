@@ -233,6 +233,22 @@ enum {
     GXD_ALL = 0x7Fu
 };
 void gx_dirty_log(u32 frames); /* the gxthreadstats gxdirty line */
+extern u32 gx_build_serial; /* bumped by every build of the PICA state (a build clears the dirty bits it used) */
+
+/* ---- gx_draw.c: class records (switch nmap, stage 1b; gx_ret.c is the only user) ----
+ * A record holds everything a build of the PICA state leaves behind (kept state, class ids, units, flags); putting
+ * one in force needs no look at the GX state. gx_cls_epoch ends all records (a class table or the pool cleared). */
+typedef struct GxClsRec GxClsRec;
+extern u32 gx_cls_epoch;
+typedef struct {
+    u32 captured, shared, installed, same, texchecks, texbad, lutgone, pool_resets;
+} GxClsStats;
+extern GxClsStats gx_cls_st;
+int gx_cls_on(void);
+GxClsRec* gx_cls_capture(void); /* after gx_cls_build: the record of the state in force */
+int gx_cls_install(GxClsRec* r);
+void gx_cls_build(void); /* builds the PICA state of the GX state in force (ensure_state) */
+u32 gx_cls_verify(u32* ncmp, u32* where);
 
 /* ---- GX calls by value ----
  * One id per state call. Display lists the game records hold them as port
@@ -486,6 +502,9 @@ void gx_tex_unit_sampler(PlatGpuTexUnit* tu, const GxTexObj* t, int map);
 void gx_tex_invalidate_all(void);
 void gx_tex_frame_end(void);
 u32 gx_tex_uploads_this_frame(void);
+/* changes whenever a handle a lookup gave may be gone or shadowed (an entry freed, the copy registry changed) */
+u32 gx_tex_lookup_gen(void);
+u32 gx_tex_frame_no(void); /* the tier's frame: each entry is checked against its memory once per frame */
 u32 gx_tex_copy_target(const void* addr, u16 w, u16 h, u8 fmt);
 /* A memory report (plat/memstable.h kinds, or GX_MEM_MOVE with `src`) for the copy registry; any thread. */
 enum { GX_MEM_MOVE = 4 };
@@ -525,6 +544,7 @@ u32 gx_dlcache_open_tok(const void* const* lists, const u32* sizes, u32 n);
 /* gx_dlcache.c: draws batch `tok` as the n list calls would (open, every member, close); 0: not drawn */
 int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u32 n);
 int gx_dlcache_batches_on(void); /* gxbatch on and the cache enabled */
+int gx_dlcache_tok_valid(u32 tok, const void* const* lists, const u32* sizes, u32 n); /* nmap=2: tok still names the lists' live batch */
 /* gxsdl (gx_state.c): applies the pre-decoded state calls at the start of a list, returns the bytes covered */
 /* `hint` (or NULL): a u16 that keeps the entry's slot, so the next call of the same list skips the hash and the probe */
 u32 gx_sdl_run(const u8* list, u32 nbytes, u16* hint);

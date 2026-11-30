@@ -1,0 +1,351 @@
+qtmbench results (sdmc:/3ds/qtmbench/results.json has every number)
+build                2026-11-25 23:57:40
+switches             
+model                New 3DS
+emulator             no
+luma                 13.5.0
+kernel               2.58-0
+app_memory           126976 KiB used of 126976 KiB
+linear_free          31193 KiB
+core1_limit          80% (set 80: rc 00000000)
+cores                core0 yes, core1 yes, core2 yes
+tick_cost            0.272 us per svcGetSystemTick
+options              quick=0 budget=2048K trials=3 window=250ms chase=262144 only=all
+gsp_perflog          on (rc 00000000)
+gpu                  ready
+pmu                  available via svcControlPerformanceCounter (rc 00000000); user-mode CP15 c15 is privileged-only on the ARM11 MPCore
+
+Bandwidth in MB/s (1 MB = 10^6 bytes), latency in ns per load; rows are working sets.
+
+== cpu_bw ==
+
+read_ldm core 0 [MB/s]          heap      linear         qtm        vram
+4K                            4154.3      4154.1      4154.4      4154.7
+8K                            4219.2      4219.2      4217.8      4219.9
+16K                           4144.8      4124.5      4112.9      4141.8
+32K                           1169.7      1179.2      1147.8      1123.5
+64K                            974.0       967.8       942.7       971.3
+128K                           889.6       885.5       871.6       892.2
+256K                           857.1       858.4       840.3       840.6
+512K                           841.7       841.7       829.8       833.5
+1M                             827.5       816.5       830.0       825.2
+2M                             662.6       645.7       814.4       644.6
+4M                             551.3       557.9                        
+8M                             516.4       522.0                        
+
+read_ldm core 1 [MB/s]          heap      linear         qtm        vram
+4K                            4154.1      4154.5      4153.8      4153.2
+8K                            4145.9      4218.2      4218.8      4217.8
+16K                           4017.0      4135.3      4047.0      3964.1
+32K                            928.8       915.2       907.6       902.2
+64K                            805.3       773.5       792.7       774.4
+128K                           738.9       736.2       729.5       734.4
+256K                           724.4       703.8       717.4       716.1
+512K                           707.2       706.6       717.1       706.2
+1M                             652.6       668.4       696.1       674.9
+2M                             537.6       509.3       700.3       575.4
+4M                             432.0       430.0                        
+8M                             411.3       414.7                        
+
+read_ldm core 2 [MB/s]          heap      linear         qtm        vram
+4K                            4154.7      4154.6      4154.5      4153.4
+8K                            4219.9      4219.7      4219.5      4218.8
+16K                           4253.3      4253.3      4253.3      4253.3
+32K                           4200.3      4207.6      4202.2      4195.3
+64K                           1152.5      1159.8      1180.6      1131.2
+128K                           969.1       936.5       934.7       919.6
+256K                           882.9       855.9       863.2       863.2
+512K                           850.4       839.6       823.1       822.4
+1M                             791.0       805.1       825.4       838.9
+2M                             672.5       608.3       807.5       665.6
+4M                             553.3       574.9                        
+8M                             521.1       492.7                        
+
+write_stm core 0 [MB/s]         heap      linear         qtm
+4K                            4154.3      4154.0      4154.0
+8K                            4219.5      4219.4      4219.2
+16K                           4210.1      4219.2      4204.7
+32K                           1135.1      1144.5      1508.0
+64K                            908.5       934.6      1291.2
+128K                           843.1       806.6      1226.7
+256K                           817.0       822.0      1191.9
+512K                           802.4       819.8      1187.0
+1M                             796.9       791.9      1173.3
+2M                             797.2       797.3      1159.9
+4M                             801.9       801.9            
+8M                             794.2       791.5            
+
+write_stm core 1 [MB/s]         heap      linear         qtm
+4K                            4154.1      4154.3      4153.7
+8K                            4219.5      4219.2      4219.5
+16K                           4212.7      4203.6      4160.0
+32K                            893.4       883.6      1388.5
+64K                            769.7       757.4      1059.9
+128K                           722.2       717.9       987.1
+256K                           708.6       697.0       955.7
+512K                           687.3       694.1       957.5
+1M                             697.8       691.3       955.7
+2M                             686.7       700.1       949.3
+4M                             646.2       645.7            
+8M                             642.4       644.2            
+
+write_stm core 2 [MB/s]         heap      linear         qtm
+4K                            4154.4      4154.0      4154.0
+8K                            4219.5      4219.5      4219.5
+16K                           4252.9      4252.3      4252.9
+32K                           4244.3      4242.7      4243.3
+64K                           1090.4      1004.6      1543.5
+128K                           926.7       932.9      1301.7
+256K                           847.4       805.6      1212.8
+512K                           818.4       792.8      1186.2
+1M                             813.2       764.3      1163.2
+2M                             793.9       754.8      1155.6
+4M                             785.8       738.7            
+8M                             793.0       795.5            
+
+copy_ldmstm core 0 [MB/s]        heap      linear         qtm
+4K                            2520.4      2520.4      2520.2
+8K                            2482.9      2491.1      2480.9
+16K                            640.0       642.2       696.3
+32K                            642.3       645.1       670.2
+64K                            647.2       646.1       649.7
+128K                           635.5       641.3       641.4
+256K                           629.6       636.6       646.6
+512K                           626.0       612.3       636.8
+1M                             601.9       563.5       638.9
+2M                             456.5       443.2            
+4M                             331.8       334.5            
+
+copy_ldmstm core 1 [MB/s]        heap      linear         qtm
+4K                            2520.1      2520.1      2497.8
+8K                            2479.9      2440.1      2418.0
+16K                            506.1       509.7       598.5
+32K                            503.2       518.0       525.6
+64K                            509.2       506.2       511.2
+128K                           509.1       505.1       516.6
+256K                           500.8       504.1       514.2
+512K                           496.5       491.0       507.1
+1M                             456.8       481.5       505.5
+2M                             348.9       348.7            
+4M                             263.2       264.5            
+
+copy_ldmstm core 2 [MB/s]        heap      linear         qtm
+4K                            2520.5      2520.4      2520.6
+8K                            2546.2      2546.1      2546.1
+16K                           2526.2      2526.2      2525.7
+32K                            586.7       519.0       698.6
+64K                            575.4       559.1       670.3
+128K                           607.6       596.0       648.5
+256K                           601.3       607.6       643.5
+512K                           558.3       593.0       640.9
+1M                             572.5       535.4       640.6
+2M                             407.9       300.2            
+4M                             228.5       209.4            
+
+memcpy core 0 [MB/s]            heap      linear         qtm
+4K                             795.7       795.8       787.7
+8K                             795.2       797.3       788.5
+16K                            476.0       469.8       481.7
+32K                            467.0       466.7       465.2
+64K                            466.5       462.0       470.3
+128K                           467.7       467.7       463.1
+256K                           465.7       467.2       466.6
+512K                           465.6       464.4       468.7
+1M                             448.5       456.7       465.1
+2M                             371.5       387.7            
+4M                             321.6       319.4            
+
+memcpy core 1 [MB/s]            heap      linear         qtm
+4K                             684.3       682.0       686.4
+8K                             658.1       655.2       664.6
+16K                            402.9       400.0       399.5
+32K                            392.5       387.7       396.1
+64K                            390.3       377.2       389.9
+128K                           388.4       389.9       385.3
+256K                           365.4       361.0       384.3
+512K                           362.0       361.3       364.6
+1M                             385.1       360.5       361.9
+2M                             310.9       315.8            
+4M                             255.2       256.8            
+
+memcpy core 2 [MB/s]            heap      linear         qtm
+4K                             795.8       793.3       795.8
+8K                             799.9       795.6       794.0
+16K                            800.2       793.9       791.0
+32K                            466.2       437.1       484.7
+64K                            457.6       425.7       473.0
+128K                           464.0       436.3       467.5
+256K                           460.6       457.9       468.9
+512K                           459.3       440.3       465.7
+1M                             459.8       420.1       460.8
+2M                             355.7       308.4            
+4M                             225.7       213.0            
+
+memset core 0 [MB/s]            heap      linear         qtm
+4K                            2086.4      2086.3      2086.4
+8K                            2114.8      2114.8      2114.8
+16K                           2119.4      2127.5      2094.3
+32K                           1083.3      1055.7      1432.3
+64K                            911.7       912.7      1326.1
+128K                           851.3       856.6      1265.8
+256K                           829.3       820.0      1233.7
+512K                           806.4       812.9      1233.8
+1M                             819.8       799.0      1206.6
+2M                             812.2       794.5      1208.0
+4M                             788.2       797.6            
+8M                             795.6       794.8            
+
+memset core 1 [MB/s]            heap      linear         qtm
+4K                            2037.8      2085.9      2086.1
+8K                            2090.8      2112.7      1476.1
+16K                           1725.8      2124.4      1888.1
+32K                            871.9       861.4      1402.7
+64K                            750.0       738.4      1030.1
+128K                           708.5       715.1      1001.4
+256K                           685.2       635.2       999.3
+512K                           661.2       679.2       980.7
+1M                             681.7       682.9       991.5
+2M                             680.9       686.0       989.2
+4M                             648.6       646.1            
+8M                             644.1       625.0            
+
+memset core 2 [MB/s]            heap      linear         qtm
+4K                            2086.4      2069.9      2072.4
+8K                            2114.8      2097.5      2114.8
+16K                           2129.3      2113.4      2129.3
+32K                           2133.6      2134.8      2133.4
+64K                           1051.9      1029.2      1419.3
+128K                           907.1       816.7      1323.0
+256K                           831.6       789.5      1267.4
+512K                           813.6       765.6      1231.8
+1M                             817.7       817.2      1227.6
+2M                             779.2       813.7      1225.4
+4M                             803.7       757.8            
+8M                             795.3       747.1            
+
+== cpu_lat ==
+
+chase core 0 [ns]               heap      linear         qtm        vram
+4K                               5.0         5.0         5.0         5.0
+8K                               5.0         5.0         5.0         5.0
+16K                              5.0         5.1         5.0         5.3
+32K                             28.8        28.9        28.9        28.9
+64K                             33.7        33.7        33.7        33.6
+128K                            33.7        33.9        33.6        33.9
+256K                            33.8        34.3        34.0        33.7
+512K                            33.6        33.9        33.7        34.2
+1M                              34.5        34.1        34.3        33.9
+2M                              59.1        64.6        36.1        45.7
+4M                             161.1       160.8                        
+8M                             196.9       194.9                        
+
+chase core 1 [ns]               heap      linear         qtm        vram
+4K                               5.4         5.0         5.0         5.3
+8K                               5.0         5.2         5.1         5.0
+16K                              5.1         5.3         5.5         5.3
+32K                             35.8        35.7        35.2        35.9
+64K                             42.6        41.9        41.5        42.1
+128K                            41.8        42.6        42.3        42.0
+256K                            42.1        42.4        42.3        42.1
+512K                            43.6        43.7        41.9        41.9
+1M                              45.5        44.3        43.5        44.7
+2M                              73.4        87.2        47.3        64.1
+4M                             218.4       208.7                        
+8M                             250.5       250.6                        
+
+chase core 2 [ns]               heap      linear         qtm        vram
+4K                               5.0         5.0         5.0         5.0
+8K                               5.0         5.1         5.0         5.0
+16K                              5.0         5.0         5.0         5.0
+32K                              5.0         5.1         5.0         5.0
+64K                             28.5        29.0        28.5        29.1
+128K                            33.8        33.2        33.7        33.7
+256K                            33.9        33.9        33.6        33.6
+512K                            34.5        34.5        33.6        33.9
+1M                              34.3        34.7        33.7        33.7
+2M                              76.3        62.4        36.4        50.2
+4M                             172.2       170.5                        
+8M                             211.3       202.4                        
+
+== cpu_rand ==
+
+rand_read core 0 [ns]           heap      linear
+16K                             14.5        14.4
+256K                            41.5        41.4
+2M                              60.4        63.1
+8M                             191.8       191.5
+
+rand_read core 1 [ns]           heap      linear
+16K                             18.9        19.0
+256K                            53.3        53.0
+2M                              89.4        87.5
+8M                             244.9       243.2
+
+rand_read core 2 [ns]           heap      linear
+16K                             14.4        14.3
+256K                            39.9        39.6
+2M                              63.4        66.9
+8M                             199.6       190.2
+
+rand_write core 0 [ns]          heap      linear
+16K                             10.7        10.6
+256K                           108.9       108.9
+2M                             161.2       159.3
+8M                             306.9       306.9
+
+rand_write core 1 [ns]          heap      linear
+16K                             13.5        13.9
+256K                           133.7       134.3
+2M                             213.7       213.9
+8M                             378.9       376.8
+
+rand_write core 2 [ns]          heap      linear
+16K                             10.6        10.7
+256K                           103.2       102.6
+2M                             167.3       167.5
+8M                             315.3       305.7
+
+== cpu_xcopy ==
+memcpy                 heap>qtm           c0     1M        450.5 MB/s   (433.7) 
+copy_ldmstm            heap>qtm           c0     1M        631.5 MB/s   (631) 
+memcpy                 qtm>heap           c0     1M        466.2 MB/s   (454.1) 
+copy_ldmstm            qtm>heap           c0     1M        614.8 MB/s   (608.3) 
+memcpy                 linear>qtm         c0     1M        459.2 MB/s   (412.7) 
+copy_ldmstm            linear>qtm         c0     1M        643.6 MB/s   (638.6) 
+memcpy                 qtm>linear         c0     1M        458.1 MB/s   (454.7) 
+copy_ldmstm            qtm>linear         c0     1M        602.8 MB/s   (601.2) 
+memcpy                 heap>linear        c0     1M        460.9 MB/s   (456.1) 
+copy_ldmstm            heap>linear        c0     1M        578.5 MB/s   (578.3) 
+memcpy                 linear>heap        c0     1M        463.4 MB/s   (459.9) 
+copy_ldmstm            linear>heap        c0     1M          584 MB/s   (582.2) 
+memcpy                 vram>heap          c0     1M        466.5 MB/s   (465.8) 
+copy_ldmstm            vram>heap          c0     1M          621 MB/s   (618.4) 
+memcpy                 vram>qtm           c0     1M        464.3 MB/s   (459.8) 
+copy_ldmstm            vram>qtm           c0     1M        622.9 MB/s   (619.7) 
+
+Contention: slowdown factor of the victim (row) under the aggressor (column);
+1.00 = unaffected, 2.00 = takes twice as long. Raw numbers in the contend_raw list.
+
+== perf ==
+available              -                  -       -            1 ok     
+cycles_per_tick        -                  c0      -            3 x      read on core 0; valid=3
+pmn0_per_line_heap     -                  c0     4M        3.997 /line  drmiss
+pmn1_per_line_heap     -                  c0     4M        1.001 /line  ext
+scu0_per_line_heap     -                  c0     4M        1.094 /line  scu_rd
+pmn0_per_line_qtm      -                  c0     2M        3.988 /line  drmiss
+pmn1_per_line_qtm      -                  c0     2M        0.998 /line  ext
+scu0_per_line_qtm      -                  c0     2M        1.056 /line  scu_rd
+cycles_per_tick        -                  c1      -          2.6 x      read on core 1; valid=3
+pmn0_per_line_heap     -                  c1     4M        4.021 /line  drmiss
+pmn1_per_line_heap     -                  c1     4M         1.04 /line  ext
+scu0_per_line_heap     -                  c1     4M        1.114 /line  scu_rd
+pmn0_per_line_qtm      -                  c1     2M        4.014 /line  drmiss
+pmn1_per_line_qtm      -                  c1     2M        1.028 /line  ext
+scu0_per_line_qtm      -                  c1     2M        1.059 /line  scu_rd
+cycles_per_tick        -                  c2      -            3 x      read on core 2; valid=3
+pmn0_per_line_heap     -                  c2     4M        3.988 /line  drmiss
+pmn1_per_line_heap     -                  c2     4M       0.9978 /line  ext
+scu0_per_line_heap     -                  c2     4M        1.094 /line  scu_rd
+pmn0_per_line_qtm      -                  c2     2M        3.977 /line  drmiss
+pmn1_per_line_qtm      -                  c2     2M       0.9949 /line  ext
+scu0_per_line_qtm      -                  c2     2M        1.069 /line  scu_rd

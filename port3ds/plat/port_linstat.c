@@ -12,6 +12,7 @@
 #include "plat/plat.h"
 
 #ifndef TTYD_RETAIL
+void plat_gpu_arena_log(void); /* gpu.c */
 void* __real_linearAlloc(size_t);
 void* __real_linearMemAlign(size_t, size_t);
 void __real_linearFree(void*);
@@ -173,5 +174,6 @@ void plat_linstat_log(uint32_t frame) {
     }
     ls_unlock();
     PLOG_I("%s", line);
+    plat_gpu_arena_log();
 }
 #endif

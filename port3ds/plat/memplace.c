@@ -47,6 +47,8 @@
  */
 #include <ctype.h>
 #include <malloc.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "plat_internal.h"
@@ -533,5 +535,280 @@ int plat_place_retry(int handle) {
     }
     p->tier = PLAT_TIER_VRAM;
     p->used = 0;
+    return 1;
+}
+
+/* ---- The fixed VRAM table (switch vramtable=1; docs/PORT_3DS_60FPS_PATH.md item 3.3) ----
+ *
+ * VRAM is 6 MiB in two banks of 3 MiB. With efbpack the EFB, its depth and the screen target leave a few free holes
+ * (log: "VRAM after the EFB"). The table gives every hole a job once, at boot, and nothing allocates VRAM
+ * afterwards:
+ *   - EFB colour, EFB depth, screen target (with the copy scratch inside it): taken by the renderer, listed here;
+ *   - copy targets: one region cut into fixed slots of power-of-two sizes (the recipe, switch vramtablect). A target
+ *     takes the smallest free slot that holds it; a slot never splits or merges, so the region cannot fragment: a
+ *     request fails only when every slot of every large enough class is in use, and the target is then in linear
+ *     memory, as without the table;
+ *   - stereo: the right eye's screen target and the depth sample target, reserved whether or not the slider is up;
+ *   - the texture tier: every block the holes still give (up to PLAT_VT_TIER_MAX), the arenas vramtex.c sub-allocates.
+ * The blocks are fixed for the whole run: the tier never gives its VRAM back, a copy target never takes the tier's. */
+#define VT_ROWS 16
+#define VT_CLASSES 10 /* slot sizes 4 KB .. 2 MB */
+#define VT_SLOTS_MAX 64
+#define VT_CT_DEFAULT "1024:1,256:1,128:2,64:2,32:2,16:2"
+
+typedef struct {
+    const char* name;
+    u8* base;
+    u32 bytes;
+    char note[40];
+} VtRow;
+
+typedef struct {
+    u32 off;
+    u8 cls;
+    u8 used;
+} VtSlot;
+
+static VtRow s_vt_rows[VT_ROWS];
+static int s_vt_nrows;
+static int s_vt_built;
+static u8* s_vt_ct_base;
+static u32 s_vt_ct_bytes;
+static VtSlot s_vt_slot[VT_SLOTS_MAX];
+static int s_vt_nslots;
+static u8 s_vt_class_n[VT_CLASSES], s_vt_class_use[VT_CLASSES], s_vt_class_peak[VT_CLASSES];
+static u32 s_vt_ct_refused, s_vt_ct_used_bytes, s_vt_ct_peak_bytes;
+static u8 *s_vt_right, *s_vt_dtarget;
+static struct {
+    u8* base;
+    u32 bytes;
+} s_vt_tier[PLAT_VT_TIER_MAX];
+static int s_vt_ntier;
+
+int plat_vtable_wanted(void) { return plat_switch_int("vramtable", 0) != 0; }
+int plat_vtable_on(void) { return s_vt_built; }
+void* plat_vtable_stereo(int which) { return which == 0 ? (void*)s_vt_right : (void*)s_vt_dtarget; }
+
+int plat_vtable_tier(int i, void** base, uint32_t* bytes) {
+    if (!s_vt_built || i < 0 || i >= s_vt_ntier) {
+        return 0;
+    }
+    *base = s_vt_tier[i].base;
+    *bytes = s_vt_tier[i].bytes;
+    return 1;
+}
+
+static void vt_row(const char* name, const void* base, u32 bytes, const char* note) {
+    if (s_vt_nrows >= VT_ROWS) {
+        return;
+    }
+    VtRow* r = &s_vt_rows[s_vt_nrows++];
+    r->name = name;
+    r->base = (u8*)base;
+    r->bytes = bytes;
+    snprintf(r->note, sizeof(r->note), "%s", note);
+}
+
+/* "KB:count,KB:count": fills the slot list, largest class first; returns the bytes, 0 when invalid. */
+static u32 vt_parse_recipe(const char* spec) {
+    u8 count[VT_CLASSES] = {0};
+    u32 total = 0;
+    while (*spec != '\0') {
+        char* end;
+        unsigned long kb = strtoul(spec, &end, 10);
+        if (end == spec || *end != ':') {
+            return 0;
+        }
+        unsigned long n = strtoul(end + 1, &end, 10);
+        int cls = -1;
+        for (int c = 0; c < VT_CLASSES; c++) {
+            if ((4ul << c) == kb) {
+                cls = c;
+            }
+        }
+        if (cls < 0 || n == 0 || n > 16 || (*end != ',' && *end != '\0')) {
+            return 0;
+        }
+        count[cls] = (u8)(count[cls] + n);
+        spec = *end == ',' ? end + 1 : end;
+    }
+    s_vt_nslots = 0;
+    memset(s_vt_class_n, 0, sizeof(s_vt_class_n));
+    for (int c = VT_CLASSES - 1; c >= 0; c--) {
+        for (int i = 0; i < count[c]; i++) {
+            if (s_vt_nslots >= VT_SLOTS_MAX) {
+                return 0;
+            }
+            s_vt_slot[s_vt_nslots].off = total;
+            s_vt_slot[s_vt_nslots].cls = (u8)c;
+            s_vt_slot[s_vt_nslots].used = 0;
+            s_vt_nslots++;
+            total += (4u << 10) << c;
+        }
+        s_vt_class_n[c] = count[c];
+    }
+    return total;
+}
+
+/* The largest block vramAlloc can still give, in 64 KB steps (boot only). */
+static u32 vt_largest(void) {
+    for (u32 kb = 3072; kb >= 64; kb -= 64) {
+        void* p = vramAlloc(kb * 1024);
+        if (p != NULL) {
+            vramFree(p);
+            return kb * 1024;
+        }
+    }
+    return 0;
+}
+
+void* plat_vtable_ct_alloc(uint32_t bytes) {
+    if (!s_vt_built || s_vt_ct_base == NULL) {
+        return NULL;
+    }
+    VtSlot* best = NULL;
+    for (int i = 0; i < s_vt_nslots; i++) {
+        VtSlot* s = &s_vt_slot[i];
+        if (!s->used && ((4u << 10) << s->cls) >= bytes && (best == NULL || s->cls < best->cls)) {
+            best = s;
+        }
+    }
+    if (best == NULL) {
+        s_vt_ct_refused++;
+        return NULL;
+    }
+    best->used = 1;
+    s_vt_ct_used_bytes += (4u << 10) << best->cls;
+    if (s_vt_ct_used_bytes > s_vt_ct_peak_bytes) {
+        s_vt_ct_peak_bytes = s_vt_ct_used_bytes;
+    }
+    if (++s_vt_class_use[best->cls] > s_vt_class_peak[best->cls]) {
+        s_vt_class_peak[best->cls] = s_vt_class_use[best->cls];
+    }
+    return s_vt_ct_base + best->off;
+}
+
+int plat_vtable_ct_free(const void* p) {
+    if (!s_vt_built || s_vt_ct_base == NULL || (const u8*)p < s_vt_ct_base || (const u8*)p >= s_vt_ct_base + s_vt_ct_bytes) {
+        return 0;
+    }
+    u32 off = (u32)((const u8*)p - s_vt_ct_base);
+    for (int i = 0; i < s_vt_nslots; i++) {
+        VtSlot* s = &s_vt_slot[i];
+        if (s->off == off && s->used) {
+            s->used = 0;
+            s_vt_class_use[s->cls]--;
+            s_vt_ct_used_bytes -= (4u << 10) << s->cls;
+            return 1;
+        }
+    }
+    return 1; /* in the region, not a used slot: nothing to give back */
+}
+
+int plat_vtable_ct_stats(char* buf, int cap) {
+    int n = snprintf(buf, (size_t)cap, "copy-target slots in use %lu KB, peak %lu KB, refused %lu; peak per size (KBxslots/of):",
+                     (unsigned long)(s_vt_ct_used_bytes >> 10), (unsigned long)(s_vt_ct_peak_bytes >> 10),
+                     (unsigned long)s_vt_ct_refused);
+    for (int c = VT_CLASSES - 1; c >= 0 && n < cap - 24; c--) {
+        if (s_vt_class_n[c] != 0) {
+            n += snprintf(buf + n, (size_t)(cap - n), " %lux%u/%u", (unsigned long)(4ul << c), (unsigned)s_vt_class_peak[c],
+                          (unsigned)s_vt_class_n[c]);
+        }
+    }
+    return n;
+}
+
+static const char* vt_bank(const void* p) { return (uintptr_t)p >= OS_VRAM_VADDR + OS_VRAM_SIZE / 2 ? "B" : "A"; }
+
+static unsigned long vt_off_kb(const void* p) {
+    uintptr_t o = (uintptr_t)p - OS_VRAM_VADDR;
+    return (unsigned long)((o >= OS_VRAM_SIZE / 2 ? o - OS_VRAM_SIZE / 2 : o) >> 10);
+}
+
+int plat_vtable_build(const PlatVramFixed* f) {
+    if (s_vt_built) {
+        return 1;
+    }
+    s_vt_nrows = 0;
+    vt_row("EFB colour", f->efb_color, f->efb_color_bytes, "efbpack rows");
+    vt_row("EFB depth", f->efb_depth, f->efb_depth_bytes, "D24");
+    vt_row("screen target", f->screen, f->screen_bytes, "400x240 RGB8");
+    char note[40];
+    snprintf(note, sizeof(note), "%lu KB, in the screen target", (unsigned long)(f->scratch_bytes >> 10));
+    vt_row("copy scratch", f->screen, 0, note);
+
+    /* copy targets: bank B, which holds the depth and one large free block */
+    char spec[96];
+    if (!plat_switch_value("vramtablect", spec, sizeof(spec))) {
+        strcpy(spec, VT_CT_DEFAULT);
+    }
+    u32 ct = vt_parse_recipe(spec);
+    if (ct == 0) {
+        PLOG_W("[VRAM] vramtablect=%s invalid (want KB:count,... with KB 4..2048, powers of two): default", spec);
+        ct = vt_parse_recipe(VT_CT_DEFAULT);
+    }
+    u8* blk = vramAllocAt(ct, VRAM_ALLOC_B);
+    if (blk == NULL) {
+        blk = vramAllocAt(ct, VRAM_ALLOC_A);
+    }
+    if (blk == NULL) {
+        PLOG_W("[VRAM] no room for the copy-target region of %lu KB: copy targets stay in linear memory",
+               (unsigned long)(ct >> 10));
+        s_vt_nslots = 0;
+        memset(s_vt_class_n, 0, sizeof(s_vt_class_n));
+        ct = 0;
+    }
+    s_vt_ct_base = blk;
+    s_vt_ct_bytes = ct;
+    {
+        int classes = 0;
+        for (int c = 0; c < VT_CLASSES; c++) {
+            classes += s_vt_class_n[c] != 0;
+        }
+        snprintf(note, sizeof(note), "%d slots of %d sizes", s_vt_nslots, classes);
+        vt_row("copy targets", blk, ct, note);
+    }
+
+    /* stereo: reserved at boot, used when the 3D slider goes up */
+    u32 rb = (f->stereo_right_bytes + 0x7Fu) & ~0x7Fu, db = (f->stereo_dtarget_bytes + 0x7Fu) & ~0x7Fu;
+    s_vt_right = rb ? vramAllocAt(rb, VRAM_ALLOC_A) : NULL;
+    s_vt_dtarget = db ? vramAllocAt(db, VRAM_ALLOC_A) : NULL;
+    vt_row("stereo right eye", s_vt_right, s_vt_right ? rb : 0, "240x400 RGB8");
+    vt_row("stereo depth grid", s_vt_dtarget, s_vt_dtarget ? db : 0, "RGBA8 depth samples");
+
+    /* the texture tier takes what is left, largest hole first */
+    s_vt_ntier = 0;
+    for (int i = 0; i < PLAT_VT_TIER_MAX; i++) {
+        u32 sz = vt_largest();
+        u8* p = sz ? vramMemAlign(sz, 0x80) : NULL;
+        if (p == NULL) {
+            break;
+        }
+        s_vt_tier[s_vt_ntier].base = p;
+        s_vt_tier[s_vt_ntier].bytes = sz;
+        s_vt_ntier++;
+        snprintf(note, sizeof(note), "arena %d, vramtex sub-allocates", i);
+        vt_row("texture tier", p, sz, note);
+    }
+    s_vt_built = 1;
+
+    u32 sum = 0;
+    PLOG_I("[VRAM] table (VRAM %lu KB; with vramtable=1 nothing is allocated outside it):", (unsigned long)(OS_VRAM_SIZE >> 10));
+    PLOG_I("[VRAM]   %-18s %-4s %7s %7s  %s", "region", "bank", "at KB", "KB", "note");
+    for (int i = 0; i < s_vt_nrows; i++) {
+        const VtRow* r = &s_vt_rows[i];
+        if (r->base == NULL) {
+            PLOG_I("[VRAM]   %-18s %-4s %7s %7s  not placed", r->name, "-", "-", "0");
+            continue;
+        }
+        if (i != 3) {
+            sum += r->bytes;
+        }
+        PLOG_I("[VRAM]   %-18s %-4s %7lu %7lu  %s", r->name, vt_bank(r->base), vt_off_kb(r->base), (unsigned long)(r->bytes >> 10),
+               r->note);
+    }
+    PLOG_I("[VRAM]   %-18s %-4s %7s %7lu  EFB view rows, 64 KB rounding of the tier blocks", "unused", "", "",
+           (unsigned long)((OS_VRAM_SIZE - sum) >> 10));
+    PLOG_I("[VRAM]   vramSpaceFree after the table: %lu KB", (unsigned long)(vramSpaceFree() >> 10));
     return 1;
 }

@@ -66,6 +66,8 @@ static C3D_RenderTarget* s_right;
 static C3D_Tex s_snap;      /* EFB colour snapshot, linear memory, tiled RGBA8 512x1024 */
 static C3D_Tex s_depth_tex; /* the EFB depth buffer seen as an RGBA8 texture */
 static C3D_RenderTarget* s_dtarget;
+static void *s_vt_right, *s_vt_dtarget; /* vramtable: the table's blocks for the two targets */
+static C3D_Tex s_right_tex, s_dtarget_tex;
 static u32* s_dlin; /* depth samples, linear rows (s_sw x s_sh) */
 static int s_dvalid; /* s_dlin holds the last stereo frame's samples */
 static PlatGpuVertex* s_mesh[2][2]; /* [buffer][eye] */
@@ -128,8 +130,38 @@ int stereo_maybe(void) {
     return (s_force >= 0.0f ? s_force : osGet3DSliderState()) > 0.0f;
 }
 
+static void depth_sample_size(int* w, int* h) {
+    int sw = (s_gw * SS + 7) & ~7, sh = (s_gh * SS + 7) & ~7;
+    *w = sw < 64 ? 64 : sw; /* display transfers want at least 64 */
+    *h = sh < 64 ? 64 : sh;
+}
+
+void stereo_vram_need(uint32_t* right_bytes, uint32_t* dtarget_bytes) {
+    int w, h;
+    depth_sample_size(&w, &h);
+    *right_bytes = 240u * 400u * 3u;
+    *dtarget_bytes = (uint32_t)(w * h * 4);
+}
+
+void stereo_vram_set(void* right, void* dtarget) {
+    s_vt_right = right;
+    s_vt_dtarget = dtarget;
+}
+
+/* A render target over a block of the vramtable (citro3d does not own the memory). */
+static C3D_RenderTarget* table_target(C3D_Tex* t, void* mem, int w, int h, GPU_TEXCOLOR fmt, uint32_t bytes) {
+    memset(t, 0, sizeof(*t));
+    t->data = mem;
+    t->fmt = fmt;
+    t->width = (u16)w;
+    t->height = (u16)h;
+    t->size = bytes;
+    return C3D_RenderTargetCreateFromTex(t, GPU_TEXFACE_2D, 0, -1);
+}
+
 static int make_resources(void) {
-    s_right = C3D_RenderTargetCreate(240, 400, GPU_RB_RGB8, -1);
+    s_right = s_vt_right != NULL ? table_target(&s_right_tex, s_vt_right, 240, 400, GPU_RGB8, 240u * 400u * 3u)
+                                 : C3D_RenderTargetCreate(240, 400, GPU_RB_RGB8, -1);
     if (s_right == NULL) {
         PLOG_W("stereo: no VRAM for the right eye's screen target: mono");
         return 0;
@@ -144,11 +176,9 @@ static int make_resources(void) {
     GSPGPU_FlushDataCache(s_snap.data, s_snap.size);
     C3D_TexSetFilter(&s_snap, GPU_LINEAR, GPU_LINEAR);
     C3D_TexSetWrap(&s_snap, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-    s_sw = (s_gw * SS + 7) & ~7;
-    s_sh = (s_gh * SS + 7) & ~7;
-    if (s_sw < 64) s_sw = 64; /* display transfers want at least 64 */
-    if (s_sh < 64) s_sh = 64;
-    s_dtarget = C3D_RenderTargetCreate(s_sw, s_sh, GPU_RB_RGBA8, -1);
+    depth_sample_size(&s_sw, &s_sh);
+    s_dtarget = s_vt_dtarget != NULL ? table_target(&s_dtarget_tex, s_vt_dtarget, s_sw, s_sh, GPU_RGBA8, (u32)(s_sw * s_sh * 4))
+                                     : C3D_RenderTargetCreate(s_sw, s_sh, GPU_RB_RGBA8, -1);
     s_dlin = linearAlloc((u32)(s_sw * s_sh * 4));
     s_nverts = (u32)((s_gw + 1) * (s_gh + 1));
     s_nidx = (u32)(s_gw * s_gh * 6);

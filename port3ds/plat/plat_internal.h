@@ -76,6 +76,26 @@ int plat_menu_input(uint32_t held, uint32_t down);
 void plat_qtm_usage(uint32_t* used, uint32_t* total); /* memplace.c: QTM RAM placed and available, bytes (0, 0 when not mapped) */
 void plat_gpu_place_manifest(void);         /* gpu.c: gpuplace reserves the renderer's late placements (memplace.c calls it) */
 void plat_memplace_vram_open(uint32_t budget); /* memplace.c: gpuplace opens the VRAM tier (gpu.c, after the fixed targets) */
+/* vramtable (memplace.c): the fixed VRAM table. Built once at boot from the renderer's fixed targets; with it on, no
+ * VRAM allocation happens outside it (docs/PORT_3DS_60FPS_PATH.md item 3.3). */
+typedef struct {
+    void* efb_color;   uint32_t efb_color_bytes;
+    void* efb_depth;   uint32_t efb_depth_bytes;
+    void* screen;      uint32_t screen_bytes; /* the copy scratch lives inside it (efbpack) */
+    uint32_t scratch_bytes;
+    uint32_t stereo_right_bytes, stereo_dtarget_bytes;
+} PlatVramFixed;
+#define PLAT_VT_TIER_MAX 4
+int plat_vtable_wanted(void);                          /* switch vramtable=1 */
+int plat_vtable_build(const PlatVramFixed* fixed);     /* 1 when built; call once, after the fixed targets */
+int plat_vtable_on(void);                              /* the table exists */
+void* plat_vtable_stereo(int which);                   /* 0 right eye target, 1 depth sample target; NULL: none */
+void* plat_vtable_ct_alloc(uint32_t bytes);            /* copy target memory (a fixed slot); NULL: none free, use linear */
+int plat_vtable_ct_free(const void* p);                /* 1 when p was a table slot */
+int plat_vtable_tier(int i, void** base, uint32_t* bytes); /* texture tier block i (0..PLAT_VT_TIER_MAX-1), 0 when absent */
+int plat_vtable_ct_stats(char* buf, int cap);          /* one line: slots in use, peaks, refusals */
+void plat_vt_note_target(const void* tex);             /* vramtex.c: this C3D_Tex is a copy target that got no VRAM (stays out of the census) */
+void plat_gpu_ct_live(uint32_t* vram_n, uint32_t* vram_bytes, uint32_t* lin_n, uint32_t* lin_bytes); /* gpu.c: live copy targets */
 uint32_t plat_gpu_submit_seq(void);             /* gpu.c: the last record handed to the render thread */
 uint32_t plat_gpu_done_seq(void);               /* gpu.c: the last record done on the GPU (gpufence) */
 void plat_gpu_clean(const void* p, uint32_t bytes); /* gpu.c: CPU-written data the GPU reads, out of the CPU cache (switch gpustore) */

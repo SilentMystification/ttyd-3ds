@@ -1,0 +1,247 @@
+# Path to a locked 60 fps on the New 3DS (2026-11-30)
+
+Analysis and plan. No console was available: the sources are the console logs in `docs/console_pulls/` and
+`build/hw-baseline*/` (full logs of the same runs), the code, and Azahar ratios. Every "est." is an estimate with its
+basis next to it. 60 fps is a hard release gate; the game frame is one top-screen vblank, 16.72 ms.
+
+## 1. Findings that change the plan
+
+1. **The console frame times in the handoff are not gor_01 or pik_00. They are the boot screens.**
+   `hw_baseline.py` counted the windows that end at game frames 781, 841 and 901 because the warp is at about frame
+   595 in Azahar. On the console the warp came at frame 770 to 802 (`warp: pik_00 (switch) at game frame 770`, build
+   #790; 800 and 802 in the C3 runs of #745). In the D and K runs the counted windows show 30-31 draws per frame
+   (`gxdirect frame 840: per frame 31 draws`) and no `warp:` line before frame 901. So "gor_01 17.3 / 9.2 / 5.1",
+   "pik_00 17.2 / 9.0 / 3.8" and "K 17.5 / 11.7 / 2.6" all describe the logo and title screens.
+   No steady-state console number exists for any map.
+2. **"Core 0 busy 9 ms" is about 1.8 ms of work and about 7 ms of waiting for the GPU.** `busy` is the frame time
+   minus the retrace wait (`gx_rec.c` `gx_rec_frame`, idle starts at the draw sync after `GXCopyDisp`). It includes
+   the time the game thread is blocked in `GXCopyDisp` -> `plat_gpu_frame_end` -> `submit` (`wait_idle`, then
+   `gpu_fence_wait`). The C3 run of the same screens shows it split: game thread 1.6 ms, translator 8.2 ms of
+   which 7.4 ms inside copydisp.
+3. **"The console is 2.4x faster than Azahar" is wrong.** It compared the console's boot screens with Azahar's
+   gor_01. Like for like (build #797, defaults, boot screens, the `pace 0:` lines of both logs): the frame ends
+   1.77 ms after the vblank on the console (33.44 - 31.67) and 1.39 ms after it in Azahar (33.44 - 32.05). The
+   console game thread is about **1.0 to 1.3x slower** than Azahar's time, not faster. Azahar's gor_01 at defaults
+   is 32.0 ms of core-0 work, pik_00 about 43 ms (sanity doc): on the console these scenes are probably at 20-30
+   fps from the CPU alone (est.; not measured).
+4. **The GPU is a real limit, and Azahar shows none of it.** Azahar's GPU wait is 0.02 ms. On the console the render
+   thread waits 5.9 ms for the GPU on the boot screens (31 draws), 8.6-9.1 ms in the demo after the title (`dmo_00`), and
+   13.8 ms per frame in the demo's 30 fps windows.
+5. **The render thread is 3x slower on the console**: 3.4-3.5 ms for the 31-draw boot screen against 1.1-1.2 ms in
+   Azahar, and 1.0 ms under K. Most of the difference is citro3d's flush of the whole 32 MB linear heap in every
+   `C3D_FrameEnd(0)` (qtmbench: 1.7-2.9 ms per GSP flush of 2 MB or more).
+6. **The GPU hang comes 31 to 51 frames after the warp**, not 200-360: warp 770 -> hang at 802 (#790 pik_00 D); warp
+   802 -> 853 and warp 800 -> 835 (#745 C3). That is the first second of the new map: first texture uploads, copy
+   targets, and the frame where the vertex-shader hysteresis (`gxvshk`, 30 frames) moves every group to streams.
+
+## 2. The frame chain today (defaults: `gxthread=0`, `pacing=0`, `gpufence=1`)
+
+| Step | Thread, core | Code | Waits for |
+|---|---|---|---|
+| 1 Retrace | vblank thread, core 1, priority 0x20 | `plat/vblank.c` `vblank_thread` -> `game/vi.c` `retrace` -> `OSWakeupThread` | `gspWaitForVBlank` |
+| 2 Game logic + GX translation into record N (time C) | game thread, core 0 | `VIWaitForRetrace` returns; GX -> `rec_put` in `plat/gpu.c` | - |
+| 3 Hand-over | game thread | `plat_gpu_frame_end` -> `submit(1)`: `wait_idle()`, signal, `s_cur ^= 1`, `gpu_fence_wait(seq N-1)` | (a) the render thread finished record N-1; (b) the **GPU** finished record N-1 |
+| 4 Queue wait | render thread, core 2, priority 0x2E | `render_record`: `C3D_FrameBegin(0)` | the GPU finished record N-1 (citro3d has one command buffer) |
+| 5 Vblank wait | render thread | `C3D_FrameSync()` (first record of a frame, `pacing=0`) | the next vblank of both screens |
+| 6 Replay (time R) | render thread | `render_record` body, `present(s_screen)`, `frame_end()` = `C3D_FrameEnd(0)` | the GSP flush of the whole linear heap |
+| 7 GPU (time G) | PICA200 | command list, then the display transfer | - |
+| 8 Swap | GSP interrupt | citro3d `onQueueFinish` -> `gfxScreenSwapBuffers` | latched at the next vblank |
+
+Timeline, V = a vblank: record N-1 is replayed from V to V+R, the GPU runs it from V+R to V+R+G. The game thread
+makes frame N from V to V+C, then blocks in step 3 until V+R+G. The render thread takes record N at that moment and
+waits in step 5 for V+16.72.
+
+**Condition for 60 fps today: C < 16.7 and R + G < 16.7.** R and G are serial and start at a vblank. When R + G
+passes the vblank, two things happen at once: the game thread leaves `GXCopyDisp` after the retrace it needed, and
+the render thread's `C3D_FrameSync` takes the vblank after that. Every frame then takes two vblanks: 30 fps, with
+core 0 idle for most of it. The image reaches the screen two vblanks after the frame started.
+
+Console numbers (build #797, defaults, Debug mode on, no switches; `docs/console_pulls/20261130_exitcrash/latest.log`,
+`pace 0:` lines; per frame):
+
+| Scene | GPU wait (step 4) | Vblank wait (step 5) | Hand-over at | R + G | Frame end to screen | Shown per 60 vblanks |
+|---|---|---|---|---|---|---|
+| Logos, title (31 draws) | 5.9 ms | 7.4 ms | V + 3.4 | 9.3 ms | 31.7 ms | 60, sometimes 59 |
+| `dmo_00` demo | 8.6-9.1 | 3.2-3.6 | V + 4.3 | 13.3 | 30.0-30.6 | 57-60 |
+| Demo, heavier part | 13.8 | 15.2 (to the second vblank) | V + 4.4 | 18.2 | 62-63 | 30 |
+
+Hand-over = 16.72 - both waits (33.44 in the 30 fps row) = max(C, R). The frame end is 1.8 ms after the vblank on
+the title and about 3 ms in the demo, so in all three rows **the CPU needs 2-3 ms and the frame is lost on R + G**.
+
+The baseline windows: "frame 17.3 ms" is 58 frames of 16.72 ms and 2 frames of 33.4 ms; 17.84 is 4 such frames, K's
+18.39 is 6. With `gxthreadstats=60 livelog` the boot screens lose 2-6 frames per 60; the plain #797 run loses 0-1.
+The cause of these single misses is not known (the margin is 7.4 ms); the logging of the measurement is one
+candidate, since the misses grow with it.
+
+## 3. Target: three budgets instead of one chain
+
+| Stage | Budget | Today | Needed |
+|---|---|---|---|
+| C: core 0, game logic + draw front end | <= 13 ms | boot 1.8, demo 3; maps not measured (Azahar: gor_01 32, pik_00 about 43, battle about 24 under K) | native renderers, less memory traffic, parallel subsystems |
+| R: build and submit the PICA list | <= 1 ms, outside the GPU chain | 3.4-4.4 ms, serial with G | frame list written by core 0, two list buffers, one submit |
+| G: PICA200 | <= 15 ms, overlaps C of the next frame | 5.9-13.8 ms on light scenes | textures and copy targets in VRAM, fewer pixels |
+
+With R out of the chain and the list double-buffered, the condition becomes **C < 16.7 and G < 16.7**, each with
+its own vblank, and the latency stays at two vblanks or less.
+
+## 4. Ranked work items
+
+"Console ms" is the estimated saving per frame on the console. Identity: S = game state identical; P = pixels
+identical in Azahar `determ`; N = near-identical.
+
+| # | Item | Console ms (basis) | Risk | Identity | Files | Check without a console | Check with one |
+|---|---|---|---|---|---|---|---|
+| 0 | True baseline: warp-relative windows (done in this commit), work/wait split, GPU time in the log, PICA cost probe | 0; every other number depends on it | low | S, P (tools and Debug-mode counters) | `tools/port3ds/hw_baseline.py`, `plat/gpu.c`, `game/gx/gx_rec.c`, `plat/gpuprobe_mode.c` | `determ_ab.py` unchanged; the new fields print in an Azahar run | `hw_baseline.py --scenes gor_01,pik_00,battle,aaa_00 --configs D` |
+| 1 | GPU hang | gate: no stable run without it | high (cause unknown) | S, P | `plat/gpu.c`, `plat/gpudump.c`, `game/gx/gx_vsh.c`, `tools/port3ds/gpu_cmd_diff.py` | `gpu_cmd_diff.py --draws` on the four dumps; fault injection in Azahar | 5x pik_00 with `gxvshk=120`, `gxvsh=0`; the hang dump with the GX command ring |
+| 2 | Frame pipeline: `pacing=1`, then the native frame submit (two list buffers, no citro3d frame) | +3.4-4.4 ms of GPU budget (R leaves the chain; R from the pace lines); an overrun costs one repeated frame, not 30 fps (18.2 ms: 30 -> about 55 fps) | medium-high | S, P | `plat/gpu.c` (`render_record`, `submit`, gxchunk/gxone sections) | `determ_ab.py`, `pace 1:` lines (dropped 0), `gxchunk=2` verify | `hw_baseline.py --configs D,P,K,KP` |
+| 3 | GPU-read data out of linear memory: `efbpack`, textures and copy targets in VRAM, fixed budgets | G -2 to -5 ms where textures or copy targets are in linear (qtmbench: 1.6x and 4x; dmo G 9-13.8 ms); C -10 to -25 % while the GPU runs (qtmbench contention 1.3-1.9x) | medium | S, P (`efbpack=2`: stereo depth sampling to check) | `plat/gpu.c`, `plat/vramtex.c`, `plat/memplace.c` | `determ_ab.py`; `vramstats`, `linstat` lines | `hw_baseline.py --configs D,E2,VT,EV2` |
+| 4 | `gpuclean=1`: no GSP flush of the linear heap per record | R -2 to -3 ms (boot R 3.5 ms against 1.0 under K; qtmbench 1.7-2.9 ms per flush); the caches are no longer invalidated every frame (C and R gain, not measured) | low-medium (hardware-only behaviour) | S, P | `plat/gpu.c` `frame_end`, `plat_gpu_clean` | `determ_ab.py --b gpuclean=1` (passed in the sanity run) | `hw_baseline.py --configs D,gpuclean,gpustore`; `pmu=60` |
+| 5 | Core 0 work: `nmap` (1b, jobs), `nanim`, `nspr`, `gxfifo`, then the remainder on core 2 | gor_01 32 -> 11-15 ms, pik_00 43 -> 13-22 (Azahar est. of PORT_3DS_NATIVE_RENDER.md; console about 1.0-1.3x that). Measured so far: nmap -4.1, nanim -1.0 to -7, gxfifo -1.6 ms (Azahar) | high (large) | S; P for nmap, geometry-equivalent for nanim/nspr | `src/` drivers under `TARGET_PORT`, `game/gx/gx_ret.c`, `gx_nobj*.c` | `nmap=2`/`nanim=2` verify 0, `determ_ab.py`, `gx_perf_ab.py` | `hw_baseline.py` D against the native configs |
+| 6 | EFB cost: the picture is rendered at 608x480 and shown at 304x240 (2x2 supersampling) | G -50 to -70 % of the fill part at 304x240 (pixel count / 4); less for 16-bit colour or one halved axis. **Owner decision** (today's rule: keep the GC resolution) | medium | S; N (not "a few pixels": no supersampling) | `plat/gpu.c` (`efb_to_target_rect`, scissor, copies, `present`) | Azahar shots side by side; `determ` game state equal | item 0's probe gives the ms; eye test |
+| 7 | Present by display transfer with 2x2 downscale from a 480x800 target (the hardware's own path) | G -0.4 to -0.6 ms (one 96,000-pixel textured quad, 4-6 ns per pixel from qtmbench); frees the 288 KB screen target | medium | S; N (rounding of the average) | `plat/gpu.c` `present`, EFB creation, copy paths | `determ_ab.py` with a pixel tolerance | eye test, `pace` lines |
+| 8 | Thread placement: submit thread to core 1 once R < 1 ms; core 2 for jobs only; retrace wake latency | 0.2-0.5 ms and less jitter (est., no measurement) | low | S, P | `plat/gpu.c` (`gpucore`), `plat/vblank.c`, `plat/job.c` | runs only (Azahar has no core model) | `hw_baseline.py --configs D,g1` |
+| 9 | Hitch census for "locked": single misses on light scenes, map-entry frames, log and SD work on core 1 | removes the 1-3 repeats per second seen at 13 ms R + G | low | S, P | `game/vi.c` (`bench`), `plat/log.c` | - | `bench=F,T` with Debug mode off: frames against vblanks |
+
+Order of work: 0 and 1 first (0 needs one console session; 1 can start from the dumps). 4 and 3 are console A/B runs
+of code that exists. 2 and 5 are the large builds and run in parallel. 6 is an owner decision that item 0's probe
+informs.
+
+What is not worth doing: moving the fence wait out of `submit` (after item 2 it no longer passes a vblank), and any
+further tuning of `gxthread=2` (to be deleted, R2).
+
+## 5. Steps for the coding agents
+
+Rules for every step: one switch per A/B, recorded in `docs/PORT_3DS_SWITCHES.md`; Azahar proves identity only; the
+console decides; the switch is removed after the decision. Counters that run only in Debug mode need no switch.
+
+### Item 0: true baseline
+
+- **0.1 (done here)** `tools/port3ds/hw_baseline.py`: for a scene with `map=`, the counted windows start
+  `--after-warp` frames (default 180) after the frame in the `warp:` line; a run with no `warp:` line fails with
+  "the scene was never entered". Tested on the saved logs: the old D and K logs now give 0 windows.
+- **0.2** `plat/gpu.c` `submit()`: time `wait_idle()` and `gpu_fence_wait()` into two game-thread tick counters.
+  Add `submit_idle_us`, `submit_fence_us` and a GPU-time sum (`C3D_GetDrawingTime`, already read into
+  `s_stats.gpu_us` in `render_record`) to `PlatGpuStats` in `include/plat/gpu.h`. `game/gx/gx_rec.c`
+  `gx_rec_frame()`: append to the END of the `gxthread %d frame` line: ` | work %lu wait render %lu wait gpu %lu
+  gpu %lu` (work = busy - both waits; per frame averages). Do not change the fields before it (`gx_perf_ab.py` `LINE`
+  must still match). `hw_baseline.py`: parse the four fields, add columns "work ms", "wait ms", "gpu ms".
+  Check: `run_azahar.py --frames 841 --switches "map=gor_01 story=30 gxthreadstats=60"` prints them, waits about 0;
+  `determ_ab.py --a "" --b ""` against the old build identical.
+- **0.3** `plat/gpu.c` `plat_gpu_pace_vblank()`: add `gpu avg %lu us` (the same sum) to the `pace` line; extend `PACE`
+  in `hw_baseline.py`.
+- **0.4** PICA cost probe, inside the game CIA by switch (`plat/gpuprobe_mode.c`, new cases next to the existing ones;
+  the game must not start): time N full-target quads through `C3D_GetDrawingTime` for target size {480x800,
+  240x400} x colour {RGBA8, RGB565} x depth {D24S8, D24, D16, none} x mode {flat, textured from VRAM, textured from
+  linear, blended, depth test + write}; and 30,000 vertices of zero-area triangles through the game's vertex shader
+  (`port3ds/shaders/`) with lighting on and off. Output: ns per pixel and ns per vertex, in the probe file. This
+  decides items 3, 6 and 7.
+- **0.5** Console session (owner go): `hw_baseline.py --scenes gor_01,pik_00,battle,aaa_00 --configs D` on a build
+  with 0.2/0.3, Debug mode on. Then `pmu=60` in gor_01 for cycles and data-cache misses per frame (`plat/pmu.c`).
+  Replace the wrong rows in `docs/console_pulls/20261130_baseline/README.md`, the handoff and the `pacing`, `gxchunk`
+  and `gxthread` rows of the switch ledger ("Con D core 0 9.2 ms" is a boot-screen number).
+
+### Item 1: GPU hang
+
+Facts: the render thread is in `C3D_FrameBegin` (phase 1), so one entry of citro3d's GX queue never completed. The
+dumps hold only the command list; the queue also holds the display transfer, texture copies and fills, and nobody has
+looked at those. The hang is 31-51 frames after the warp. Linear memory is nearly full after a warp (Azahar: 310 KiB
+free after gor_01 -> pik_00; console crash lines: 6.2 and 8.8 MB free in total, largest block not logged).
+
+- **1.1** `python3 tools/port3ds/gpu_cmd_diff.py --draws <bin>` with the `.mem` files for `hang_f801_r810`,
+  `hang_f831_r840`, `hang_f852_r853` (in `build/console_pull/20261130_2258/gpuhang/` of the main checkout; never
+  commit them). Report every draw whose index range, buffer end or NaN check fails.
+- **1.2** GX command ring: `--wrap` `GX_ProcessCommandList`, `GX_DisplayTransfer`, `GX_TextureCopy` and
+  `GX_MemoryFill` (as `gfxScreenSwapBuffers` is wrapped in `plat/gpu.c`; wraps are listed in
+  `port3ds/CMakeLists.txt`). Keep the last 32 calls (kind, arguments, tick, record seq) in a static ring.
+  `plat/gpudump.c` `plat_gpudump_hang()`: write the ring to the `.txt`, and the GPU busy bits read with
+  `GSPGPU_ReadHWRegs` (PSC0/PSC1 control, PPF control, P3D interrupt status, command-buffer size and address;
+  offsets from 3dbrew "GPU/External Registers" and "GPU/Internal Registers"). The next hang then names the unit
+  that did not finish. Check in Azahar with `gpuhangtest=N`: the dump has the ring.
+- **1.3** Hysteresis test (console, 5 runs of pik_00 each): defaults, `gxvshk=120`, `gxvsh=0`. If the hang frame
+  moves by 90 with `gxvshk=120` or goes away with `gxvsh=0`, the cause is in the first stream draws. Add
+  `"vshk120": "gxvshk=120"` to `CONFIGS` in `hw_baseline.py` and both to the smoke list
+  (`tools/port3ds/console_session/smoke.json`).
+- **1.4** Allocation failure audit: every caller of `plat_gpu_stream_alloc` (`gx_vsh.c:186`, `:708`, `:842`,
+  `gx_dlcache.c:992`), `plat_gpu_tex_create*` and the copy-target path must, on NULL, fall back (CPU path, skip the
+  draw) and never record a draw with a stale or NULL address. Debug switch `linfail=N` (fails every Nth linear
+  allocation in those functions); Azahar gor_01 and pik_00 with `linfail=7` and `gpudump`: `gpu_cmd_diff.py --draws`
+  must report no address outside the record's buffers, and the run must not crash. Coordinate with the `linbudget`
+  agent (stream and arena sizes): do not change sizes here.
+- **1.5** Pitfall checks as rules in `gpu_cmd_diff.py` and a shader review: attribute stride against
+  `ATTRIBBUFFERi_CONFIG2`, every shader output component written exactly once, no two consecutive `MOVA`
+  (`port3ds/shaders/gx.v.pica`), no depth-only memory fill (grep `GX_MemoryFill` and `C3D_RenderTargetClear` callers),
+  command list size against the 2 MB buffer. Run them on the four dumps.
+- **1.6** Free-memory facts at the hang: add the largest free linear block and the VRAM free bytes to the crash
+  line (`libs/ctr-devkit/crash/crash.c:407`, the `[CRASH] memory:` line).
+
+### Item 2: frame pipeline
+
+- **2.1** Console A/B of `pacing=1` (built; `P`, `KP` in `hw_baseline.py`) with item 0's columns. Expected: frame end
+  to screen falls from 31.7 to about 15 ms on light scenes; where R + G is over 16.7 ms the `pace` line shows
+  repeats, not "shown 30". Then remove the switch (winner as plain code, `C3D_FrameSync` call deleted or kept).
+- **2.2** Census under K (`gxone=1 gxchunk=1 gximmfl=1`): list every command of a steady frame that still goes
+  through citro3d between `C3D_FrameBegin` and `C3D_FrameEnd` (the log's `c3d flushes` count and the `C3D_PATH()`
+  sites in `render_record`: clears, copies, CPU-path draws, `present`). Output: a table per scene (gor_01, pik_00,
+  battle). No code change.
+- **2.3** Explain K's boot-screen result with 0.2's fields (console): busy +2.4 ms with render -2.5 ms. It is either
+  a longer GPU time or core-0 work; the fix depends on which.
+- **2.4** Switch `gxsubmit=1` (needs K): two frame-list buffers; the present and the clear as fixed PICA blocks
+  appended to the list; submit = `GX_ProcessCommandList(list[i], bytes, GX_CMDLIST_FLUSH)` + the display transfer on
+  a `gxCmdQueue_s` of the port, the swap in its completion callback (keep the `s_pace_swaps` counter). No
+  `C3D_FrameBegin` in a frame that has no citro3d command; a frame that has one (2.2's list) takes the old path.
+  The game thread waits only when it would write list[i] while the GPU still runs the frame that used it (fence by
+  sequence). `gxsubmit=2`: build both and compare the words with `pica_model` (as `gxchunk=2`).
+  Check: `determ_ab.py --a K --b "K gxsubmit=1"` identical; `pace` lines dropped 0; `gxsubmit=2` differ 0.
+- **2.5** Per-frame GPU-read memory (immediate vertex ring, index arena) in three generations sized by the
+  `linbudget` results, so the fence in 2.4 never waits in the steady state.
+- **2.6** After 2.4 wins on the console: delete `render_record`'s citro3d replay for the paths 2.2 shows unused,
+  shrink `C3D_Init`'s 2 MB command buffer.
+
+### Item 3: GPU-read data out of linear memory
+
+- **3.1** Console: `hw_baseline.py --scenes gor_01,pik_00,battle,intro --configs D,E1,E2,VT,EV2` plus
+  `vramstats=60 texstats=60`: bytes of textures and copy targets in linear and in VRAM per scene, G per config.
+  `efbpack=2` also needs a stereo look (D24 depth sampling).
+- **3.2** With the winner of 3.1 as default: `plat/vramtex.c` promotes every texture bound in the last 60 frames
+  while the tier has room (raise `vramtexrate`; order by bytes sampled per frame = draws x texture size as a
+  proxy). Copy targets get VRAM first (a render target in linear is 4x slower): size `vramtexreserve` from 3.1's
+  peak.
+- **3.3** Fixed VRAM table at boot (owner rule) in `plat/memplace.c`: EFB (packed), scratch, copy targets, stereo,
+  textures; logged once. No allocation in VRAM outside the table.
+- **3.4** `gpuplace=1` console A/B (index arena and frame list in QTM): `hw_baseline.py --configs D,gpuplace,gpuplacek`.
+  Expected gain is on core 0 (no CPU slowdown while the GPU reads), so read 0.2's "work" column.
+
+### Item 4: `gpuclean`
+
+- **4.1** Console: `hw_baseline.py --scenes gor_01,pik_00,battle --configs D,gpustore,gpuclean`; render ms and work ms;
+  `CDET(;gpuclean=1)` shots by eye (a missing clean shows as garbage vertices or textures).
+- **4.2** On a win: `gpuclean` and `gpustore` become plain code, `plat_gpu_clean` keeps only the store,
+  `frame_end()` keeps only the store + `C3D_FrameEnd(GX_CMDLIST_FLUSH)`; ledger updated.
+
+### Item 5: core 0
+
+Follow `docs/PORT_3DS_NATIVE_RENDER.md` (steps 1-5) with these additions:
+- **5.1** Finish `nmap1b` (per-part class ids, the `nmap=2` batch-check differ), then `nmapjob`. Gate: `nmap=2` state
+  and batch differ 0, `determ_ab.py --a K --b "K nmap=1"` identical, `gx_perf_ab.py` core-0 ms.
+- **5.2** After 0.5: set the per-scene core-0 target from the console "work" column, not from Azahar's busy.
+- **5.3** `gxown` census fix (branch `nspr`), then rank the remainder (shadows 4.0 ms, npc 8.8 ms in gor_01).
+- **5.4** If core 0 stays over 13 ms after 5.1 and `nanim`: the remainder's front end on core 2 (`gxsplit`, option B
+  in PORT_3DS_GX_NATIVE.md) and the parallel game subsystems (`PORT_3DS_GAMEPAR.md`).
+
+### Items 6-9
+
+- **6** Do 0.4 first. Then one page for the owner: G per scene at 608x480, at 304x240, at 608x240, and with RGB565,
+  with two Azahar shots each. Build nothing before the decision.
+- **7** After item 2.4: EFB as a 480-wide target, `GX_DisplayTransfer` with `GX_TRANSFER_SCALE_XY` to the
+  framebuffer, EFB copies by `GX_TextureCopy` rows. Switch `presentdt`.
+- **8** After item 2.4: `gpucore=1` A/B. Log the retrace wake latency (tick in `vblank_thread` against the tick in
+  `VIWaitForRetrace` after `wait_retrace`) in the `pace` line first; move the vblank thread only if it is over 0.2 ms.
+- **9** `bench=F,T` runs with Debug mode off in each scene: `frames` against `vblanks` is the miss count. For each
+  scene with misses, the slow-frame log names the phase.
+
+## 6. Owner questions
+
+1. Console session for item 0.5 (first real map numbers), with the `pacing`, `gpuclean`, `efbpack` and hang runs of
+   items 1.3, 2.1, 3.1 and 4.1 in the same session?
+2. Item 6: if the GPU stays over budget after items 2-4, is a lower EFB resolution or 16-bit colour acceptable?
+   (Today's rule: keep the GameCube resolution.)

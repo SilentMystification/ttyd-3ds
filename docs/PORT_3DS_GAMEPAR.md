@@ -19,6 +19,7 @@ Status: 2026-11-27, Azahar only. Owner decision of 2026-11-27: run self-containe
 | `dlcjob=1` | GX layer, not game logic: display-list cache entry builds as ring jobs on worker 0 (core 2), joined one frame later; `dlcjob=2` compares each with the old build (PORT_3DS_GX_PERF.md, "`dlcjob`"). With `gxthread=2` the translator holds core 2, so the jobs run stolen at the join |
 | `sortjob=1` | Step 4. `qqsort` of n >= 256 (dispSort) sorts the two subranges after the first partition in parallel (`src/system.c`, a port copy of `fsort` with locals); the permutation is the serial one |
 | `sortjob=2` | As 1, and the serial copy sorts a copy of the input; the permutations are compared (`[SORTJOB]` lines) |
+| `mapmtxjob=1` | Step 5. `mapReCalcMatrix` subtrees (segments of `mapmtxseg=N` siblings, default 8) on the job workers (`src/driver/mapdrv.c`, `TARGET_PORT`); `mapmtxjob=2` also runs the serial walk and compares the matrices (`[MAPMTXJOB]` lines). Merged from `wip/flushmtx` in the wip triage, not measured |
 
 ## Step 0: counters
 

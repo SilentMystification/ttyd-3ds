@@ -3674,16 +3674,18 @@ static void direct_log(void) {
            (unsigned long)s_frame_counter, (unsigned long)(s_dst.fl_calls / n), (unsigned long)(s_dst.fl_ranges / n),
            (unsigned long)(s_dst.fl_bytes / n), s_gpustore ? "svc store" : "GSP flush", (unsigned long)s_clean_n,
            (unsigned long)(s_clean_n ? s_clean_ticks / (SYSCLOCK_ARM11 / 1000000u) / s_clean_n : 0));
-    PLOG_I("c3dcensus frame %lu, per frame: records %lu drains %lu begins %lu ends %lu | clears %lu copies %lu (passes %lu "
-           "splits %lu tcopies %lu) cpu draws %lu presents %lu warps %lu | repath %lu leaves %lu | flushes by site "
-           "capture %lu ohcap %lu vshdraw %lu ohflush %lu stmark %lu",
-           (unsigned long)s_frame_counter, (unsigned long)(s_cen.records / n), (unsigned long)(s_cen.drains / n),
-           (unsigned long)(s_cen.begins / n), (unsigned long)(s_cen.ends / n), (unsigned long)(s_cen.clears / n),
-           (unsigned long)(s_cen.copies / n), (unsigned long)(s_cen.copy_passes / n), (unsigned long)(s_cen.splits / n),
-           (unsigned long)(s_cen.tcopies / n), (unsigned long)(s_cen.cpu_draws / n), (unsigned long)(s_cen.presents / n),
-           (unsigned long)(s_cen.warps / n), (unsigned long)(s_cen.repath / n), (unsigned long)(s_cen.leaves / n),
-           (unsigned long)(s_cen.fl[0] / n), (unsigned long)(s_cen.fl[1] / n), (unsigned long)(s_cen.fl[2] / n),
-           (unsigned long)(s_cen.fl[3] / n), (unsigned long)(s_cen.fl[4] / n));
+    if (plat_switch_int("c3dcensus", 0) > 0) { /* switch c3dcensus=1: the line (the counters are plain increments) */
+        PLOG_I("c3dcensus frame %lu, per frame: records %lu drains %lu begins %lu ends %lu | clears %lu copies %lu (passes %lu "
+               "splits %lu tcopies %lu) cpu draws %lu presents %lu warps %lu | repath %lu leaves %lu | flushes by site "
+               "capture %lu ohcap %lu vshdraw %lu ohflush %lu stmark %lu",
+               (unsigned long)s_frame_counter, (unsigned long)(s_cen.records / n), (unsigned long)(s_cen.drains / n),
+               (unsigned long)(s_cen.begins / n), (unsigned long)(s_cen.ends / n), (unsigned long)(s_cen.clears / n),
+               (unsigned long)(s_cen.copies / n), (unsigned long)(s_cen.copy_passes / n), (unsigned long)(s_cen.splits / n),
+               (unsigned long)(s_cen.tcopies / n), (unsigned long)(s_cen.cpu_draws / n), (unsigned long)(s_cen.presents / n),
+               (unsigned long)(s_cen.warps / n), (unsigned long)(s_cen.repath / n), (unsigned long)(s_cen.leaves / n),
+               (unsigned long)(s_cen.fl[0] / n), (unsigned long)(s_cen.fl[1] / n), (unsigned long)(s_cen.fl[2] / n),
+               (unsigned long)(s_cen.fl[3] / n), (unsigned long)(s_cen.fl[4] / n));
+    }
     memset(&s_cen, 0, sizeof(s_cen));
     s_clean_ticks = 0;
     s_clean_n = 0;

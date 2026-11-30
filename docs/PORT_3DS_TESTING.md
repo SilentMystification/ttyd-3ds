@@ -198,6 +198,11 @@ Switches the game reads (space-separated words in `--switches`):
 | `scrshot` | Mono shots also save the top screen target as `shots/N.M.ppm` (400x240), for comparing against stereo eye shots |
 | `gxthread=0/1/2/3` | Where GX is translated (`port3ds/game/gx/gx_rec.c`). 0 (default): on the game thread as each call is made. 1: recorded by value into a ring and translated by the game thread at fences (draw sync, `GXDrawDone`, read-backs, a memory release while translation is pending, a full ring). 2: a translator thread on core 2 follows the ring; the game thread translates the first part of each frame itself (see `gxthreadsplit`). 3: verify, as 1 plus getter, list-byte and late-read checks (`gxthread verify` warnings, `verify (total)` line). See PORT_3DS_MULTICORE.md "A, built" |
 | `gxthreadstats=N` | Every N frames, `gxthread` lines: frame, game busy, fence and idle times, translator and render busy and core-2 share, record words, commands, lists, primitives, split point, fences by cause, array snapshot bytes; and the render thread's last frame: its time, the part of it spent in `C3D_FrameBegin`'s vblank wait, records replayed (segments) and `plat_gpu_sync` calls since boot. Cheap, unlike `gxstats` |
+| `mapcost=1` | Debug mode, with `gxthreadstats=N`: the map draw lap timers (`gx_mapcost.c`, about 1.4 us per lap inside every map part) and their `mapcost` log lines. Off: one load and branch per lap. Contaminates `busy`; never use for perf A/B. |
+| `gametime=1` | Debug mode, with `gxthreadstats=N` (period; 60 if absent): the game-time census (`gametime.c`: marks, `GT2` callee scopes, ray census in mario/party/hitdrv) and the `[GAMETIME]` lines; `gametime2=1` adds the per-event-command timer. Contaminates `busy`. |
+| `c3dcensus=1` | Debug mode, with `gxthreadstats=N` and `gxdirect`: prints the `c3dcensus` line of the render thread counters (the counters are plain increments on the render thread; only the line is switched). |
+| `fogcount=1` | Debug mode, with `gxthreadstats=N`: the fog fallback counters of the `gxthread   fog:` line (a load and branch per fog set otherwise). |
+| `gxthreadstats=N` alone | Only the cheap per-frame lines (`gxthread`, `pace`, `gxdirect`, `gxone`, ...): safe for `busy`/`frame` A/B numbers. The four switches above carry the expensive timers. |
 | `pmu=N` | Every N frames, one `pmu frame ...` line: the ARM11 performance counters per frame for the game thread (frame to frame, plus the SCU's external reads/writes `scu_rd`/`scu_wr`), the GX translator's busy spans, the `GXCopyDisp` translation (`present`) and the render thread's replay, each with its core: cycles (K), two events and spans per frame. `pmuev=rotate` (default) takes the next event pair each line (`drmiss imiss`, `stall_dep stall_ibuf`, `brmiss ext`, `stall_lsu dwmiss`, `tlbmiss devict`, `inst branch`); `pmuev=drmiss,ext` fixes a pair. Through `libs/ctr-devkit/perf` (`svcControlPerformanceCounter`, else `svcBackdoor` under Luma). Azahar has no PMU: the log says `pmu: not available` once. Sits beside `gxthreadstats=N` (same bracket points) |
 | `gxthreadsplit=0/1` | `gxthread=2`: 1 (default) translates each frame's first display-list calls on the game thread while core 2 replays the previous frame (hill-climbed split); 0 records everything |
 | `gxthreadsplitat=N` | `gxthread=2`: fixed split of N display-list calls, for measuring |
@@ -334,11 +339,11 @@ python3 tools/port3ds/determ_ab.py --build build/3ds/game-dev/ttyd.3dsx --stall 
   --scenes prologue --first 3880 --count 48 --stride 8 --long 450
 # counters (fog fallback line, copy-target slot lines): frames to 8400 cover the logo, ocean and ship scenes
 python3 tools/port3ds/run_azahar.py --build build/3ds/game-dev/ttyd.3dsx --log 3ds/ttyd/latest.log --frames 8400 \
-  --long 1200 --stall 0 --switches "<SCENES['prologue']> gxthreadstats=30 vramtable=1 vramstats=30"
+  --long 1200 --stall 0 --switches "<SCENES['prologue']> gxthreadstats=30 fogcount=1 vramtable=1 vramstats=30"
 ```
 
 `determ_ab.py --stride N` takes a shot every N frames (`shots=N`); `--first` should be a multiple of N.
-The `gxthread   fog:` line (Debug mode, `gxthreadstats=N`, no switch) gives per frame the draws with a valid GX fog:
+The `gxthread   fog:` line (Debug mode, `gxthreadstats=N fogcount=1`) gives per frame the draws with a valid GX fog:
 how many used the ramp stage and how many fell back to the PICA fog (3 texture units, no free TEV stage, `gxfogramp=0`).
 
 ### Crashes, svcBreak and hangs

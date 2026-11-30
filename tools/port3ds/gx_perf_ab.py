@@ -7,6 +7,8 @@
 Base every A/B on today's defaults (D). Do not carry a `gxthread=2 gxpipeline=1` (C3) A/B over to the console:
 C3 hangs the console GPU (docs/PORT_3DS_SWITCHES.md); the console configs are in hw_baseline.py.
 
+Only `gxthreadstats=60` is passed: the expensive timers (mapcost=1, gametime=1, c3dcensus=1, fogcount=1) stay off so busy is clean.
+
 Each run is one run_azahar.py (one Azahar at a time, through its slot lock) with
 `<scene switches> <config> gxthreadstats=60`, stopped when the `gxthread N frame
 <to + 1>:` line appears. The `gxthread` lines of the windows that end in

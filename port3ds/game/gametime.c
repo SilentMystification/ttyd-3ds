@@ -19,11 +19,11 @@ static u64 s_sum2[GT2_NSLOT];
 static u32 s_cnt2[GT2_NSLOT];
 static u64 s_busy;
 
-static const char* const k_name[GT_NSLOT] = {
+const char* const port_gt_name[GT_NSLOT] = {
     "pre", "seq", "card", "bg", "shadow", "anim", "battle", "cam", "window", "map", "hit", "evtmgr", "mapDisp",
     "mario", "mobj", "npc", "fade", "img", "light", "offscreen", "item", "case", "icon", "ext", "psnd",
     "win", "statusWin", "env", "countDown", "nameEnt", "winMgr", "eff", "tail", "camDraw"};
-static const char* const k_name2[GT2_NSLOT] = {"evtmgrCmd", "camLetterBox", "dispSort", "dispDraw", "sysDummyDraw", "portAnimPreEnd", "dispReInit", "marioUseParty", "marioMotion", "marioMove", "marioChkOverhead", "marioChkGnd", "marioChkGnd2", "marioChkToge", "marioPreDisp", "marioBalloonMain", "marioBottomless", "marioForceMoveMain", "partyMain", "marioCamMain", "marioMainEnd",
+const char* const port_gt_name2[GT2_NSLOT] = {"evtmgrCmd", "camLetterBox", "dispSort", "dispDraw", "sysDummyDraw", "portAnimPreEnd", "dispReInit", "marioUseParty", "marioMotion", "marioMove", "marioChkOverhead", "marioChkGnd", "marioChkGnd2", "marioChkToge", "marioPreDisp", "marioBalloonMain", "marioBottomless", "marioForceMoveMain", "partyMain", "marioCamMain", "marioMainEnd",
     "marioMoveMain", "marioMove_screenPos", "marioCheckWall", "searchFrontWall", "marioChkWallAround", "dou10_yoko_yari", "marioSearchFrontWall_staying", "marioSearchUnder", "marioSearchGround", "marioChkFrontStep", "marioChkRub",
     "p.marioUsePartyMain", "p.driveParty", "p.moveFunc", "p.moveModeWait", "p.party_kemuri", "p.screenPos", "p.partyPreDisp", "p.partyChkWall", "p.partyChkGnd", "p.partySearchGround", "p.partyChkFrontStep", "p.partySearchWallFront", "p.partySearchFrontWall", "p.partySearchHead", "p.partyChkWallAround", "p.partyChkBetweenWalls", "(outside)"};
 
@@ -135,7 +135,10 @@ void port_gt_objxz(u32 tri, void* caller) {
 
 int port_gt_probe(void) {
     s_every = (u32)plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0));
-    port_gt_on = (s_every > 0 && plat_debug()) ? 1 : 0;
+    port_gt_on = (plat_switch_int("gametime", 0) > 0 && plat_debug()) ? 1 : 0;
+    if (s_every == 0) {
+        s_every = 60;
+    }
     port_gt_sub = port_gt_on ? plat_switch_int("gametime2", 0) : 0;
     if (port_gt_on) {
         PLOG_I("gametime: per-subsystem game-thread timers, a line every %lu frames", (unsigned long)s_every);
@@ -206,7 +209,7 @@ void port_gt_frame(u64 busy_ticks) {
     int n = 0;
     line[0] = '\0';
     for (int i = 0; i < GT_NSLOT; i++) {
-        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%lu", k_name[i], (unsigned long)us_of(s_sum[i]));
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%lu", port_gt_name[i], (unsigned long)us_of(s_sum[i]));
         if (n > 170 || i == GT_NSLOT - 1) {
             PLOG_I("[GAMETIME] us:%s", line);
             n = 0;
@@ -219,7 +222,7 @@ void port_gt_frame(u64 busy_ticks) {
         if (s_cnt2[i] == 0) {
             continue;
         }
-        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%lu/%lu", k_name2[i], (unsigned long)us_of(s_sum2[i]),
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%lu/%lu", port_gt_name2[i], (unsigned long)us_of(s_sum2[i]),
                       (unsigned long)((s_cnt2[i] + s_frames / 2) / s_frames));
         if (n > 170) {
             PLOG_I("[GAMETIME] sub us/calls:%s", line);
@@ -233,11 +236,11 @@ void port_gt_frame(u64 busy_ticks) {
     {
         u32 fr = s_frames ? s_frames : 1;
         for (int i = 0; i < GT2_NSLOT; i++) {
-            hv_print(k_name2[i], &s_hv[i], fr);
+            hv_print(port_gt_name2[i], &s_hv[i], fr);
         }
         for (int i = 0; i < GT2_NSLOT; i++) {
             char nm[40];
-            snprintf(nm, sizeof(nm), "top:%s", k_name2[i]);
+            snprintf(nm, sizeof(nm), "top:%s", port_gt_name2[i]);
             hv_print(nm, &s_hvt[i], fr);
         }
         memset(s_hvt, 0, sizeof(s_hvt));

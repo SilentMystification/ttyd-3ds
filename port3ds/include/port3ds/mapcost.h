@@ -1,4 +1,4 @@
-/* Map draw cost timers (Debug mode only, no switch; logs with gxthreadstats=N). Lap timing: inside a map draw
+/* Map draw cost timers (Debug mode only, switch mapcost=1; the line comes with gxthreadstats=N). Lap timing: inside a map draw
  * callback (mapDispMapObj, mapDispMapGrp and their _off variants, src/driver/mapdrv.c) every mc_lap(bucket) charges
  * the time since the previous lap (or the callback's start) to `bucket`, with the setters, list calls and GX-level draws
  * seen since then (setters and list calls only when gxown=N is also on: they come from its hooks). One tick read per lap,

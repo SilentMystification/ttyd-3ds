@@ -74,7 +74,9 @@
     } while (0)
 #define GTM(call, slot)                          \
     do {                                         \
-        call;                                    \
+        if (!port_abl_skip1(slot)) {             \
+            call;                                \
+        }                                        \
         if (port_gt_on > 0)                      \
             port_gt_mark(slot);                  \
     } while (0)

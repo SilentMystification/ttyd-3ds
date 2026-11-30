@@ -97,6 +97,17 @@ enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_
        GT2_M_MOVEMAIN, GT2_M_SCREENPOS, GT2_M_CHKWALL, GT2_M_SEARCHFRONTWALL, GT2_M_WALLAROUND, GT2_M_DOU10, GT2_M_STAYWALL, GT2_M_SEARCHUNDER, GT2_M_SEARCHGROUND, GT2_M_CHKFRONTSTEP, GT2_M_CHKRUB,
        GT2_P_USEPARTY, GT2_P_DRIVE, GT2_P_MOVEFUNC, GT2_P_WAIT, GT2_P_KEMURI, GT2_P_SCREENPOS, GT2_P_PREDISP, GT2_P_CHKWALL, GT2_P_CHKGND, GT2_P_SEARCHGND, GT2_P_FRONTSTEP, GT2_P_WALLFRONT, GT2_P_FRONTWALL, GT2_P_HEAD, GT2_P_WALLAROUND, GT2_P_BETWEEN,
        GT2_NONE, GT2_NSLOT };
+/* ---- Ablation (Debug mode only; port3ds/game/ablate.c) ----
+ * Switch ablate=a,b,c: the named blocks are not run (measurement runs only: game state and picture change).
+ * Names: a marioStMain slot (the names of gametime.c: npc, mario, evtmgr, ...), a second-level name (partyMain,
+ * marioMove, dispDraw, ...), cb:<hex> (a dispDraw callback by address), cball (every dispDraw callback; the
+ * per-entry GX state set-up stays). Off: one load and branch per site. */
+extern int port_abl_on; /* -1 unread, 0 off, 1 on */
+int port_abl_probe(void);
+int port_abl_test(int kind, int id); /* kind 0: GT slot, 1: GT2 id */
+int port_abl_cb_skip(const void* callback);
+static inline int port_abl_skip1(int slot) { return port_abl_on != 0 && port_abl_test(0, slot); }
+static inline int port_abl_skip2(int id) { return port_abl_on != 0 && port_abl_test(1, id); }
 u64 port_gt_t0(void);
 extern int port_gt_cur;
 extern int port_gt_top; /* the outermost (GT2 call) slot running */ /* the innermost second/third-level slot running: collision calls are charged to it */
@@ -107,7 +118,8 @@ extern int port_gt_top; /* the outermost (GT2 call) slot running */ /* the inner
         u64 gt2_t0 = port_gt_on > 0 ? port_gt_t0() : 0;                  \
         if (port_gt_on > 0)                                              \
             { port_gt_cur = (id); if (gt2_ptop == GT2_NONE) port_gt_top = (id); } \
-        call;                                                            \
+        if (!port_abl_skip2(id))                                         \
+            { call; }                                                    \
         if (port_gt_on > 0) {                                            \
             port_gt_add2(id, gt2_t0);                                    \
             port_gt_cur = gt2_prev;                                      \

@@ -9,6 +9,7 @@
 #include "driver/fadedrv.h"
 #include "version.h"
 #ifdef TARGET_PORT
+#include "port3ds/gamepar.h"
 #include "port3ds/gxown.h" // switch gxown: the GX attribution census (docs/PORT_3DS_NATIVE_RENDER.md, step 0)
 #endif
 
@@ -169,6 +170,9 @@ void dispDraw(CameraId camId) {
             }
             currentWorkPtr = entry;
 #ifdef TARGET_PORT
+            if (port_abl_on != 0 && port_abl_cb_skip((const void*)entry->callback)) {
+                continue; // switch ablate (Debug mode, measurement): the callback is not called
+            }
             if (gx_own_on) {
                 // switch gxown: the callback's GX events and CPU ticks go to its slot; gxownskip leaves it out
                 if (gx_own_enter((const void*)entry->callback)) {

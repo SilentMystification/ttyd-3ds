@@ -67,6 +67,9 @@ CONFIGS = {
     "gpuplacek": "gxone=1 gxchunk=1 gpuplace=1",  # wip/gpuplace on K: the frame list in QTM too
     "gpuall": "gpuclean=1 gpuplace=1 vramtex=1 vramstats=60",  # wip/gpuplace: everything
 }
+# pacing A/B (docs/PORT_3DS_SWITCHES.md, switch pacing): P against D, KP against K
+CONFIGS["P"] = "pacing=1"
+CONFIGS["KP"] = "gxone=1 gxchunk=1 pacing=1"
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 WINDOW = 60
 DEFAULT_SETTLE = 781
@@ -93,6 +96,10 @@ def commands(args, scene, cfg, run_id, last_frame):
     return sw, restart, attach
 
 
+PACE = re.compile(r"pace \d+: 60 vblanks: shown (\d+) repeats (\d+) dropped (\d+) \| game frames (\d+) \| "
+                  r"frame end to screen avg (\d+) max (\d+) us")
+
+
 def parse(text, run_id, first, count):
     """The window rows of one run: only lines after the boot line that carries this run's id."""
     lines = text.splitlines()
@@ -104,8 +111,15 @@ def parse(text, run_id, first, count):
         return []
     rows = []
     lines = lines[start:]
+    pace = []  # the "pace" lines (Debug mode, plat/gpu.c) since the window before this row
     for i, ln in enumerate(lines):
+        pm = PACE.search(ln)
+        if pm:
+            pace.append([int(x) for x in pm.groups()])
+            continue
         m = LINE.search(ln)
+        if m and int(m.group(2)) < first:
+            pace = []
         if not m or int(m.group(2)) < first:
             continue
         v = [int(x) for x in m.groups()[2:]]  # frame busy fences idle translator copydisp render
@@ -114,7 +128,14 @@ def parse(text, run_id, first, count):
             rm = RENDER.search(nxt)
             if rm:
                 render = int(rm.group(1)) - int(rm.group(2))  # minus the vblank wait
-        rows.append({"end": int(m.group(2)), "frame": v[0] / 1000.0, "busy": v[1] / 1000.0, "render": render / 1000.0})
+        row = {"end": int(m.group(2)), "frame": v[0] / 1000.0, "busy": v[1] / 1000.0, "render": render / 1000.0}
+        if pace:
+            n = len(pace)
+            row.update(shown=sum(p[0] for p in pace) / n, repeats=sum(p[1] for p in pace) / n,
+                       dropped=sum(p[2] for p in pace) / n, lat=sum(p[4] for p in pace) / n / 1000.0,
+                       latmax=max(p[5] for p in pace) / 1000.0)
+        pace = []
+        rows.append(row)
         if len(rows) == count:
             break
     return rows
@@ -158,17 +179,21 @@ def run_one(args, scene, cfg, last_frame, first):
 
 
 def table(results, configs, scenes):
-    out = ["| scene | config | frame ms | core-0 busy ms | render ms | frame min-max | windows |", "|---|---|---|---|---|---|---|"]
+    out = ["| scene | config | frame ms | core-0 busy ms | render ms | frame min-max | windows | shown/60 vb | repeats | "
+           "dropped | latency ms (max) |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for scene in scenes:
         for cfg in configs:
             res = results.get(f"{scene}/{cfg}")
             if not res or not res.get("rows"):
-                out.append(f"| {scene} | {cfg} | - | - | - | - | {res['note'] if res else 'not run'} |")
+                out.append(f"| {scene} | {cfg} | - | - | - | - | {res['note'] if res else 'not run'} | | | | |")
                 continue
             rows = res["rows"]
             fr = [r["frame"] for r in rows]
+            pr = [r for r in rows if "shown" in r]
+            pace = (f"{mean(pr, 'shown'):.1f} | {mean(pr, 'repeats'):.1f} | {mean(pr, 'dropped'):.1f} | "
+                    f"{mean(pr, 'lat'):.1f} ({max(r['latmax'] for r in pr):.1f})") if pr else "- | - | - | -"
             out.append(f"| {scene} | {cfg} | {mean(rows, 'frame'):.1f} | {mean(rows, 'busy'):.1f} | "
-                       f"{mean(rows, 'render'):.1f} | {min(fr):.1f}-{max(fr):.1f} | {len(rows)} |")
+                       f"{mean(rows, 'render'):.1f} | {min(fr):.1f}-{max(fr):.1f} | {len(rows)} | {pace} |")
     return "\n".join(out)
 
 

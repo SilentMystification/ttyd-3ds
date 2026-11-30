@@ -384,6 +384,15 @@ typedef struct {
 } PlatGpuStats;
 void plat_gpu_stats(PlatGpuStats* out);
 uint32_t plat_gpu_present_count(void); /* frames presented so far (the shot number) */
+/* Frame pacing counters (Debug mode only; plat/gpu.c "pace" line): the last window of 60 top-screen vblanks. shown:
+ * vblanks that showed a new image; repeats: vblanks that showed the same image again; dropped: images replaced
+ * before any vblank showed them; games: game frames (plat_gpu_frame_end); lat: game frame end to the vblank that
+ * showed it. All 0 before the first window. */
+typedef struct {
+    uint32_t vblanks, shown, repeats, dropped, games;
+    uint32_t lat_avg_us, lat_max_us;
+} PlatGpuPace;
+void plat_gpu_pace(PlatGpuPace* out);
 
 /* The EFB of the next frame submitted for presentation after this call, on the recording thread, to `path` (a PPM
  * file, relative to sdmc:/3ds/ttyd/); ignored while one is pending. */

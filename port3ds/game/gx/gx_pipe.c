@@ -1328,6 +1328,7 @@ void gx_pipe_cur_list(const void** list, u32* nbytes) {
 
 static const PPCWGPipe* s_slots_end; /* the end of the slots a pipe-mode run_commands reads */
 
+static int s_state_only, s_state_prim; /* gx_pipe_state_list: refuse primitives / one was found */
 static void run_commands(Reader* r, int from_list) {
     for (;;) {
         if (r->slot == NULL && r->p >= r->end) {
@@ -1341,6 +1342,10 @@ static void run_commands(Reader* r, int from_list) {
             continue; /* NOP, invalidate vertex cache */
         }
         if (op >= 0x80 && op < 0xC0) {
+            if (__builtin_expect(s_state_only, 0)) {
+                s_state_prim = 1;
+                return;
+            }
             u32 n = rd_u16(r);
             if (gx_dl_recording() && !from_list) {
                 put_u8(op);
@@ -1355,6 +1360,10 @@ static void run_commands(Reader* r, int from_list) {
             continue;
         }
         if (op == GXDL_OP_RAW_PRIM && r->slot == NULL) {
+            if (__builtin_expect(s_state_only, 0)) {
+                s_state_prim = 1;
+                return;
+            }
             u32 pf = rd_u8(r);
             u32 n = rd_u16(r);
             u32 count = rd_u32(r);
@@ -1411,6 +1420,17 @@ static void run_commands(Reader* r, int from_list) {
             plat_fatal("GX: unknown command %02lx in the pipe", (unsigned long)op);
         }
     }
+}
+
+/* nmap (gx_ret.c): a display list's state calls replayed by run_commands itself (one replay path, so its inlining
+ * is unchanged), with primitives refused: 0 when the list holds one (nothing drawn, the bake is refused). */
+int gx_pipe_state_list(const void* list, u32 nbytes) {
+    Reader r = {NULL, (const u8*)list, (const u8*)list + nbytes};
+    s_state_only = 1;
+    s_state_prim = 0;
+    run_commands(&r, 1);
+    s_state_only = 0;
+    return !s_state_prim;
 }
 
 static void run_pending_raw(void) {

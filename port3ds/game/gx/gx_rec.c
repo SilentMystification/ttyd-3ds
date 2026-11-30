@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "port3ds/gx_ret.h"
 #include "gx_internal.h"
 #include "gx_lobj.h"
 #include "plat/memstable.h"
@@ -2081,6 +2082,7 @@ void gx_rec_frame(void) {
         gx_ph_log(s_frame_no, f);
     }
     gx_dirty_log(f);
+    gx_ret_log(f); /* nmap */
     gx_immdirect_log(f);
     if (gx_rec_mode == 3) {
         u32 gm = 0;

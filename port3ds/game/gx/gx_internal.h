@@ -503,6 +503,13 @@ void gx_tev_compile_memo(PlatGpuState* st);
 
 /* ---- dl encoding helpers (gx_state.c) ---- */
 void gx_dl_replay_port_op(const u8** p, const u8* end);
+/* ---- nmap (gx_ret.c, port3ds/gx_ret.h) ---- */
+int gx_pipe_state_list(const void* list, u32 nbytes); /* gx_pipe.c: state calls only; 0 at a primitive */
+/* gx_dlcache.c: the open batch when it holds exactly these n lists, all called (index + 1; 0: none) */
+u32 gx_dlcache_open_tok(const void* const* lists, const u32* sizes, u32 n);
+/* gx_dlcache.c: draws batch `tok` as the n list calls would (open, every member, close); 0: not drawn */
+int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u32 n);
+int gx_dlcache_batches_on(void); /* gxbatch on and the cache enabled */
 /* switch gxsdl (gx_state.c): applies the pre-decoded state calls at the start of a list, returns the bytes covered */
 extern int gx_opt_sdl;
 /* `hint` (or NULL): a u16 that keeps the entry's slot, so the next call of the same list skips the hash and the probe */

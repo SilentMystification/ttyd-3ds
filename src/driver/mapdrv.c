@@ -12,6 +12,8 @@
 #include <stdlib.h>
 extern s32 entry_n;            // dispdrv.c: dispEntry calls so far this frame (gamecnt, mapdispjob)
 extern struct DispEntry* pDispWork; // dispdrv.c: this frame's dispEntry records (mapdispjob=2 compares them)
+static void nmapStale(s32 group); // nmap (before _mapDispMapObj)
+static void nmapFreeAll(void);
 #endif
 #include "driver/mapdrv.h"
 #include "driver/animdrv.h"
@@ -34,6 +36,11 @@ extern struct DispEntry* pDispWork; // dispdrv.c: this frame's dispEntry records
 #include "gxsub.h"
 #include <math.h>
 #include "driver/hitdrv.h"
+#ifdef TARGET_PORT
+// nmap calls these too: kept inline in the map draw path as with one caller (the LTO inlining trap)
+static inline __attribute__((always_inline)) void mapSetPolygonVtxDesc(MapObject* obj, MapFileMesh* mesh);
+static inline __attribute__((always_inline)) s32 mapSetLight(MapObject* obj, LightEntry** lights);
+#endif
 /** Single-precision sine for this file, routed through the double sin() of math.h. */
 #ifdef TARGET_PORT
 #define sinf mapdrv_sinf // the C library declares its own sinf
@@ -614,6 +621,9 @@ static void makeDisplayList(BOOL group) {
     }
     _mapFree(buf);
     __mapdrv_make_dl = FALSE;
+#ifdef TARGET_PORT
+    nmapStale(group); // nmap: the entry's retained parts are built again from these lists
+#endif
 }
 
 /**
@@ -1135,6 +1145,7 @@ void mapUnLoad(void) {
 
 #ifdef TARGET_PORT
     plat_job_pfor_quiesce(); // mapdispjob: no worker may still read the objects freed here
+    nmapFreeAll(); // nmap: the retained parts of the objects freed here
 #endif
 #if VERSION >= VERSION_JP
     sysWaitDrawSync();
@@ -1298,6 +1309,7 @@ void bmapUnLoad(void) {
 
 #ifdef TARGET_PORT
     plat_job_pfor_quiesce(); // mapdispjob: no worker may still read the objects freed here
+    nmapFreeAll(); // nmap: the retained parts of the objects freed here
 #endif
 #if VERSION >= VERSION_JP
     sysWaitDrawSync();
@@ -2118,6 +2130,304 @@ static inline void callPackedLists(MapFileMesh* mesh) {
  * siblings; then loads its matrices, cull mode and fog and draws each part from the prebuilt display lists
  * or by setting up the material and mesh. Skips hidden or fully transparent group members.
  */
+#ifdef TARGET_PORT
+/*
+ * nmap (docs/PORT_3DS_NATIVE_RENDER.md): map parts drawn as retained items (port3ds/gx_ret.h). Per part, baked once:
+ * the state its GX path writes (stage 1, display-list parts: the vertex description and the material display list
+ * makeDisplayList recorded; stage 2, lit/non-display-list parts: mapSetMaterialL without the light objects, keyed by
+ * its inputs, and the cull mode with the vertex description) and its packed lists' batch. Per frame: the texture
+ * matrices and the last-stage colour (KCOLOR0) through the game's own functions, the light objects through the
+ * game's own loop (stage 2), the deltas, the batch's chunk. Everything else in _mapDispMapObj stays as it is.
+ * Built on an object's first draw after makeDisplayList; freed by makeDisplayList, mapUnLoad and bmapUnLoad.
+ */
+#include "port3ds/gx_ret.h"
+static void mapSetMaterialL(MapObject* obj, void* material, LightEntry** lightsIn, s32 countIn, BOOL lightsOnly);
+static s32 mapSetLight(MapObject* obj, LightEntry** lights);
+
+#define NM_KEYW 21 // count, 8 x (light, its flags), ambient colour and presence, material colour, object flags
+typedef struct {
+    GxRetState* st;  // stage 1: vertex description + material list; stage 2: cull mode + vertex description
+    GxRetState* mat; // stage 2: mapSetMaterialL without the light objects, for key
+    GxRetMesh mesh;
+    u32 key[NM_KEYW];
+    u8 reason; // GX_RET_R_*: GX_RET_R_NONE when baked
+    u8 rebakes;
+    u8 nkey;
+    u8 lit; // stage 2
+} NmPart;
+typedef struct {
+    NmPart* parts; // partCount, NULL: not built
+    u32 reason;    // the object's reason when parts is NULL after a build
+} NmObj;
+typedef struct {
+    MapObject* objects;
+    s32 n;
+    void* dl;
+    GxRetArena* arena;
+    NmObj* obj;
+} NmSlot;
+static NmSlot nmSlot[4]; // (mapWork index, entry index)
+
+static void nmapFreeSlot(NmSlot* s) {
+    gx_ret_arena_free(s->arena);
+    memset(s, 0, sizeof(*s));
+}
+
+/** makeDisplayList's hook: the entry's parts are built again on their next draw. */
+static void nmapStale(s32 group) {
+    u32 k = (u32)(mapGetWork() - mapWork) * 2 + (u32)group;
+    if (k < 4) {
+        nmapFreeSlot(&nmSlot[k]);
+    }
+}
+
+static void nmapFreeAll(void) {
+    int k;
+    for (k = 0; k < 4; k++) {
+        nmapFreeSlot(&nmSlot[k]);
+    }
+}
+
+typedef struct {
+    MapObject* obj;
+    MapFileMesh* mesh;
+    void* list;
+    u32 size;
+} NmBakeDL;
+static void nmapBakeDLFn(void* a) {
+    NmBakeDL* b = a;
+    mapSetPolygonVtxDesc(b->obj, b->mesh);
+    gx_ret_state_list(b->list, b->size);
+}
+static void nmapBakeMeshFn(void* a) {
+    NmBakeDL* b = a;
+    GXSetCullMode(culling[b->obj->joints->drawMode->cullMode]);
+    mapSetPolygonVtxDesc(b->obj, b->mesh);
+}
+typedef struct {
+    MapObject* obj;
+    void* material;
+    LightEntry** lights;
+    s32 count;
+} NmBakeMat;
+static void nmapBakeMatFn(void* a) {
+    NmBakeMat* b = a;
+    mapSetMaterialL(b->obj, b->material, b->lights, b->count, FALSE);
+}
+
+static int nmapBakeMesh(GxRetArena* arena, NmPart* p, MapFileMesh* mesh) {
+    const void* lists[64];
+    u32 sizes[64];
+    int j;
+    if (mesh->displayListCount < 1 || mesh->displayListCount > 64) {
+        return 0;
+    }
+    for (j = 0; j < mesh->displayListCount; j++) {
+        lists[j] = (const void*)mesh->displayLists.packedLists[j].offset;
+        sizes[j] = mesh->displayLists.packedLists[j].size;
+    }
+    return gx_ret_bake_mesh(arena, &p->mesh, lists, sizes, (u32)mesh->displayListCount);
+}
+
+// mapSetMaterialTev inputs that change per frame or come from other drivers: such parts stay on GX (stage 2)
+#define NM_DYN_FLAGS                                                                                                  \
+    (MAPOBJ_FLAG_CHAR_SHADOW | MAPOBJ_FLAG_PROJ_TEXTURE | MAPOBJ_FLAG_DEPTH_SHADOW | MAPOBJ_FLAG_DEPTH_SHADOW_ADD |   \
+     MAPOBJ_FLAG_HIGHLIGHT | MAPOBJ_FLAG_HIGHLIGHT_OBJ_COLOR | MAPOBJ_FLAG_CHARGE_SHINE | MAPOBJ_FLAG_TEV_CALLBACK_MASK)
+
+static __attribute__((noinline, cold)) void nmapBuildObj(NmSlot* s, NmObj* no, MapObject* obj) {
+    MapWork* wp = mapGetWork();
+    int i;
+    s32 n = obj->joints->partCount;
+    BOOL dl = (obj->flags & MAPOBJ_FLAG_DISPLAY_LIST) != 0;
+    if (n < 1 || n > 8) {
+        no->reason = GX_RET_R_KIND;
+        return;
+    }
+    if (s->arena == NULL) {
+        s->arena = gx_ret_arena_new();
+    }
+    no->parts = s->arena != NULL ? gx_ret_alloc(s->arena, (u32)n * sizeof(NmPart)) : NULL;
+    if (no->parts == NULL) {
+        no->reason = GX_RET_R_BAKE;
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        NmPart* p = &no->parts[i];
+        MapFileMesh* mesh = obj->joints->parts[i].mesh;
+        MapMaterial* mat = obj->joints->parts[i].material;
+        NmBakeDL b = {obj, mesh, dl ? obj->displayList[i] : NULL, dl ? obj->displayListSize[i] : 0};
+        if (!(wp->entries[obj->groupIndex].flags & MAPENT_FLAG_VER_1_02)) {
+            p->reason = GX_RET_R_FORMAT; // immediate GXBegin vertices
+            continue;
+        }
+        if (!dl && ((obj->flags & NM_DYN_FLAGS) || (mat->tevMode && (*mat->tevMode == 8 || *mat->tevMode == 9)))) {
+            p->reason = GX_RET_R_DYN; // retrace-driven colour, the queen scroll, shadows and highlights
+            continue;
+        }
+        if (!nmapBakeMesh(s->arena, p, mesh)) {
+            p->reason = GX_RET_R_FORMAT;
+            continue;
+        }
+        p->st = gx_ret_bake_state(s->arena, dl ? nmapBakeDLFn : nmapBakeMeshFn, &b, 0);
+        p->reason = p->st != NULL ? GX_RET_R_NONE : GX_RET_R_BAKE;
+        p->lit = !dl;
+    }
+}
+
+/** The object's retained parts (built on first use), or NULL. */
+static NmObj* nmapObj(MapObject* obj) {
+    MapWork* wp = mapGetWork();
+    u32 k = (u32)(wp - mapWork) * 2 + (u32)obj->groupIndex;
+    MapEntry* e;
+    NmSlot* s;
+    NmObj* no;
+    if (k >= 4) {
+        return NULL;
+    }
+    e = &wp->entries[obj->groupIndex];
+    s = &nmSlot[k];
+    if (s->obj == NULL || s->objects != e->objects || s->n != e->numJoints || s->dl != e->dispListBuf) {
+        nmapFreeSlot(s);
+        if (e->objects == NULL || e->numJoints < 1) {
+            return NULL;
+        }
+        s->arena = gx_ret_arena_new();
+        s->obj = s->arena != NULL ? gx_ret_alloc(s->arena, (u32)e->numJoints * sizeof(NmObj)) : NULL;
+        if (s->obj == NULL) {
+            nmapFreeSlot(s);
+            return NULL;
+        }
+        s->objects = e->objects;
+        s->n = e->numJoints;
+        s->dl = e->dispListBuf;
+    }
+    if ((u32)(obj - e->objects) >= (u32)e->numJoints) {
+        return NULL;
+    }
+    no = &s->obj[obj - e->objects];
+    if (no->parts == NULL && no->reason == 0) {
+        nmapBuildObj(s, no, obj);
+    }
+    return no;
+}
+
+static u32 nmapC2U(GXColor c) {
+    return (u32)c.r << 24 | (u32)c.g << 16 | (u32)c.b << 8 | c.a;
+}
+
+/** Stage 2's key: what mapSetMaterialL reads beside the material and the map file. */
+static u32 nmapKey(u32* key, MapObject* obj, MapMaterial* mat, LightEntry** lights, s32 count) {
+    LightEntry* amb = lightGetAmbient();
+    s32 i;
+    u32 n = 0;
+    key[n++] = (u32)count;
+    for (i = 0; i < count; i++) {
+        key[n++] = (u32)(uintptr_t)lights[i];
+        key[n++] = (u32)lights[i]->flags;
+    }
+    key[n++] = amb != NULL ? nmapC2U(amb->color) : 0x000000FFu;
+    key[n++] = amb != NULL;
+    key[n++] = nmapC2U(mat->color);
+    key[n++] = obj->flags;
+    return n;
+}
+
+/**
+ * _mapDispMapObj's part loop under nmap: each part native or by its GX path (the same calls as the loop).
+ * FALSE: nmap has no record for the object (the caller's loop draws it).
+ */
+static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
+    NmObj* no = nmapObj(obj);
+    BOOL dl = (obj->flags & MAPOBJ_FLAG_DISPLAY_LIST) != 0;
+    int why = gx_ret_why_not();
+    int i;
+    if (no == NULL || no->parts == NULL) {
+        gx_ret_count(no != NULL ? (int)no->reason : GX_RET_R_KIND);
+        return FALSE;
+    }
+    for (i = 0; i < obj->joints->partCount; i++) {
+        NmPart* p = &no->parts[i];
+        MapFileMesh* mesh = obj->joints->parts[i].mesh;
+        MapMaterial* mat = obj->joints->parts[i].material;
+        LightEntry* lights[8];
+        s32 count = 0;
+        u32 key[NM_KEYW];
+        u32 nk = 0;
+        BOOL haveLights = FALSE;
+        int r = why != GX_RET_R_NONE ? why : p->reason;
+        mapSetTextureMatrix(mat);
+        mapSetMaterialLastStageBlend(obj->flags, obj->color, mat->blendColor);
+        if (p->lit && r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS)) {
+            r = GX_RET_R_DYN; // set after the build (a highlight, a shadow): never baked, per-frame inputs
+        }
+        if (p->lit && r == GX_RET_R_NONE) {
+            count = mapSetLight(obj, lights);
+            haveLights = TRUE;
+            nk = nmapKey(key, obj, mat, lights, count);
+            if (p->mat == NULL || nk != p->nkey || memcmp(key, p->key, nk * 4) != 0) {
+                r = p->rebakes < 4 ? GX_RET_R_KEY : GX_RET_R_CHURN;
+            }
+        }
+        if (r == GX_RET_R_NONE && gx_ret_mode == 2) {
+            // verify: the native state, then the GX path's from the same state (kept), compared; the mesh by GX
+            gx_ret_vbegin();
+            if (p->lit) {
+                mapSetMaterialL(obj, mat, lights, count, TRUE);
+                gx_ret_apply(p->mat);
+            }
+            gx_ret_apply(p->st);
+            gx_ret_vmid();
+            if (p->lit) {
+                mapSetMaterialL(obj, mat, lights, count, FALSE);
+                GXSetCullMode(culling[obj->joints->drawMode->cullMode]);
+                mapSetPolygonVtxDesc(obj, mesh);
+            } else {
+                mapSetPolygonVtxDesc(obj, mesh);
+                GXCallDisplayList(obj->displayList[i], obj->displayListSize[i]);
+            }
+            gx_ret_vend((u32)(obj - mapGetWork()->entries[obj->groupIndex].objects) << 4 | (u32)i);
+            gx_ret_vmesh(&p->mesh);
+            gx_ret_count(GX_RET_R_VERIFY);
+        } else if (r == GX_RET_R_NONE) {
+            if (p->lit) {
+                mapSetMaterialL(obj, mat, lights, count, TRUE); // the light objects: the game's loop
+                gx_ret_apply(p->mat);
+            }
+            gx_ret_apply(p->st);
+            gx_ret_draw_mesh(&p->mesh);
+            gx_ret_count(GX_RET_R_NONE);
+        } else {
+            if (dl) {
+                mapSetPolygonVtxDesc(obj, mesh);
+                GXCallDisplayList(obj->displayList[i], obj->displayListSize[i]);
+                callPackedLists(mesh);
+            } else {
+                if (haveLights) { // mapSetLight ran once this frame already
+                    mapSetMaterialL(obj, mat, lights, count, FALSE);
+                } else {
+                    mapSetMaterial(obj, mat);
+                }
+                mapSetPolygon(obj, mesh);
+                if (r == GX_RET_R_KEY) { // baked again with this frame's inputs, used from the next draw
+                    NmSlot* s = &nmSlot[(u32)(mapGetWork() - mapWork) * 2 + (u32)obj->groupIndex];
+                    NmBakeMat b = {obj, mat, lights, count};
+                    p->rebakes++;
+                    p->mat = gx_ret_bake_state(s->arena, nmapBakeMatFn, &b, GX_RET_EX_LIGHTS);
+                    p->nkey = (u8)nk;
+                    memcpy(p->key, key, nk * 4);
+                    if (p->mat == NULL) {
+                        p->reason = GX_RET_R_BAKE;
+                    }
+                } else if (r == GX_RET_R_CHURN) {
+                    p->reason = GX_RET_R_CHURN;
+                }
+            }
+            gx_ret_count(r);
+        }
+    }
+    return TRUE;
+}
+#endif
 static void _mapDispMapObj(CameraId cam, MapObject* obj) {
     CameraEntry* camera;
     CameraEntry* cur;
@@ -2221,6 +2531,11 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
     // a translucent-pass object is not drawn when it is hidden, unlit-only or fully transparent
     if (!(obj->flags & MAPOBJ_FLAG_IN_GROUP) ||
         (!(obj->flags & MAPOBJ_FLAG_DISABLE) && !((obj->flags & MAPOBJ_FLAG_HIDE) && !(obj->flags & MAPOBJ_FLAG_OFFSCREEN)) && !((obj->flags & MAPOBJ_FLAG_COLOR_ALPHA) && obj->color.a == 0))) {
+#ifdef TARGET_PORT
+        if (gx_ret_on() && nmapDrawParts(obj)) {
+            // nmap: every part drawn, native or by its GX path
+        } else
+#endif
         if (obj->flags & MAPOBJ_FLAG_DISPLAY_LIST) {
             for (i = 0; i < obj->joints->partCount; i++) {
                 mesh = obj->joints->parts[i].mesh;
@@ -3917,7 +4232,19 @@ static void mapSetTextureMatrix(MapMaterial* mat) {
  * up to 8 lights (point, spot, directional) with the ambient light, the material colour and lighting mode,
  * the textures from the map's texture.tpl, then the TEV stages.
  */
+#ifdef TARGET_PORT
+/** mapSetMaterial with the lights mapSetLight chose given (nmap calls it once per part and frame); lightsOnly: only
+ * the light objects (nmap's per-frame part; the rest is its baked delta). */
 static void mapSetMaterial(MapObject* obj, void* material) {
+    LightEntry* lights[8];
+    s32 count = mapSetLight(obj, lights);
+    mapSetMaterialL(obj, material, lights, count, FALSE);
+}
+
+static void mapSetMaterialL(MapObject* obj, void* material, LightEntry** lightsIn, s32 countIn, BOOL lightsOnly) {
+#else
+static void mapSetMaterial(MapObject* obj, void* material) {
+#endif
     MapMaterial* mat = material;
     GXColor ambient;
     GXColor ambColor = {0x00, 0x00, 0x00, 0xFF};
@@ -3943,7 +4270,14 @@ static void mapSetMaterial(MapObject* obj, void* material) {
 
     texIdx = 0;
     attnFn = GX_AF_NONE;
+#ifdef TARGET_PORT
+    count = countIn;
+    for (i = 0; i < count; i++) {
+        lights[i] = lightsIn[i];
+    }
+#else
     count = mapSetLight(obj, lights);
+#endif
     lightMask = 0;
     for (i = 0; i < count; i++) {
         Vec dir = {0.0f, 0.0f, -1.0f};
@@ -3990,6 +4324,11 @@ static void mapSetMaterial(MapObject* obj, void* material) {
         lightMask |= lightid_tbl[i];
     }
 
+#ifdef TARGET_PORT
+    if (lightsOnly) {
+        return;
+    }
+#endif
     light = lightGetAmbient();
     if (light) {
         ambient = light->color;

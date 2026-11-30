@@ -215,6 +215,33 @@ Columns: Read at (file:line of the first read), Def (default), Added, Evidence (
 | `ndspcachekb` | plat/audio.c:1038 | 4096 | Ap | voice sample cache KB | 33f4bbf2 11-22 | parent ndspvoices | follows ndspvoices | - | - | no |
 | `audiobatch` | plat/audio.c:1245 | 1 | A | refill once N buffers are free, one flush | 28918256 11-22 | Az 2 halves the flushes (0.57 -> 0.28 s in 80 s), +10 ms latency; "measure on the console" (AUDIO.md 209) | PENDING-CONSOLE | - | `AUD(audiobatch=2)`: `flush ticks` | per audio buffer |
 
+### Added by the wip triage (2026-11-30, branch `wiptriage`; docs/PORT_3DS_WIP_TRIAGE.md)
+
+Temporary A/B switches from the merged wip branches. All default off; at the default the code path is the one before
+the merge (Azahar sanity: determ_ab defaults, port3ds against wiptriage, see the triage doc). None has been run on the
+console or measured in Azahar after the merge. Each follows the switch lifecycle: console A/B, then remove.
+
+| Switch | Read at | Def | Kind | Does | Added | Evidence | Verdict | Azahar sanity | Console decides | Hot |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `gxstereo` | gpu.c:7278 | 0 | A | 1: no stereo marks in records started with 3D off; 2 counts; 3: empty marks, tail start written once at the record end (needs gxone=1); 4 verifies 3 through the register model. Needs gxonehop=1 | 013934e3, 6e5764ab 11-28 (wip/gxstereo2) | code only, never run; gates in GX_PERF.md "Step 6 of the native plan" | PENDING-CONSOLE | `stereo_ab.py` K vs K `gxstereo=1`/`3`; determ mono K vs KS | `HWB(K,K gxstereo=1)` mono and with the 3D slider up | per record start, per mark |
+| `aramgen` | plat/audio.c:1088 | 0 | A | ARAM write stamps; a voice start skips the cached sample's compare with ARAM; 2 compares and counts disagreements. Needs ndspvoices=1 | 7900da1a 11-27 (wip/aramlin) | code only | PENDING-CONSOLE | `aramgen=2` disagreements 0 | `AUD(ndspvoices=1 aramgen=1)` core-0 busy | per ARAM write, per voice start |
+| `dlcblob` | gx_dlcache.c:220 | 0 | A | display-list cache entry blobs keep compact vertices (only the described attributes); 2 checks each expansion | 9d27c6f3 11-27 (wip/dlcblob) | code only; saves heap (108 -> 24-36 bytes a cached vertex) | PENDING-CONSOLE | `dlcblob=2` errors 0, `gxcache=2` mismatches 0 | heap free (`HWB(D,D dlcblob=1)`), frame | per cache miss (pack), per CPU replay (expand) |
+| `dlcjob` | gx_dlcache.c:2224 | 0 | A | cache entry builds (vertex copy, stream layout and bytes) as ring jobs on worker 0, installed one frame later; 2 compares. Off with dlcblob | bf0fd492 11-28 (wip/dlcjobs) | code only; targets the map-load hitch | PENDING-CONSOLE | `dlcjob=2` mismatched 0 | load hitch, `HWB(K,K dlcjob=1)` | per cache miss |
+| `dlcjobkb` | gx_dlcache.c:2237 | 1536 | Ap | dlcjob staging half KB | bf0fd492 11-28 | parent dlcjob | follows dlcjob | - | - | no |
+| `sortjob` | system.c:758 | 0 | A | qqsort n >= 256 sorts both subranges in parallel (port copy of fsort); 2 compares the permutation | 8320afcd 11-27 (wip/sortjob) | code only | PENDING-CONSOLE | `sortjob=2` mismatches 0 | `HWB(D,parD sortjob=1)` | per dispSort |
+| `mapmtxjob` | mapdrv.c:1881 | 0 | A | mapReCalcMatrix subtrees on the job workers; 2 compares with the serial walk | 8ba061c9 11-27 (wip/flushmtx) | code only | PENDING-CONSOLE | `mapmtxjob=2` mismatches 0 | `HWB(D,parD mapmtxjob=1)` | per mapReCalcMatrix |
+| `mapmtxseg` | mapdrv.c:1882 | 8 | Ap | siblings per mapmtxjob segment | 8ba061c9 11-27 | parent mapmtxjob | follows mapmtxjob | - | - | no |
+| `animprejob` | animdrv.c:4798 | 0 | A | poses evaluated early on job worker 0, reused by animPoseMain when the key matches; 2 compares each reuse | 5b26d126 11-28 (wip/gamepar2) | code only | PENDING-CONSOLE | `animprejob=2` mismatches 0 | `HWB(D,parD animprejob=1)` | per animPoseMain |
+| `animprewin` | animdrv.c:4799 | 0 | Ap | animprejob window: 0 camDraw, 1 from marioStMain | 5b26d126 11-28 | parent animprejob | follows animprejob | - | - | no |
+| `gxcall` | gpu.c:7239 | 0 | A | GX native step 5: whole batch chunks called from the frame list (CMDBUF jump) instead of copied; 2 expands the calls into gxchunk=2's compare | 38a0ccd3 11-28 (wip/gxcall) | host test 8577 calls equal; Azahar is no evidence for jump semantics (gpuprobe `cmdlist` on the console first) | PENDING-CONSOLE | `gxcall=2` differ 0 | `HWB(K,K gxcall=1)` after gpuprobe cmdlist | per chunk use |
+| `gxvshlit2` | gx_draw.c:121 | 0 | A | vertex shader: channel 1, lit alpha, ambient from the vertex, specular attenuation; 2 runs vsh_emu | 366f3769 11-28 (wip/vshround2) | code only | PENDING-CONSOLE | `vsh_accept.py`, census `L` | `HWB(D,D gxvshlit2=1)` | per draw route |
+| `gxvshpost` | gx_draw.c:122 | 0 | A | vertex shader: post-transform texture matrices; 2 runs vsh_emu | 366f3769 11-28 | code only | PENDING-CONSOLE | `vsh_accept.py`, census `p` | `HWB(D,D gxvshpost=1)` | per draw route |
+| `gxvshpal` | gx_draw.c:123 | 0 | A | vertex shader: per-vertex position matrices of unlit ring draws (matrix palette); 2 runs vsh_emu | 366f3769 11-28 | code only | PENDING-CONSOLE | `vsh_accept.py` win_00 | `HWB(D,D gxvshpal=1)` win_00 | per draw route |
+
+Not switches: `stereostats=N` gained a `stereostats per eye` line (D, wip/gxstereo); `mapdispjob=1` now lists only the
+objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained timing-model rows (wip/whyslow);
+`run_azahar.py` reads `TTYD_AZAHAR_CPU_CLOCK` (tool).
+
 ## D, T and U switches (KEEP)
 
 ### D: Debug-mode tools (stats, logs, probes, verify, bisect)

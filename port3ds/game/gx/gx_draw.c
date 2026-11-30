@@ -40,56 +40,10 @@ static int s_color_chan;     /* 0: COLOR0A0, 1: COLOR1A1 feeds the raster color 
 static u32 s_built_version = 0xFFFFFFFFu;
 static PlatGpuState s_state;
 
-/* switch gxstatever: the GX state build_state reads (and the transform's
- * precomputed flags), as it was at the last build. Every field from the
- * texgens to the pixel engine (texgen, channels, lights, TEV, indirect,
- * textures, TLUTs, blending, depth, fog, scissor) is one contiguous block
- * of GxState, plus the viewport. A version change that leaves all of it as
- * it was (a setter called again with the same values, a matrix load) needs
- * no rebuild. Cleared every frame (textures are checked again then) and by
- * a texture copy (a texture's handle can change). */
-#define SNAP_FROM (offsetof(GxState, num_texgens) & ~(size_t)3)
-#define SNAP_TO ((offsetof(GxState, copy_src) + 3) & ~(size_t)3)
-#define SNAP_WORDS ((SNAP_TO - SNAP_FROM) / 4)
-#define SNAP_LIGHT_START ((offsetof(GxState, light) - SNAP_FROM) / 4)
-#define SNAP_LIGHT_END ((offsetof(GxState, num_tev) - SNAP_FROM) / 4)
-_Static_assert(offsetof(GxState, light) % 4 == 0 && offsetof(GxState, num_tev) % 4 == 0, "snapshot word layout");
-static u32 s_snap[SNAP_WORDS]; /* word-aligned: the compare runs a word at a time (memcmp on an unaligned
-                                  buffer goes byte by byte) */
-static f32 s_snap_vp[6];
-static int s_snap_valid;
-
 void gx_draw_state_lost(void) {
-    s_snap_valid = 0;
-    gx_dirty |= GXD_TEX; /* gxdirty: the texture units are looked up again */
+    gx_dirty |= GXD_TEX; /* the texture units are looked up again */
 }
 
-static int state_unchanged(void) {
-    if (!s_snap_valid) {
-        return 0;
-    }
-    typedef u32 __attribute__((may_alias)) u32a;
-    const u32a* cur = (const u32a*)((const u8*)&gx + SNAP_FROM);
-    /* backwards: the textures, blending and TEV (what changes between objects) sit at the end; the
-     * lights are skipped (the transform reads them per vertex, build_state does not) */
-    for (u32 i = SNAP_WORDS; i-- > SNAP_LIGHT_END;) {
-        if (cur[i] != s_snap[i]) {
-            return 0;
-        }
-    }
-    for (u32 i = SNAP_LIGHT_START; i-- > 0;) {
-        if (cur[i] != s_snap[i]) {
-            return 0;
-        }
-    }
-    return gx_mem_equal(s_snap_vp, gx.vp, sizeof(s_snap_vp));
-}
-
-static void state_snapshot(void) {
-    memcpy(s_snap, (const u8*)&gx + SNAP_FROM, sizeof(s_snap));
-    memcpy(s_snap_vp, gx.vp, sizeof(s_snap_vp));
-    s_snap_valid = 1;
-}
 /* switch gxunlit, set by build_state: the draw needs both colour channels
  * (a texgen reads a colour), and per channel pair whether lighting is off for
  * colour and alpha, and which of them take the vertex colour as material */
@@ -125,34 +79,16 @@ void gx_opts_init(void) {
     gx_opt_vshpost = gx_opt_vshpost < 0 || gx_opt_vshpost > 2 ? 0 : gx_opt_vshpost;
     gx_opt_vshpal = gx_opt_vshpal < 0 || gx_opt_vshpal > 2 ? 0 : gx_opt_vshpal;
     s_vsh_emu = gx_opt_vshlit2 == 2 || gx_opt_vshpost == 2 || gx_opt_vshpal == 2;
-    gx_opt_dirty = plat_switch_int("gxdirty", 1);
-    if (gx_opt_dirty < 0 || gx_opt_dirty > 2) {
-        gx_opt_dirty = 1;
-    }
-    gx_opt_immdirect = plat_switch_int("gximmdirect", 1);
-    if (gx_opt_immdirect < 0 || gx_opt_immdirect > 2) {
-        gx_opt_immdirect = 1;
-    }
-    if (gx_opt_immdirect == 0 && plat_switch_int("gxonehop", 0) != 0) {
-        gx_opt_immdirect = 1; /* gxonehop (stage 5) builds on stage 4 */
-    }
     one_init(); /* switch gxone (GX native step 2): on when the back end took it */
-    if (gx_opt_one) {
-        if (gx_opt_dirty < gx_opt_one) {
-            gx_opt_dirty = gx_opt_one; /* the setters' dirty bits; gxone=2 adds gxdirty=2's checks */
-        }
-        if (gx_opt_immdirect == 0) {
-            gx_opt_immdirect = 1; /* gxonehop=1 under it */
-        }
-    }
+    gx_opt_dirty = gx_opt_one == 2 ? 2 : 1; /* gxone=2 adds the dirty build's checks (verify_dirty) */
     gx_opt_immfl = gx_opt_one == 1 ? plat_gpu_immfl_active() : 0; /* gximmfl: the back end took it (gxchunk on) */
     gx_opt_fifo = plat_switch_int("gxfifo", 0);
     if (gx_opt_fifo < 0 || gx_opt_fifo > 2) {
         gx_opt_fifo = 0;
     }
-    gx_rec_fast_update(); /* the setters' word (gx_rec_fast.fifo) reads gxfifo, gxdirty and gxstatededup */
-    PLOG_I("gx: statever %d fogcache %d unlit %d dirty %d immdirect %d one %d immfl %d fifo %d", gx_opt_statever,
-           gx_opt_fogcache, gx_opt_unlit, gx_opt_dirty, gx_opt_immdirect, gx_opt_one, gx_opt_immfl, gx_opt_fifo);
+    gx_rec_fast_update(); /* the setters' word (gx_rec_fast.fifo) reads gxfifo and gxstatededup */
+    PLOG_I("gx: statever %d fogcache %d unlit %d dirty %d one %d immfl %d fifo %d", gx_opt_statever, gx_opt_fogcache,
+           gx_opt_unlit, gx_opt_dirty, gx_opt_one, gx_opt_immfl, gx_opt_fifo);
     gx_vsh_init();
     gx_own_init(); /* switch gxown (gx_own.c): last, it reads gx_rec_mode */
 }
@@ -439,7 +375,7 @@ static void assign_units(void) {
     }
 }
 
-/* The parts of build_state, by the GX state they read (switch gxdirty rebuilds only the dirty ones). */
+/* The parts of the PICA state, by the GX state they read (build_dirty rebuilds only the dirty ones). */
 static void build_tex_units(PlatGpuState* st) { /* the units (TEV order), the texture maps and TLUTs */
     for (int u = 0; u < 3; u++) {
         PlatGpuTexUnit* tu = &st->tex[u];
@@ -465,11 +401,7 @@ static void build_tex_units(PlatGpuState* st) { /* the units (TEV order), the te
 }
 
 static void build_tev(PlatGpuState* st) { /* TEV */
-    if (gx_opt_statecache) {
-        gx_tev_compile_memo(st);
-    } else {
-        gx_tev_compile(st);
-    }
+    gx_tev_compile_memo(st);
     if (s_fog_unit >= 0) {
         /* the fog stage; with no stage left the PICA fog does it (build_fog) */
         const GXColor fc = gx.fog_color;
@@ -591,14 +523,8 @@ static void build_full(PlatGpuState* st) {
     build_sci(st);
 }
 
-static void build_state(void) {
-    build_full(&s_state);
-    plat_gpu_set_state(&s_state);
-    s_built_version = gx.version;
-}
-
-/* ---- switch gxdirty: the dirty classes only, into the kept state ---- */
-int gx_opt_dirty;
+/* ---- The dirty classes only, into the kept state ---- */
+int gx_opt_dirty = 1;
 u32 gx_dirty = GXD_ALL;
 #define PIX_FROM offsetof(PlatGpuState, alpha_test_enable)
 #define PIX_TO offsetof(PlatGpuState, scissor_x0)
@@ -650,7 +576,7 @@ static void build_dirty(u32 d) {
     }
 }
 
-/* gxdirty=2: the full build of the same GX state must give the kept state and flags. */
+/* gx_opt_dirty 2 (gxone=2): the full build of the same GX state must give the kept state and flags. */
 static void verify_dirty(u32 d) {
     int units = s_units, cchan = s_color_chan, need_both = s_need_both, need_nrm = s_need_nrm, fogu = s_fog_unit;
     f32 foga = s_fog_a, fogb = s_fog_b;
@@ -694,7 +620,7 @@ static void verify_dirty(u32 d) {
                    (unsigned long)gx_perf_frame_no(), (unsigned long)bad, (unsigned long)d);
         }
     }
-    /* go on with the kept result (what gxdirty=1 draws) */
+    /* go on with the kept result (what gx_opt_dirty 1 draws) */
     s_units = units;
     s_fog_unit = fogu;
     s_fog_a = foga;
@@ -713,7 +639,7 @@ static void verify_dirty(u32 d) {
 }
 
 /* ---- switch gxone: interned class ids (GX native step 2, docs/PORT_3DS_GX_NATIVE.md) ----
- * gxdirty's setters mark the classes; at the draw boundary build_one looks each dirty class up by its GX bytes (full
+ * The setters mark the classes; at the draw boundary build_one looks each dirty class up by its GX bytes (full
  * key compare) and gets an id whose block of PICA words the back end built once (plat_gpu_one_block, the port's own
  * encoders); plat_gpu_set_state_one gets the ids and compares only them from there on.
  *   TEV: the GX TEV bytes the TEV memo keys on (stages, registers, konst colours, swap tables, the unit of each
@@ -1043,7 +969,7 @@ static void build_one(u32 d) {
     }
 }
 
-/* switch gxone (gx_opts_init): needs the back end's, gxdirty and the tables */
+/* switch gxone (gx_opts_init): needs the back end's and the tables */
 static void one_init(void) {
     gx_opt_one = plat_gpu_one_active();
     if (!gx_opt_one || s_ot[OT_TEV].slot != NULL) {
@@ -2077,7 +2003,7 @@ static void perf_draw(u8 prim, const GxVertex* v, u32 n) {
 }
 
 /* The PICA state for the GX state in force (rebuilt when the version changed). */
-static u32 s_vsh_dirty = GXD_ALL; /* gxdirty: the classes the uniform block has not seen yet */
+static u32 s_vsh_dirty = GXD_ALL; /* the classes the uniform block has not seen yet */
 
 static inline __attribute__((always_inline)) void ensure_state_body(void);
 static void ensure_state(void) {
@@ -2087,53 +2013,28 @@ static void ensure_state(void) {
 }
 
 static inline __attribute__((always_inline)) void ensure_state_body(void) {
-    if (gx_opt_dirty) {
-        u32 d = gx_dirty & GXD_STATE;
-        if (gx_opt_dirty == 2 && (gx.version != s_built_version || d != 0)) {
-            /* where the switch-off path rebuilds: the kept state must be the full build's */
-            if (d != 0) {
-                build_dirty(d);
-            }
-            gx_dirty &= ~GXD_STATE;
-            s_vsh_dirty |= d;
-            s_built_version = gx.version;
-            verify_dirty(d);
-            return;
+    u32 d = gx_dirty & GXD_STATE;
+    if (gx_opt_dirty == 2 && (gx.version != s_built_version || d != 0)) {
+        /* where a full rebuild would run: the kept state must be the full build's */
+        if (d != 0) {
+            build_dirty(d);
         }
-        if (d == 0) {
-            return;
-        }
-        u64 t0 = GX_PERF_T();
-        build_dirty(d);
         gx_dirty &= ~GXD_STATE;
         s_vsh_dirty |= d;
-        if (gx_perf_on > 0) {
-            gx_perf.builds++;
-            gx_perf.t_state += plat_ticks() - t0;
-        }
+        s_built_version = gx.version;
+        verify_dirty(d);
         return;
     }
-    if (gx.version == s_built_version) {
+    if (d == 0) {
         return;
     }
     u64 t0 = GX_PERF_T();
-    {
-        if (gx_opt_statever && state_unchanged()) {
-            s_built_version = gx.version; /* the PICA state would come out the same */
-            if (gx_perf_on > 0) {
-                gx_perf.builds_same++;
-                gx_perf.t_state += plat_ticks() - t0;
-            }
-        } else {
-            build_state();
-            if (gx_opt_statever) {
-                state_snapshot();
-            }
-            if (gx_perf_on > 0) {
-                gx_perf.builds++;
-                gx_perf.t_state += plat_ticks() - t0;
-            }
-        }
+    build_dirty(d);
+    gx_dirty &= ~GXD_STATE;
+    s_vsh_dirty |= d;
+    if (gx_perf_on > 0) {
+        gx_perf.builds++;
+        gx_perf.t_state += plat_ticks() - t0;
     }
 }
 
@@ -2403,7 +2304,7 @@ static void vsh_prepare(void) {
     }
 }
 
-/* ---- switch gxdirty: the uniform block by parts ----
+/* ---- The uniform block by parts ----
  * colour part (clrmix, matclr, the light block, why LIT/TWOCHAN/CLR1): TEV and channel classes; when lit, also the
  *   position and normal matrix (GXD_CLIP) and whether the vertex has a normal;
  * texture part (tex, tgsrc, the unit attributes, why TGFUNC/TGSRC/TGPOST): TEV, channel (texgens) and texture
@@ -2556,24 +2457,15 @@ static void vsh_state_dirty(void) {
 }
 
 static void vsh_state(void) {
-    if (gx_opt_dirty) {
-        vsh_state_dirty();
-        if (gx_opt_dirty == 2 && (s_vsh_ver != gx.version || s_vsh_xfv != gx_xf_version)) {
-            s_vsh_ver = gx.version;
-            s_vsh_xfv = gx_xf_version;
-            vsh_verify();
-        }
-        return;
-    }
-    if (s_vsh_ver != gx.version || s_vsh_xfv != gx_xf_version || s_vsh_pn != gx.cur_pnmtx) {
-        vsh_prepare();
+    vsh_state_dirty();
+    if (gx_opt_dirty == 2 && (s_vsh_ver != gx.version || s_vsh_xfv != gx_xf_version)) {
         s_vsh_ver = gx.version;
         s_vsh_xfv = gx_xf_version;
-        s_vsh_pn = gx.cur_pnmtx;
+        vsh_verify();
     }
 }
 
-/* gxdirty=2: vsh_prepare's block, reasons, unit attributes and light flag must be the kept ones. */
+/* gx_opt_dirty 2 (gxone=2): vsh_prepare's block, reasons, unit attributes and light flag must be the kept ones. */
 static void vsh_verify(void) {
     u32 reasons = s_vsh_reasons, cid = s_vsh_const_id, lid = s_vsh_light_id;
     int lit = s_vsh_lit;
@@ -2619,7 +2511,7 @@ static struct {
 } s_ifv;
 
 void gx_dirty_log(u32 frames) {
-    if (!gx_opt_dirty || frames == 0) {
+    if (frames == 0) {
         return;
     }
     PLOG_I("gxdirty frame %lu: per frame %lu builds (TEV %lu TEX %lu PIX %lu SCI %lu CHAN %lu); verify %lu+%lu "
@@ -3030,9 +2922,7 @@ static int draw_vsh_pal(u8 prim, const GxVertex* v, u32 n, const void* ident, u3
 
 GxVshLast gx_vsh_last;
 
-int gx_opt_immdirect;
-
-/* gximmdirect: an immediate draw routed before its vertices are decoded, as gx_draw_vertices and draw_vsh_imm route
+/* An immediate draw routed before its vertices are decoded, as gx_draw_vertices and draw_vsh_imm route
  * it. GXI_OLD: not handled here (the caller decodes and calls gx_draw_vertices); GXI_SHADER: the caller writes the
  * ring and calls gx_draw_imm_shader; GXI_CPU: routed to the CPU (decode, gx_draw_vertices_cpu); GXI_NONE: nothing
  * to draw. ring_given: the vertices are in the game thread's chunks already (no room check in this ring). */
@@ -3083,7 +2973,7 @@ int gx_opt_immfl;
 static u16* s_ifv_idx; /* gximmfl=2: the old path's index list (heap, 4096 x 3 x 2 indices) */
 
 /* gximmfl (GX native step 4): an immediate primitive (gxthread=0, the pipe slots sl) routed as gx_draw_imm_route
- * routes it, with the eligibility bits of its classes: the uniform block's parts (gxdirty, rebuilt only for the dirty
+ * routes it, with the eligibility bits of its classes: the uniform block's parts (rebuilt only for the dirty
  * classes) and the vertex class's plan (gx_imm_plan; built once per vertex description and format) and the
  * primitive's own bit. Then converted into the ring chunk and drawn into the frame list (plat_gpu_imm_begin/end: the
  * triangle indices straight into the record's index arena). The pass-group route (gx_vsh_route, the K-frame
@@ -3131,9 +3021,6 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     u8 attr_slot[8];
     u8* dst = gx_vsh_imm_dst();
     gx_imm_convert_plan(plan, sl, n, dst, attr_slot);
-    if (gx_opt_immdirect == 2) {
-        gx_imm_verify(&gx, fmt, sl, n, dst, attr_slot);
-    }
     u32 first, layout;
     const void* base = gx_vsh_imm_commit(n, &first, &layout);
     u32 scales = 0;
@@ -3537,18 +3424,18 @@ void gx_draw_frame_begin(void) {
     gx_perf_frame();
     gx_stat_draws = gx_stat_vertices = gx_stat_copies = 0;
     s_built_version = 0xFFFFFFFFu; /* every frame starts with a full state */
-    s_snap_valid = 0;
     gx_dirty = GXD_ALL;
     s_vsh_dirty = GXD_ALL;
 }
 
-/* ---- Compiled TEV setups, kept (switch gxstatecache) ----
+/* ---- Compiled TEV setups, kept (gxstatecache) ----
  * gx_tev_compile is a function of the stages in use (gx.tev[0 .. num_tev)), the four TEV registers, the four
  * konst colours, the swap table and the texture unit each stage samples (gx_unit_of_stage); the game's override
  * (gx_tev_game_override) reads a subset of the same. Its result is the combiner part of the PICA state: the six
  * stages, their count and the buffer inputs. The key holds all of those bytes and is compared in full on a hit,
  * so a reused result is the compile's result for the same input. Direct-mapped, two probes; a setup of more
- * stages than the key holds is compiled every time. gxstatecache=2 compiles every hit again and compares. */
+ * stages than the key holds is compiled every time. gxstatecache=2 (verify, Debug mode) compiles every hit again
+ * and compares. */
 #define TEVM_SLOTS 512
 #define TEVM_KEY 320
 #define TEVM_OUT offsetof(PlatGpuState, buffer_color)

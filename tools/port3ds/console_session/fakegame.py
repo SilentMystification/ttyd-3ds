@@ -108,7 +108,7 @@ class Game:
         cfg_fast = gx == 2
         frame_us = 16700 if cfg_fast else 33300
         busy = 9000 if cfg_fast else 22000
-        if "old" in args or "gxdirty=0" in sw:
+        if "old" in args or "gxdirect=0" in sw:
             busy += 3000
         if "gxone" in sw:
             busy += 500

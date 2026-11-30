@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Byte identity of `determ` shots between two switch sets of one build, in Azahar.
 
-    tools/port3ds/determ_ab.py --a "gxbatch=1 gxstatecache=1" --b "gxbatch=1 gxstatecache=1 gxdirty=1" \\
+    tools/port3ds/determ_ab.py --a "" --b "gxone=1 gxchunk=1" \\
         --scenes gor_01,battle --first 780 --count 6
 
 Each (scene, config) is one run_azahar.py with `<scene switches> determ shots=1 shotfrom=F shotmax=N <config>`,

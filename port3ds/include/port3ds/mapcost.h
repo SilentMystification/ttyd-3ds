@@ -42,6 +42,8 @@ enum {
     MC_B_CHUNK,  /* native mesh: the batch's close up to the chunk draw (plat_gpu_chunk_draw or the per-draw path) */
     MC_B_END,    /* native mesh: gx_draw_batch_end (counters, shader unit bookkeeping) */
     MC_B_REST,   /* native mesh: the rest of the close, the call's return */
+    MC_BB_LIGHT, /* ... plat_gpu_vsh_light (lit parts) */
+    MC_BB_CONST, /* ... plat_gpu_vsh_const (the uniform block's rows) */
     MC_DUMMY,    /* calibration */
     MC_N
 };

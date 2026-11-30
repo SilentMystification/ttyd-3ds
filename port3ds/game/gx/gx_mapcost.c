@@ -27,8 +27,8 @@ static const char* const k_mc_names[MC_N] = {
     "lit: mapSetLight + key", "native: light objects", "native: apply deltas", "native: classes", "native: mesh draw",
     "native: ctx_after + count", "GX fallback: display-list part", "GX fallback: lit part", "GX fallback: rebake",
     "nmap verify", "object without nmap record", "tail (depth bias, tev reset)", "sync + bbox (_off)",
-    "mesh: preamble+check+prev close", "mesh: bat_open checks", "mesh: batch_begin: ensure_state", "mesh: batch_begin: vsh_state", "mesh: batch_begin: route", "mesh: batch_begin: rest", "mesh: close to chunk draw",
-    "mesh: gx_draw_batch_end", "mesh: close rest + return", "calibration"};
+    "mesh: preamble+check+prev close", "mesh: bat_open checks", "mesh: batch_begin returned (light/const rows, cull)", "mesh: batch_begin: ensure_state", "mesh: batch_begin: vsh_state", "mesh: batch_begin: route", "mesh: close to chunk draw",
+    "mesh: gx_draw_batch_end", "mesh: close rest + return", "mesh: batch_begin: light block", "mesh: batch_begin: uniform block", "calibration"};
 
 __attribute__((noinline)) void mc_lap_slow(int b) {
     u64 t = plat_ticks();

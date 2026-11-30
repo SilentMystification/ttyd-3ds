@@ -2371,6 +2371,15 @@ static PlatGpuVshConst s_vsh_const;
  * back end compares ids, not 160 bytes, per draw; and equal rebuilds after a
  * setter call keep the draws merging). */
 static u32 s_vsh_const_id;
+/* nmapfast: the parts of the block (PLAT_VSH_R_*) a new id changed, by id, so a draw can tell the back end which rows of
+ * the block last sent may differ (gx_draw_batch_begin) */
+static u8 s_vsh_cmask[64];
+static void vsh_const_new(u32 mask) {
+    if (++s_vsh_const_id == 0) {
+        s_vsh_const_id = 1;
+    }
+    s_vsh_cmask[s_vsh_const_id & 63u] = (u8)(mask & PLAT_VSH_R_ALL);
+}
 /* switch gxvshlit (default 1): colour channel 0 lit by GX lights in the shader (map materials: diffuse clamp or sign,
  * spot or no attenuation, ambient from the register, alpha unlit); 0 keeps lit draws on the CPU */
 int gx_opt_vshlit = 1;
@@ -2615,9 +2624,7 @@ static void vsh_prepare(void) {
     s_vsh_reasons = why;
     if (s_vsh_const_id == 0 || !gx_mem_equal(c, &s_vsh_const, sizeof(*c))) {
         s_vsh_const = *c;
-        if (++s_vsh_const_id == 0) {
-            s_vsh_const_id = 1;
-        }
+        vsh_const_new(PLAT_VSH_R_ALL);
     }
 }
 
@@ -2732,6 +2739,38 @@ static void vsh_part_clip(PlatGpuVshConst* c) {
 
 static void vsh_verify(void);
 
+/* The parts of *c (PLAT_VSH_R_* in `mask`) and its flags against the published block: copies the ones that differ,
+ * returns which (the flags count with no part, bit 31). */
+static u32 vsh_const_sync(const PlatGpuVshConst* c, u32 mask) {
+    PlatGpuVshConst* k = &s_vsh_const;
+    u32 ch = 0;
+    if ((mask & PLAT_VSH_R_CLIP) && !gx_mem_equal(c->clip, k->clip, sizeof(c->clip))) {
+        memcpy(k->clip, c->clip, sizeof(c->clip));
+        ch |= PLAT_VSH_R_CLIP;
+    }
+    if ((mask & PLAT_VSH_R_TEX) && !gx_mem_equal(c->tex, k->tex, sizeof(c->tex))) {
+        memcpy(k->tex, c->tex, sizeof(c->tex));
+        ch |= PLAT_VSH_R_TEX;
+    }
+    if ((mask & PLAT_VSH_R_TGSRC) && !gx_mem_equal(c->tgsrc, k->tgsrc, sizeof(c->tgsrc))) {
+        memcpy(k->tgsrc, c->tgsrc, sizeof(c->tgsrc));
+        ch |= PLAT_VSH_R_TGSRC;
+    }
+    if ((mask & PLAT_VSH_R_CLR) && !gx_mem_equal(c->clrmix, k->clrmix, sizeof(c->clrmix) + sizeof(c->matclr))) {
+        memcpy(k->clrmix, c->clrmix, sizeof(c->clrmix) + sizeof(c->matclr));
+        ch |= PLAT_VSH_R_CLR;
+    }
+    if ((mask & PLAT_VSH_R_POST) && !gx_mem_equal(c->post, k->post, sizeof(c->post) + sizeof(c->postf))) {
+        memcpy(k->post, c->post, sizeof(c->post) + sizeof(c->postf));
+        ch |= PLAT_VSH_R_POST;
+    }
+    if (c->flags != k->flags) {
+        k->flags = c->flags;
+        ch |= 1u << 31;
+    }
+    return ch;
+}
+
 static void vsh_state_dirty(void) {
     u32 d = s_vsh_dirty | (gx_dirty & (GXD_CLIP | GXD_TEXROW));
     if (s_vsh_pn != gx.cur_pnmtx) {
@@ -2764,11 +2803,30 @@ static void vsh_state_dirty(void) {
     }
     s_vsh_reasons = s_vw_why_c | s_vw_why_t;
     if (part_c || part_t || part_p) {
-        if (s_vsh_const_id == 0 || !gx_mem_equal(c, &s_vsh_const, sizeof(*c))) {
-            s_vsh_const = *c;
-            if (++s_vsh_const_id == 0) {
-                s_vsh_const_id = 1;
+        u32 mask = (part_c ? PLAT_VSH_R_CLR : 0u) | (part_t ? PLAT_VSH_R_TEX | PLAT_VSH_R_TGSRC | PLAT_VSH_R_POST : 0u) |
+                   (part_p ? PLAT_VSH_R_CLIP : 0u);
+        if (gx_nmapfast && s_vsh_const_id != 0) {
+            /* the kept block equals the published one outside the parts rebuilt: only those are compared and copied, and
+             * the id's parts are the ones that really changed (nmapfast; =2 compares the whole block) */
+            u32 ch = vsh_const_sync(c, mask);
+            if (ch != 0) {
+                vsh_const_new(ch);
             }
+            if (gx_nmapfast == 2) {
+                s_dv.vchecks++;
+                if (!gx_mem_equal(c, &s_vsh_const, sizeof(*c))) {
+                    s_dv.vbad++;
+                    if (s_dv.logged < 20) {
+                        s_dv.logged++;
+                        PLOG_E("nmapfast verify: uniform block differs from the kept one (parts 0x%lx)", (unsigned long)mask);
+                    }
+                    s_vsh_const = *c; /* go on with the full block's content */
+                    vsh_const_new(PLAT_VSH_R_ALL);
+                }
+            }
+        } else if (s_vsh_const_id == 0 || !gx_mem_equal(c, &s_vsh_const, sizeof(*c))) {
+            s_vsh_const = *c;
+            vsh_const_new(mask);
         }
     }
 }
@@ -3456,8 +3514,21 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
     }
     if (s_vsh_lit) {
         plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
+        mc_lap_rl(MC_BB_LIGHT);
     }
-    plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    if (gx_nmapfast && gx_opt_vshpal == 0) {
+        u32 cur = s_vsh_const_id, from = plat_gpu_vsh_const_id(), ch = PLAT_VSH_R_ALL;
+        if (from != 0 && cur >= from && cur - from <= 64u) {
+            ch = 0;
+            for (u32 k = from + 1; k <= cur; k++) {
+                ch |= s_vsh_cmask[k & 63u];
+            }
+        }
+        plat_gpu_vsh_const_d(&s_vsh_const, cur, from, ch, gx_nmapfast == 2);
+    } else {
+        plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    }
+    mc_lap_rl(MC_BB_CONST);
     *group = g;
     *cull = vsh_cull();
     return 1;

@@ -2846,7 +2846,8 @@ static inline void vunif_u(VUnif* u, int id, float x, float y, float z, float w)
  * rows hold only 0 and +-1, so composing them on the CPU is exact (a row is
  * picked and maybe negated). A second eye pass would compose its clip-space
  * offset here too, from the same record. */
-static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c);
+static void vsh_const_rows_m(VUnif* u, const PlatGpuVshConst* c, u32 mask);
+static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) { vsh_const_rows_m(u, c, PLAT_VSH_R_ALL); }
 static void vsh_apply_const(const PlatGpuVshConst* c) {
     vsh_const_rows(&s_vr, c);
     if (s_uloc_lit >= 0) {
@@ -2859,7 +2860,7 @@ static void vsh_apply_const(const PlatGpuVshConst* c) {
     }
 }
 
-static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) {
+static void vsh_const_rows_m(VUnif* u, const PlatGpuVshConst* c, u32 mask) {
     /* each rotation row holds one +-1 and zeros (rot_rows): the row is 0.0f + (+-1 * a clip row), which the
      * general sum below the old loop made, term for term */
     static int s_rr_rot = -1, s_rr_i[2];
@@ -2877,30 +2878,39 @@ static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) {
         }
         s_rr_rot = s_rot;
     }
-    for (int k = 0; k < 2; k++) {
-        const float* src = c->clip[s_rr_i[k]];
-        float sg = s_rr_s[k];
-        float row[4];
-        for (int j = 0; j < 4; j++) {
-            row[j] = 0.0f + sg * src[j];
+    if (mask & PLAT_VSH_R_CLIP) {
+        for (int k = 0; k < 2; k++) {
+            const float* src = c->clip[s_rr_i[k]];
+            float sg = s_rr_s[k];
+            float row[4];
+            for (int j = 0; j < 4; j++) {
+                row[j] = 0.0f + sg * src[j];
+            }
+            vunif(s_uloc_clip + k, row[0], row[1], row[2], row[3]);
         }
-        vunif(s_uloc_clip + k, row[0], row[1], row[2], row[3]);
+        vunif(s_uloc_clip + 2, c->clip[2][0], c->clip[2][1], c->clip[2][2], c->clip[2][3]);
+        vunif(s_uloc_clip + 3, c->clip[3][0], c->clip[3][1], c->clip[3][2], c->clip[3][3]);
     }
-    vunif(s_uloc_clip + 2, c->clip[2][0], c->clip[2][1], c->clip[2][2], c->clip[2][3]);
-    vunif(s_uloc_clip + 3, c->clip[3][0], c->clip[3][1], c->clip[3][2], c->clip[3][3]);
-    for (int i = 0; i < 9; i++) {
-        vunif(s_uloc_texrow + i, c->tex[i][0], c->tex[i][1], c->tex[i][2], c->tex[i][3]);
-    }
-    for (int i = 0; i < 3; i++) {
-        vunif(s_uloc_tgsrc + i, c->tgsrc[i][0], c->tgsrc[i][1], c->tgsrc[i][2],
-                      c->tgsrc[i][3]);
-    }
-    vunif(s_uloc_clrmix, c->clrmix[0], c->clrmix[1], c->clrmix[2], c->clrmix[3]);
-    vunif(s_uloc_matclr, c->matclr[0], c->matclr[1], c->matclr[2], c->matclr[3]);
-    vunif(s_uloc_postf, c->postf[0], c->postf[1], c->postf[2], c->postf[3]);
-    if (c->postf[3] != 0.0f) { /* else the shader does not read them */
+    if (mask & PLAT_VSH_R_TEX) {
         for (int i = 0; i < 9; i++) {
-            vunif(s_uloc_post + i, c->post[i][0], c->post[i][1], c->post[i][2], c->post[i][3]);
+            vunif(s_uloc_texrow + i, c->tex[i][0], c->tex[i][1], c->tex[i][2], c->tex[i][3]);
+        }
+    }
+    if (mask & PLAT_VSH_R_TGSRC) {
+        for (int i = 0; i < 3; i++) {
+            vunif(s_uloc_tgsrc + i, c->tgsrc[i][0], c->tgsrc[i][1], c->tgsrc[i][2], c->tgsrc[i][3]);
+        }
+    }
+    if (mask & PLAT_VSH_R_CLR) {
+        vunif(s_uloc_clrmix, c->clrmix[0], c->clrmix[1], c->clrmix[2], c->clrmix[3]);
+        vunif(s_uloc_matclr, c->matclr[0], c->matclr[1], c->matclr[2], c->matclr[3]);
+    }
+    if (mask & PLAT_VSH_R_POST) {
+        vunif(s_uloc_postf, c->postf[0], c->postf[1], c->postf[2], c->postf[3]);
+        if (c->postf[3] != 0.0f) { /* else the shader does not read them */
+            for (int i = 0; i < 9; i++) {
+                vunif(s_uloc_post + i, c->post[i][0], c->post[i][1], c->post[i][2], c->post[i][3]);
+            }
         }
     }
 }
@@ -4166,9 +4176,8 @@ static void oh_op(s32 lit, s32 lcount) {
     s_ost.ops++;
 }
 
-static void oh_const(const PlatGpuVshConst* c) {
-    oh_event();
-    vsh_const_rows(&s_vg, c);
+static int s_oc_rot = -1; /* s_rot when oh_const last made rows (plat_gpu_vsh_const_d) */
+static void oh_const_lit(const PlatGpuVshConst* c) {
     if (s_uloc_lit >= 0) {
         s32 lit = (c->flags & PLAT_VSH_LIT) != 0;
         if (lit != s_om.lit) {
@@ -4177,6 +4186,70 @@ static void oh_const(const PlatGpuVshConst* c) {
         }
     }
 }
+
+static void oh_const(const PlatGpuVshConst* c) {
+    oh_event();
+    vsh_const_rows(&s_vg, c);
+    s_oc_rot = s_rot;
+    oh_const_lit(c);
+}
+
+static struct {
+    u32 checks, bad;
+} s_vcd;
+static VUnif s_vcd_snap, s_vcd_a;
+
+static int s_fast; /* switch nmapfast (the game's): shortcuts that leave the words written as they were */
+void plat_gpu_set_fast(int on) { s_fast = on; }
+
+uint32_t plat_gpu_vsh_const_id(void) { return s_last_vconst_valid ? s_last_vconst_id : 0; }
+void plat_gpu_vsh_const_verify(uint32_t* checks, uint32_t* bad) {
+    *checks = s_vcd.checks;
+    *bad = s_vcd.bad;
+}
+
+void plat_gpu_vsh_const_d(const PlatGpuVshConst* c, uint32_t id, uint32_t from, uint32_t changed, int verify) {
+    if (s_onehop != 1 || !s_last_vconst_valid || from == 0 || from != s_last_vconst_id || id == 0 || s_oc_rot != s_rot) {
+        plat_gpu_vsh_const(c, id);
+        return;
+    }
+    if (id == s_last_vconst_id) {
+        return; /* the same block: plat_gpu_vsh_const would scan it and return */
+    }
+    if (s_finite_on) {
+        enum { TEXW = sizeof(c->tex) / 4, TGW = sizeof(c->tgsrc) / 4, CW = (sizeof(c->clrmix) + sizeof(c->matclr)) / 4,
+               PW = (sizeof(c->post) + sizeof(c->postf)) / 4 };
+        if (((changed & PLAT_VSH_R_CLIP) && vsh_words_bad((const u32*)c->clip, 16, 0xBFu)) ||
+            ((changed & PLAT_VSH_R_TEX) && vsh_words_bad((const u32*)c->tex, TEXW, 0xFFu)) ||
+            ((changed & PLAT_VSH_R_TGSRC) && vsh_words_bad((const u32*)c->tgsrc, TGW, 0xFFu)) ||
+            ((changed & PLAT_VSH_R_CLR) && vsh_words_bad((const u32*)c->clrmix, CW, 0xFFu)) ||
+            ((changed & PLAT_VSH_R_POST) && vsh_words_bad((const u32*)c->post, PW, 0xFFu))) {
+            plat_gpu_vsh_const(c, id); /* a bad block: the full path makes it safe */
+            return;
+        }
+    }
+    s_last_vconst = *c;
+    s_last_vconst_id = id;
+    s_stats_frame.vsh_consts++;
+    oh_event();
+    if (verify) {
+        s_vcd_snap = s_vg;
+        vsh_const_rows_m(&s_vg, c, changed);
+        s_vcd_a = s_vg;
+        s_vg = s_vcd_snap;
+        vsh_const_rows_m(&s_vg, c, PLAT_VSH_R_ALL);
+        s_vcd.checks++;
+        if (memcmp(&s_vcd_a, &s_vg, sizeof(VUnif)) != 0 && s_vcd.bad++ < 8) {
+            PLOG_E("nmapfast verify: uniform rows differ (changed parts 0x%lx, block %lu from %lu)", (unsigned long)changed,
+                   (unsigned long)id, (unsigned long)from);
+        }
+    } else {
+        vsh_const_rows_m(&s_vg, c, changed);
+    }
+    s_oc_rot = s_rot;
+    oh_const_lit(c);
+}
+
 
 static void oh_light(const PlatGpuVshLight* l) {
     oh_event();
@@ -5391,8 +5464,10 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
         s_om.v_layout = d[nd - 1].layout;
         s_om.v_cull = cull;
         /* the rows now as the chunk left them: the last scales, not pending */
-        vsh_scales_rows(&s_vg, d[nd - 1].scales);
-        s_om.v_scales = d[nd - 1].scales;
+        if (!s_fast || d[nd - 1].scales != s_om.v_scales) { /* (equal: the rows are in s_vg already, nothing to set) */
+            vsh_scales_rows(&s_vg, d[nd - 1].scales);
+            s_om.v_scales = d[nd - 1].scales;
+        }
         for (int k = 0; k < 3; k++) {
             s_vg.pend[k] &= ~s_ck.smask[k];
         }

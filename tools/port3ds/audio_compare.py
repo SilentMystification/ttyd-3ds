@@ -51,6 +51,9 @@ import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import emu_usage  # noqa: E402
 
 try:
@@ -497,7 +500,7 @@ def capture_papercut(scene, out):
     if sc["pc_input"]:
         (out / "input.txt").write_text(sc["pc_input"])
         env["TTYD_INPUT"] = str(out / "input.txt")
-    iso = REPO / "iso" / "game.iso"
+    iso = discfind.default_iso()
     with open(out / "stdout.txt", "w") as so:
         try:
             r = subprocess.run([str(PAPERCUT_EXE), str(iso)], env=env, stdout=so, stderr=subprocess.STDOUT,
@@ -930,9 +933,9 @@ def main():
     p.add_argument("--start", default="padscript: done|warp: ",
                    help="regex in the game log that starts the sampling")
     p = sub.add_parser("loops", help="loop points of every MusyX sample on the disc")
-    p.add_argument("--iso", type=Path, default=REPO / "iso" / "game.iso")
+    p.add_argument("--iso", type=Path, default=discfind.default_iso())
     p = sub.add_parser("loopcheck", help="the port's loop re-alignment checked on every looping sample (needs gcc)")
-    p.add_argument("--iso", type=Path, default=REPO / "iso" / "game.iso")
+    p.add_argument("--iso", type=Path, default=discfind.default_iso())
     a = ap.parse_args()
     if a.cmd == "loops":
         return loop_survey(a.iso)

@@ -23,6 +23,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 TOOL = REPO / "libs/ctr-devkit/devupdate/devupdate.py"
@@ -189,8 +192,8 @@ def restart_last(profile, log, word):
 def run_ttyd(args, profile, crash):
     sdmc = profile / "data/azahar-emu/sdmc"
     log = sdmc / "3ds/ttyd/latest.log"
-    if not (sdmc / "3ds/ttyd/game.iso").exists():
-        print("devupdate_azahar: the profile has no 3ds/ttyd/game.iso (hard-link iso/game.iso there)")
+    if discfind.ensure_in_dir(sdmc / "3ds/ttyd", "G8ME01") is None:
+        print("devupdate_azahar: the profile has no disc image in 3ds/ttyd and none was found in iso/ (see tools/port3ds/discfind.py)")
         return
     (sdmc / "3ds/ttyd").mkdir(parents=True, exist_ok=True)
     (sdmc / "3ds/ttyd/debug3ds.txt").write_text("devupdate fastboot" + (" crashtest=fatal crashframe=300" if crash else "")
@@ -248,8 +251,8 @@ STATES = {
 def run_ttyd_states(args, profile):
     sdmc = profile / "data/azahar-emu/sdmc"
     log = sdmc / "3ds/ttyd/latest.log"
-    if not (sdmc / "3ds/ttyd/game.iso").exists():
-        print("devupdate_azahar: the profile has no 3ds/ttyd/game.iso (hard-link iso/game.iso there)")
+    if discfind.ensure_in_dir(sdmc / "3ds/ttyd", "G8ME01") is None:
+        print("devupdate_azahar: the profile has no disc image in 3ds/ttyd and none was found in iso/ (see tools/port3ds/discfind.py)")
         return
     for name in args.states:
         st = STATES[name]

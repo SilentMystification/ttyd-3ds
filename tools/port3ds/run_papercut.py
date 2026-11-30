@@ -33,6 +33,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
 REPO = Path(__file__).resolve().parents[2]
 PAPERCUT = REPO.parent / "paper-cut"
 PROFILE = REPO / "build" / "papercut-profile"
@@ -43,7 +46,7 @@ EXE = {"G8ME01": "ttyd-us", "G8MJ01": "ttyd-jp", "G8MP01": "ttyd-eu"}
 def main():
     ap = argparse.ArgumentParser(description="Run paper-cut (TTYD PC port) from scripts.")
     ap.add_argument("--version", default="G8ME01", choices=sorted(EXE))
-    ap.add_argument("--iso", type=Path, default=REPO / "iso" / "game.iso")
+    ap.add_argument("--iso", type=Path, help="default: the disc for --version found by header (discfind.py)")
     ap.add_argument("--map", help="warp to this map (optionally map,bero)")
     ap.add_argument("--frames", type=int, default=600, help="exit after N frames (on --map, if given)")
     ap.add_argument("--shot", help="frame or frame range to screenshot, e.g. 400 or 100-200")
@@ -52,6 +55,8 @@ def main():
     ap.add_argument("--ptype", help="print a type's layout with offsets and exit")
     ap.add_argument("--timeout", type=float, default=300.0)
     args = ap.parse_args()
+    if args.iso is None:
+        args.iso = discfind.default_iso(args.version)
 
     exe = PAPERCUT / "build" / EXE[args.version]
     if not exe.is_file():

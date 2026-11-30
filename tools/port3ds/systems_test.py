@@ -25,6 +25,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "port3ds"))
 import test_gci  # noqa: E402
@@ -72,12 +75,8 @@ def find_iso():
 def prepare_profile(card):
     """The SD card for one run: the disc linked in, card/ emptied or set to a fixture, old shots removed."""
     GAME_DIR.mkdir(parents=True, exist_ok=True)
-    iso = GAME_DIR / "game.iso"
-    if not iso.exists():
-        src = find_iso()
-        if src is None:
-            sys.exit("systems_test: no iso/game.iso (see docs/PORT_3DS_TESTING.md, one-time setup)")
-        iso.hardlink_to(src)
+    if discfind.ensure_in_dir(GAME_DIR, "G8ME01") is None:
+        sys.exit("systems_test: no US disc image in iso/ (any file name; see docs/PORT_3DS_TESTING.md, one-time setup)")
     shutil.rmtree(GAME_DIR / "card", ignore_errors=True)
     (GAME_DIR / "card").mkdir()
     if card is not None:

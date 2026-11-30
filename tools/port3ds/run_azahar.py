@@ -40,6 +40,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import emu_usage  # noqa: E402
 
 APP_ID = "org.azahar_emu.Azahar"
@@ -351,6 +354,8 @@ def main():
     ap.add_argument("--build", required=True, type=Path, help=".3dsx or .cia to run")
     ap.add_argument("--switches", default="",
                     help="words written to sdmc:/3ds/ttyd/debug3ds.txt (fastboot is added unless nofastboot is given)")
+    ap.add_argument("--disc-version", default="G8ME01", choices=["G8ME01", "G8MJ01", "G8MP01"],
+                    help="game ID of the disc the profile needs; one is linked in from iso/ (found by header, any file name) when the profile has none")
     ap.add_argument("--log", default="3ds/ttyd/latest.log", help="game log path relative to the SD card root")
     ap.add_argument("--until", help="regex in the game log that means success")
     ap.add_argument("--frames", type=int, metavar="N", default=None,
@@ -415,6 +420,9 @@ def main():
 
     ttyd_dir = sdmc / "3ds" / "ttyd"
     ttyd_dir.mkdir(parents=True, exist_ok=True)
+    if discfind.ensure_in_dir(ttyd_dir, args.disc_version) is None:
+        print(f"run_azahar: no {args.disc_version} disc image in the profile or in iso/ (any file name; tools/port3ds/discfind.py)",
+              flush=True)
     sw = args.switches.split()
     if args.frames is not None:
         sw = [w for w in sw if not w.startswith("framemark=")] + [f"framemark={args.frames}"]

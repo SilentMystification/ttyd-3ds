@@ -38,6 +38,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discfind  # noqa: E402  (header-based disc lookup)
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "libs/ctr-devkit/devupdate"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,7 +76,7 @@ def entries_from_maps(args):
     if args.maps_file_check:
         try:
             import map_sweep
-            known = set(map_sweep.disc_maps(ROOT / "iso/game.iso"))
+            known = set(map_sweep.disc_maps(discfind.default_iso()))
             bad = [m.split()[0] for m in maps if m.split()[0] not in known]
             if bad:
                 raise SystemExit(f"hw_walk: not maps on the disc: {', '.join(bad)}")
@@ -217,7 +220,7 @@ def main():
                     "entry does not advance for this long beyond its timeout")
     ap.add_argument("--quiet", action="store_true", help="live log lines only to live.log")
     ap.add_argument("--no-disc-check", dest="maps_file_check", action="store_false",
-                    help="do not check the map names against iso/game.iso")
+                    help="do not check the map names against the US disc")
     args = ap.parse_args()
     if not args.ip:
         ap.error("give --ip or set N3DS_IP (Azahar: --ip 127.0.0.1)")

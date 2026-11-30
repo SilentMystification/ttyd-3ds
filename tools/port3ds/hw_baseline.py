@@ -96,6 +96,7 @@ CONFIGS = {
 CONFIGS["E1"] = "efbpack=1"
 CONFIGS["E2"] = "efbpack=2"
 CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
+CONFIGS["vshk120"] = "gxvshk=120"  # item 1.3: the stream hysteresis 90 frames later
 CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
 HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
@@ -167,7 +168,9 @@ def commands(args, scene, cfg, run_id, last_frame):
 
 
 PACE = re.compile(r"pace \d+: 60 vblanks: shown (\d+) repeats (\d+) dropped (\d+) \| game frames (\d+) \| "
-                  r"frame end to screen avg (\d+) max (\d+) us")
+                  r"frame end to screen avg (\d+) max (\d+) us(?:.*? \| gpu avg (\d+) us)?")
+# the end of the gxthread frame line (plat/gpu.c submit waits, gx_rec_frame): per frame averages in us
+WORK = re.compile(r"\| work (\d+) wait render (\d+) wait gpu (\d+) gpu (\d+)\s*$")
 
 
 def parse(text, run_id, first, count, after_warp=None):
@@ -195,7 +198,7 @@ def parse(text, run_id, first, count, after_warp=None):
             continue
         pm = PACE.search(ln)
         if pm:
-            pace.append([int(x) for x in pm.groups()])
+            pace.append([int(x or 0) for x in pm.groups()])
             continue
         m = LINE.search(ln)
         if m and int(m.group(2)) < first:
@@ -216,6 +219,12 @@ def parse(text, run_id, first, count, after_warp=None):
             row.update(shown=sum(p[0] for p in pace) / n, repeats=sum(p[1] for p in pace) / n,
                        dropped=sum(p[2] for p in pace) / n, lat=sum(p[4] for p in pace) / n / 1000.0,
                        latmax=max(p[5] for p in pace) / 1000.0)
+        wm2 = WORK.search(ln)
+        if wm2:
+            row.update(work=int(wm2.group(1)) / 1000.0, wait=(int(wm2.group(2)) + int(wm2.group(3))) / 1000.0,
+                       gpu=int(wm2.group(4)) / 1000.0)
+        if pace and any(p[6] for p in pace):
+            row["pgpu"] = sum(p[6] for p in pace) / len(pace) / 1000.0
         pace = []
         rows.append(row)
         if len(rows) == count:
@@ -265,20 +274,24 @@ def run_one(args, scene, cfg, last_frame, first):
 
 
 def table(results, configs, scenes):
-    out = ["| scene | config | frame ms | core-0 busy ms | render ms | frame min-max | windows | shown/60 vb | repeats | "
-           "dropped | latency ms (max) |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    out = ["| scene | config | frame ms | core-0 busy ms | work ms | wait ms | gpu ms | render ms | frame min-max | windows | "
+           "shown/60 vb | repeats | dropped | latency ms (max) | pace gpu ms |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for scene in scenes:
         for cfg in configs:
             res = results.get(f"{scene}/{cfg}")
             if not res or not res.get("rows"):
-                out.append(f"| {scene} | {cfg} | - | - | - | - | {res['note'] if res else 'not run'} | | | | |")
+                out.append(f"| {scene} | {cfg} | - | - | - | - | - | - | - | {res['note'] if res else 'not run'} | | | | | | | | |")
                 continue
             rows = res["rows"]
             fr = [r["frame"] for r in rows]
             pr = [r for r in rows if "shown" in r]
             pace = (f"{mean(pr, 'shown'):.1f} | {mean(pr, 'repeats'):.1f} | {mean(pr, 'dropped'):.1f} | "
                     f"{mean(pr, 'lat'):.1f} ({max(r['latmax'] for r in pr):.1f})") if pr else "- | - | - | -"
-            out.append(f"| {scene} | {cfg} | {mean(rows, 'frame'):.1f} | {mean(rows, 'busy'):.1f} | "
+            pg = [r["pgpu"] for r in rows if "pgpu" in r]
+            pace += f" | {sum(pg) / len(pg):.1f}" if pg else " | -"
+            wr = [r for r in rows if "work" in r]
+            new = " | ".join(f"{mean(wr, k):.1f}" for k in ("work", "wait", "gpu")) if wr else "- | - | -"
+            out.append(f"| {scene} | {cfg} | {mean(rows, 'frame'):.1f} | {mean(rows, 'busy'):.1f} | {new} | "
                        f"{mean(rows, 'render'):.1f} | {min(fr):.1f}-{max(fr):.1f} | {len(rows)} | {pace} |")
     return "\n".join(out)
 

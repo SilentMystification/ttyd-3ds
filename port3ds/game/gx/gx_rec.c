@@ -2005,6 +2005,8 @@ static u32 us_of(u64 ticks, u32 frames) {
     return (u32)(ticks / (PLAT_TICKS_PER_SEC / 1000000u) / (frames ? frames : 1));
 }
 
+static u32 s_prev_idle, s_prev_fence, s_prev_gpu; /* PlatGpuStats cumulative counters at the last stats line */
+
 void gx_rec_frame(void) {
     plat_pmu_frame(); /* switch pmu=N: ARM11 counters per frame, next to these */
     s_after_copydisp = 1;
@@ -2031,15 +2033,22 @@ void gx_rec_frame(void) {
     u64 tb = __atomic_exchange_n(&s_ts_busy, 0, __ATOMIC_RELAXED);
     PlatGpuStats gs;
     plat_gpu_stats(&gs);
+    u32 w_idle = (gs.submit_idle_us - s_prev_idle) / f, w_fence = (gs.submit_fence_us - s_prev_fence) / f;
+    u32 g_sum = (gs.gpu_sum_us - s_prev_gpu) / f;
+    s_prev_idle = gs.submit_idle_us;
+    s_prev_fence = gs.submit_fence_us;
+    s_prev_gpu = gs.gpu_sum_us;
+    u32 work = busy > w_idle + w_fence ? busy - w_idle - w_fence : 0;
     u32 tr = gx_rec_mode == 2 ? us_of(tb, f) : 0;
     u32 tp = us_of(__atomic_exchange_n(&s_ts_present, 0, __ATOMIC_RELAXED), f);
     PLOG_I("gxthread %d frame %lu: game us: frame %lu busy %lu fences %lu idle %lu | translator %lu (copydisp %lu) render %lu (core 2 %lu%%) | "
-           "rec %lu words %lu cmds %lu lists %lu prims per frame, %lu lists direct (split at %lu)",
+           "rec %lu words %lu cmds %lu lists %lu prims/f, %lu direct (split %lu) | work %lu wait render %lu wait gpu %lu gpu %lu",
            gx_rec_mode, (unsigned long)s_frame_no, (unsigned long)frame, (unsigned long)busy, (unsigned long)fence, (unsigned long)idle,
            (unsigned long)tr, (unsigned long)tp, (unsigned long)gs.render_us,
            (unsigned long)(frame ? (u64)(tr + gs.render_us) * 100u / frame : 0), (unsigned long)(s_gs.words / f),
            (unsigned long)(s_gs.cmds / f), (unsigned long)(s_gs.lists / f), (unsigned long)(s_gs.prims / f),
-           (unsigned long)(s_direct_sum / f), (unsigned long)s_switch_at);
+           (unsigned long)(s_direct_sum / f), (unsigned long)s_switch_at,
+           (unsigned long)work, (unsigned long)w_idle, (unsigned long)w_fence, (unsigned long)g_sum);
     s_direct_sum = 0;
     PLOG_I("gxthread   render (last frame): %lu us, %lu of them in C3D_FrameBegin's vblank wait; %lu records "
            "(segments %lu); syncs since boot %lu",

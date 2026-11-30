@@ -478,6 +478,12 @@ static void stream_take_dirty(Record* r);
 
 static void shot_attach(Record* r);
 
+/* Game thread: ticks submit() waits for the render thread (wait_idle) and for the GPU (gpu_fence_wait), and the sum of
+ * the GPU's drawing time over the presented frames (render thread); cumulative, read by plat_gpu_stats. */
+static u64 s_sub_idle_t, s_sub_fence_t;
+static volatile u64 s_gpu_sum_t; /* microseconds */
+static volatile u32 s_gpu_sum_n;
+
 static void submit(int present) {
     Record* r = &s_rec[s_cur];
     r->present = present;
@@ -485,7 +491,9 @@ static void submit(int present) {
     r->seq = ++s_submit_seq;
     r->frame = s_frame_counter;
     stream_take_dirty(r); /* the streams this record draws: the render thread flushes them */
+    u64 ti = svcGetSystemTick();
     wait_idle(); /* the render thread finished the previous record */
+    s_sub_idle_t += svcGetSystemTick() - ti;
     if (s_threaded) {
         /* hand over the record explicitly: s_cur flips below, and the render
          * thread reading it too early replayed the record being refilled */
@@ -497,7 +505,9 @@ static void submit(int present) {
     }
     s_cur ^= 1;
     if (s_gpu_fence && s_rec[s_cur].seq != 0) {
+        u64 tf = svcGetSystemTick();
         gpu_fence_wait(s_rec[s_cur].seq); /* the record refilled next is finished on the GPU */
+        s_sub_fence_t += svcGetSystemTick() - tf;
     }
     if (s_onehop) {
         if (s_chunk == 2 || s_immfl == 2) {
@@ -1390,7 +1400,12 @@ void plat_gpu_sync(void) {
     wait_idle();
 }
 
-void plat_gpu_stats(PlatGpuStats* out) { *out = s_stats; }
+void plat_gpu_stats(PlatGpuStats* out) {
+    *out = s_stats;
+    out->submit_idle_us = (u32)(s_sub_idle_t / (SYSCLOCK_ARM11 / 1000000u));
+    out->submit_fence_us = (u32)(s_sub_fence_t / (SYSCLOCK_ARM11 / 1000000u));
+    out->gpu_sum_us = (u32)s_gpu_sum_t;
+}
 
 /* ---- Textures (any thread; citro3d's TexInit only allocates) ---- */
 
@@ -6480,6 +6495,7 @@ static struct {
     u32 vblanks, shown, repeats, dropped, games0;
     u64 lat_sum, lat_max;
     u32 lat_n;
+    u64 gpu_sum0; /* s_gpu_sum_t at the window start (kept over the memset below) */
 } s_pv;
 static PlatGpuPace s_pace_pub; /* the last full window, for the HUD */
 
@@ -6521,6 +6537,10 @@ void plat_gpu_pace_vblank(u64 now) {
     u32 games = s_presents - s_pv.games0;
     u64 gw = s_pace.gpu_wait, vw = s_pace.vb_wait;
     u32 vws = s_pace.vb_waits;
+    u32 gpu_n = s_gpu_sum_n;
+    u32 gpu_avg = gpu_n ? (u32)(s_gpu_sum_t - s_pv.gpu_sum0) / gpu_n : 0;
+    s_pv.gpu_sum0 = s_gpu_sum_t;
+    s_gpu_sum_n = 0;
     s_pace.gpu_wait = s_pace.vb_wait = 0; /* render thread's: racy, for the log only */
     s_pace.vb_waits = 0;
     u32 lat_avg = s_pv.lat_n ? (u32)(s_pv.lat_sum / s_pv.lat_n / us) : 0;
@@ -6532,12 +6552,14 @@ void plat_gpu_pace_vblank(u64 now) {
     s_pace_pub.lat_avg_us = lat_avg;
     s_pace_pub.lat_max_us = (u32)(s_pv.lat_max / us);
     PLOG_I("pace %d: 60 vblanks: shown %lu repeats %lu dropped %lu | game frames %lu | frame end to screen avg %lu "
-           "max %lu us | render waits per vblank: gpu %lu us, vblank %lu us (%lu waits)",
+           "max %lu us | render waits per vblank: gpu %lu us, vblank %lu us (%lu waits) | gpu avg %lu us",
            s_pacing, (unsigned long)s_pv.shown, (unsigned long)s_pv.repeats, (unsigned long)s_pv.dropped,
            (unsigned long)games, (unsigned long)lat_avg, (unsigned long)(s_pv.lat_max / us),
-           (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws);
+           (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws, (unsigned long)gpu_avg);
     u32 keep = s_pv.shown_through;
+    u64 gkeep = s_pv.gpu_sum0;
     memset(&s_pv, 0, sizeof(s_pv));
+    s_pv.gpu_sum0 = gkeep;
     s_pv.init = 1;
     s_pv.shown_through = keep;
     s_pv.games0 = s_presents;
@@ -7126,6 +7148,8 @@ eye_again:
     s_stats.render_us = (u32)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000u));
     s_stats.gpu_us = (u32)(C3D_GetDrawingTime() * 1000.0f);
     if (r->present) {
+        s_gpu_sum_t += s_stats.gpu_us;
+        s_gpu_sum_n++;
         s_stats.begin_wait_us = (u32)(s_begin_wait_acc / (SYSCLOCK_ARM11 / 1000000u));
         s_stats.records = s_begin_records;
         s_begin_wait_acc = 0;

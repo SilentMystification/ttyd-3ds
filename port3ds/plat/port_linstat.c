@@ -175,3 +175,28 @@ void plat_linstat_log(uint32_t frame) {
     PLOG_I("%s", line);
 }
 #endif
+
+/* Largest free linear block for the crash report's memory line (CrashAppInfo.linear_largest): the same bisection,
+ * 4 KiB steps, at most 14 allocations freed at once. In a debug build it calls the unwrapped functions, so the
+ * crashing thread's tracking lock is never taken. */
+unsigned plat_linstat_largest(void) {
+#ifndef TTYD_RETAIL
+#define LS_ALLOC __real_linearMemAlign
+#define LS_FREE __real_linearFree
+#else
+#define LS_ALLOC linearMemAlign
+#define LS_FREE linearFree
+#endif
+    uint32_t lo = 0, hi = linearSpaceFree() >> 12;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi + 1) >> 1;
+        void* p = LS_ALLOC((size_t)mid << 12, 0x1000);
+        if (p != NULL) {
+            LS_FREE(p);
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return lo << 12;
+}

@@ -85,6 +85,8 @@ static char s_hud_line[HUD_ROWS][COLS + 1];
 static char s_log[LOG_ROWS][COLS + 1];
 static int s_log_col; /* characters in the last row */
 static char s_build_row[COLS + 1];
+static char s_notice[COLS + 1]; /* plat_notice: the player's message on row 29, "" when none */
+static uint32_t s_notice_until;  /* plat_uptime_ms() when it goes */
 static const char k_dashes[] = "----------------------------------------";
 /* What is on the screen for rows 1-30 as far as at() knows: a line is rewritten only when it differs. Row 0 of an entry is '\1' when unknown. */
 static char s_shadow[30][COLS + 1];
@@ -135,7 +137,7 @@ static void repaint(int force) {
     }
     at(FOOT_FIRST, "");
     at(FOOT_FIRST + 1, k_dashes);
-    at(FOOT_FIRST + 2, "");
+    at(FOOT_FIRST + 2, s_notice);
     at(FOOT_FIRST + 3, s_build_row);
     log_window();
     for (int r = LOG_FIRST - 1; r < LOG_LAST; r++) {
@@ -210,6 +212,29 @@ static void hud_line(int row, const char* text) {
     snprintf(s_hud_line[row - 1], sizeof(s_hud_line[0]), "%-40.40s", text);
     if (!s_menu_mode && !s_upd) {
         at(row, text);
+    }
+}
+
+#define NOTICE_MS 120000u
+
+/* The notice row: remembered, and drawn unless a menu covers the screen. Caller holds the console lock. */
+static void notice_row(void) {
+    if (s_console_up && !s_menu_mode && !s_upd) {
+        at(FOOT_FIRST + 2, s_notice);
+    }
+}
+
+void plat_notice(const char* text) {
+    PLOG_I("notice: %s", text);
+    int locked = s_console_up;
+    if (locked) {
+        plat_console_lock();
+    }
+    snprintf(s_notice, sizeof(s_notice), "%s", text);
+    s_notice_until = plat_uptime_ms() + NOTICE_MS;
+    notice_row();
+    if (locked) {
+        plat_console_unlock();
     }
 }
 
@@ -418,11 +443,14 @@ static void v_reboot(char* o, int n) {
              : debug_pending() || devupdate_pending() ? "needed"
                                                       : "");
 }
+void plat_options_reboot_game(void) {
+    PLOG_I("menu: Reboot Game (the reset button)");
+    s_reset_request = 4;
+    plat_options_menu_close();
+}
 static void a_reboot(int dir) {
     if (confirm(0, dir)) {
-        PLOG_I("menu: Reboot Game (the reset button)");
-        s_reset_request = 4;
-        plat_options_menu_close();
+        plat_options_reboot_game();
     }
 }
 static void v_exit_home(char* o, int n) {
@@ -762,6 +790,10 @@ void plat_hud_frame(const PlatHudStats* stats) {
     }
     for (int r = 0; r < HUD_ROWS; r++) {
         hud_line(1 + r, l[r]);
+    }
+    if (s_notice[0] != '\0' && (int32_t)(now - s_notice_until) >= 0) {
+        s_notice[0] = '\0'; /* plat_notice: its time is up */
+        notice_row();
     }
     plat_console_unlock();
 }

@@ -8,8 +8,7 @@ The GameCube's system font (IPL ROM) is not on the disc and cannot be shipped. T
 
 The Japanese release needs an SJIS font for the same table.
 
-- **Assumption until answered:** for G8MJ01 (phase 7), the table is built from a freely licensed Japanese bitmap font, chosen then.
-- **Question:** is there a font you prefer or want avoided?
+- **Answered (owner, 2026-11-30):** fonts come from the disc or the system, not the repository. The JP build draws the table from the 3DS system font at run time (`port3ds/plat/sysfont.c`).
 
 ## 2. Display layout
 

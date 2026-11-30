@@ -2,15 +2,15 @@
 
 One command runs every pending console test, ordered by value and safety, each step bounded. Manifest:
 `tools/port3ds/console_session/next.json` (format of `session.py`; step definitions reused from `manifest.json`,
-`smoke.json`, `ab_20261201.json`, `picacost.json`, `hangloc.json`). Estimated console time: **about 2 h 20 min**
-(139 min; the per-step table is below). Nothing here was run: it was built without console access.
+`smoke.json`, `ab_20261201.json`, `picacost.json`, `hangloc.json`). Estimated console time: **about 3 h 15 min**
+(193 min; the per-step table is below). Nothing here was run: it was built without console access.
 
 ## What the owner does
 
 1. On the PC: build the dev CIA from the `port3ds` tip that holds every switch below (`tools/port3ds/build.sh --dev`
    gives `build/3ds/game-dev/ttyd.cia`). Check the switches exist in `docs/PORT_3DS_SWITCHES.md`.
 2. Console: power on, charger connected, Wi-Fi on (address 192.168.8.221), sleep timers off (the session needs
-   about 2 h 30 min awake). The supervisor must be installed (one-time setup: `docs/PORT_3DS_CONSOLE_RUNBOOK.md`,
+   about 3 h 30 min awake). The supervisor must be installed (one-time setup: `docs/PORT_3DS_CONSOLE_RUNBOOK.md`,
    "One-time owner setup").
 3. Start TTYD from the HOME Menu once, with the dev server on (or start `ftpd` if only FTP is needed). Install by FBI
    (`tools/port3ds/fbi_install.py`) only if the dev server does not answer. After a console reboot the supervisor is
@@ -30,11 +30,11 @@ One command runs every pending console test, ordered by value and safety, each s
 
    `--with-destructive` adds the last step (X5, supervisor reboot). Leave it off to keep the console running at the end.
    Output goes to `build/console-session/<time>/`; `results/report.md` and `results/baseline.md` are written at the end.
-   A part: `--only B0,PC` (step ids, groups such as `HS`, or phases S X A P H G N Z). A stopped session continues with
+   A part: `--only B0,PC` (step ids, groups such as `HS`, or phases S X A P H G N Z; the new steps GS GP NF HF BE can run alone: `--only H0,GS`). A stopped session continues with
    `run --resume --out build/console-session/<folder> ...`.
 
 Safety rules in the manifest: every step after H0 is gated on H0 (the dev CIA installed; no H0, no run on an old build);
-the hang and never-run steps have `retries` 0; no step carries `gxthread=2` (C3 hangs the GPU); a failed step ends
+the hang and never-run steps (HS GS GP PRO VTB NM NP NF HF BE) have `retries` 0; no step carries `gxthread=2` (C3 hangs the GPU; `gxsubmit=1` is allowed: it needs K, every config that has it also has `gxone=1 gxchunk=1`); a failed step ends
 with `supervisor terminate --gpureset 2`; if the supervisor goes silent the session waits, asks for one reboot, then
 stops with a resume state. The reboot (X5) is last on purpose: if it fails, nothing after it is lost.
 
@@ -52,6 +52,8 @@ run ends at game frame 1201 (settle 1081, three 60-frame windows) or its 300 s t
 | PC | Pacing: D, P, KP in gor_01 and battle | 6 | 11 min | `pacing` row (winner 1: delete `s_pacing`, keep `pace_before_present`; winner 0: delete the wait) |
 | GC | gpuclean: D, gpustore, gpuclean in gor_01 and battle | 6 | 11 min | `gpuclean`, `gpustore` rows (item 4), and `gxflushrender` |
 | HS | GPU-hang A/B: pik_00 five runs each of D and `vstrideold=1`, `gpuhangloc=32 gpudump=820`, retries 0 | 10 | 25 min | `vstrideold` row (D = short4 position, stride = sum; `vstrideold=1` = old short3). A hang is the result; `hangloc:` lines and `gpuhang/hang_f*_loc.txt` name the chunk; also the `gpuhangloc` row |
+| GS | gxsubmit: K vs KS and I vs IS in gor_01, pik_00, battle (KS = K + `gxsubmit=1`, IS = I + `gxsubmit=1`; step GS of `ab_20261201.json` with `retries` 0). Never run on the console | 12 | 22 min | `gxsubmit` row, item 2.4: winner when `pace` lines show dropped 0, no `GPU hang`, and lower work/gpu ms in the same scene; also the `gxsubmit=N, 300 frames:` stats line (native share of records) |
+| GP | gxsubmit with `pacing=1`: KPS (`gxone=1 gxchunk=1 pacing=1 gxsubmit=1`) in gor_01 and battle, read against KP of PC. Never run | 2 | 4 min | does native submit and the pacing wait work together (`pace` dropped 0, frame ms against KP) |
 | PRO | Prologue scene (aaa_00 new game), D, `gxthreadstats=30 copystats=30 vramstats=30`, to game frame 6061 | 1 | 5 min | the fog counter and the copy-target numbers in the scenes with the flicker and the garble (#797); see the limit below |
 | EB | efbpack: D, E1, E2, VT, EV2 in gor_01 and battle | 10 | 18 min | `efbpack` row (winner 2 or 1: packed layout becomes plain code; 0: delete it), `efb608` row (delete with efbpack), item 3.1 |
 | VTB | vramtable: D, E2, vramtable with `vramstats=60 texstats=60`, retries 0 | 6 | 12 min | `vramtable` row (the table against E2) |
@@ -60,16 +62,19 @@ run ends at game frame 1201 (settle 1081, three 60-frame windows) or its 300 s t
 | SA | sincosfast A/B: D and `sincosfast=1` in gor_01 and battle | 4 | 7 min | `sincosfast` row, second half (only meaningful if SC wins) |
 | NM | nmap: K and K+`nmap=1` in gor_01 and pik_00. Never run on the console; retries 0 | 4 | 8 min | `nmap` row, item 5 |
 | NP | npcmemo: N and N+`npcmemo=1` in gor_01, pik_00, battle (N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1`; never run on the console; retries 0) | 6 | 12 min | `npcmemo` row; also first console numbers of `nanim` and `nspr` in the N chain |
+| NF | nmapfast: N vs N+`nmapfast=1` in gor_01 and pik_00 (N holds `nmap=1`). Never run; retries 0 | 4 | 8 min | `nmapfast` row: work ms of the native map part (uniform block, chunk-draw scale rows) |
+| HF | hitfast: N vs N+`hitfast=1` with Mario walking in gor_01w and pik_00w (scenes `gor_01w`, `pik_00w` in the manifest: `padscript=wait*820,cr*50,cl*50` four times, so every window walks; the padscript of `docs/PORT_3DS_60FPS_PATH.md`, "Mario and partner hot spots", starts at 790, here 820 is after the console warp at 770-802). Never run; retries 0 | 4 | 8 min | `hitfast` row: work ms (rays: 50 to 30 us a ray in gor_01 on Azahar) |
+| BE | Best config: N vs `best` = N + `nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1` (gximmfl is in N) in gor_01, pik_00, battle (static scenes: hitfast has no walking here). Never run; retries 0 | 6 | 12 min | the sum of the four switches: work, gpu and frame ms; decides whether all four winners go in together (run it only if NF, HF, NP and GS did not hang or crash) |
 | X4 X4p | Crash screen (`crashtest=segv crashwait=60`); the supervisor must still answer | 2 | 2 min | crash-screen path |
 | X5 | `supervisor reboot`; the supervisor must answer within 150 s | 1 | 3 min | reboot path |
 
-Left out of `ab_20261201.json` to keep the session at 2 h 20 min: its HV step (`vshk120`, `gxvsh0`, 15 runs). Run
+Left out of `ab_20261201.json` to keep the session short: its HV step (`vshk120`, `gxvsh0`, 15 runs). Run
 `session.py run --manifest tools/port3ds/console_session/ab_20261201.json --only H0,HV ...` if HS still hangs. HS uses
 the same hang switches and the `vstrideold` pair as the first hang question.
 
 Decision per row after the session (the lifecycle in `docs/AGENT_RULES.md`: winner stays as plain code, loser and its
 `=2` verify are deleted, the removal row in `docs/PORT_3DS_SWITCHES.md` is filled): `pacing`, `gpuclean`, `gpustore`,
-`vstrideold`, `efbpack`, `efb608`, `vramtable`, `nspr`, `sincosfast`, `nmap`, `npcmemo`. `gpuhangloc` is removed after
+`vstrideold`, `efbpack`, `efb608`, `vramtable`, `nspr`, `sincosfast`, `nmap`, `npcmemo`, `gxsubmit`, `nmapfast`, `hitfast`. `gpuhangloc` is removed after
 the hang is located. Item 8 (`gpucore=1`): every `pace` line also carries the retrace wake latency (vblank thread's tick
 against the tick the sleeping thread runs again), for the game thread and the render thread's vblank wait: `wake g A/M/L
 r A/M/L` (average us, max us, wakes later than 1 ms in the window; g = game thread, r = render thread). `baseline.md` shows them as the wake columns. Move the vblank
@@ -77,18 +82,13 @@ thread to core 1 only if the game wake average is over 0.2 ms or `late` is not 0
 latency to win. The first-pass rule for a pair: the winner has the lower frame ms and work ms in the two scenes
 with the same or lower GPU ms, and no `GPU hang` or `[CRASH]` line; the D repeat inside each group shows the noise.
 
-## gxsubmit
+## gxsubmit, nmapfast, hitfast
 
-`docs/PORT_3DS_SWITCHES.md` has no `gxsubmit` row at this time (another agent is building it), so the manifest has no
-`gxsubmit` step. When the row exists, add this step after GC (needs K; item 2.4: the `pace` lines must show dropped 0):
-
-<!--
-{"id": "GS", "phase": "A", "type": "baseline", "title": "gxsubmit: K vs K+gxsubmit=1 in gor_01 and battle",
- "scenes": "gor_01,battle", "configs": ["K", "Ksubmit"], "settle": 1081, "windows": 3, "timeout_s": 300, "est_s": 110,
- "retries": 0, "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq"], "collect_dirs": ["gpuhang"],
- "gate": {"step_ok": "H0"}}
-and in "extra_configs": "Ksubmit": "gxone=1 gxchunk=1 gxsubmit=1"
--->
+The ledger rows exist in `docs/PORT_3DS_SWITCHES.md` (all merged into `port3ds`). Steps GS and GP (gxsubmit; GS comes from
+`ab_20261201.json`), NF (nmapfast), HF (hitfast) and BE (the best config) are in the table above. Order: GS and GP follow
+HS (hang first), before PRO; NF, HF and BE follow NP, before the crash screen. Configs added in `next.json`: `KPS`, `Nfast`,
+`Nhit`, `best`; scenes `gor_01w`, `pik_00w`. If any of these steps shows a hang or a crash, stop BE and use the single
+steps' numbers. Winner per row: lifecycle in `docs/AGENT_RULES.md`.
 
 ## Limits to know
 

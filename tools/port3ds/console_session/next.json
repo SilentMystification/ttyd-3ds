@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "OWNER-GATED: do not run without the owner's go. The next console session (docs/CONSOLE_SESSION_NEXT.md): everything pending in docs/PORT_3DS_SWITCHES.md and docs/PORT_3DS_60FPS_PATH.md in one run, ordered by value and safety: H0 install; X1-X3 supervisor and terminate sanity; B0 baseline D; K1 PICA cost probe; PC pacing; GC gpuclean; HS GPU-hang A/B (vstride fix); PRO prologue (fog counter, copy targets); EB efbpack; VTB vramtable; NS nspr; SC and SA sincosfast; NM nmap; NP npcmemo; X4 crash screen; X5 supervisor reboot (last: it restarts the console). Every other step is gated on H0 (the dev CIA installed). Hang steps and the never-run native chain (HS, PRO, VTB, NM, NP) have retries 0. Never C3 (gxthread=2 gxpipeline=1). Every baseline run ends at game frame 1201 (settle 1081, 3 windows) or its 300 s timeout; est_s is the estimated console seconds per run or step (plan prints the total). Linear-memory stats (the linstat lines) are in every Debug-mode log. No gxsubmit step: its switch row is not in the ledger yet (placeholder in docs/CONSOLE_SESSION_NEXT.md). Command: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/next.json --ip 192.168.8.221 --owner-go --with-destructive.",
+  "note": "OWNER-GATED: do not run without the owner's go. The next console session (docs/CONSOLE_SESSION_NEXT.md): everything pending in docs/PORT_3DS_SWITCHES.md and docs/PORT_3DS_60FPS_PATH.md in one run, ordered by value and safety: H0 install; X1-X3 supervisor and terminate sanity; B0 baseline D; K1 PICA cost probe; PC pacing; GC gpuclean; HS GPU-hang A/B (vstride fix); GS and GP gxsubmit; PRO prologue (fog counter, copy targets); EB efbpack; VTB vramtable; NS nspr; SC and SA sincosfast; NM nmap; NP npcmemo; NF nmapfast; HF hitfast; BE best config; X4 crash screen; X5 supervisor reboot (last: it restarts the console). Every other step is gated on H0 (the dev CIA installed). Hang steps and the never-run native chain (HS, GS, GP, PRO, VTB, NM, NP, NF, HF, BE) have retries 0. Never C3 (gxthread=2 gxpipeline=1). Every baseline run ends at game frame 1201 (settle 1081, 3 windows) or its 300 s timeout; est_s is the estimated console seconds per run or step (plan prints the total). Linear-memory stats (the linstat lines) are in every Debug-mode log. Command: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/next.json --ip 192.168.8.221 --owner-go --with-destructive.",
   "defaults": {
     "timeout_s": 300,
     "poll_s": 5,
@@ -21,7 +21,9 @@
   },
   "vars": {},
   "extra_scenes": {
-    "pause_hw": "map=gor_01 story=30 padscript=wait*900,start*3"
+    "pause_hw": "map=gor_01 story=30 padscript=wait*900,start*3",
+    "gor_01w": "map=gor_01 story=30 padscript=wait*820,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
+    "pik_00w": "map=pik_00 story=30 padscript=wait*820,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
   },
   "extra_configs": {
     "vstrideold": "vstrideold=1",
@@ -30,7 +32,11 @@
     "sincos": "sincosfast=1",
     "Knmap": "gxone=1 gxchunk=1 nmap=1",
     "N": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1",
-    "Nmemo": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 npcmemo=1"
+    "Nmemo": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 npcmemo=1",
+    "KPS": "gxone=1 gxchunk=1 pacing=1 gxsubmit=1",
+    "Nfast": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1",
+    "Nhit": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 hitfast=1",
+    "best": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
   },
   "steps": [
     {
@@ -240,6 +246,59 @@
       }
     },
     {
+      "id": "GS",
+      "phase": "A",
+      "title": "gxsubmit: K vs KS and I vs IS in gor_01, pik_00, battle (item 2.4; the pace lines must show dropped 0; never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle",
+      "configs": [
+        "K",
+        "KS",
+        "I",
+        "IS"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "GP",
+      "phase": "A",
+      "title": "gxsubmit with pacing=1: KPS in gor_01 and battle, read against KP of step PC (once; never run)",
+      "type": "baseline",
+      "scenes": "gor_01,battle",
+      "configs": [
+        "KPS"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
       "id": "PRO",
       "phase": "H",
       "title": "prologue scene (aaa_00 new game), D, gxthreadstats=30 copystats=30: fog counter and copy targets to game frame 6061 (the 752-byte switch limit ends the script there)",
@@ -427,6 +486,84 @@
       "configs": [
         "N",
         "Nmemo"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "NF",
+      "phase": "N",
+      "title": "nmapfast: N vs N+nmapfast=1 in gor_01 and pik_00 (never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00",
+      "configs": [
+        "N",
+        "Nfast"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "HF",
+      "phase": "N",
+      "title": "hitfast: N vs N+hitfast=1 with Mario walking (padscript from frame 820) in gor_01 and pik_00 (never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01w,pik_00w",
+      "configs": [
+        "N",
+        "Nhit"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "BE",
+      "phase": "N",
+      "title": "best: N vs B = N+nmapfast+npcmemo+hitfast+gxsubmit in gor_01, pik_00, battle (never run; the sum of the winners)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle",
+      "configs": [
+        "N",
+        "best"
       ],
       "settle": 1081,
       "windows": 3,

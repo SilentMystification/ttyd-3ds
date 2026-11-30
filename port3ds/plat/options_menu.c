@@ -8,7 +8,9 @@
  * while it is open, and the HUD and log come back on close, see plat/menu.c):
  *   1        the tab bar, the current tab in [brackets]
  *   2        the current tab's full title, the uptime ("uptime 1:23:45"), [Close] button
- *   3-24     the tab's rows (scrolls when there are more than 22)
+ *   3        blank
+ *   4-23     the tab's options, two rows each: the label, then the value indented below it; the selected
+ *            option in cyan (10 options visible; scrolls when there are more)
  *   26-28    help for the selected row (platform rows, and game items that have help)
  *   29       status: the result of the last action, else a pending-restart note
  *   30       key help
@@ -28,8 +30,10 @@
 #include "plat/input.h"
 #include "plat_internal.h"
 
-#define FIRST_ROW 3
-#define VISIBLE 22
+#define FIRST_ROW 4  /* row 3 stays blank, under the title row */
+#define ENTRY_ROWS 2 /* each option: the label row, then the value row */
+#define VISIBLE 10   /* options on the screen: rows 4-23 */
+#define SEL_COLOR 36 /* ANSI cyan */
 #define HELP_ROW 26
 #define HELP_ROWS 3
 #define STATUS_ROW 29
@@ -147,6 +151,13 @@ void plat_options_menu_status(const char* text) { snprintf(s_note, sizeof(s_note
 int plat_options_menu_is_open(void) { return s_open; }
 void plat_options_menu_redraw(void) { s_redraw = 1; }
 
+static void put_color(int row, const char* text, int color) {
+    plat_console_row_color(row, text, color);
+    if (text[0] != '\0') {
+        PLOG_D("options: screen row %2d |%s|", row, text); /* loglevel=3: the menu as drawn, for tests without a capture */
+    }
+}
+
 static void put(int row, const char* text) {
     plat_console_row(row, text);
     if (text[0] != '\0') {
@@ -183,7 +194,7 @@ static void draw_tabs(const PlatOptMenu* m) {
     put(1, line);
 }
 
-static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* line, int n) {
+static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* line, char* vline, int n) {
     char val[24] = "";
     const char* label;
     if (e->sys) {
@@ -206,7 +217,8 @@ static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* l
             snprintf(val, sizeof(val), "A again");
         }
     }
-    snprintf(line, (size_t)n, "%c %-21.21s %-16.16s", selected ? '>' : ' ', label, val);
+    snprintf(line, (size_t)n, "%c %.38s", selected ? '>' : ' ', label);
+    snprintf(vline, (size_t)n, "    %.36s", val);
 }
 
 /* The help text in up to HELP_ROWS lines, broken at spaces. */
@@ -252,16 +264,21 @@ static void draw(const PlatOptMenu* m) {
     memcpy(line + 30 - ul, buf, ul); /* right-aligned before [ Close ] (tab titles are <= 12 characters) */
     memcpy(line + 31, "[ Close ]", 9);
     put(2, line);
+    put(FIRST_ROW - 1, "");
     for (int r = 0; r < VISIBLE; r++) {
-        int k = s_scroll + r;
+        int k = s_scroll + r, row = FIRST_ROW + r * ENTRY_ROWS;
         if (k >= s_ent_n) {
-            put(FIRST_ROW + r, "");
+            put(row, "");
+            put(row + 1, "");
             continue;
         }
-        row_text(m, &s_ent[k], k == s_sel, line, (int)sizeof(line));
-        put(FIRST_ROW + r, line);
+        char vline[48];
+        row_text(m, &s_ent[k], k == s_sel, line, vline, (int)sizeof(line));
+        put_color(row, line, k == s_sel ? SEL_COLOR : 0);
+        put_color(row + 1, vline, k == s_sel ? SEL_COLOR : 0);
     }
-    put(FIRST_ROW + VISIBLE, "");
+    put(FIRST_ROW + VISIBLE * ENTRY_ROWS, "");
+    put(FIRST_ROW + VISIBLE * ENTRY_ROWS + 1, "");
     const char* help = NULL;
     if (s_sel < s_ent_n && s_ent[s_sel].sys) {
         int cnt = 0;
@@ -416,8 +433,8 @@ static void handle_touch(const PlatOptMenu* m) {
         if (col >= 30) {
             s_open = 0;
         }
-    } else if (row >= FIRST_ROW && row < FIRST_ROW + VISIBLE) {
-        int k = s_scroll + (row - FIRST_ROW);
+    } else if (row >= FIRST_ROW && row < FIRST_ROW + VISIBLE * ENTRY_ROWS) {
+        int k = s_scroll + (row - FIRST_ROW) / ENTRY_ROWS;
         if (k < s_ent_n) {
             select_row(k);
             Entry e = s_ent[k];

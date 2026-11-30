@@ -97,28 +97,40 @@ static void log_window(void) {
     s_console.cursorY = LOG_VIS;
 }
 
+static unsigned char s_shadow_col[30]; /* the colour each row was written in (0 = the default) */
+
 /* Writes one padded line of the 30-row screen without disturbing the log's
- * window or cursor, unless it is already there. Caller holds the console lock. row is 1-based. */
-static void at(int row, const char* text) {
+ * window or cursor, unless it is already there. Caller holds the console lock. row is 1-based.
+ * col: 0 = the default colour, else an ANSI foreground colour code (e.g. 36 = cyan). */
+static void at_col(int row, const char* text, int col) {
     if (s_upd && !s_upd_draw) {
         return; /* the updater screen owns the rows */
     }
     char buf[COLS + 1];
     snprintf(buf, sizeof(buf), "%-40.40s", text);
-    if (strcmp(buf, s_shadow[row - 1]) == 0) {
+    if (strcmp(buf, s_shadow[row - 1]) == 0 && s_shadow_col[row - 1] == (unsigned char)col) {
         return;
     }
     memcpy(s_shadow[row - 1], buf, sizeof(buf));
+    s_shadow_col[row - 1] = (unsigned char)col;
     int wx = s_console.windowX, wy = s_console.windowY, ww = s_console.windowWidth, wh = s_console.windowHeight;
     int cx = s_console.cursorX, cy = s_console.cursorY;
     consoleSetWindow(&s_console, 1, 1, COLS, 30);
     s_console.cursorX = 1;
     s_console.cursorY = row;
+    if (col != 0) {
+        printf("\x1b[%dm", col);
+    }
     fputs(buf, stdout);
+    if (col != 0) {
+        fputs("\x1b[0m", stdout);
+    }
     consoleSetWindow(&s_console, wx, wy, ww, wh);
     s_console.cursorX = cx;
     s_console.cursorY = cy;
 }
+
+static void at(int row, const char* text) { at_col(row, text, 0); }
 
 /* The whole normal screen from the buffers, changed lines only; the log window is set again.
  * Caller holds the console lock. */
@@ -338,6 +350,7 @@ void plat_updater_lines(const char* lines, const uint8_t* kinds, int rows, int r
 }
 
 void plat_console_row(int row, const char* text) { at(row, text); }
+void plat_console_row_color(int row, const char* text, int color) { at_col(row, text, color); }
 int plat_console_ready(void) { return s_console_up; }
 
 int plat_reset_requested(void) {

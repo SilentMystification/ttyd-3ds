@@ -263,6 +263,7 @@ objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained
 | `vramstats` | vramtex.c:126 | 0 | VRAM tier and bind lines |
 | `stereostats`, `stereolog` | stereo.c:107, gpu.c:2512 | 0, -1 | stereo timing, draw order of stereo frames |
 | `gpudump`, `gpudrawcut`, `gpudrawrec`, `gpudrawskip` | gpudump.c:214-219 | -1 | PICA list dump of frame N; hang bisect filters |
+| `gpuhangloc` | gpu.c (hangloc_*) | 0 | TEMPORARY (added 2026-11-30, branch `hangloc`; Debug mode only). Cuts each frame's command list into chunks of N draws (one GX entry each, up to 20 per record) and, on a GPU hang, logs the chunk the GPU stops in and writes `gpuhang/hang_f<F>_r<R>_loc.txt`. Console run: `tools/port3ds/console_session/hangloc.json`. Remove after the hang is located (code in gpu.c: `hangloc_*`, `s_hl_*`, the calls in render_record, mid_frame_drain, ck_submit and the two hang paths); removal commit: pending |
 | `gputest` | gpu.c:6575 | absent | orientation pattern at boot |
 | `pmu`, `pmuev` | pmu.c:93, 101 | 0, rotate | ARM11 counters |
 | `jobstats`, `jobcheck` | job.c:287-288, port_swap.c:154 | 0 | job counters; split conversion compared inline |

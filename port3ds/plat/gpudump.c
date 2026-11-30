@@ -32,6 +32,7 @@ typedef struct {
 } ListNote;
 
 static ListNote s_last;
+const u32* plat_gpudump_frame_base; /* switch gpuhangloc: the frame's first list word; the dumps then hold the whole frame, not the list since the last split */
 static int s_target_frame = -1; /* switch gpudump=N */
 static int s_hang_done;
 static int s_test_hang = -1; /* switch gpuhangtest=N: the render thread stops before C3D_FrameBegin of game frame N */
@@ -278,6 +279,10 @@ void plat_gpudump_record(u32 seq, u32 frame, const void* verts, u32 vert_bytes, 
     u32* addr = NULL;
     u32 size = 0, off = 0;
     GPUCMD_GetBuffer(&addr, &size, &off);
+    if (plat_gpudump_frame_base != NULL && addr != NULL && plat_gpudump_frame_base <= addr) {
+        off += (u32)(addr - plat_gpudump_frame_base); /* splits move the buffer start on; the lists are contiguous */
+        addr = (u32*)plat_gpudump_frame_base;
+    }
     ListNote n = {seq, frame, s_last.valid && s_last.seq == seq ? s_last.part + 1 : 0, addr, off, (uintptr_t)verts,
                   (uintptr_t)idx, vert_bytes, idx_bytes, addr != NULL};
     s_last = n;

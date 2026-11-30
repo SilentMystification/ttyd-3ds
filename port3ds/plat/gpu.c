@@ -193,6 +193,14 @@ extern int plat_gpudump_filter_on;
 int plat_gpudump_draw_filter_fn(u32 frame, u32 seq, u32 idx); /* switches gpudrawcut / gpudrawskip: 0 drops the draw */
 int plat_gpudump_test_hang_from(u32 frame);
 static void gpudump_note(void);
+/* switch gpuhangloc=N (Debug mode; temporary, see docs/PORT_3DS_SWITCHES.md): the GX queue entry the GPU stops at */
+extern u32 __C3D_Context[]; /* citro3d's context: its first member is the GX queue (gxCmdQueue_s) */
+static void hangloc_begin(int new_record);
+static void hangloc_tick(void);
+static void hangloc_end(void);
+static void hangloc_split_note(u16 entries_before);
+static void hangloc_list_note(const u32* w, u32 nwords);
+static void hangloc_report(void);
 
 static volatile int s_fence_overdue; /* a fence wait passed its first 2 s timeout and is still waiting */
 static int gpu_reset_try(const char* why);
@@ -220,6 +228,7 @@ static void gpu_fence_wait(u32 seq) {
             plat_wd_hold(1);
             plat_gpudump_hang(seq, __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), s_frame_counter,
                               plat_gpu_phase_line());
+            hangloc_report();
             plat_wd_hold(0);
             /* Reset the GPU and let the render thread rebuild citro3d: the wait then ends (done seq moves on). */
             gpu_reset_try("fence wait");
@@ -448,6 +457,7 @@ static void wait_idle(void) {
                 plat_wd_hold(1); /* the dump's SD writes (see gpu_fence_wait) */
                 plat_gpudump_hang(s_rseq, __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), s_frame_counter,
                                   plat_gpu_phase_line());
+                hangloc_report();
                 plat_wd_hold(0);
                 gpu_reset_try("render thread stuck");
             }
@@ -2412,9 +2422,11 @@ static void mid_frame_drain(void) {
     }
     RPHASE(7);
     gpudump_note();
+    hangloc_end();
     frame_end();
     RPHASE(1);
     C3D_FrameBegin(0);
+    hangloc_begin(0);
     for (int i = 0; i < 2; i++) {
         if (was[i]) {
             C3D_RenderTargetSetOutput(t[i], t[i]->screen, t[i]->side, t[i]->transferFlags);
@@ -2476,7 +2488,11 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
                 RPHASE(6);
             }
             copy_pass(sc->target, slot->tex.width, sc->rows, r0, x, y, w, h, dst_w, dst_h);
-            C3D_FrameSplit(GX_CMDLIST_FLUSH);
+            {
+                u16 nb = ((const gxCmdQueue_s*)(const void*)__C3D_Context)->numEntries;
+                C3D_FrameSplit(GX_CMDLIST_FLUSH);
+                hangloc_split_note(nb);
+            }
             u8* src = (u8*)sc->tex.data + ((sc->rows - n) / 8) * rowbytes;
             u8* dst = (u8*)slot->tex.data + ((th - r0 - n) / 8) * rowbytes;
             u32 bytes = (n / 8) * rowbytes;
@@ -5386,11 +5402,14 @@ static int ck_submit(const OhWords* c) {
         return 0;
     }
     if (gpuCmdBufOffset != 0) {
+        u16 nb = ((const gxCmdQueue_s*)(const void*)__C3D_Context)->numEntries;
         C3D_FrameSplit(0);
         s_gx_entries++;
         s_ckst.splits++;
+        hangloc_split_note(nb);
     }
     GX_ProcessCommandList((u32*)c->w, (c->n + c->tail) * 4u, 0);
+    hangloc_list_note(c->w, c->n + c->tail);
     s_gx_entries++;
     s_ckst.subs++;
     return 1;
@@ -6055,6 +6074,279 @@ static void gpudump_note(void) {
     }
 }
 
+/* ---- gpuhangloc=N: where the GPU stops (Debug mode; temporary: remove after the hang is located) ----
+ *
+ * A hang dump holds the whole command list but not where the PICA stopped. With gpuhangloc=N the render thread cuts each
+ * C3D frame's command list into chunks of N draws (C3D_FrameSplit at a command boundary: one GX_ProcessCommandList entry
+ * per chunk) and keeps a ring of {frame, record, part, chunk, first draw, last draw, GX entry index}. libctru's GX queue
+ * (the first member of citro3d's __C3D_Context; field offsets read in libctru's gxqueue.o) counts submitted (curEntry)
+ * and completed (lastEntry, one per P3D/PPF/PSC0/DMA completion interrupt) entries. The queue is stopped during the
+ * frame and runs at C3D_FrameEnd, so after a hang `lastEntry` is the entry the GPU is stuck in. hangloc_report maps it
+ * to a chunk. Draw numbers are the draw triggers (GPUREG 0x22E / 0x22F writes) of the part's command list from 0: the
+ * numbers tools/port3ds/gpu_cmd_diff.py --draws prints for <tag>_f<frame>_r<seq>[_p<part>].bin of the same part (a part
+ * is one C3D frame of the record: a mid-frame drain starts the next). Splits stop once the record's GX entries reach the
+ * cap ck_submit uses (20 of 32): the rest of that frame is one chunk (counted in the stats line). */
+#define HL_RING 512
+typedef struct {
+    u32 frame, seq, epoch, first, last; /* last < first: no draw in the chunk */
+    u16 part, chunk, entry;
+    u8 final, done;
+} HlChunk;
+static HlChunk s_hl_ring[HL_RING];
+static volatile u32 s_hl_head;  /* chunks pushed in all */
+static volatile u32 s_hl_epoch; /* C3D frames begun; a chunk carries the epoch of the frame it belongs to */
+static u32 s_hl_n;              /* switch gpuhangloc */
+static u32 s_hl_scan, s_hl_draws, s_hl_first, s_hl_chunk, s_hl_part, s_hl_frame, s_hl_seq, s_hl_exh;
+static u32 *s_hl_base, *s_hl_cur;
+extern const u32* plat_gpudump_frame_base; /* gpudump.c: not NULL: record the list from here, not from the last split */
+static u32 s_hl_stat_chunks, s_hl_stat_done, s_hl_stat_frames, s_hl_stat_exh, s_hl_stat_maxdraws, s_hl_stat_present;
+
+static gxCmdQueue_s* hl_queue(void) { return (gxCmdQueue_s*)(void*)__C3D_Context; }
+
+/* Draw triggers in the command words w[0..n) (framing as gpu_cmd_diff.py and gpudump.c's mem_walk); *used: the words of
+ * the complete commands (a command cut at n is left for the next scan). */
+static u32 hl_triggers(const u32* w, u32 n, u32* used) {
+    u32 t = 0, i = 0;
+    while (i + 1 < n) {
+        u32 hdr = w[i + 1], reg = hdr & 0xFFFF, extra = (hdr >> 20) & 0xFF, consec = hdr >> 31;
+        if (i + 2 + extra > n) {
+            break;
+        }
+        if (consec) {
+            t += (reg <= 0x22E && 0x22E <= reg + extra) + (reg <= 0x22F && 0x22F <= reg + extra);
+        } else if (reg == 0x22E || reg == 0x22F) {
+            t += extra + 1;
+        }
+        i += 2 + extra + ((extra + 2) & 1);
+    }
+    *used = i;
+    return t;
+}
+
+static void hl_push(u32 entry, u32 first, u32 last, int final) {
+    HlChunk* c = &s_hl_ring[s_hl_head % HL_RING];
+    *c = (HlChunk){s_hl_frame, s_hl_seq, s_hl_epoch, first, last, (u16)s_hl_part, (u16)s_hl_chunk, (u16)entry, (u8)final, 0};
+    s_hl_chunk++;
+    s_hl_stat_chunks++;
+    __atomic_store_n(&s_hl_head, s_hl_head + 1, __ATOMIC_RELEASE);
+}
+
+/* GPUCMD_Split (libctru, every C3D_FrameSplit) moves gpuCmdBuf on by the words of the list it ends and sets
+ * gpuCmdBufOffset to 0; the lists of a frame follow each other in memory from s_hl_base. s_hl_cur is the list being
+ * scanned, s_hl_scan the words of it counted. */
+static void hl_scan_buffer(void) {
+    u32 used;
+    if (gpuCmdBuf != s_hl_cur) { /* a split since the last scan: the rest of the list it ended, then the new one */
+        u32 words = (u32)(gpuCmdBuf - s_hl_cur);
+        if (words > s_hl_scan) {
+            s_hl_draws += hl_triggers(s_hl_cur + s_hl_scan, words - s_hl_scan, &used);
+        }
+        s_hl_cur = gpuCmdBuf;
+        s_hl_scan = 0;
+    }
+    u32 off = gpuCmdBufOffset;
+    if (off > s_hl_scan) {
+        s_hl_draws += hl_triggers(gpuCmdBuf + s_hl_scan, off - s_hl_scan, &used);
+        s_hl_scan += used;
+    }
+}
+
+/* Render thread, right after C3D_FrameBegin returned (new_record: the first frame of a record, else a drain's). The
+ * previous frame's queue ran to its end, so its chunks completed. */
+static void hangloc_begin(int new_record) {
+    if (!s_hl_n) {
+        return;
+    }
+    u32 ep = s_hl_epoch, h = s_hl_head;
+    for (u32 i = h; i > 0 && i + HL_RING > h; i--) {
+        HlChunk* c = &s_hl_ring[(i - 1) % HL_RING];
+        if (c->epoch != ep) {
+            break;
+        }
+        if (!c->done) {
+            c->done = 1;
+            s_hl_stat_done++;
+        }
+    }
+    s_hl_stat_frames++;
+    if (s_hl_draws > s_hl_stat_maxdraws) {
+        s_hl_stat_maxdraws = s_hl_draws;
+    }
+    Record* r = s_render_rec;
+    s_hl_part = new_record ? 0 : s_hl_part + 1;
+    s_hl_frame = r != NULL ? r->frame : 0;
+    s_hl_seq = r != NULL ? r->seq : 0;
+    s_hl_scan = s_hl_draws = s_hl_first = s_hl_chunk = s_hl_exh = 0;
+    s_hl_base = s_hl_cur = gpuCmdBuf;
+    plat_gpudump_frame_base = gpuCmdBuf; /* the hang dump holds the frame's whole list, so its draw numbers are the chunks' */
+    __atomic_store_n(&s_hl_epoch, ep + 1, __ATOMIC_RELEASE);
+}
+
+/* Render thread, before a replay command: the words written so far are complete commands. */
+static void hangloc_tick(void) {
+    if (!s_hl_n) {
+        return;
+    }
+    hl_scan_buffer();
+    if (s_hl_draws - s_hl_first < s_hl_n) {
+        return;
+    }
+    if (s_gx_entries + 2 > 20) {
+        if (!s_hl_exh) {
+            s_hl_exh = 1;
+            s_hl_stat_exh++;
+        }
+        return; /* the rest of the frame is one chunk */
+    }
+    gxCmdQueue_s* q = hl_queue();
+    u16 nb = q->numEntries;
+    C3D_FrameSplit(0);
+    if (q->numEntries != nb) {
+        s_gx_entries++;
+        hl_push(nb, s_hl_first, s_hl_draws - 1, 0);
+        s_hl_first = s_hl_draws;
+    }
+}
+
+/* ck_submit split the open chunk off (the entries before were nb). */
+static void hangloc_split_note(u16 nb) {
+    if (!s_hl_n) {
+        return;
+    }
+    hl_scan_buffer();
+    if (hl_queue()->numEntries != nb) {
+        hl_push(nb, s_hl_first, s_hl_draws - 1, 0);
+        s_hl_first = s_hl_draws;
+    }
+}
+
+/* ck_submit queued a list of its own (words not in citro3d's buffer): a chunk of its own. */
+static void hangloc_list_note(const u32* w, u32 nwords) {
+    if (!s_hl_n) {
+        return;
+    }
+    u32 used, t = hl_triggers(w, nwords, &used), first = s_hl_draws;
+    s_hl_draws += t;
+    hl_push(hl_queue()->numEntries - 1, first, s_hl_draws - 1, 0);
+    s_hl_first = s_hl_draws;
+}
+
+/* Before C3D_FrameEnd: the open chunk is the list C3D_FrameEnd queues next (its entry is the next index). */
+static void hangloc_end(void) {
+    if (!s_hl_n) {
+        return;
+    }
+    hl_scan_buffer();
+    hl_push(hl_queue()->numEntries, s_hl_first, s_hl_draws - 1, 1);
+    s_hl_first = s_hl_draws;
+    s_hl_stat_present++;
+    if (s_hl_stat_present % 120 == 0) {
+        PLOG_I("hangloc: N=%lu: %lu frames, %lu chunks pushed, %lu completed, frames out of GX entries %lu, most draws in a frame %lu",
+               (unsigned long)s_hl_n, (unsigned long)s_hl_stat_frames, (unsigned long)s_hl_stat_chunks,
+               (unsigned long)s_hl_stat_done, (unsigned long)s_hl_stat_exh, (unsigned long)s_hl_stat_maxdraws);
+    }
+}
+
+/* Game thread, on a GPU timeout, next to plat_gpudump_hang: the chunk the GPU is in, to the log and to
+ * gpuhang/<hang stem>_loc.txt. Once per (frame, completed entries). While the render thread waits in C3D_FrameBegin
+ * the epoch is still the hung frame's. */
+static void hangloc_report(void) {
+    if (!s_hl_n) {
+        return;
+    }
+    static u32 s_key = 0xFFFFFFFFu;
+    const gxCmdQueue_s* q = hl_queue();
+    u32 ep = __atomic_load_n(&s_hl_epoch, __ATOMIC_ACQUIRE), head = __atomic_load_n(&s_hl_head, __ATOMIC_ACQUIRE);
+    u32 total = q->numEntries, cur = q->curEntry, last = q->lastEntry;
+    u32 key = ep * 64u + last;
+    if (key == s_key) {
+        return;
+    }
+    s_key = key;
+    u32 lo = head > HL_RING ? head - HL_RING : 0, n = 0;
+    HlChunk list[40];
+    for (u32 i = lo; i < head && n < 40; i++) {
+        const HlChunk* c = &s_hl_ring[i % HL_RING];
+        if (c->epoch == ep) {
+            list[n++] = *c;
+        }
+    }
+    const HlChunk *done_c = NULL, *stuck = NULL;
+    for (u32 i = 0; i < n; i++) {
+        if (list[i].entry < last) {
+            done_c = &list[i];
+        } else if (stuck == NULL) {
+            stuck = &list[i];
+        }
+    }
+    char hdr[256];
+    snprintf(hdr, sizeof(hdr),
+             "hangloc: GX queue of frame epoch %lu: entries %lu, submitted %lu, completed %lu (record %lu, game frame %lu)",
+             (unsigned long)ep, (unsigned long)total, (unsigned long)cur, (unsigned long)last,
+             n ? (unsigned long)list[0].seq : 0ul, n ? (unsigned long)list[0].frame : 0ul);
+    PLOG_W("%s", hdr);
+    char path[96] = "";
+    FILE* f = NULL;
+    if (n) {
+        mkdir("gpuhang", 0777);
+        if (list[0].part) {
+            snprintf(path, sizeof(path), "gpuhang/hang_f%lu_r%lu_p%lu_loc.txt", (unsigned long)list[0].frame,
+                     (unsigned long)list[0].seq, (unsigned long)list[0].part);
+        } else {
+            snprintf(path, sizeof(path), "gpuhang/hang_f%lu_r%lu_loc.txt", (unsigned long)list[0].frame,
+                     (unsigned long)list[0].seq);
+        }
+        f = fopen(path, "w");
+        if (f != NULL) {
+            fprintf(f, "%s\nN=%lu\nentry < completed: done; entry == completed: the GPU is in it; entry < submitted: sent to GX\n", hdr,
+                    (unsigned long)s_hl_n);
+        }
+    }
+    for (u32 i = 0; i < n; i++) {
+        const HlChunk* c = &list[i];
+        const char* st = c->entry < last    ? "completed"
+                         : c->entry == last ? "STUCK (first not completed)"
+                         : c->entry < cur   ? "submitted"
+                                            : "queued";
+        char line[160];
+        if (c->last >= c->first) {
+            snprintf(line, sizeof(line), "hangloc: part %u chunk %u entry %u draws %lu-%lu (%lu draws)%s: %s", c->part, c->chunk,
+                     c->entry, (unsigned long)c->first, (unsigned long)c->last, (unsigned long)(c->last - c->first + 1),
+                     c->final ? " [frame's last list]" : "", st);
+        } else {
+            snprintf(line, sizeof(line), "hangloc: part %u chunk %u entry %u no draw%s: %s", c->part, c->chunk, c->entry,
+                     c->final ? " [frame's last list]" : "", st);
+        }
+        if (f != NULL) {
+            fprintf(f, "%s\n", line);
+        }
+    }
+    char sum[256];
+    if (stuck != NULL && stuck->entry == last) {
+        snprintf(sum, sizeof(sum), "hangloc: the GPU stops in part %u chunk %u (GX entry %lu): draws %lu-%lu; last completed chunk: ",
+                 stuck->part, stuck->chunk, (unsigned long)last, (unsigned long)stuck->first, (unsigned long)stuck->last);
+        if (done_c != NULL) {
+            snprintf(sum + strlen(sum), sizeof(sum) - strlen(sum), "chunk %u (entry %u, draws %lu-%lu)", done_c->chunk, done_c->entry,
+                     (unsigned long)done_c->first, (unsigned long)done_c->last);
+        } else {
+            snprintf(sum + strlen(sum), sizeof(sum) - strlen(sum), "none");
+        }
+    } else if (stuck != NULL) {
+        snprintf(sum, sizeof(sum),
+                 "hangloc: GX entry %lu is not a chunk list (a copy, transfer or fill); the next chunk is entry %u, draws %lu-%lu",
+                 (unsigned long)last, stuck->entry, (unsigned long)stuck->first, (unsigned long)stuck->last);
+    } else {
+        snprintf(sum, sizeof(sum), "hangloc: all %lu chunk lists of the frame completed (%lu of %lu entries): the GPU is not in a chunk",
+                 (unsigned long)n, (unsigned long)last, (unsigned long)total);
+    }
+    PLOG_W("%s", sum);
+    if (f != NULL) {
+        fprintf(f, "%s\n", sum);
+        fclose(f);
+        PLOG_W("hangloc: chunk list -> %s", path);
+    }
+}
+
 static u64 s_begin_wait_acc; /* render thread: ticks in C3D_FrameBegin over this frame's records */
 static u32 s_begin_records;
 
@@ -6259,6 +6551,7 @@ static void render_record(Record* r) {
                (unsigned long)((svcGetSystemTick() - tw) / (SYSCLOCK_ARM11 / 1000u)));
     }
     s_begin_records++;
+    hangloc_begin(1);
     if (stereo) {
         stereo_prepare();
         s_gx_entries += STEREO_GX_ENTRIES;
@@ -6404,6 +6697,7 @@ eye_again:
         if (p == split) {
             STEREO_SPLIT();
         }
+        hangloc_tick();
         CmdHead* h = (CmdHead*)p;
         u8* body = p + sizeof(CmdHead);
         p = body + h->size;
@@ -6756,6 +7050,7 @@ eye_again:
     }
     RPHASE(7);
     gpudump_note();
+    hangloc_end();
     if (r->present) {
         pace_before_present(r);
     }
@@ -7609,6 +7904,14 @@ void plat_gpu_init(void) {
     vunif_reset_u(&s_vg);
     if (s_onehop) {
         oh_record_start(); /* the first record */
+    }
+    {
+        int n = plat_switch_int("gpuhangloc", 0); /* Debug mode only (the switch lookup is filtered in retail mode) */
+        s_hl_n = n > 0 ? (u32)n : 0;
+        if (s_hl_n) {
+            PLOG_W("gpuhangloc=%lu: command lists are cut into chunks of %lu draws (one GX entry each, up to 20 per record)",
+                   (unsigned long)s_hl_n, (unsigned long)s_hl_n);
+        }
     }
     s_hang_recover = plat_switch_int("gpuhangrecover", 0) != 0; /* with gpuhangtest=N: the pretend hang ends at a GPU reset */
     s_hang_times = plat_switch_int("gpuhangtimes", 1);          /* how many records pretend to hang */

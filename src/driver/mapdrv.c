@@ -2363,8 +2363,8 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
         }
         mapSetTextureMatrix(mat);
         mapSetMaterialLastStageBlend(obj->flags, obj->color, mat->blendColor);
-        if (p->lit && r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS)) {
-            r = GX_RET_R_DYN; // set after the build (a highlight, a shadow): never baked, per-frame inputs
+        if (r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS)) {
+            r = GX_RET_R_DYN; // set after the build (a highlight, a shadow, a tev callback): per-frame inputs, lit or display-list part
         }
         if (p->lit && r == GX_RET_R_NONE) {
             count = mapSetLight(obj, lights);

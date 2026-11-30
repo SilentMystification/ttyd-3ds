@@ -8,7 +8,7 @@ The plan is in [PORT_3DS_PLAN.md](PORT_3DS_PLAN.md).
 
 | What | How |
 |---|---|
-| Disc image | Copy your G8ME01 disc image to `iso/game.iso` (ignored by git). G8MJ01 and G8MP01 come later (plan phase 7) |
+| Disc image | Copy your G8ME01 disc image to `iso/game.iso` (ignored by git). For the JP and PAL builds add G8MJ01 and G8MP01 images to `iso/` too (`iso/G8MJ01.iso`, `iso/G8MP01.iso`). Discs are found by header (`tools/port3ds/discfind.py`), so any file name in `iso/` works, and `run_azahar.py --disc-version G8MJ01` links the right one into its profile |
 | Docker | Docker Engine on Linux, Docker Desktop on Windows. The build image is built automatically on first use |
 | Azahar | Linux: Flatpak `org.azahar_emu.Azahar`. The runner uses its own profile and never changes your Azahar settings |
 | Dolphin | `dolphin-emu-nogui` on `PATH` (Debian/Ubuntu package `dolphin-emu`) |
@@ -799,7 +799,8 @@ Player settings live in `sdmc:/3ds/ttyd/options.txt` as `key=value` lines ending
   - `tools/port3ds/build.sh . -DREGION=JP` (or `PAL`) writes to `build/3ds/game_jp` (or `build/3ds/game_pal`).
   - The discs go in `iso/G8MJ01.iso` and `iso/G8MP01.iso`, (the arena table in `gen_disc_data.py` is filled from them once: `--print-arena`).
 - **Wrong-disc check:** a build refuses a disc from another region. With the US disc, `run_azahar.py --build build/3ds/game_pal/ttyd.cia --switches "" --until "This build is for"` should pass.
-- **JP and PAL in-game testing needs the JP and PAL discs.** The steps are in PORT_3DS_PLAN.md section 9.1.
+- **Smoke test for all regions:** `tools/port3ds/region_smoke.py [--regions US,JP,PAL] [--scenes a,b] [--build]` (default JP,PAL; `--build` makes each dev build first). One Azahar at a time, each run under a minute (JP `fonttest` up to 150 s: it draws slowly). Scenes: `title`, `field` (`map=gor_01 story=30`, shots at 780 to 785), `battle` (`map=gon_02 story=30 battle=1 btlauto=perfect`), JP `fonttest` (`fonttest=sjis`), PAL `lang_de` (`lang=de`) and `hz50` (`hz=50`, log line `EURGB60: 50 Hz`), and `wrongdisc` (the build with another region's disc must stop with "This build is for" or "No disc image for"). PAL runs to frames 250 later (the 50/60 Hz prompt delays start-up). It prints a pass/fail table; PNG shots, game and Azahar logs are in `build/region-smoke/<region>/<scene>/`. PASS means the run reached its frame without a crash; look at one shot per scene for the language and for garbage. Profiles are `build/region-smoke/<region>/profile`.
+- **JP and PAL in-game testing** needs the JP and PAL discs. The manual steps are in PORT_3DS_PLAN.md section 9.1.
 
 ### GameCube debug DOL and Dolphin comparison
 

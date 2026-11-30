@@ -304,6 +304,7 @@ void plat_crash_gpu_down(void) {
  * ignore it and just return). */
 void plat_quit(int relaunch) {
     plat_wd_quiesce();
+    plat_console_halt(); /* the log writer must not print to the console once gfxExit has closed GSP */
     if (s_gpu_shutdown != NULL) {
         s_gpu_shutdown(); /* waits for the render thread, then C3D_Fini and gfxExit */
         s_gpu_shutdown = NULL;

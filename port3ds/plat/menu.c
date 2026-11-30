@@ -48,18 +48,18 @@ static float s_fps;
 static PrintConsole s_console;
 
 /* Screen layout (1-based rows of the 40x30 console):
- *   1-5    HUD: frame rate and frame time, CPU and GPU times, RAM, VRAM, QTM
- *   6-8    blank, a line of '-', blank
- *   9-26   the log (18 rows, scrolling)
+ *   1-6    HUD: frame rate and frame time, CPU and GPU times, RAM, VRAM, QTM, uptime
+ *   7-9    blank, a line of '-', blank
+ *   10-26  the log (17 rows, scrolling)
  *   27-29  blank, a line of '-', blank
  *   30     the build: version, build number and hash
- * HUD off blanks rows 1-5 (the touch label stays on row 1); the separators and the build row stay. */
+ * HUD off blanks rows 1-6 (the touch label stays on row 1); the separators and the build row stay. */
 #define COLS 40
+#define HUD_ROWS 6
 #define LOG_ROWS 28 /* rows of log text kept; the last LOG_VIS are on the screen */
-#define LOG_FIRST 9
+#define LOG_FIRST (HUD_ROWS + 4)
 #define LOG_LAST 26
 #define LOG_VIS (LOG_LAST - LOG_FIRST + 1)
-#define HUD_ROWS 5
 #define FOOT_FIRST 27
 
 /* The console writes the bottom frame buffer with the CPU (write-back cache). Normally the game's frames flush
@@ -701,11 +701,11 @@ int plat_menu_input(uint32_t held, uint32_t down) {
     return plat_options_menu_is_open();
 }
 
-/* "up 1:23:45": time since the app started (svcGetSystemTick, plat_uptime_ms). For the HUD (refreshed twice a
+/* "uptime 1:23:45": time since the app started (svcGetSystemTick, plat_uptime_ms). For the HUD (refreshed twice a
  * second, so no work of its own per frame) and the Options menu's title row. */
 void plat_uptime_text(char* out, int n) {
     uint32_t s = plat_uptime_ms() / 1000u;
-    snprintf(out, (size_t)n, "up %lu:%02lu:%02lu", (unsigned long)(s / 3600u), (unsigned long)(s / 60u % 60u),
+    snprintf(out, (size_t)n, "uptime %lu:%02lu:%02lu", (unsigned long)(s / 3600u), (unsigned long)(s / 60u % 60u),
              (unsigned long)(s % 60u));
 }
 
@@ -730,7 +730,7 @@ void plat_hud_frame(const PlatHudStats* stats) {
     if (mode == PLAT_OPT_HUD_FULL && plat_retail()) {
         mode = PLAT_OPT_HUD_FPS; /* retail mode: no heap walk (mallinfo), VRAM probe or timing rows */
     }
-    char l[HUD_ROWS][48] = {"", "", "", "", ""};
+    char l[HUD_ROWS][48] = {"", "", "", "", "", ""};
     if (mode != PLAT_OPT_HUD_OFF) {
         snprintf(l[0], sizeof(l[0]), "%4.1f fps  %4.1f ms", (double)s_fps, s_fps > 0.0f ? 1000.0 / (double)s_fps : 0.0);
         if (mode == PLAT_OPT_HUD_FULL) {
@@ -785,13 +785,12 @@ void plat_hud_frame(const PlatHudStats* stats) {
         snprintf(l[3], sizeof(l[3]), "vram%5lu/%luK%3lu%% big %luK", vused, (unsigned long)VRAM_TOTAL_KB,
                  vused * 100 / VRAM_TOTAL_KB, s_big);
     }
-    /* the uptime: the free row 2 with FPS only, after QTM on row 5 with full; not with the HUD off */
+    /* the uptime on a row of its own: row 2 with FPS only, row 6 with full; not with the HUD off */
     if (mode != PLAT_OPT_HUD_OFF) {
         char up[24];
         plat_uptime_text(up, (int)sizeof(up));
-        char* row = mode == PLAT_OPT_HUD_FULL ? l[4] : l[1];
-        size_t n = strlen(row);
-        snprintf(row + n, sizeof(l[0]) - n, "%s%s", n ? "  " : "", up);
+        char* row = mode == PLAT_OPT_HUD_FULL ? l[5] : l[1];
+        snprintf(row, sizeof(l[0]), "%s", up);
     }
     /* the touch hint on row 1, where the line leaves room */
     if (strlen(l[0]) <= 30) {

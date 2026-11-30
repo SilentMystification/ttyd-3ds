@@ -7,7 +7,7 @@
  * Bottom console rows (1-based, 40 columns; the menu covers the whole screen
  * while it is open, and the HUD and log come back on close, see plat/menu.c):
  *   1        the tab bar, the current tab in [brackets]
- *   2        the current tab's full title, the uptime ("up 1:23:45"), [Close] button
+ *   2        the current tab's full title, the uptime ("uptime 1:23:45"), [Close] button
  *   3-24     the tab's rows (scrolls when there are more than 22)
  *   26-28    help for the selected row (platform rows, and game items that have help)
  *   29       status: the result of the last action, else a pending-restart note

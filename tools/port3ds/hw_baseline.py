@@ -97,13 +97,14 @@ CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=6
 # console_session/next.json); SP moves the GX words side to the gxback thread on core 2 (the split line: core-2 ms)
 CONFIGS["B"] = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
 CONFIGS["SP"] = CONFIGS["B"] + " gxsplit=1"
-# efbnative A/B (docs/PORT_3DS_SWITCHES.md, switch efbnative): the EFB rendered at 304x240 (EN1) or 608x240 (EN2) instead
-# of 608x480; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit; docs/PORT_3DS_60FPS_PATH.md, "B")
-CONFIGS["EN1"] = "efbnative=1"
-CONFIGS["EN2"] = "efbnative=2"
-_B = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
-CONFIGS["BEN1"] = _B + " efbnative=1"
-CONFIGS["BEN2"] = _B + " efbnative=2"
+# Resolution modes (Options "Resolution", switch resmode; docs/PORT_3DS_SWITCHES.md): R0 GC Native 608x480 (= D),
+# R1 GC Wide 800x480, R2 3DS Native 304x240, R3 3DS Wide 400x240; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit;
+# docs/PORT_3DS_60FPS_PATH.md, "B"). Every other config runs resmode=0 (run_switches).
+for _r in range(4):
+    CONFIGS[f"R{_r}"] = f"resmode={_r}"
+_B = CONFIGS["B"]
+for _r in range(4):
+    CONFIGS[f"BR{_r}"] = _B + f" resmode={_r}"
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 # The old C3-based names (C3 was gxthread=2 gxpipeline=1, deleted with batch R2). They now mean the D-based configs.
 RENAMED = {"gpucore1": "g1", "par": "parD", "all": "allD"}
@@ -139,7 +140,9 @@ def aligned_settle(settle, window):
 
 
 def run_switches(scene, cfg, window, run_id):
-    return " ".join(w for w in (SCENES[scene], CONFIGS[cfg], f"gxthreadstats={window}", "fastboot", "livelog",
+    # resmode=0 (GC Native) unless the config names a resolution mode: the saved option never decides a test
+    res = "" if "resmode=" in CONFIGS[cfg] or "resmode=" in SCENES[scene] else "resmode=0"
+    return " ".join(w for w in (SCENES[scene], CONFIGS[cfg], res, f"gxthreadstats={window}", "fastboot", "livelog",
                                 f"hwb={run_id}") if w)
 
 

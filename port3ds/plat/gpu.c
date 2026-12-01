@@ -31,6 +31,7 @@
 #include "gx_shbin.h"
 #include "plat/gpu.h"
 #include "plat/hud.h"
+#include "plat/options.h"
 #include "plat/owner.h"
 #include "plat/pmu.h"
 #include "pica_enc.h"
@@ -41,12 +42,19 @@
 /* The EFB target is TARGET_H rows (switch efb608: 608, else 1024), sampled as a texture through a VIEW_H = 1024 row view
  * at the colour buffer's address (the PICA samples only power-of-two sizes). Viewport pixel y of the target is memory
  * row TARGET_H - 1 - y, so texel v = (y + VIEW_V0) / VIEW_H with VIEW_V0 = VIEW_H - TARGET_H. */
-/* Switch efbnative (temporary A/B, docs/PORT_3DS_SWITCHES.md): 0 the GC resolution above; 1 the EFB is rendered at half
- * size on both axes (304x240 for TTYD, one top-screen pixel per EFB pixel); 2 at full width and half height (608x240).
- * Every size below is the scaled one; efb_to_target_rect scales the game's EFB coordinates (s_nk_x for x, s_nk_y for y),
- * so viewport, scissor, copy source rectangles and peeks need no other change. Copy targets keep the game's size: the
- * copy quad samples the smaller EFB with the linear filter. */
-static int s_efbnative;
+/* Resolution mode (Options, Settings tab "Resolution"; switch resmode=0..3 overrides it; read once at boot,
+ * include/plat/options.h PLAT_OPT_RES_*): 0 GC Native (the GC resolution above, pillarboxed), 1 GC Wide (the whole
+ * 800x480 region: 96 more EFB columns on each side, the top screen filled), 2 3DS Native (the EFB rendered at half size
+ * on both axes: 304x240 for TTYD, one top-screen pixel per EFB pixel, pillarboxed), 3 3DS Wide (400x240, the top screen
+ * filled). Every size below is the scaled one; efb_to_target_rect scales the game's EFB coordinates (s_nk_x for x,
+ * s_nk_y for y), so viewport, scissor, copy source rectangles and peeks need no other change. Copy targets keep the
+ * game's size: the copy quad samples the smaller EFB with the linear filter.
+ * Wide modes (s_wide_pad > 0): the GX layer (gx_state.c gx_wide_update) widens a full-width perspective viewport by
+ * s_wide_pad EFB pixels on each side and scales the projection's x by 608 / (608 + 2 pad) (Hor+: the same vertical
+ * field of view, more world at the sides; the centre 608 columns are the GC picture). Full-width clears and the
+ * present cover the whole region; everything else (2D, copies, peeks) keeps the game's coordinates. */
+static int s_resmode;
+static float s_wide_pad; /* EFB pixels added on each side in the wide modes (96), else 0 */
 static float s_nk_x = 1.0f, s_nk_y = 1.0f;
 static int s_target_w = 512;
 static int s_view_h = 1024;
@@ -2600,13 +2608,19 @@ static void apply_state(const PlatGpuState* st) {
 static void draw_rect_quad(Record* r, u16 x, u16 y, u16 w, u16 h, u32 rgba, u32 depth24, int color, int depth) {
     /* A clear: a screen quad at the clear depth with every test off. */
     (void)r;
-    if (s_efbpack && x + w > (int)((float)s_clip_y1 / s_nk_x) - EFB_X_OFFSET) {
+    float fx = x, fw = w;
+    if (s_wide_pad > 0.0f && x == 0 && w >= 608) {
+        /* wide modes: a full-width clear also clears the columns added at the sides */
+        fx = -s_wide_pad;
+        fw = (float)w + 2.0f * s_wide_pad;
+    } else if (s_efbpack && x + w > (int)((float)s_clip_y1 / s_nk_x) - EFB_X_OFFSET) {
         /* efbpack: the clear runs without a scissor; it stays in the allocated rows (EFB x < 616) */
         int wmax = (int)((float)s_clip_y1 / s_nk_x) - EFB_X_OFFSET - x;
         if (wmax <= 0) {
             return;
         }
         w = (u16)wmax;
+        fw = w;
     }
     C3D_TexEnv* env = C3D_GetTexEnv(0);
     C3D_TexEnvInit(env);
@@ -2622,7 +2636,7 @@ static void draw_rect_quad(Record* r, u16 x, u16 y, u16 w, u16 h, u32 rgba, u32 
     C3D_DepthTest(true, GPU_ALWAYS, (GPU_WRITEMASK)((color ? GPU_WRITE_COLOR : 0) | (depth ? GPU_WRITE_DEPTH : 0)));
     C3D_DepthMap(true, -1.0f, 0.0f);
     float tx, ty, tw, th;
-    efb_to_target_rect(x, y, w, h, &tx, &ty, &tw, &th);
+    efb_to_target_rect(fx, y, fw, h, &tx, &ty, &tw, &th);
     C3D_SetViewport((u32)tx, (u32)ty, (u32)tw, (u32)th);
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     float z = -(float)(depth24 & 0xFFFFFF) / 16777215.0f; /* depth = -z */
@@ -2914,9 +2928,10 @@ static void present_to(C3D_RenderTarget* screen, int cap) {
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
     C3D_SetViewport(0, 0, 240, 400);
-    if (s_efbpack) {
+    if (s_efbpack && s_wide_pad == 0.0f) {
         /* the same quad and texel coordinates as efbpack=0, written only over the picture (screen rows 48..351
-         * show EFB rows 96..703); the bars stay as the screen target was cleared (black, as the EFB's bar rows) */
+         * show EFB rows 96..703); the bars stay as the screen target was cleared (black, as the EFB's bar rows).
+         * The wide modes allocate and show the whole region. */
         const float fr = 400.0f / (float)REGION_H; /* target rows -> screen rows */
         C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, (u32)(((float)REGION_H - (EFB_X_OFFSET + 608) * s_nk_x) * fr), 240,
                        (u32)(((float)REGION_H - EFB_X_OFFSET * s_nk_x) * fr));
@@ -8861,6 +8876,7 @@ ns_done:
     }
     if (r->shot) {
         capture_efb(r, r->shot_path);
+        stereo_shot(r->shot_path, stereo); /* the screen too: eyes in stereo, .M.ppm with switch scrshot (wide modes) */
         r->shot = 0;
     }
 }
@@ -9535,20 +9551,32 @@ void plat_gpu_init(void) {
     s_merge = plat_switch_int("gxmerge", 1) != 0;
     s_copy_full = plat_switch_int("copyfull", 1) != 0;
     s_efb608 = plat_switch_int("efb608", 0) != 0;
-    s_efbnative = plat_switch_int("efbnative", 0);
-    if (s_efbnative < 0 || s_efbnative > 2 || (s_efbnative && s_efb608)) {
-        if (s_efbnative) {
-            PLOG_W("efbnative=%d: off (efb608 is set)", s_efbnative);
-        }
-        s_efbnative = 0;
+    /* the switch resmode wins over the option (test tools pin resmode=0) */
+    s_resmode = plat_switch_int("resmode", -1);
+    if (s_resmode < 0) {
+        s_resmode = plat_opt_get(PLAT_OPT_KEY_RESMODE, PLAT_OPT_RES_GC);
     }
-    s_nk_x = s_efbnative == 1 ? 0.5f : 1.0f; /* EFB x, the target's rows */
-    s_nk_y = s_efbnative ? 0.5f : 1.0f;      /* EFB y, the target's columns */
+    if (s_resmode < 0 || s_resmode > 3 || (s_resmode && s_efb608)) {
+        if (s_resmode) {
+            PLOG_W("resmode=%d: GC Native (%s)", s_resmode, s_efb608 ? "efb608 is set" : "out of range");
+        }
+        s_resmode = PLAT_OPT_RES_GC;
+    }
+    const int half = s_resmode == PLAT_OPT_RES_3DS || s_resmode == PLAT_OPT_RES_3DS_WIDE;
+    const int wide = s_resmode == PLAT_OPT_RES_GC_WIDE || s_resmode == PLAT_OPT_RES_3DS_WIDE;
+    s_wide_pad = wide ? 96.0f : 0.0f;
+    s_nk_x = half ? 0.5f : 1.0f; /* EFB x, the target's rows */
+    s_nk_y = half ? 0.5f : 1.0f; /* EFB y, the target's columns */
     s_target_w = (int)(512 * s_nk_y);
     s_region_w = (int)(480 * s_nk_y);
     s_view_h = s_efb608 ? 1024 : (int)(1024 * s_nk_x);
-    s_win_y0 = (int)((96 * s_nk_x - 1) / 8) * 8;
-    s_win_y1 = ((int)(704 * s_nk_x + 1 + 7) / 8) * 8;
+    if (wide) { /* the whole region: EFB x -96..703 */
+        s_win_y0 = 0;
+        s_win_y1 = (int)(800 * s_nk_x);
+    } else {
+        s_win_y0 = (int)((96 * s_nk_x - 1) / 8) * 8;
+        s_win_y1 = ((int)(704 * s_nk_x + 1 + 7) / 8) * 8;
+    }
     s_target_h = s_efb608 ? 608 : (int)(1024 * s_nk_x);
     s_region_h = s_efb608 ? 608 : (int)(800 * s_nk_x);
     s_efb_xoff = s_efb608 ? 0 : 96;
@@ -9620,7 +9648,8 @@ void plat_gpu_init(void) {
     s_efb_tex.param = GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
                       GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
     StereoInit si = {s_efb, s_screen, &s_attr, 0, 0, SCREEN_TRANSFER_FLAGS, efb_point, TARGET_H, REGION_H,
-                     (int)s_win_m0, (int)s_win_rows, s_depth24, TARGET_W, VIEW_H, REGION_W};
+                     (int)s_win_m0, (int)s_win_rows, s_depth24, TARGET_W, VIEW_H, REGION_W,
+                     -s_wide_pad, 608.0f + 2.0f * s_wide_pad};
 
     s_dvlb = DVLB_ParseFile((u32*)gx_shbin, gx_shbin_size);
     shaderProgramInit(&s_prog);
@@ -9909,10 +9938,16 @@ void plat_gpu_init(void) {
     }
     PLOG_I("gpu: EFB %dx%d (rotated), render thread %s %d, rot %d, draw merge %d", TARGET_W, TARGET_H,
            s_threaded ? "on core" : "off", core, s_rot, s_merge);
+    static const char* const k_res_names[] = {"GC Native", "GC Wide", "3DS Native", "3DS Wide"};
+    PLOG_I("gpu: resmode=%d (%s): game EFB 608x480 rendered at %dx%d, %d EFB columns added on each side", s_resmode,
+           k_res_names[s_resmode], (int)((608 + 2 * s_wide_pad) * s_nk_x), (int)(480 * s_nk_y), (int)s_wide_pad);
     if (plat_switch_has("gputest")) {
         gpu_selftest();
     }
 }
+
+int plat_gpu_resmode(void) { return s_resmode; }
+float plat_gpu_wide_pad(void) { return s_wide_pad; }
 
 /* Debug mode (plat_linstat_log): what the record vertex arenas (2 x ARENA_VERTICES) held, since the last call. */
 void plat_gpu_arena_log(void) {

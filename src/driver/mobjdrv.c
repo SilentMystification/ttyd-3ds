@@ -2,6 +2,7 @@
 // their update, hit checks and drawing.
 #ifdef TARGET_PORT
 #include "port_disc_data.h"
+#include "port3ds/widescreen.h"
 #endif
 #include "driver/mobjdrv.h"
 #include "driver/mapdrv.h"
@@ -963,7 +964,13 @@ void mobjMain(void) {
         if (!(entry->flags & MOBJ_FLAG_NO_CULL)) {
             PSMTXMultVec(camGetPtr(CAMERA_3D)->view, &entry->position, &camPos);
             PSMTX44MultVec(camGetPtr(CAMERA_3D)->projection, &camPos, &camPos);
+#ifdef TARGET_PORT
+            // draw-only test (what follows is the blink test and the dispEntry calls): the wide resolution modes
+            // keep its margin around the wider picture (port3ds/widescreen.h)
+            if (__fabs(camPos.x) > 1.5 * port_wide_scale() || __fabs(camPos.y) > 1.5 || __fabs(camPos.z) > 1.0) {
+#else
             if (__fabs(camPos.x) > 1.5 || __fabs(camPos.y) > 1.5 || __fabs(camPos.z) > 1.0) {
+#endif
                 continue;
             }
         }

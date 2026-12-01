@@ -142,13 +142,23 @@ typedef struct {
      * compares ids; 0 means unknown, and the back end hashes the LUT. */
     uint32_t fog_lut_id;
     float fog_lut[129];          /* PICA fog LUT input: f(z) for z = 0..128/128 (window depth) */
-    uint16_t scissor_x0, scissor_y0, scissor_x1, scissor_y1; /* EFB pixels, end exclusive */
+    /* EFB pixels, end exclusive; x may be negative (to -plat_gpu_wide_pad()) and pass the EFB width in the wide modes */
+    int16_t scissor_x0, scissor_y0, scissor_x1, scissor_y1;
     float viewport_x, viewport_y, viewport_w, viewport_h;   /* EFB pixels */
     float depth_near, depth_far;                              /* GX window depth range 0..1 */
 } PlatGpuState;
 
 /* ---- Frame record ---- */
 void plat_gpu_init(void);
+/* The resolution mode in force (PLAT_OPT_RES_*, plat/options.h; fixed at boot). */
+int plat_gpu_resmode(void);
+/* Wide resolution modes: EFB pixels the picture extends past each side of the game's EFB (96 for a 608-wide EFB on
+ * the 400x240 top screen), else 0. Fixed at boot (plat_gpu_init). The GX layer widens full-width 3D viewports by it;
+ * game code may draw 2D into it through a viewport that reaches outside the EFB. */
+float plat_gpu_wide_pad(void);
+/* The game EFB width the shown region is centred on (608 for TTYD): a viewport or scissor of this width from x 0 is
+ * "full width". */
+#define PLAT_GPU_GAME_EFB_W 608
 /* Starts recording a frame; returns 0 when the render thread is still busy
  * with the frame before the previous one (the caller waits). */
 void plat_gpu_frame_begin(void);

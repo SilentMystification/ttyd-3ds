@@ -6,7 +6,8 @@
  * Pages (the tabs between the platform's Settings and Debug tabs): Cheats (cheats_ttyd.c, switches stored in
  * cheats.txt), Controls (GameCube button
  * remap, C-stick source), Display (3D, bottom screen HUD, texture filter, quality), Sound
- * (master volume), Performance (quality: stored only, and the HUD again). The PAL game language
+ * (master volume), Performance (quality: stored only, and the HUD again). The resolution mode goes on the platform's
+ * Settings tab (the general tab) and on Display; it applies after Reboot Game. The PAL game language
  * (os_region.c reads it at start-up) and "Import .gci save" go on the platform's Settings tab. Debug mode, the reboot and the exits
  * are the platform's own rows (plat/menu.c).
  *
@@ -66,6 +67,11 @@ static const char* const k_onoff_names[] = {"off", "on", NULL};
 static const char* const k_hud_names[] = {"off", "FPS only", "full", NULL};
 static const char* const k_texfilter_names[] = {"game", "linear", "mip", "nearest", NULL};
 static const char* const k_quality_names[] = {"auto", "high", "fast", NULL};
+/* Index = PLAT_OPT_RES_* (plat/options.h); the platform reads it at boot (plat_gpu_init). */
+static const char* const k_res_names[] = {"GC Native", "GC Wide", "3DS Native", "3DS Wide", NULL};
+#define RES_HELP                                                                                                  \
+    "GC Native: 608x480, 4:3. GC Wide: 800x480, wider view. 3DS Native: 304x240, 4:3, faster. 3DS Wide: 400x240, " \
+    "wider view, faster. Applies after Reboot Game."
 #ifdef VERSION_G8MP01
 /* 0: the 3DS system language (os_region.c), 1..5: OS_LANG_ENGLISH..OS_LANG_ITALIAN + 1 */
 static const char* const k_lang_names[] = {"System", "English", "Deutsch", "Francais", "Espanol", "Italiano", NULL};
@@ -108,6 +114,11 @@ static const PlatOptItem k_items[] = {
     /* Quality and the HUD again (the same keys and values as on Display): they decide the frame rate too. */
     {PLAT_OPT_KEY_QUALITY, "Quality mode", PLAT_OPT_CHOICE, PAGE_PERF, PLAT_OPT_QUALITY_AUTO, 0, 0, 0, k_quality_names, NULL, NULL, NULL},
     {PLAT_OPT_KEY_HUD, "FPS / perf HUD", PLAT_OPT_CHOICE, PAGE_PERF, PLAT_OPT_HUD_FULL, 0, 0, 0, k_hud_names, NULL, NULL, NULL},
+    /* the general tab (the platform's Settings tab), and Display */
+    {PLAT_OPT_KEY_RESMODE, "Resolution", PLAT_OPT_CHOICE, PLAT_OPT_PAGE_SETTINGS, PLAT_OPT_RES_GC, 0, 0, 0, k_res_names,
+     NULL, RES_HELP, NULL},
+    {PLAT_OPT_KEY_RESMODE, "Resolution", PLAT_OPT_CHOICE, PAGE_DISPLAY, PLAT_OPT_RES_GC, 0, 0, 0, k_res_names, NULL,
+     RES_HELP, NULL},
     /* Cheats (cheats_ttyd.c): the switches live in cheats.txt (not options.txt, never in the save), all off. */
     CHEAT_SW("cheat_hp", "Infinite HP", "Mario's and the partners' HP stay full, in the field and in battle."),
     CHEAT_SW("cheat_fp", "Infinite FP", "Mario's FP stays full."),

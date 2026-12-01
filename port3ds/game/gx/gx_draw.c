@@ -647,10 +647,20 @@ static void build_sci(PlatGpuState* st) { /* scissor and viewport */
     if (y0 < 0) y0 = 0;
     if (x1 > GXW.efb_w) x1 = GXW.efb_w;
     if (y1 > GXW.efb_h) y1 = GXW.efb_h;
-    st->scissor_x0 = (u16)x0;
-    st->scissor_y0 = (u16)y0;
-    st->scissor_x1 = (u16)(x1 > x0 ? x1 : x0);
-    st->scissor_y1 = (u16)(y1 > y0 ? y1 : y0);
+    if (__builtin_expect(GXW.wide != 0, 0) && x0 == 0 && x1 >= PLAT_GPU_GAME_EFB_W) {
+        /* wide resolution modes, a widened 3D viewport (gx_wide_update): a full-width scissor covers the added
+         * columns too (the viewport's extent) */
+        x0 = (s32)GXW.vp[0];
+        x1 = (s32)(GXW.vp[0] + GXW.vp[2]);
+        if (x0 > 0) x0 = 0;
+        if (x0 < -1024) x0 = -1024; /* the back end clamps to the shown region */
+        if (x1 < PLAT_GPU_GAME_EFB_W) x1 = PLAT_GPU_GAME_EFB_W;
+        if (x1 > 2048) x1 = 2048;
+    }
+    st->scissor_x0 = (s16)x0;
+    st->scissor_y0 = (s16)y0;
+    st->scissor_x1 = (s16)(x1 > x0 ? x1 : x0);
+    st->scissor_y1 = (s16)(y1 > y0 ? y1 : y0);
     st->viewport_x = GXW.vp[0];
     st->viewport_y = GXW.vp[1];
     st->viewport_w = GXW.vp[2];
@@ -1380,8 +1390,14 @@ static inline __attribute__((always_inline)) void xf_position(const GxVertex* v,
     o->front = cw > 0.0f;
     o->bad = pica_bad(cx) | pica_bad(cy) | pica_bad(cz) | pica_bad(cw);
     if (o->front) {
-        o->wx = GXW.vp[0] + GXW.vp[2] * 0.5f * (1.0f + cx / cw);
-        o->wy = GXW.vp[1] + GXW.vp[3] * 0.5f * (1.0f - cy / cw);
+        /* the window position in the game's terms (bounding box, line widths, area tests): the game's projection
+         * and viewport (wide resolution modes widen only proj and vp; proj_g == proj and vp_g == vp otherwise) */
+        f32 gcx = cx;
+        if (__builtin_expect(GXW.wide != 0, 0)) {
+            gcx = GXW.proj_g[1] * p[0] + GXW.proj_g[2] * p[2]; /* GXW.wide: perspective */
+        }
+        o->wx = GXW.vp_g[0] + GXW.vp_g[2] * 0.5f * (1.0f + gcx / cw);
+        o->wy = GXW.vp_g[1] + GXW.vp_g[3] * 0.5f * (1.0f - cy / cw);
     } else {
         o->wx = o->wy = 0;
     }

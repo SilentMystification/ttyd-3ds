@@ -14,6 +14,7 @@ extern const char* const port_gt_name2[GT2_NSLOT];
 int port_abl_on = -1;
 int port_abl_gxw;  /* ablate=gxwords: the GX words side returns early (docs/PORT_3DS_CORESPLIT.md, S1) */
 int port_abl_nmapw; /* ablate=nmapw (1) / nmapwc (3): warm native-part batch opens skip ens/vsh/rows (and the class marks) */
+int port_abl_shvol; /* ablate=shvol (1: no volume passes) / shvols (2: list calls only, no setters) */
 int port_abl_pose; /* ablate=poseeval: animPoseMain does nothing inside the camDraw window */
 int port_abl_nmapgx; /* ablate=nmapfmt / nmapdyn / nmapgx: nmap parts that fall back to GX for `format` (1) / `dyn` (2) are not drawn */
 static u64 s_gt;
@@ -52,6 +53,12 @@ int port_abl_probe(void) {
             hit = 1;
         } else if (strcmp(tok, "nmapwc") == 0) {
             port_abl_nmapw |= 3;
+            hit = 1;
+        } else if (strcmp(tok, "shvol") == 0) {
+            port_abl_shvol |= 1;
+            hit = 1;
+        } else if (strcmp(tok, "shvols") == 0) {
+            port_abl_shvol |= 2;
             hit = 1;
         } else if (strcmp(tok, "poseeval") == 0) {
             port_abl_pose = hit = 1;

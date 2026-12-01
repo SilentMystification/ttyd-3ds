@@ -1033,3 +1033,59 @@ for a part to be known without a rebuild: the prebuilt-words cache of S9 (key: p
 id), with its own replay cost and a block id that is stable across frames (ids are new on every change today). That is
 the design step S9 named; it is not a class-keyed skip. Gates not run (no code path changed when the ablation is off).
 Core 2 stays at 16.5-19 ms in the field.
+
+## S11 result (2026-12-02): shadow volumes as one event (branch `cs_s11`, switch `gxmacro`)
+
+Branch `cs_s11` from `port3ds`. Built: switch `gxmacro=1` (TEMPORARY, default 0, ledger row in PORT_3DS_SWITCHES.md; needs
+gxsplit and nmap=1). Azahar only; the console decides.
+
+**Bound first (Debug `ablate=shvol`: the volume passes of `cylinderShadowDraw` left out; `shvols`: setters left out, list
+calls kept). LTO, B + gxsplit=1, `gx_perf_ab --repeat 2`, windows 121-241, ms (A / ablated):**
+
+| Scene | core-0 busy shvol | core-2 dec shvol | busy shvols | dec shvols |
+|---|---|---|---|---|
+| gor_01 | 23.3 / 17.9 (5.4) | 20.8 / 16.0 (4.8) | 25.3 / 26.4 (noise) | 22.1 / 21.8 (0.3) |
+| pik_00 | 21.2 / 20.3 (0.9) | 16.6 / 15.6 (1.0) | 21.2 / 21.1 | 16.6 / 16.2 (0.4) |
+
+Above 0.5 ms, so built. The setters cost nothing on core 0 (gxfifo fast path); the cost is the list calls. gxbprof and the
+`gxsplit` line (gor_01, A): the shadow lists are not cache hits. 162 vertex events per frame (the game side decodes the
+list into a GxVertex array and copies it into the ring, 437 KB of the 635 KB per frame, which is more than the 512 KB
+ring), 63 `w_hit` events, 57 state events.
+
+**What was built.** `port3ds/include/port3ds/gx_macro.h` (game-agnostic), `gx_split.c` (`gx_macro_*`, `w_macro`),
+`gx_ret.c` (`gx_ret_state_delta`), `src/driver/shadowdrv.c` under TARGET_PORT (`cylinderShadowDraw`: the three passes'
+constant setters as bake functions, the variant of each shadow, play or record). A macro is three passes; the constant state
+of each is baked once (the nmap bake), the inputs are the matrix, TEV colour 0 and material colour 0. The first shadow of
+each of the 7 shapes (variants: cube, no decay, skipped, decay with or without inner and outer top) in a loop of
+`cylinderShadowDraw` is drawn the old way and its ring entries are recorded (state events replaced by pass markers). Every
+other shadow writes one call event (matrix, two colours, macro, template). gxback applies each pass's state to its copy
+(delta compare and store, dirty classes and version bumps as `gx_ret_apply`: once per changed pass) and decodes the
+recorded events between them. The game side applies the same states to `gx` with no marks and no dirty bits and sets the
+versions of the last state event; the next state event finds nothing. Not recorded or played (old way): offscreen camera,
+display list recording, bbox, gxsplit off, a sync / by-reference / direct-route event inside the recording, a bake refused.
+The batch open at the end of a shadow is closed at the start of the next one (the next list call would do it).
+
+**A/B (LTO non-retail, B + gxsplit=1 against + gxmacro=1, `--repeat 2`, ms):**
+
+| Scene | core-0 busy | core-2 dec |
+|---|---|---|
+| gor_01 | 23.2 / 18.2 (-5.0) | 20.8 / 18.7 (-2.1) |
+| pik_00 | 21.1 / 20.5 (-0.6) | 16.6 / 16.6 (0) |
+| battle | 22.8 / 22.8 (0; few shadows) | 25.6 / 25.5 |
+
+Host loaded (A of gor_01 was 25.3 in another run): read the deltas. gxbprof=60 gor_01 (net us per frame, B -> macro):
+sum 17474 -> 15747; `verts` 3089 us / 162 calls gone (the replayed draws are charged to `rows`, `emit` and the macro's
+function: rows 1057 -> 1700, emit 2895 -> 3289, fn `w_macro` 367 us / 17 per frame); `w_hit` 63 -> 21 per frame; events per
+frame 1712 -> 1475; ring bytes 635 KB -> 178 KB; ring-full waits 3 -> 0 per frame; 17-18 plays and 2 recordings per frame.
+Core 2 gains 2 ms because the ring copy and the game-side decode of the vertex arrays go; the draws themselves still run
+there.
+
+**Gates (dev build, Azahar):** determ B+gxsplit=1 against + gxmacro=1: gor_01 6/6, pik_00 6/6, battle 6/6 identical (shots
+185-190). `gxsplit=3` with gxmacro=1, to frame 541: gor_01 305629 checks, pik_00 493541 checks, mismatches 1 in each, the same
+single mismatch the base build shows without gxmacro (frame 1, state byte 4958, before any shadow; checked on the same build
+with gxmacro off); the macro adds none. The GameCube build: the `src/` change is all under `#ifdef TARGET_PORT` (not
+built here: no disc images in the worktree). Words are identical in steady state by construction (the same events,
+replayed); the check is the picture (determ) and the state compare. Not done: gxdump / GPU command diff.
+
+**Not reached.** gor_01 core 0 on the console was 32-38 ms: about 5 Azahar ms is 2 ms console at the 2.4 ratio, so core 0
+stays above 33 ms from this cut alone; core 2 gains about 2 Azahar ms.

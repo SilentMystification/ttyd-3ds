@@ -17,6 +17,10 @@
 #include <string.h>
 #include "driver/mobjdrv.h"
 #include "eff/eff_n64.h"
+#ifdef TARGET_PORT
+#include "port3ds/gamepar.h"
+#include "port3ds/gx_macro.h"
+#endif
 
 static void shadowCharShadowDisp_Collision(CameraId cameraId, void* param);
 static void shadowCharShadowDisp_Projection(CameraId cameraId, void* param);
@@ -1406,6 +1410,107 @@ static inline void shadowSetMatZero(void) {
     GXSetChanMatColor(GX_COLOR0A0, (GXColor){0, 0, 0, 0});
 }
 
+#ifdef TARGET_PORT
+/*
+ * 3DS port (switch gxmacro, docs/PORT_3DS_CORESPLIT.md S11): the three passes of one shadow volume as one GX macro event.
+ * A volume's GX calls are three passes of constant state (the functions below, baked once) with three inputs (the
+ * matrix, the TEV colour, the material colour of the last pass) and the list calls of its shape; which lists it calls
+ * depends on the shadow (the variants). The first shadow of a variant in a loop is drawn the old way and recorded; the
+ * others are one event each. The calls below are the same as the ones in cylinderShadowDraw, so the state they bake is
+ * the state the old way leaves.
+ */
+enum { SHV_CUBE, SHV_NODECAY, SHV_SKIP, SHV_D00, SHV_D01, SHV_D10, SHV_D11, SHV_N };
+static GxMacro shadowMacro[SHV_N];
+static int shadowMacroReady;
+
+static void shvPass0(void* arg) {
+    GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+    GXSetCullMode(GX_CULL_BACK);
+    GXSetBlendMode(GX_BM_BLEND, GX_BL_ONE, GX_BL_ONE, GX_LO_CLEAR);
+    GXSetBlendMode(GX_BM_LOGIC, GX_BL_ONE, GX_BL_ONE, GX_LO_OR);
+    GXSetAlphaUpdate(GX_TRUE);
+    GXSetColorUpdate(GX_FALSE);
+    GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT_NULL, GX_DF_CLAMP, GX_AF_NONE);
+    if (arg != NULL) {
+        GXSetArray(GX_VA_CLR0, arg, 4);
+    }
+}
+
+static void shvPass1(void* arg) {
+    GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
+    GXSetCullMode(GX_CULL_FRONT);
+    GXSetBlendMode(GX_BM_NONE, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+    GXSetAlphaUpdate(GX_TRUE);
+    GXSetColorUpdate(GX_FALSE);
+    shadowSetMatZero();
+    GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_REG, GX_LIGHT_NULL, GX_DF_CLAMP, GX_AF_NONE);
+    if (arg != NULL) {
+        GXSetArray(GX_VA_CLR0, arg, 4);
+    }
+}
+
+static void shvPass2(void* arg) {
+    GXSetCullMode(GX_CULL_BACK);
+    GXSetBlendMode(GX_BM_BLEND, GX_BL_DSTALPHA, GX_BL_INVDSTALPHA, GX_LO_CLEAR);
+    GXSetAlphaUpdate(GX_FALSE);
+    GXSetColorUpdate(GX_TRUE);
+    if (arg != NULL) {
+        GXSetArray(GX_VA_CLR0, arg, 4);
+    }
+}
+
+static void shvInit(void) {
+    void* const arg[SHV_N] = {color_tbl_cube, color_tbl_nodecay, NULL, color_tbl, color_tbl, color_tbl, color_tbl};
+    int v;
+
+    for (v = 0; v < SHV_N; v++) {
+        GxMacro* m = &shadowMacro[v];
+        m->arg = arg[v];
+#if VERSION >= VERSION_JP
+        m->pass[0] = (GxMacroPass){shvPass0, GXM_POSMTX0 | GXM_TEVREG0};
+#else
+        m->pass[0] = (GxMacroPass){shvPass0, GXM_POSMTX0};
+#endif
+        m->pass[1] = (GxMacroPass){shvPass1, 0};
+        m->pass[2] = (GxMacroPass){shvPass2, GXM_MATCOL0};
+    }
+    shadowMacroReady = 1;
+}
+
+/* The shape cylinder() and shadowDrawVolume() draw for this shadow, as the lists it calls (the same tests, the same
+ * arithmetic). */
+static int shvVariant(const ShadowEntry* entry) {
+    f32 inner, a, b;
+    u8 alpha;
+
+    if (entry->type == 1) {
+        return SHV_CUBE;
+    }
+    if (entry->flags & SHADOW_FLAG_NO_DECAY) {
+        return SHV_NODECAY;
+    }
+    inner = 1.0f - entry->decay2;
+    a = (cswp->color.a * entry->volume) / 255.0f;
+    b = a * entry->decay;
+    if (inner < 0.0f) {
+        inner = 0.0f;
+    } else if (inner > 1.0f) {
+        inner = 1.0f;
+    }
+    if (a <= 0.0f) {
+        return SHV_SKIP;
+    }
+    if (b <= 0.0f) {
+        b = 0.0f;
+    }
+    if (b >= 1.0f) {
+        b = 1.0f;
+    }
+    alpha = 255.0f * b;
+    return SHV_D00 + (inner != 0.0f ? 2 : 0) + ((inner != 1.0f && alpha) ? 1 : 0);
+}
+#endif
+
 /**
  * Draws the cylinder (mode 2, the default) character shadows:
  * each volume darkens the ground it passes through, and its screen area goes to the shadow's offscreen region.
@@ -1417,6 +1522,17 @@ static void cylinderShadowDraw(CameraId cameraId, void* param) {
     Mtx m;
     u16 left, top, right, bottom;
 
+#ifdef TARGET_PORT
+    GxMacro* shvRec;
+    int shvUse = gx_macro_enabled();
+
+    if (shvUse) {
+        if (!shadowMacroReady) {
+            shvInit();
+        }
+        gx_macro_loop();
+    }
+#endif
     view = camGetCurPtr()->view;
     for (i = 0; i < cswp->numEntries; i++, entry++) {
         if (!entry->size)
@@ -1427,11 +1543,42 @@ static void cylinderShadowDraw(CameraId cameraId, void* param) {
             continue;
         if (entry->camId != cameraId)
             continue;
+#ifdef TARGET_PORT
+        if (__builtin_expect(port_abl_shvol != 0, 0)) {
+            if (port_abl_shvol & 1) {
+                continue; /* ablate=shvol: no volume passes (measurement only) */
+            }
+            shadowDrawVolume(entry); /* ablate=shvols: the three passes' list calls only, no setters */
+            shadowDrawVolume(entry);
+            shadowDrawVolume(entry);
+            continue;
+        }
+#endif
         if (cameraId == CAMERA_OFFSCREEN2) {
             sysWaitDrawSync();
             GXClearBoundingBox();
         }
         PSMTXConcat(view, entry->mtx, m);
+#ifdef TARGET_PORT
+        shvRec = NULL;
+        if (shvUse && cameraId != CAMERA_OFFSCREEN2) {
+            GxMacro* sm = &shadowMacro[shvVariant(entry)];
+            GxMacroIn in = {(const f32*)m,
+#if VERSION >= VERSION_JP
+                            {0, 0, 0, entry->alpha},
+#else
+                            {0, 0, 0, 0},
+#endif
+                            {cswp->color.r, cswp->color.g, cswp->color.b, cswp->color.a}};
+            if (gx_macro_play(sm, &in)) {
+                continue;
+            }
+            if (gx_macro_rec_begin(sm)) {
+                shvRec = sm;
+                gx_macro_pass(shvRec, 0);
+            }
+        }
+#endif
         GXLoadPosMtxImm(m, GX_PNMTX0);
 #if VERSION >= VERSION_JP
         shadowSetTev(entry->alpha);
@@ -1444,6 +1591,11 @@ static void cylinderShadowDraw(CameraId cameraId, void* param) {
         GXSetColorUpdate(GX_FALSE);
         GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT_NULL, GX_DF_CLAMP, GX_AF_NONE);
         shadowDrawVolume(entry);
+#ifdef TARGET_PORT
+        if (shvRec != NULL) {
+            gx_macro_pass(shvRec, 1);
+        }
+#endif
         GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
         GXSetCullMode(GX_CULL_FRONT);
         GXSetBlendMode(GX_BM_NONE, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
@@ -1452,12 +1604,22 @@ static void cylinderShadowDraw(CameraId cameraId, void* param) {
         shadowSetMatZero();
         GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_REG, GX_LIGHT_NULL, GX_DF_CLAMP, GX_AF_NONE);
         shadowDrawVolume(entry);
+#ifdef TARGET_PORT
+        if (shvRec != NULL) {
+            gx_macro_pass(shvRec, 2);
+        }
+#endif
         GXSetCullMode(GX_CULL_BACK);
         GXSetBlendMode(GX_BM_BLEND, GX_BL_DSTALPHA, GX_BL_INVDSTALPHA, GX_LO_CLEAR);
         GXSetAlphaUpdate(GX_FALSE);
         GXSetColorUpdate(GX_TRUE);
         shadowSetMat();
         shadowDrawVolume(entry);
+#ifdef TARGET_PORT
+        if (shvRec != NULL) {
+            gx_macro_rec_end(shvRec);
+        }
+#endif
         if (cameraId == CAMERA_OFFSCREEN2) {
             sysWaitDrawSync();
             GXReadBoundingBox(&left, &top, &right, &bottom);

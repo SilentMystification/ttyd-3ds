@@ -130,7 +130,9 @@ void gx_perf_frame(void) {
         gx_perf_on = s_every > 0;
     }
     s_frame_no++;
-    gx_dlcache_frame();
+    if (!gx_split_thr) {
+        gx_dlcache_frame(); /* gxsplit=1: the game thread runs it after the frame end's wait (gx_split_copy_disp) */
+    }
     if (!gx_perf_on) {
         return;
     }

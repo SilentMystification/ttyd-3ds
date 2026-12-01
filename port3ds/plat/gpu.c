@@ -1021,7 +1021,8 @@ static int plat_linfail(int kind) {
 }
 
 void* plat_gpu_stream_alloc(uint32_t bytes) {
-    PLAT_OWNER("plat_gpu_stream_alloc");
+    /* any thread: s_stream_lock (reap), the linear heap's lock (port_linstat.c); gxsplit=1 calls it from the game thread
+     * (dlcache streams) and gxback (immediate chunks) */
     stream_reap(0);
     if (plat_linfail(0)) {
         return NULL;
@@ -1125,24 +1126,33 @@ static void stream_flush_dirty(void) {
  * the record; 0 flushes on the recording thread at submit, as before. */
 static int s_flush_on_render = 1;
 
+/* gxsplit=1: the game thread commits ranges too (dlcache stream builds and batch index copies), the record writer
+ * takes them: both under this lock (rare and short; an uncontended LightLock is no system call). */
+static LightLock s_dirty_lock = 1;
+
 static void stream_take_dirty(Record* r) {
     r->ndirty = 0;
+    LightLock_Lock(&s_dirty_lock);
     if (!s_flush_on_render || !s_threaded) {
         stream_flush_dirty();
+        LightLock_Unlock(&s_dirty_lock);
         return;
     }
     memcpy(r->dirty, s_dirty, s_ndirty * sizeof(s_dirty[0]));
     r->ndirty = s_ndirty;
     s_ndirty = 0;
+    LightLock_Unlock(&s_dirty_lock);
 }
 
+/* Any thread (s_dirty_lock; gxsplit=1 commits from the game thread and from gxback). */
 void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
-    PLAT_OWNER("plat_gpu_stream_commit");
     uintptr_t lo = (uintptr_t)p, hi = lo + bytes;
+    LightLock_Lock(&s_dirty_lock);
     for (u32 i = 0; i < s_ndirty; i++) {
         if (lo <= s_dirty[i].hi && hi >= s_dirty[i].lo) {
             s_dirty[i].lo = lo < s_dirty[i].lo ? lo : s_dirty[i].lo;
             s_dirty[i].hi = hi > s_dirty[i].hi ? hi : s_dirty[i].hi;
+            LightLock_Unlock(&s_dirty_lock);
             return;
         }
     }
@@ -1152,6 +1162,7 @@ void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
     s_dirty[s_ndirty].lo = lo;
     s_dirty[s_ndirty].hi = hi;
     s_ndirty++;
+    LightLock_Unlock(&s_dirty_lock);
 }
 
 /* Frees a stream block at once. The caller owns the proof that no frame in flight reads it (gx_vsh.c: the block held

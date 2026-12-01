@@ -43,7 +43,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-from gx_perf_ab import LINE, RENDER, SCENES, TEN  # noqa: E402  (the scene switches and the log formats, one copy)
+from gx_perf_ab import LINE, RENDER, SCENES, SPLIT, TEN  # noqa: E402  (the scene switches and the log formats, one copy)
 
 DEVUPDATE = ROOT / "libs/ctr-devkit/devupdate/devupdate.py"
 RUN_HW = HERE / "run_hw.py"
@@ -101,6 +101,10 @@ CONFIGS["E2"] = "efbpack=2"
 CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
 CONFIGS["vshk120"] = "gxvshk=120"  # item 1.3: the stream hysteresis 90 frames later
 CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
+# core split S6 (docs/PORT_3DS_CORESPLIT.md, switch gxsplit): SP against B. B is the best native config (the "best" of
+# console_session/next.json); SP moves the GX words side to the gxback thread on core 2 (the split line: core-2 ms)
+CONFIGS["B"] = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
+CONFIGS["SP"] = CONFIGS["B"] + " gxsplit=1"
 # efbnative A/B (docs/PORT_3DS_SWITCHES.md, switch efbnative): the EFB rendered at 304x240 (EN1) or 608x240 (EN2) instead
 # of 608x480; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit; docs/PORT_3DS_60FPS_PATH.md, "B")
 CONFIGS["EN1"] = "efbnative=1"
@@ -218,11 +222,17 @@ def parse(text, run_id, first, count, after_warp=None):
             continue
         v = [int(x) for x in m.groups()[2:]]  # frame busy fences idle translator copydisp render
         render = v[6]
+        split = None
         for nxt in lines[i + 1:i + 3]:
             rm = RENDER.search(nxt)
             if rm:
                 render = int(rm.group(1)) - int(rm.group(2))  # minus the vblank wait
+            sm = SPLIT.search(nxt)
+            if sm:
+                split = sm  # gxsplit=1: the decode thread's busy time on core 2, the game thread's sleeps
         row = {"end": int(m.group(2)), "frame": v[0] / 1000.0, "busy": v[1] / 1000.0, "render": render / 1000.0}
+        if split is not None:
+            row.update(dec=int(split.group(2)) / 1000.0, swait=int(split.group(3)) / 1000.0)
         if warp is not None:
             row["warp"] = warp
         if pace:
@@ -293,12 +303,13 @@ def run_one(args, scene, cfg, last_frame, first):
 def table(results, configs, scenes):
     out = ["| scene | config | frame ms | core-0 busy ms | work ms | wait ms | gpu ms | render ms | frame min-max | windows | "
            "shown/60 vb | repeats | dropped | latency ms (max) | pace gpu ms | game wake ms (max) | game late >1 ms/60 | "
-           "render wake ms (max) | render late >1 ms/60 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "render wake ms (max) | render late >1 ms/60 | split core-2 ms (game wait) |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for scene in scenes:
         for cfg in configs:
             res = results.get(f"{scene}/{cfg}")
             if not res or not res.get("rows"):
-                out.append(f"| {scene} | {cfg} | - | - | - | - | - | - | - | {res['note'] if res else 'not run'} | | | | | | | | |")
+                out.append(f"| {scene} | {cfg} | - | - | - | - | - | - | - | {res['note'] if res else 'not run'} | | | | | | | | | |")
                 continue
             rows = res["rows"]
             fr = [r["frame"] for r in rows]
@@ -313,8 +324,10 @@ def table(results, configs, scenes):
                      if wk else " | - | - | - | -")
             wr = [r for r in rows if "work" in r]
             new = " | ".join(f"{mean(wr, k):.1f}" for k in ("work", "wait", "gpu")) if wr else "- | - | -"
+            sp = [r for r in rows if "dec" in r]
+            spl = f"{mean(sp, 'dec'):.1f} ({mean(sp, 'swait'):.1f})" if sp else "-"
             out.append(f"| {scene} | {cfg} | {mean(rows, 'frame'):.1f} | {mean(rows, 'busy'):.1f} | {new} | "
-                       f"{mean(rows, 'render'):.1f} | {min(fr):.1f}-{max(fr):.1f} | {len(rows)} | {pace} |")
+                       f"{mean(rows, 'render'):.1f} | {min(fr):.1f}-{max(fr):.1f} | {len(rows)} | {pace} | {spl} |")
     return "\n".join(out)
 
 

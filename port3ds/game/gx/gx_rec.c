@@ -1812,6 +1812,14 @@ void gx_rec_fence(int why) {
     }
 }
 
+/* gxsplit=1 (gx_split.c): a fence's wait, counted as the translator's fences are (busy = frame - idle - fences) */
+void gx_rec_fence_add(int why, u64 ticks) {
+    if ((unsigned)why < GXF_COUNT) {
+        s_gs.fences[why]++;
+        s_gs.t_fence[why] += ticks;
+    }
+}
+
 /* The frame's draw sync (the first after GXCopyDisp): from here to the next frame's start is the retrace
  * wait; with the split, the next frame starts translated directly (the translator has caught up). */
 static void frame_sync(u64 waited, u64 now) {
@@ -1909,6 +1917,9 @@ void gx_rec_excl_end(void) {
 /* Memory reports (include/plat/memstable.h), on the reporting thread before they apply. */
 static void mem_hook_rec(int kind, const void* p, uint32_t n);
 static void mem_hook(int kind, const void* p, uint32_t n) {
+    if (kind == PLAT_MEMSTABLE_RELEASE && gx_split_thr_game()) {
+        gx_split_fence(GXF_RELEASE); /* gxsplit=1: released memory pending events may still read (as R2's fence) */
+    }
     mem_hook_rec(kind, p, n);
     gx_tex_mem_event(kind, p, n, NULL); /* after the release fence: the copies recorded before it are registered */
 }
@@ -1918,6 +1929,17 @@ static void move_hook(void* dst, const void* src, uint32_t n) { gx_tex_mem_event
 /* gx_tex.c's copy registry is translator state. 1: the caller may change it now (it translates, or it is the game
  * thread and everything recorded so far is translated: waited for here); 0: another thread (queue the change). */
 int gx_rec_quiesce(void) {
+    if (gx_split_thr) {
+        /* gxsplit=1: the registry is the decode thread's (it applies); the game thread waits for every event written
+         * before the report, then queues it (the decode thread drains the queue before the next lookups) */
+        if (gx_split_dec) {
+            return 1;
+        }
+        if (t_game) {
+            gx_split_fence(GXF_RELEASE);
+        }
+        return 0;
+    }
     if (gx_tls_translator) {
         return 1;
     }
@@ -2054,6 +2076,9 @@ void gx_rec_frame(void) {
     u32 work = busy > w_idle + w_fence ? busy - w_idle - w_fence : 0;
     u32 tr = gx_rec_mode == 2 ? us_of(tb, f) : 0;
     u32 tp = us_of(__atomic_exchange_n(&s_ts_present, 0, __ATOMIC_RELAXED), f);
+    /* gxsplit: its counters go on a line of their own just after this one (this line is at the log's 256-byte limit) */
+    char split[160];
+    gx_split_frame_stats(f, split, sizeof(split));
     PLOG_I("gxthread %d frame %lu: game us: frame %lu busy %lu fences %lu idle %lu | translator %lu (copydisp %lu) render %lu (core 2 %lu%%) | "
            "rec %lu words %lu cmds %lu lists %lu prims/f, %lu direct (split %lu) | work %lu wait render %lu wait gpu %lu gpu %lu",
            gx_rec_mode, (unsigned long)s_frame_no, (unsigned long)frame, (unsigned long)busy, (unsigned long)fence, (unsigned long)idle,
@@ -2062,6 +2087,9 @@ void gx_rec_frame(void) {
            (unsigned long)(s_gs.cmds / f), (unsigned long)(s_gs.lists / f), (unsigned long)(s_gs.prims / f),
            (unsigned long)(s_direct_sum / f), (unsigned long)s_switch_at,
            (unsigned long)work, (unsigned long)w_idle, (unsigned long)w_fence, (unsigned long)g_sum);
+    if (split[0] != 0) {
+        PLOG_I("gxthread   split frame %lu:%s", (unsigned long)s_frame_no, split);
+    }
     s_direct_sum = 0;
     PLOG_I("gxthread   render (last frame): %lu us, %lu of them in C3D_FrameBegin's vblank wait; %lu records "
            "(segments %lu); syncs since boot %lu",

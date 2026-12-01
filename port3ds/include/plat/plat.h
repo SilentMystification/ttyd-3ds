@@ -159,6 +159,10 @@ void plat_vblank_wait_past(uint32_t count);
 /* Measurement mode (vsync=0): the present does not wait for the last swap to reach the screen. */
 void plat_gpu_skip_present_wait(int on);
 /* Retrace wake latency (Debug mode, pace line): wakes of a sleeping thread, in us, per window. */
+/* The debug pipeline's own cost in one window (plat_log_cost_take, plat/log.c): lines and bytes logged, the us the
+ * logging threads spent formatting them, the log writer's wakes and busy us, socket sends and bytes, SD writes, accepts. */
+typedef struct { uint32_t lines, bytes, format_us, writer_wakes, writer_us, sends, sent_bytes, sd_writes, accepts; } PlatLogCost;
+int plat_log_cost_take(PlatLogCost* c); /* 0 when the cost counters are off */
 typedef struct { uint32_t n, late, avg_us, max_us; } PlatWake; /* late: more than 1 ms after the vblank thread's tick */
 void plat_vblank_wake_game(uint64_t now);
 void plat_vblank_wake_take(PlatWake* game, PlatWake* render);

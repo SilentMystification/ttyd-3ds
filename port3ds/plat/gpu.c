@@ -7358,6 +7358,18 @@ void plat_gpu_pace_vblank(u64 now) {
            (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws, (unsigned long)gpu_avg,
            (unsigned long)wg.avg_us, (unsigned long)wg.max_us, (unsigned long)wg.late,
            (unsigned long)wr.avg_us, (unsigned long)wr.max_us, (unsigned long)wr.late);
+    PlatLogCost lc;
+    if (plat_log_cost_take(&lc)) {
+        /* The debug pipeline's own cost over these 60 vblanks (1 s): the game and render threads' time inside the log
+         * call (format + queue copy; the stats lines are most of it), the log writer on core 1, socket and SD traffic.
+         * The per game frame figure is the cost the measured frame time carries. */
+        PLOG_I("dbgcost: %lu log lines %lu bytes, format on game/render threads %lu us (%lu us per game frame) | log writer "
+               "wakes %lu busy %lu us, accepts %lu, sends %lu (%lu bytes), sd writes %lu",
+               (unsigned long)lc.lines, (unsigned long)lc.bytes, (unsigned long)lc.format_us,
+               (unsigned long)(games ? lc.format_us / games : 0), (unsigned long)lc.writer_wakes,
+               (unsigned long)lc.writer_us, (unsigned long)lc.accepts, (unsigned long)lc.sends,
+               (unsigned long)lc.sent_bytes, (unsigned long)lc.sd_writes);
+    }
     u32 keep = s_pv.shown_through;
     u64 gkeep = s_pv.gpu_sum0;
     memset(&s_pv, 0, sizeof(s_pv));

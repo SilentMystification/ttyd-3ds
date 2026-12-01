@@ -1103,7 +1103,11 @@ HitEntry* partySearchFrontWall(PartyEntry* party, Vec* pos, f32 dist, f32 ang) {
  * stopping at the first that hits within *dist.
  * Leaves *pos at the last probe point and *dist at the ceiling distance (0 if none).
  */
+#ifdef TARGET_PORT
+HitEntry* partySearchHead(PartyEntry* party, Vec* pos, f32* dist, f32 angle) {
+#else
 void partySearchHead(PartyEntry* party, Vec* pos, f32* dist, f32 angle) {
+#endif
     f32 lx;
     f32 ly;
     f32 lz;
@@ -1236,6 +1240,9 @@ void partySearchHead(PartyEntry* party, Vec* pos, f32* dist, f32 angle) {
         pos->z = lz;
         *dist = 0.0f;
     }
+#ifdef TARGET_PORT
+    return hit;
+#endif
 }
 
 /**

@@ -32,6 +32,12 @@
 static void walkMain(PartyEntry* party);
 // FAKE: party_move.c calls partySearchHead through this prototype (the types it was compiled with) instead of the one in party/party_hit.h; same registers, behaviour-identical.
 typedef HitEntry* (*PartySearchHeadRetHitentryptrFn)(PartyEntry*, Vec*, f32*, f32);
+#ifdef TARGET_PORT
+// partySearchHead returns the hit entry under TARGET_PORT (the GameCube build reads it from a register the void function leaves behind)
+#define partySearchHeadRet partySearchHead
+#else
+#define partySearchHeadRet ((PartySearchHeadRetHitentryptrFn)partySearchHead)
+#endif
 
 static s32 partyMoveMain(PartyEntry* party, s32 hosei);
 static void flyMain(PartyEntry* party);
@@ -1227,7 +1233,7 @@ static s32 partyMoveMain(PartyEntry* party, s32 hosei) {
     if (!(party->flags & PARTY_FLAG_FORCE_FALL)) {
         pos2 = party->position;
         h = party->height;
-        hit = ((PartySearchHeadRetHitentryptrFn)partySearchHead)(party, &pos2, &h, party->displayDirection);
+        hit = partySearchHeadRet(party, &pos2, &h, party->displayDirection);
         if (hit) {
             party->hitobjHead = hit;
         }

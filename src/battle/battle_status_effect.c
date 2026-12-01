@@ -790,7 +790,12 @@ static void _st_chg_msg_disp(void) {
     x = y - (width / 2);
     y = -120.0f;
     // the color is passed by address here (same ABI as by-value GXColor)
+#ifdef TARGET_PORT
+    // a struct by value is not a pointer on ARM; call it with its real signature
+    windowDispGX_Waku_col(0, col0, x - 20.0f, ((lines - 1) * 29) + -117.0f, (f32)(width + 40), (f32)(lines * 29 + 1), 10.0f);
+#else
     ((WakuColByRefFunc)windowDispGX_Waku_col)(0, &col0, x - 20.0f, ((lines - 1) * 29) + -117.0f, (f32)(width + 40), (f32)(lines * 29 + 1), 10.0f);
+#endif
     FontDrawStart();
     FontDrawMessage(x, (s32)y + (lines - 1) * 29, (const char*)st->text);
 }

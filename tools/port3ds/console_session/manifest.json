@@ -14,7 +14,7 @@
   },
   "vars": {
     "BASE_BISECT": "fastboot map=gor_01 story=30 gxcache=0 gxthreadstats=60 gpudump=887 livelog",
-    "KEEP": "retailkeep=map,story,party,battle,btlauto,fastboot,gx*,tex*",
+    "KEEP": "retailkeep=map,story,party,battle,btlauto,fastboot,gx*,tex*,bench,devupdate*",
     "S4": "gor_01,pik_00,usu_00,battle",
     "TEN": "gor_01,gon_02,aaa_00,tik_01,hei_01,jin_00,battle,eki_00,usu_00,pik_00"
   },

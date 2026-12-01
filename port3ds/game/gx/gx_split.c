@@ -774,6 +774,19 @@ static void state_event(int copy) {
         }
         cm[GX_WM_WORDS - 1u] = GX_NWORDS % 32u == 0 ? ~0u : (1u << (GX_NWORDS % 32u)) - 1u;
     }
+    if (copy && !full) {
+        /* The copy fields join the marked words. A run of their own after the marked ones would be cut by words_put,
+         * which skips what lies below the end of the last run: the setters' marks above the copy fields (the widened
+         * proj_g, vp_g, wide) made it drop them (gxsplit=3 mismatch at frame 1, state byte 4958). */
+        for (u32 w = s_rw_copy; w < GX_NWORDS; w++) {
+            const u32 g = w >> 5;
+            if ((sm[g >> 5] & 1u << (g & 31u)) == 0) {
+                sm[g >> 5] |= 1u << (g & 31u);
+                cm[g] = 0;
+            }
+            cm[g] |= 1u << (w & 31u);
+        }
+    }
     u32* e = ring_reserve(STATE_MAX_W);
     SE se = {e, EV_STATE_HDR, 0, 0, 0};
     for (u32 h = 0; h < 2u; h++) {
@@ -789,9 +802,6 @@ static void state_event(int copy) {
                 words_put(&se, i * 32u + s0, i * 32u + s0 + len);
             }
         }
-    }
-    if (full || copy) {
-        words_put(&se, s_rw_copy, GX_NWORDS);
     }
     s_st.rw += se.words;
     if (__builtin_expect(s_stat, 0)) {

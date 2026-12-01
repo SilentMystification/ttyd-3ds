@@ -145,7 +145,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(ids[0], "S0")
         sm = [s for s in steps if s["id"].startswith("SM.")]
         self.assertEqual({(s["meta"]["scene"], s["meta"]["config"]) for s in sm},
-                         {(sc, c) for sc in ("gor_01", "battle") for c in ("D", "P", "gpuplace", "efb608")})
+                         {(sc, c) for sc in ("gor_01", "battle") for c in ("D", "K", "gpuplace", "efb608")})
         hr = [s for s in steps if s["id"].startswith("HR.")]
         self.assertEqual(len(hr), 5)
         for s in sm + hr:
@@ -160,7 +160,7 @@ class ManifestTests(unittest.TestCase):
         import hw_baseline as H
         self.assertEqual(H.HAZARD, {"C3"})
         for name in ("g1", "parD", "allD", "front0", "vsh0", "gxvsh0", "trust0", "copy0", "gxcache0", "fence0", "lean1",
-                     "sync1", "P", "KP", "gpustore", "gpuclean", "gpuplace", "gpuplacek", "gpuall", "efb608"):
+                     "sync1", "gpustore", "gpuclean", "gpuplace", "gpuplacek", "gpuall", "efb608"):
             self.assertIn(name, H.CONFIGS)
             self.assertNotIn("gxthread", H.CONFIGS[name])
         self.assertNotIn("dlspread", H.CONFIGS["old"], "dlspread is 0 by default")
@@ -236,7 +236,7 @@ class NextManifestTests(unittest.TestCase):
         for a, b in (("B0", "PC"), ("PC", "GC"), ("GC", "HS"), ("HS", "EB"), ("EB", "NM"), ("HS", "GS"), ("NP", "NF"), ("NF", "HF"), ("HF", "BE")):
             self.assertLess(groups.index(a), groups.index(b), (a, b))
         cfgs = {(s["meta"]["group"], s["meta"]["config"]) for s in self.steps if s.get("kind") == "baseline"}
-        for want in (("B0", "D"), ("PC", "KP"), ("GC", "gpuclean"), ("GC", "gpustore"), ("HS", "vstrideold"), ("EB", "EV2"),
+        for want in (("B0", "D"), ("PC", "K"), ("GC", "gpuclean"), ("GC", "gpustore"), ("HS", "vstrideold"), ("EB", "EV2"),
                      ("VTB", "vramtable"), ("NS", "nspr"), ("SA", "sincos"), ("NM", "Knmap"), ("NP", "Nmemo"),
                      ("GS", "KS"), ("GS", "IS"), ("GP", "KPS"), ("NF", "Nfast"), ("HF", "Nhit"), ("BE", "best")):
             self.assertIn(want, cfgs)
@@ -267,7 +267,7 @@ class NextManifestTests(unittest.TestCase):
 
     def test_total_estimate(self):
         total = sum(s["est_s"] for s in self.steps)
-        self.assertLess(total, 3.5 * 3600)
+        self.assertLess(total, 3.75 * 3600)
         worst = sum(s.get("timeout_s", 300) * (s.get("retries", self.s.defaults["retries"]) + 1) for s in self.steps)
         self.assertLess(worst, 24 * 3600)
 

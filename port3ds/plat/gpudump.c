@@ -553,7 +553,15 @@ static void dump_note(u32 seq, u32 frame, const u32* addr, u32 words, const void
     s_acc_drop = native ? NULL : addr;
     s_last = n;
     if (s_target_frame >= 0 && (int)frame == s_target_frame && addr != NULL) {
+        /* The card writes take seconds on the console (#964: over 10 s for one record's files, the render thread in
+         * phase 7 meanwhile). The watchdog is held, as for the hang dump: before, it fired during the write and its
+         * crash path then counted as a GPU hang at this record. */
+        u64 t0 = svcGetSystemTick();
+        plat_wd_hold(1);
         write_files("dump", &n, NULL);
+        plat_wd_hold(0);
+        PLOG_I("gpudump: the dump of record %lu took %lu ms on the render thread", (unsigned long)seq,
+               (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u)));
     }
 }
 

@@ -3481,6 +3481,19 @@ int gx_draw_imm_old(void) {
            s_dump || s_vsh_emu;
 }
 
+/* gxsplit, game side: the same test on the game's state (gx_vsh_noted is the words side's: never set on the game
+ * thread with gxsplit=1). s_bref_on and gx_bbox_active change only at fences; s_dump only at the frame's end. */
+int gx_draw_imm_old_g(void) {
+    return !gx_vsh_on || (!gx_split_thr && gx_vsh_noted) || gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active ||
+           s_bref_on || s_dump || s_vsh_emu;
+}
+
+/* gxsplit, game side: gx_draw_indexed_fl's GXI_OLD test on the game's state */
+int gx_draw_indexed_old_g(void) {
+    return !gx_vsh_on || (!gx_split_thr && gx_vsh_noted) || gx.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active ||
+           s_bref_on || s_dump;
+}
+
 int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     if (n == 0) {
         return GXI_NONE;

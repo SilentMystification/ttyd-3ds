@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "OWNER-GATED: do not run without the owner's go. The console A/B session of 2026-12-01 (docs/PORT_3DS_60FPS_PATH.md items 0.5, 1.3 and the pacing, gpuclean and efbpack tests). All steps run on the dev CIA (Debug mode on: the new 'work/wait render/wait gpu/gpu' fields of the gxthread line and 'gpu avg' of the pace line exist only there); gxthreadstats=60 is added to every run. Order: H0 install; B0 baseline D in gor_01, pik_00, battle, aaa_00; PC pacing D vs P vs KP; GC gpuclean D vs gpustore vs gpuclean; EB efbpack D vs E1 vs E2 vs VT vs EV2; GS gxsubmit K vs KS and I vs IS (added 2026-12-01, not run yet); HV hang runs: pik_00 five times each for D, vshk120 (gxvshk=120) and gxvsh0 (gxvsh=0) with gpuhangloc=32 gpudump=820, retries 0 (a hang is the result). Windows are counted by game frame (settle 1081: windows end at 1081, 1141, 1201), as in smoke.json. Never C3 (gxthread=2 hangs the console GPU). Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/ab_20261201.json.",
+  "note": "OWNER-GATED: do not run without the owner's go. The console A/B session of 2026-12-01 (docs/PORT_3DS_60FPS_PATH.md items 0.5, 1.3 and the pacing, gpuclean and efbpack tests). All steps run on the dev CIA (Debug mode on: the new 'work/wait render/wait gpu/gpu' fields of the gxthread line and 'gpu avg' of the pace line exist only there); gxthreadstats=60 is added to every run. Order: H0 install; B0 baseline D in gor_01, pik_00, battle, aaa_00; PC pacing D vs K (switch removed, console A/B decided); GC gpuclean D vs gpustore vs gpuclean; EB efbpack D vs E1 vs E2 vs VT vs EV2; GS gxsubmit K vs KS and I vs IS (added 2026-12-01, not run yet); HV hang runs: pik_00 five times each for D, vshk120 (gxvshk=120) and gxvsh0 (gxvsh=0) with gpuhangloc=32 gpudump=820, retries 0 (a hang is the result). Windows are counted by game frame (settle 1081: windows end at 1081, 1141, 1201), as in smoke.json. Never C3 (gxthread=2 hangs the console GPU). Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/ab_20261201.json.",
   "defaults": {
     "timeout_s": 300,
     "poll_s": 5,
@@ -60,13 +60,12 @@
     {
       "id": "PC",
       "phase": "A",
-      "title": "pacing: D vs P vs KP in gor_01 and battle",
+      "title": "pacing is plain code now (switch removed): D vs K in gor_01 and battle",
       "type": "baseline",
       "scenes": "gor_01,battle",
       "configs": [
         "D",
-        "P",
-        "KP"
+        "K"
       ],
       "settle": 1081,
       "windows": 3,

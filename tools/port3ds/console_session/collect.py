@@ -33,8 +33,6 @@ PAIRS = [  # (A, B, question) of the runbook's D1 table (all on D: C3, gxthread=
     ("K", "kg1", "K with the render thread on core 1"),
     ("D", "parD", "job worker 1, map name index, mapDisp job"),
     ("g1", "allD", "the three together"),
-    ("D", "P", "pacing=1"),
-    ("K", "KP", "pacing=1 on K"),
     ("D", "gpuplace", "gpuplace tier policy"),
     ("D", "gpuclean", "one linear-heap store per record"),
     ("D", "gpustore", "svc store instead of GSP flushes"),

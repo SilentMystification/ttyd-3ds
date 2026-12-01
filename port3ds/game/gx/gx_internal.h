@@ -210,12 +210,21 @@ typedef struct {
 extern GxState gx;
 /* Core split S4 (switch gxsplit, gx_split.c; docs/PORT_3DS_CORESPLIT.md): the GX state the words side reads (PICA
  * state build, uniform rows, route, immediate conversion, texture lookups). &gx, except while gx_split.c decodes an
- * event: then the words side's own copy gx_split_w, filled only from the event ring. */
+ * event: then the words side's own copy gx_split_w, filled only from the event ring. gxsplit=1 (the decode thread):
+ * gx_split_w for good (only the decode thread reads GXW). */
 extern GxState* gx_wp;
 #define GXW (*gx_wp)
 extern GxState gx_split_w;
-/* The versions the words side reads (from the events while one decodes; else the setters' own counters). */
-extern int gx_split_dec;
+/* The versions the words side reads (from the events while one decodes; else the setters' own counters).
+ * gx_split_dec: this thread decodes events (per thread: 1 on the gxback thread for good, on the game thread only during
+ * an inline decode). gx_split_thr: gxsplit=1 runs (the decode thread exists). */
+extern __thread int gx_split_dec;
+extern int gx_split_thr;
+/* gxsplit: the pipe context of the event being decoded (gx_pipe_in_list / gx_pipe_cur_list answer these on the words
+ * side) */
+extern int gx_split_w_inlist;
+extern const void* gx_split_w_list;
+extern u32 gx_split_w_nbytes;
 extern u32 gx_split_w_xfv;
 extern u64 gx_split_w_vdv;
 #define GXW_XFV (__builtin_expect(gx_split_dec, 0) ? gx_split_w_xfv : gx_xf_version)
@@ -484,6 +493,7 @@ void gx_tev_memo_log(u32 frames);
 /* Fences: everything recorded so far is translated when they return. */
 enum { GXF_SYNC, GXF_DRAWDONE, GXF_READBACK, GXF_RELEASE, GXF_FULL, GXF_VERIFY, GXF_COUNT };
 void gx_rec_fence(int why);
+void gx_rec_fence_add(int why, u64 ticks); /* gxsplit=1: a fence wait, in the gxthread line's fences */
 /* A fence, then the caller translates directly until gx_rec_excl_end (GXInit, read-backs). */
 void gx_rec_excl_begin(int why);
 void gx_rec_excl_end(void);
@@ -651,7 +661,7 @@ static inline int gx_prim_is_open(void) { return gx_prim_open && !gx_tls_transla
         }                                                        \
     } while (0)
 
-extern void* gx_begin_caller;
+extern __thread void* gx_begin_caller; /* per thread: gxsplit=1's decode thread sets its own from the events */
 int gx_draw_dumping(void); /* switch gxdump: this frame is logged */
 
 /* ---- gx_perf.c: per-frame counters (switch gxstats=N logs them every N frames) ---- */
@@ -735,6 +745,7 @@ static inline void gx_dlc_track(int attr, u32 idx) {
     gx_dlc_nidx++;
 }
 void gx_dlcache_frame(void);
+void gx_dlcache_form_finalize(void); /* gxsplit: the frame's batch runs formed (game thread, the words side idle) */
 void gx_dlcache_log(u32 frames);
 #include "plat/memstable.h"
 u32 gx_dlcache_spans(const void* list, u32 nbytes, PlatMemSpan* sp, u32 max);
@@ -899,8 +910,29 @@ void gx_split_log(u32 frames);
  * pointer it gets, and closes it: inline, the event is decoded at once and fn's answer comes back. NULL from the
  * open: the event does not fit (the caller takes the direct route). fn runs on the words side with the words. */
 typedef u32 (*GxSplitFn)(const u32* a);
-u32* gx_split_call_open(GxSplitFn fn, u32 nw, int nostate);
+/* flags: GXS_NOSTATE (no state event first), GXS_SYNC (the caller reads the answer: gxsplit=1 waits for the decode;
+ * without it the call is asynchronous and close's value means nothing) */
+enum { GXS_NOSTATE = 1, GXS_SYNC = 2 };
+u32* gx_split_call_open(GxSplitFn fn, u32 nw, int flags);
 u32 gx_split_call_close(u32 nw); /* nw: the words written (at most the open's) */
+/* A sync call (open, copy the n words, close): its answer; gxsplit=1: the game thread waits for it, so fn may read game
+ * memory in place (the oversize draws). */
+u32 gx_split_sync(GxSplitFn fn, const u32* a, u32 n, int nostate);
+/* gxsplit=1: the game thread waits until the decode thread decoded everything written (GXF_* why, for the counters).
+ * Inline: the pending nmap steps decoded. No-op on the decode thread and with gxsplit off. */
+void gx_split_fence(int why);
+int gx_split_idle(void); /* no events pending (always 1 unless gxsplit=1) */
+void gx_split_frame_stats(u32 frames, char* out, u32 cap); /* the gxthread line's ` | split ...` end */
+/* game side, gxsplit=1: true on the game thread (the words side runs elsewhere) */
+static inline int gx_split_thr_game(void) { return __builtin_expect(gx_split_thr, 0) && !gx_split_dec; }
+/* gx_pipe.c, game side: in list, list, bytes of the display list being run (out[3]) */
+void gx_pipe_ctx_g(u32* out);
+void gx_imm_layout_init(void);
+u32 gx_imm_plan_slots_g(u8 fmt); /* pipe slots per vertex of format fmt under gx (game side) */
+int gx_draw_imm_old_g(void);      /* gx_draw_imm_old from the game side's state (gx) */
+int gx_draw_indexed_old_g(void);  /* gx_draw_indexed_fl's GXI_OLD test from the game side's state */
+/* gxsplit, words side: a nanim mesh (n unique vertices in pipe slots sl, triangle list idx) on the CPU path */
+void gx_imm_cpu_indexed_w(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx);
 void gx_split_call_abort(void); /* the open call event dropped (the caller goes direct, the ring drained) */
 /* nmap steps as marks (gx_split.c) and their words-side parts (gx_ret.c) */
 void gx_split_nmap_ctx(void);
@@ -973,7 +1005,9 @@ void gx_pipe_cur_list(const void** list, u32* nbytes); /* the display list being
 extern int gx_batch_pending; /* a batch is open or a run is being collected */
 void gx_batch_flush_slow(void);
 static inline void gx_batch_flush(void) {
-    if (gx_batch_pending) {
+    /* gxsplit: batches are the game side's; the game side flushes before it writes an event, so the words side never
+     * does (with gxsplit=1 it would race with the game thread's forming) */
+    if (gx_batch_pending && !gx_split_dec) {
         gx_batch_flush_slow();
     }
 }

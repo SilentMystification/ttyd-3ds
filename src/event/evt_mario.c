@@ -32,6 +32,12 @@
 #include "version.h"
 // FAKE: evt_mario_mov_pos calls marioSetForceMove through this prototype (the types it was compiled with) instead of the one in mario/mario_sbr.h; same registers, behaviour-identical.
 typedef void (*MarioSetForceMoveArgOrderFn)(s32, f32, f32);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline void marioSetForceMoveArgOrder(s32 time, f32 dir, f32 speed) { marioSetForceMove(dir, time, speed); }
+#else
+#define marioSetForceMoveArgOrder ((MarioSetForceMoveArgOrderFn)marioSetForceMove)
+#endif
 
 s32 partyEntry2(s32 id);
 void marioRollForceCancel(void);
@@ -1071,7 +1077,7 @@ USER_FUNC(evt_mario_mov_pos) {
         } else {
             spd = distABf(mp->position.x, mp->position.z, x, z) / event->userdata[0];
         }
-        ((MarioSetForceMoveArgOrderFn)marioSetForceMove)(event->userdata[0], mp->directionView, spd);
+        marioSetForceMoveArgOrder(event->userdata[0], mp->directionView, spd);
     }
     if (--event->userdata[0] < 0) {
         return EVT_RETURN_YIELD;

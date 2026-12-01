@@ -420,6 +420,12 @@ typedef struct BomheiWork {
 } BomheiWork;
 
 typedef void (*MarioSetSplashByValueFn)(s32 kind, Vec pos);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee, and a struct by value is not a pointer on ARM; call it with its real signature
+static inline void marioSetSplashByValue(s32 kind, Vec pos) { marioSetSplash(kind, &pos); }
+#else
+#define marioSetSplashByValue ((MarioSetSplashByValueFn)marioSetSplash)
+#endif
 
 /** Negates a float; nothing in this file calls it. */
 static inline f32 bomheiNeg(f32 x) {
@@ -721,7 +727,7 @@ static void bomhei_use_main(PartyEntry* party) {
             }
             // FAKE: the Vec goes by value (a pointer to a stack copy, which is what the real `Vec*` receives);
             // passing &party->position changes the frame of this function and its inlined callers
-            ((MarioSetSplashByValueFn)marioSetSplash)(0, party->position);
+            marioSetSplashByValue(0, party->position);
             BWORK(party)->flags |= BOMHEI_FLAG_SPLASHED;
             BWORK(party)->timer = (s16)(sysMsec2Frame(500) + 30);
             BWORK(party)->flags |= BOMHEI_FLAG_FUSE_SHORT;

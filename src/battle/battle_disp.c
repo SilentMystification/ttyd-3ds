@@ -26,6 +26,12 @@
 
 // FAKE: battle_disp.c calls iconDispGx through this prototype (the types it was compiled with) instead of the one in driver/icondrv.h; same registers, behaviour-identical.
 typedef void (*IconDispGxArgOrderFn)(f32, Vec*, s16, u16);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline void iconDispGxArgOrder(f32 scale, Vec* pos, s16 flags, u16 id) { iconDispGx(pos, flags, id, scale); }
+#else
+#define iconDispGxArgOrder ((IconDispGxArgOrderFn)iconDispGx)
+#endif
 
 #define PART_GRAVITY(p) ((p)->gravityTimer)
 #define PART_FLOAT(p) ((p)->floatTimer)
@@ -972,7 +978,7 @@ static void btlUnitItemDisp(CameraId camId, BattleUnit* unit) {
         pos.x += unit->heldItemOffset.x;
         pos.y += unit->heldItemOffset.y;
         pos.z += unit->heldItemOffset.z;
-        ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, 0, itemDataTable[item].icon_id);
+        iconDispGxArgOrder(1.0f, &pos, 0, itemDataTable[item].icon_id);
     }
 }
 #pragma pop
@@ -1009,7 +1015,7 @@ static void btlUnitStolenItemDisp(CameraId camId, void* param) {
 
     BtlUnit_GetPos(unit, &pos.x, &pos.y, &pos.z);
     pos.y += 5.0f + unit->sizeMultiplier * (f32)BtlUnit_GetHeight(unit);
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, 0, itemDataTable[item].icon_id);
+    iconDispGxArgOrder(1.0f, &pos, 0, itemDataTable[item].icon_id);
 }
 
 /** Records this frame's blur entry for a part, active only for parts with PART_ATTR_BLUR. */

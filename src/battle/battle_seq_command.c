@@ -33,6 +33,12 @@
 #include <string.h>
 // FAKE: battle_seq_command.c calls windowDispGX_Waku_col through this prototype (the types it was compiled with) instead of the one in driver/windowdrv.h; same registers, behaviour-identical.
 typedef void (*WindowDispWakuColFloatsFirstFn)(f32, f32, f32, f32, f32, u16, GXColor);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline void windowDispWakuColFloatsFirst(f32 x, f32 y, f32 w, f32 h, f32 curve, u16 tex, GXColor color) { windowDispGX_Waku_col(tex, color, x, y, w, h, curve); }
+#else
+#define windowDispWakuColFloatsFirst ((WindowDispWakuColFloatsFirstFn)windowDispGX_Waku_col)
+#endif
 
 void BattleCommandDisplay_ActMenuEnd(BattleWork* wp);
 static void _btlcmd_MakeMultiItemTable(BattleWork* wp);
@@ -2011,10 +2017,10 @@ void BattleCommandDisplay_WeaponMultiItemCancelCheckDisp(CameraId camId, void* p
     sprintf(buf, msgSearch("btl_msg_multi_item_cancel_check"));
 #if VERSION >= VERSION_DEMO_EU
     len = (f32)FontGetMessageWidth(buf);
-    ((WindowDispWakuColFloatsFirstFn)windowDispGX_Waku_col)(-30.0f - (w = 0.5f * (f32)len), 30.0f, 65.0f + (f32)len, 32.0f, 10.0f, 0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF});
+    windowDispWakuColFloatsFirst(-30.0f - (w = 0.5f * (f32)len), 30.0f, 65.0f + (f32)len, 32.0f, 10.0f, 0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF});
 #else
     len = strlen(buf);
-    ((WindowDispWakuColFloatsFirstFn)windowDispGX_Waku_col)(-30.0f - (w = 6.25f * (f32)len), 30.0f, 12.5f * (f32)len + 65.0f, 32.0f, 10.0f, 0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF});
+    windowDispWakuColFloatsFirst(-30.0f - (w = 6.25f * (f32)len), 30.0f, 12.5f * (f32)len + 65.0f, 32.0f, 10.0f, 0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF});
 #endif
     windowDispGX_Waku_col(0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF}, -70.0f, -10.0f, 130.0f, 60.0f, 10.0f);
     FontDrawStart();

@@ -31,6 +31,12 @@
 #include "battle/battle_sub.h"
 // FAKE: battle_stage_object.c calls intpl_sub through this prototype (the argument order it was compiled with) instead of the one in battle/battle_sub.h; same registers, behaviour-identical.
 typedef f32 (*IntplSubArgOrderFn)(s32 mode, f32 start, f32 end, s32 cur, s32 steps);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline f32 intplSubArgOrder(s32 mode, f32 start, f32 end, s32 cur, s32 steps) { return intpl_sub(mode, cur, steps, start, end); }
+#else
+#define intplSubArgOrder ((IntplSubArgOrderFn)intpl_sub)
+#endif
 #include "battle/battle_event_cmd.h"
 #include "battle/battle_message.h"
 #include "battle/battle_seq.h"
@@ -2814,7 +2820,7 @@ static USER_FUNC(_set_mobj_rotate_x) {
                             }
                         }
                         obj->numFramesFalling++;
-                        obj->rotation.x = ((IntplSubArgOrderFn)intpl_sub)(2, obj->shakeAngle, 90.0f, obj->numFramesFalling, obj->data->numFramesToFall);
+                        obj->rotation.x = intplSubArgOrder(2, obj->shakeAngle, 90.0f, obj->numFramesFalling, obj->data->numFramesToFall);
                         if (obj->numFramesFalling < obj->data->numFramesToFall) {
                             busy = TRUE;
                         }
@@ -2832,7 +2838,7 @@ static USER_FUNC(_set_mobj_rotate_x) {
                     psndSFXOn_3D(fall2, &(Vec){0.0f, 0.0f, -100.0f});
                 }
                 event->userWork[3]++;
-                sw->bgRotation.x = (s32)((IntplSubArgOrderFn)intpl_sub)(2, 0.0f, 90.0f, event->userWork[3], event->userWork[2]);
+                sw->bgRotation.x = (s32)intplSubArgOrder(2, 0.0f, 90.0f, event->userWork[3], event->userWork[2]);
                 if (event->userWork[3] < event->userWork[2]) {
                     busy = TRUE;
                 }
@@ -3373,7 +3379,7 @@ static USER_FUNC(_fall_frame) {
         event->userWork[3] = body->position.y;
     }
     event->userWork[2]++;
-    body->position.y = ((IntplSubArgOrderFn)intpl_sub)(2, event->userWork[3], 0.0f, event->userWork[2] * event->userWork[2] / 60, 60);
+    body->position.y = intplSubArgOrder(2, event->userWork[3], 0.0f, event->userWork[2] * event->userWork[2] / 60, 60);
     if (event->userWork[2] < 60) {
         return EVT_RETURN_BLOCK;
     }

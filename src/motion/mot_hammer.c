@@ -35,6 +35,12 @@ enum MotHammer2Flag {
 typedef double (*CosFloatArgFn)(f32);
 // FAKE: mot_hammer.c calls effUltraHammerEntry through this prototype (the types it was compiled with) instead of the one in eff/eff_ultra_hammer.h; same registers, behaviour-identical.
 typedef EffectEntry* (*EffUltraHammerEntryArgOrderFn)(f32, f32, f32, f32, BOOL, s32);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline EffectEntry* effUltraHammerEntryArgOrder(f32 x, f32 y, f32 z, f32 scale, BOOL mode, s32 counter) { return effUltraHammerEntry(mode, counter, x, y, z, scale); }
+#else
+#define effUltraHammerEntryArgOrder ((EffUltraHammerEntryArgOrderFn)effUltraHammerEntry)
+#endif
 static HitEntry* hitEstimate(s32* out);
 static HitEntry* hammerHitWall(f32 ang, f32* s, f32* co, f32* len, f32* hx, f32* hy, f32* hz, f32* nx, f32* ny, f32* nz);
 
@@ -661,7 +667,7 @@ void mot_hammer2(void) {
                 } else if (mario->hammerChargeLv <= 1) {
                     mario->mot.hammer2.spinSpeed = 15.0f;
                 }
-                ((EffUltraHammerEntryArgOrderFn)effUltraHammerEntry)(mario->position.x, 20.0f + mario->position.y, mario->position.z, 1.0f, mario->hammerDir != 0, (s32)mario->multiTimer);
+                effUltraHammerEntryArgOrder(mario->position.x, 20.0f + mario->position.y, mario->position.z, 1.0f, mario->hammerDir != 0, (s32)mario->multiTimer);
             }
             break;
         case 20:

@@ -65,6 +65,7 @@ def main():
     ap.add_argument("--out", help="the session folder (default: a temp folder)")
     ap.add_argument("--port", type=int, help="azahar: the session's devupdate port")
     ap.add_argument("--timeout-scale", type=float, default=1.0)
+    ap.add_argument("--no-supervisor", action="store_true", help="no azsv.py: the session runs with --no-supervisor against the game stand-in alone")
     ap.add_argument("--keep", action="store_true", help="leave the stand-ins running")
     a = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="cs-dry-"))
@@ -90,13 +91,15 @@ def main():
         if not wait_port(game_port, 15):
             print("dryrun: the game stand-in does not answer on", game_port)
             return 2
-        procs.append(subprocess.Popen([PY, str(HERE / "azsv.py"), "--up-port", str(game_port), "--port", str(sv_port)],
-                                      stdout=open(tmp / "azsv.log", "w"), stderr=subprocess.STDOUT))
-        if not wait_port(sv_port, 10):
-            print("dryrun: azsv does not answer")
-            return 2
+        if not a.no_supervisor:
+            procs.append(subprocess.Popen([PY, str(HERE / "azsv.py"), "--up-port", str(game_port), "--port", str(sv_port)],
+                                          stdout=open(tmp / "azsv.log", "w"), stderr=subprocess.STDOUT))
+            if not wait_port(sv_port, 10):
+                print("dryrun: azsv does not answer")
+                return 2
         cmd = [PY, str(HERE / "session.py"), "run", "--dry", a.backend, "--ip", "127.0.0.1", "--port", str(game_port),
                "--sv-port", str(sv_port), "--out", str(out), "--sv-wait", "30", "--timeout-scale", str(a.timeout_scale),
+               *(["--no-supervisor", "--stall-s", "20", "--hang-wait", "5", "--unreach-s", "30"] if a.no_supervisor else []),
                *[x for c in cias for x in ("--cia", c)]]
         print("dryrun:", " ".join(cmd[1:]))
         t0 = time.monotonic()
@@ -105,6 +108,13 @@ def main():
         steps = {x["id"]: x for x in json.loads((out / "steps.json").read_text())}
         ok = True
         ok &= check("every planned step has a record", len(steps) >= 24, str(len(steps)))
+        if a.no_supervisor:
+            ok &= check("supervisor steps skipped, the rest ran", any(s["status"].startswith("SKIPPED") for s in steps.values())
+                        and r.returncode in (0, 1) and any(s["status"] == "PASS" for s in steps.values()),
+                        str({k: s["status"] for k, s in steps.items()}))
+            ok &= check("report.md written", (out / "results/report.md").is_file())
+            print("dryrun: PASS" if ok else "dryrun: FAIL")
+            return 0 if ok else 1
         for sid in ("A1", "A3a", "A3b", "B2", "B3", "B3r", "D1v", "D3v1", "D4a", "R1", "R2", "H1", "H2p", "H4", "H3", "H3p", "H4bl"):
             ok &= check(f"{sid} PASS", steps.get(sid, {}).get("status") == "PASS", str(steps.get(sid, {}).get("why")))
         ok &= check("X1 FAIL after its retry (forced failure, session went on)",

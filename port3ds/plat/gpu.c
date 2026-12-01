@@ -5331,6 +5331,7 @@ static struct {
 static PicaModel *s_ck_ma, *s_ck_mb;
 
 int plat_gpu_chunk_active(void) { return s_chunk; }
+uint32_t plat_gpu_words_now(void) { return s_rec[s_cur].now + s_rec[s_cur].used / 4u; }
 
 /* n less its remainder mod 3 (whole triangles), without a divide */
 static inline u32 trim3(u32 n) { return (u32)(((u64)n * 0xAAAAAAABull) >> 33) * 3u; }

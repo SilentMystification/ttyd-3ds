@@ -381,6 +381,8 @@ typedef struct {
 } PlatGpuChunkDraw;
 #define PLAT_GPU_CHUNK_NEVER 0xFFFFFFFFu
 int plat_gpu_chunk_active(void); /* 0 off, 1 on, 2 verify */
+/* Debug tool gxbprof (gx_split.c): the words written into the record being built so far (PICA words + command bytes / 4) */
+uint32_t plat_gpu_words_now(void);
 /* A chunk for n draws with cull mode `cull`: its id, 0 when it cannot be built yet (an attribute setup not known
  * yet: try again at a later use), PLAT_GPU_CHUNK_NEVER when it cannot be built at all. */
 uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cull);

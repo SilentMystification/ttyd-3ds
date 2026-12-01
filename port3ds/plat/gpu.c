@@ -2406,17 +2406,20 @@ uint32_t plat_gpu_tex_read(uint32_t handle, void* rgba8, uint32_t width, uint32_
      * memory and untiles it, and the CPU reads that after invalidating its
      * cache (a direct read could see stale cache lines on the console, and
      * VRAM is not kept current in Azahar). plat_gpu_sync above waited for the GPU (gpufence) and the render
-     * thread is idle, outside a frame, so C3D_SyncDisplayTransfer runs the transfer now and waits for it. */
+     * thread is idle, outside a frame, so plat_gpu_xfer_sync runs the transfer now and waits for it. */
     u8* src = (u8*)linearAlloc(tw * th * bpp);
     if (src == NULL) {
         PLOG_W("gpu: no linear memory to read a %lux%lu texture", (unsigned long)tw, (unsigned long)th);
         return 0;
     }
     GSPGPU_InvalidateDataCache(src, tw * th * bpp);
-    C3D_SyncDisplayTransfer((u32*)tex->data, GX_BUFFER_DIM(tw, th), (u32*)src, GX_BUFFER_DIM(tw, th),
+    if (!plat_gpu_xfer_sync(0, (u32*)tex->data, GX_BUFFER_DIM(tw, th), (u32*)src, GX_BUFFER_DIM(tw, th), 0,
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(xf) | GX_TRANSFER_OUT_FORMAT(xf) |
-                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))) {
+        linearFree(src); /* a GPU reset came first */
+        return 0;
+    }
     GSPGPU_InvalidateDataCache(src, tw * th * bpp);
     u8* out = rgba8;
     for (u32 y = 0; y < height; y++) {
@@ -7850,6 +7853,31 @@ static int ns_wait_gpu(void) {
     return 1;
 }
 
+/* A GX transfer on citro3d's queue, waited for with a limit (C3D_Sync* ends in gspWaitForPPF, which a GPU reset cannot
+ * end). Waits for the queue, runs the transfer, polls until it is done or a GPU reset is pending (the game thread's
+ * fence timeout resets a hung GPU, which ends the queue wait). The normal path is one wait call, as C3D_Sync*. 0: reset. */
+int plat_gpu_xfer_sync(int copy, u32* in, u32 indim, u32* out, u32 outdim, u32 size, u32 flags) {
+    gxCmdQueue_s* q = (gxCmdQueue_s*)(void*)__C3D_Context;
+    while (!gxCmdQueueWait(q, SYSCLOCK_ARM11 / 10)) { /* ticks, as in ns_wait_gpu */
+        if (gpu_reset_pending()) {
+            return 0;
+        }
+    }
+    gxCmdQueueClear(q);
+    if (copy) {
+        GX_TextureCopy(in, indim, out, outdim, size, flags);
+    } else {
+        GX_DisplayTransfer(in, indim, out, outdim, flags);
+    }
+    gxCmdQueueRun(q);
+    while (!gxCmdQueueWait(q, SYSCLOCK_ARM11 / 10)) {
+        if (gpu_reset_pending()) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static void ns_hl_begin(const Record* r) {
     if (!s_hl_n) {
         return;
@@ -9157,10 +9185,12 @@ static void capture_depth(u32* buf, const char* path) {
     const u32 dim = GX_BUFFER_DIM(TARGET_W, s_win_rows);
     const u8* b8 = (const u8*)buf;
     GSPGPU_InvalidateDataCache(buf, bytes);
-    C3D_SyncDisplayTransfer((u32*)((u8*)s_efb->frameBuf.depthBuf + s_win_m0 * TARGET_W * dbpp), dim, buf, dim,
+    if (!plat_gpu_xfer_sync(0, (u32*)((u8*)s_efb->frameBuf.depthBuf + s_win_m0 * TARGET_W * dbpp), dim, buf, dim, 0,
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(tf) | GX_TRANSFER_OUT_FORMAT(tf) |
-                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))) {
+        return; /* a GPU reset came first */
+    }
     GSPGPU_InvalidateDataCache(buf, bytes);
     u8* out = malloc(16 + 608 * 480 * 4);
     if (out == NULL) {
@@ -9207,10 +9237,14 @@ static void capture_efb(const Record* r, const char* path) {
     }
     GSPGPU_InvalidateDataCache(buf, bytes);
     const u32 dim = GX_BUFFER_DIM(TARGET_W, s_win_rows);
-    C3D_SyncDisplayTransfer((u32*)((u8*)s_efb->frameBuf.colorBuf + s_win_m0 * TARGET_W * 4), dim, buf, dim,
+    if (!plat_gpu_xfer_sync(0, (u32*)((u8*)s_efb->frameBuf.colorBuf + s_win_m0 * TARGET_W * 4), dim, buf, dim, 0,
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))) {
+        free(out);
+        linearFree(buf); /* a GPU reset came first */
+        return;
+    }
     GSPGPU_InvalidateDataCache(buf, bytes);
     out_n = (size_t)sprintf((char*)out, "P6\n608 480\n255\n");
     static u8 row[608 * 3];

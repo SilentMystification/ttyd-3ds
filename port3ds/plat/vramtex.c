@@ -723,7 +723,9 @@ static void vt_frame(void) {
             }
             /* raw copy, contiguous (gap 0); the linear data was flushed when it was filled */
             u32 width = e->bytes & 0xFFFFu ? e->bytes & 0xFFFFu : 0x8000u;
-            C3D_SyncTextureCopy((u32*)e->lin, GX_BUFFER_DIM(width, 0), (u32*)v, GX_BUFFER_DIM(width, 0), e->bytes, 8);
+            if (!plat_gpu_xfer_sync(1, (u32*)e->lin, GX_BUFFER_DIM(width, 0), (u32*)v, GX_BUFFER_DIM(width, 0), e->bytes, 8)) {
+                break; /* a GPU reset came first: nothing was committed, try again later */
+            }
             e->vram = v;
             e->arena = arena;
             e->tex->data = v;

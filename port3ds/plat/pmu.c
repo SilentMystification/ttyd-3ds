@@ -30,7 +30,7 @@ static u32 s_frames, s_frame_no;
 static int s_rotate, s_pair;
 static CtrdkPerfSample s_game_prev;
 
-static const char* const k_slot_name[PLAT_PMU_SLOTS] = {"game", "translator", "present", "render"};
+static const char* const k_slot_name[PLAT_PMU_SLOTS] = {"game", "render"};
 
 static const int k_pairs[][2] = {
     {CTRDK_EV_DCACHE_READ_MISS, CTRDK_EV_ICACHE_MISS},   {CTRDK_EV_STALL_DATA_DEP, CTRDK_EV_STALL_IBUF},

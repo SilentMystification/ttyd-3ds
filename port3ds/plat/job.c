@@ -29,7 +29,7 @@
 #define RING 64u
 #define PFOR_CHUNKS 4u
 #define DONE_HANDLE 0xFFFFFFFFu
-#define DEFAULT_PRIORITY 0x30  /* below the render thread (0x2E) and the translator (0x2F) on core 2 */
+#define DEFAULT_PRIORITY 0x30  /* below the render thread (0x2E) and the gxback thread (0x2F, gxsplit=1) on core 2 */
 #define DEFAULT_PRIORITY1 0x2F /* core 1: below render 0x2E, vblank, arq, IO and card; above log 0x3F and sdio 0x3E */
 #define WORKER_STACK (32 * 1024)
 #define NWORKERS 2

@@ -177,13 +177,13 @@ void gx_opts_init(void) {
     if (gx_opt_fifo < 0 || gx_opt_fifo > 2) {
         gx_opt_fifo = 0;
     }
-    gx_rec_fast_update(); /* the setters' word (gx_rec_fast.fifo) reads gxfifo and gxstatededup */
+    gx_set_mode_update(); /* the setters' word (gx_set_mode.fifo) reads gxfifo and gxstatededup */
     PLOG_I("gx: statever %d fogcache %d unlit %d dirty %d one %d immfl %d fifo %d", gx_opt_statever, gx_opt_fogcache,
            gx_opt_unlit, gx_opt_dirty, gx_opt_one, gx_opt_immfl, gx_opt_fifo);
     gx_vsh_init();
-    gx_own_init(); /* switch gxown (gx_own.c): last, it reads gx_rec_mode */
-    gx_nspr_init(); /* switch nspr (gx_nspr.c): reads gx_rec_mode too */
-    gx_split_ring_init(); /* switch gxsplit (gx_split.c): reads gx_rec_mode */
+    gx_own_init(); /* switch gxown (gx_own.c) */
+    gx_nspr_init(); /* switch nspr (gx_nspr.c) */
+    gx_split_ring_init(); /* switch gxsplit (gx_split.c) */
 }
 
 /* ---- State ---- */
@@ -1852,7 +1852,7 @@ static void bbx_compare(void) {
     s_bx.extra_area += a > r ? a - r : 0;
 }
 
-/* The gxthreadstats bbox line (game thread; the counters are the translator's, read without a lock: a stat).
+/* The gxthreadstats bbox line (game thread; the counters are the words side's, read without a lock: a stat).
  * Per frame: reads, armed lists and their vertices, the box's time; totals: paths, hull builds, verify. */
 void gx_bbox_stats_log(u32 frames) {
     u32 armed = 0, nv = 0;
@@ -2173,9 +2173,7 @@ static void ensure_state(void) {
             return;
         }
     }
-    int p_ = gx_ph_nested(GPH_T_STATE);
     ensure_state_body();
-    gx_ph_leave(p_);
 }
 
 static inline __attribute__((always_inline)) void ensure_state_body(void) {
@@ -3421,8 +3419,8 @@ GxVshLast gx_vsh_last;
 /* An immediate draw routed before its vertices are decoded, as gx_draw_vertices and draw_vsh_imm route
  * it. GXI_OLD: not handled here (the caller decodes and calls gx_draw_vertices); GXI_SHADER: the caller writes the
  * ring and calls gx_draw_imm_shader; GXI_CPU: routed to the CPU (decode, gx_draw_vertices_cpu); GXI_NONE: nothing
- * to draw. ring_given: the vertices are in the game thread's chunks already (no room check in this ring). */
-int gx_draw_imm_route(u8 prim, u32 n, const void* caller, int ring_given) {
+ * to draw. */
+int gx_draw_imm_route(u8 prim, u32 n, const void* caller) {
     if (n == 0) {
         return GXI_NONE;
     }
@@ -3437,7 +3435,7 @@ int gx_draw_imm_route(u8 prim, u32 n, const void* caller, int ring_given) {
     }
     vsh_state();
     u32 why = gx_vsh_imm_on ? s_vsh_reasons | gx_vsh_imm_reasons(prim, n) : GXV_R_IMM;
-    if (why == 0 && !ring_given && !gx_vsh_imm_room(n)) {
+    if (why == 0 && !gx_vsh_imm_room(n)) {
         why = GXV_R_POOL;
     }
     if (!gx_vsh_route(GXW.cur_pnmtx, why, caller, 0xFFFFFFFFu, n, 1)) {
@@ -3469,7 +3467,7 @@ void gx_draw_imm_shader(const GxVshImm* im, u32 n) {
 int gx_opt_immfl;
 static u16* s_ifv_idx; /* gximmfl=2: the old path's index list (heap, 4096 x 3 x 2 indices) */
 
-/* gximmfl (GX native step 4): an immediate primitive (gxthread=0, the pipe slots sl) routed as gx_draw_imm_route
+/* gximmfl (GX native step 4): an immediate primitive (the pipe slots sl) routed as gx_draw_imm_route
  * routes it, with the eligibility bits of its classes: the uniform block's parts (rebuilt only for the dirty
  * classes) and the vertex class's plan (gx_imm_plan; built once per vertex description and format) and the
  * primitive's own bit. Then converted into the ring chunk and drawn into the frame list (plat_gpu_imm_begin/end: the

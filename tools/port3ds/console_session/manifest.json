@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "Machine-readable form of docs/PORT_3DS_CONSOLE_RUNBOOK.md. Run it with tools/port3ds/console_session/session.py (see the runbook, 'Unattended session'). 'session.py export-loop' writes the static run steps as a plain `devupdate.py loop` manifest. Every run step is one `devupdate.py loop` entry (the supervisor pushes, launches, watches the heartbeat; the PC reads latest.log). Step fields: id, type (run|cmd|baseline|bisect|restore), phase, cia (key of 'cias': push this CIA first), switches ({VAR} expands from 'vars'; the driver adds hwb=<id>-<attempt> unless tag=false), until (regex on latest.log, wrapped to start at the tag), frames, timeout_s, watch, expect (regexes that must all match), fail_on (regexes that must not match), expect_crash (a crash or recovery screen is the pass), retries (extra attempts), retry_drop (switch words removed from attempt 2 on), collect (app files), collect_dirs (app folders, fetched whole), gate (see below), optional, destructive, hazard (gxthread=2 and the like: the GPU hangs on the console; runs only with --with-hazard), manual (what the owner must watch). gate: {probe: [cases], result: OK} reads the newest gpuprobe.txt; {step_ok: id}; {file: path}. Recovery policy: after a failed attempt the driver calls `supervisor terminate --gpureset 2`, retries up to 'retries' times, then records the failure and goes on with the next step; when the supervisor stops answering the driver waits for it (reboot window), and stops the session with exit 2 and a resume state only if it never comes back.",
+  "note": "Machine-readable form of docs/PORT_3DS_CONSOLE_RUNBOOK.md. Run it with tools/port3ds/console_session/session.py (see the runbook, 'Unattended session'). 'session.py export-loop' writes the static run steps as a plain `devupdate.py loop` manifest. Every run step is one `devupdate.py loop` entry (the supervisor pushes, launches, watches the heartbeat; the PC reads latest.log). Step fields: id, type (run|cmd|baseline|bisect|restore), phase, cia (key of 'cias': push this CIA first), switches ({VAR} expands from 'vars'; the driver adds hwb=<id>-<attempt> unless tag=false), until (regex on latest.log, wrapped to start at the tag), frames, timeout_s, watch, expect (regexes that must all match), fail_on (regexes that must not match), expect_crash (a crash or recovery screen is the pass), retries (extra attempts), retry_drop (switch words removed from attempt 2 on), collect (app files), collect_dirs (app folders, fetched whole), gate (see below), optional, destructive, manual (what the owner must watch). gate: {probe: [cases], result: OK} reads the newest gpuprobe.txt; {step_ok: id}; {file: path}. Recovery policy: after a failed attempt the driver calls `supervisor terminate --gpureset 2`, retries up to 'retries' times, then records the failure and goes on with the next step; when the supervisor stops answering the driver waits for it (reboot window), and stops the session with exit 2 and a resume state only if it never comes back.",
   "defaults": {
     "timeout_s": 300, "poll_s": 5, "log_poll_s": 10, "push_timeout_s": 120, "start_timeout_s": 60,
     "reboot_wait_s": 90, "fallback_settle_s": 15,
@@ -23,8 +23,6 @@
     "vramtex_res": "vramtex=1 vramstats=60 vramtexreserve=256 vramtexmax=512",
     "vramfx": "vramtex=1 vramstats=60 fx=indirect",
     "qtm_idx": "qtmgpu place=log:heap,gx_state:heap,audio_state:heap,gx_index:qtm",
-    "ring_base": "gxthread=2 gxpipeline=1 gxthreadkb=256",
-    "ring_qtm": "gxthread=2 gxpipeline=1 gxthreadkb=256 qtmgpu place=gx_ring:qtm",
     "frame_qtm": "gxone=1 gxchunk=1 qtmgpu place=gx_frame_list:qtm"
   },
   "dry": {
@@ -104,7 +102,7 @@
      "hang_regex": "GPU hang|fence wait for seq", "until": "gxthread \\d frame 901:|no more resets|\\[CRASH\\]", "timeout_s": 240,
      "collect_dirs": ["gpuhang"]},
 
-    {"id": "D1", "phase": "D", "title": "A/B pairs: D (twice, the noise), K, I, g1, kg1, parD, allD (all on D; C3 hangs the console)", "type": "baseline",
+    {"id": "D1", "phase": "D", "title": "A/B pairs: D (twice, the noise), K, I, g1, kg1, parD, allD (all on D)", "type": "baseline",
      "scenes": "{S4}", "configs": ["D", "D#2", "K", "I", "g1", "kg1", "parD", "allD"]},
     {"id": "D1v", "phase": "D", "title": "verify modes gxchunk=2 gximmfl=2 on the console", "kind": "verify",
      "switches": "fastboot map=gor_01 story=30 gxone=1 gxchunk=2 gximmfl=2 gxthreadstats=60 livelog",
@@ -151,10 +149,6 @@
      "configs": ["log_heap"]},
     {"id": "G8", "phase": "G", "title": "QTM test 8: index arenas in QTM (needs ib_qtm OK)", "type": "baseline", "scenes": "gor_01,battle,aaa_00",
      "configs": ["qtm_idx"], "gate": {"probe": ["ib_qtm"], "result": "OK"}},
-    {"id": "G9a", "phase": "G", "title": "QTM test 9: the GX ring on the heap (HAZARD: gxthread=2 hangs the console GPU)", "type": "baseline", "scenes": "gor_01,battle,aaa_00",
-     "configs": ["ring_base"], "hazard": true},
-    {"id": "G9b", "phase": "G", "title": "QTM test 9: the GX ring in QTM (CPU only; HAZARD: gxthread=2 hangs the console GPU)", "type": "baseline", "scenes": "gor_01,battle,aaa_00",
-     "configs": ["ring_qtm"], "hazard": true},
     {"id": "G10", "phase": "G", "title": "native frame list in QTM against K (needs cb_qtm OK)", "type": "baseline", "scenes": "gor_01,battle,aaa_00",
      "configs": ["K", "frame_qtm"], "gate": {"probe": ["cb_qtm"], "result": "OK"}},
 

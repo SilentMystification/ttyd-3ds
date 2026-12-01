@@ -39,7 +39,7 @@ def boot(tag, sw=""):
 
 def window(gx, fr, frame=33400, busy=20000):
     return (f"[I] gxthread {gx} frame {fr}: game us: frame {frame} busy {busy} fences 500 idle 3000 | "
-            f"translator 4000 (copydisp 100) render 9000\n[I] gxthread   render (last frame): 9500 us, 700 of them\n")
+            f"render 9000\n[I] gxthread   render (last frame): 9500 us, 700 of them\n")
 
 
 class Fake(S.Session):
@@ -119,24 +119,11 @@ class ManifestTests(unittest.TestCase):
         gated = {c for s in self.steps if s.get("phase") == "G" for c in (s.get("gate") or {}).get("probe", [])}
         self.assertTrue({"cb_qtm", "ib_qtm"} <= gated, gated)
 
-    def test_no_hazard_by_default(self):
-        """gxthread=2 hangs the console GPU: no default step carries it; the hazard steps need --with-hazard."""
+    def test_no_removed_switches(self):
+        """The record path (gxthread, gxpipeline, ...) is deleted (batch R2): no step may carry its switches."""
         for s in self.steps:
-            self.assertNotIn("gxthread=2", s.get("switches", "").split(), s["id"])
-        t2 = tempfile.TemporaryDirectory()
-        s2 = S.Session(make_args(t2.name, with_hazard=True))
-        hz = [s for s in s2.plan() if s.get("hazard")]
-        self.assertTrue(hz and all("gxthread=2" in s["switches"].split() for s in hz))
-        t2.cleanup()
-
-    def test_unflagged_hazard_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            doc = json.loads((HERE / "manifest.json").read_text())
-            doc["steps"] = [{"id": "Q", "phase": "D", "type": "baseline", "scenes": "gor_01", "configs": ["C3"]}]
-            m = Path(tmp) / "m.json"
-            m.write_text(json.dumps(doc))
-            with self.assertRaises(SystemExit):
-                S.Session(make_args(tmp, manifest=str(m))).plan()
+            for w in s.get("switches", "").split():
+                self.assertFalse(w.startswith(("gxthread=", "gxpipeline")), (s["id"], w))
 
     def test_smoke_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -158,7 +145,8 @@ class ManifestTests(unittest.TestCase):
 
     def test_hw_baseline_configs(self):
         import hw_baseline as H
-        self.assertEqual(H.HAZARD, {"C3"})
+        self.assertNotIn("C3", H.CONFIGS)
+        self.assertFalse(hasattr(H, "HAZARD"))
         for name in ("g1", "parD", "allD", "front0", "vsh0", "gxvsh0", "trust0", "copy0", "gxcache0", "fence0", "lean1",
                      "sync1", "P", "KP", "gpustore", "gpuclean", "gpuplace", "gpuplacek", "gpuall", "efb608"):
             self.assertIn(name, H.CONFIGS)
@@ -590,7 +578,7 @@ class BisectTests(unittest.TestCase):
                 hang = int(cut.group(1)) > culprit
             else:
                 hang = True
-            body = boot(tag) + ("[E] GPU hang: fence wait for seq 33\n" if hang else "[I] gxthread 2 frame 901:\n")
+            body = boot(tag) + ("[E] GPU hang: fence wait for seq 33\n" if hang else "[I] gxthread 0 frame 901:\n")
             return ("until", body, 0)
 
         f = Fake(make_args(tmp.name), script)

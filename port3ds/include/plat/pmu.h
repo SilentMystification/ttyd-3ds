@@ -18,8 +18,6 @@ extern "C" {
 
 enum {
     PLAT_PMU_GAME = 0,    /* the game thread, frame to frame (plat_pmu_frame) */
-    PLAT_PMU_TRANSLATOR,  /* the GX translator's busy spans (gxthread=2) */
-    PLAT_PMU_PRESENT,     /* translating GXCopyDisp, the frame's submit */
     PLAT_PMU_RENDER,      /* the render thread replaying a record */
     PLAT_PMU_SLOTS
 };

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Hardware baseline for the 60 fps work (docs/PORT_3DS_60FPS.md, Step 2): the ten scenes of
 PORT_3DS_GX_PERF.md under today's defaults (config D) or the A/B configs of the console runbook, in one owner session.
-Config C3 (gxthread=2 gxpipeline=1) hangs the console GPU: it is never a default and prints a warning.
 
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py --dry-run          # print the commands only
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py                    # the full run (30 runs)
@@ -49,22 +48,21 @@ DEVUPDATE = ROOT / "libs/ctr-devkit/devupdate/devupdate.py"
 RUN_HW = HERE / "run_hw.py"
 HW_LAST = ROOT / "build/hw-last/log.txt"  # run_hw.py always writes here
 OUT = ROOT / "build/hw-baseline"
-C3 = "gxthread=2 gxpipeline=1"
 PAR = "jobw1=1 mapnameidx=1 mapdispjob=1"
 # The A/B configurations of docs/PORT_3DS_CONSOLE_RUNBOOK.md (step D) and docs/PORT_3DS_SWITCHES.md. D is today's
-# defaults: the switches that were once explicit (gxdirty, gxdirect, gximmdirect, gxsdl, gxrecfuse, gxreclgroup, texasync,
-# texfast) are default on; "old" turns those still read off again (gxdirty, gximmdirect and gxsdl have no off
-# path since batch R1; dlspread is 0 by default, so "old" leaves it alone). Every
+# defaults: the switches that were once explicit (gxdirty, gxdirect, gximmdirect, gxsdl, texasync, texfast) are default
+# on; "old" turns those still read off again (gxdirty, gximmdirect and gxsdl have no off path since batch R1;
+# gxrecfuse and gxreclgroup went with the record path, batch R2; dlspread is 0 by default, so "old" leaves it alone). Every
 # config is D plus its switches. Names are case-insensitive on the command line.
 CONFIGS = {
-    "D": "",                                   # the defaults (gxthread=0)
+    "D": "",                                   # the defaults
     "K": "gxone=1 gxchunk=1",                  # D + one GX_ProcessCommandList per run
     "I": "gxone=1 gxchunk=1 gximmfl=1",        # K + index arena physical base once per record
     "g1": "gpucore=1",                         # D + render thread on core 1
     "kg1": "gxone=1 gxchunk=1 gpucore=1",      # K + render thread on core 1
     "parD": PAR,                               # D + job worker 1, map name index, mapDisp job
     "allD": f"gpucore=1 {PAR}",                # g1 + parD
-    "old": "gxdirect=0 gxrecfuse=0 gxreclgroup=0 texasync=0 texfast=0 tex16=1",
+    "old": "gxdirect=0 texasync=0 texfast=0 tex16=1",
     "noqtm": "noqtm",                          # QTM question 2 (PORT_3DS_QTM.md section 9)
     "recheap": "place=gx_record:heap",         # QTM question 3
     "vramtex": "vramtex=1 vramstats=60",       # QTM tests 5-7
@@ -90,9 +88,6 @@ CONFIGS = {
     "fence0": "gpufence=0",
     "lean1": "gxstatever=1 gxstatededup=1",
     "sync1": "gpusyncall=1",
-    # HAZARD: gxthread=2 gxpipeline=1 hangs the GPU on the console (gor_01 frame 856, pik_00 frame 835; owner: do not
-    # flip gxthread=2). Kept only to reproduce that hang: never in a default list or in a manifest step without "hazard".
-    "C3": C3,
 }
 # efbpack A/B (docs/PORT_3DS_SWITCHES.md, switch efbpack): E1/E2 against D; EV2 (the freed VRAM used) against
 # gpuall-like VT (the same textures tier on the unpacked EFB)
@@ -112,16 +107,15 @@ CONFIGS["EN2"] = "efbnative=2"
 _B = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
 CONFIGS["BEN1"] = _B + " efbnative=1"
 CONFIGS["BEN2"] = _B + " efbnative=2"
-HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
-# The old C3-based names. They now mean the D-based configs; the old meaning (on C3) hangs the console.
+# The old C3-based names (C3 was gxthread=2 gxpipeline=1, deleted with batch R2). They now mean the D-based configs.
 RENAMED = {"gpucore1": "g1", "par": "parD", "all": "allD"}
 ALIASES.update(RENAMED)
 
 
 def resolve(names):
     """Config names (any case, aliases, renamed) -> (canonical names, unknown names). Prints a note for a renamed
-    name and a warning for a hazardous config on stderr."""
+    name on stderr."""
     by_lower = {k.lower(): k for k in CONFIGS}
     by_lower.update({k.lower(): v for k, v in ALIASES.items()})
     out, bad = [], []
@@ -131,11 +125,8 @@ def resolve(names):
             bad.append(raw)
             continue
         if raw.lower() in RENAMED:
-            print(f"hw_baseline: note: '{raw}' is now '{c}' ({CONFIGS[c]}): the C3-based form hung the console",
+            print(f"hw_baseline: note: '{raw}' is now '{c}' ({CONFIGS[c]}): the C3-based form was deleted",
                   file=sys.stderr)
-        if c in HAZARD:
-            print(f"hw_baseline: WARNING: config {c} ({CONFIGS[c]}) is HAZARDOUS: it hangs the GPU on the console "
-                  "(docs/PORT_3DS_SWITCHES.md). Use it only to reproduce that hang.", file=sys.stderr)
         out.append(c)
     return out, bad
 
@@ -184,7 +175,7 @@ def commands(args, scene, cfg, run_id, last_frame):
 PACE = re.compile(r"pace \d+: 60 vblanks: shown (\d+) repeats (\d+) dropped (\d+) \| game frames (\d+) \| "
                   r"frame end to screen avg (\d+) max (\d+) us(?:.*? \| gpu avg (\d+) us)?"
                   r"(?: \| wake g (\d+)/(\d+)/(\d+) r (\d+)/(\d+)/(\d+))?")
-# the end of the gxthread frame line (plat/gpu.c submit waits, gx_rec_frame): per frame averages in us
+# the end of the gxthread frame line (plat/gpu.c submit waits, gx_frame_copydisp): per frame averages in us
 WORK = re.compile(r"\| work (\d+) wait render (\d+) wait gpu (\d+) gpu (\d+)\s*$")
 
 
@@ -220,8 +211,8 @@ def parse(text, run_id, first, count, after_warp=None):
             pace = []
         if not m or int(m.group(2)) < first:
             continue
-        v = [int(x) for x in m.groups()[2:]]  # frame busy fences idle translator copydisp render
-        render = v[6]
+        v = [int(x) for x in m.groups()[2:]]  # frame busy fences idle render
+        render = v[4]
         split = None
         for nxt in lines[i + 1:i + 3]:
             rm = RENDER.search(nxt)
@@ -352,7 +343,7 @@ def main():
     args = ap.parse_args()
     if args.configs == "list":
         for name, sw in CONFIGS.items():
-            print(f"{name:9} {sw or '(defaults)'}" + ("   [HAZARD: hangs the console GPU]" if name in HAZARD else ""))
+            print(f"{name:9} {sw or '(defaults)'}")
         print("aliases:  " + ", ".join(f"{k}={v}" for k, v in ALIASES.items()))
         return 0
     scenes = args.scenes.split(",")

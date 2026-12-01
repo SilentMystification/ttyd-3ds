@@ -219,52 +219,57 @@ extern int gx_split_dec;
 extern u32 gx_split_w_xfv;
 extern u64 gx_split_w_vdv;
 #define GXW_XFV (__builtin_expect(gx_split_dec, 0) ? gx_split_w_xfv : gx_xf_version)
-/* gxsplit: the 48-byte slots of GxState from pos_mtx (pos, nrm, tex, its 3x4 flags, pttex: 48 slots) written since the
- * last state event; the event compares only those (gx_split.c). A writer that cannot say which sets all. */
-extern u64 gx_xf_rows;
-static inline void gx_xf_mark(const void* p, u32 n) {
-    const u32 a = (u32)((const u8*)p - (const u8*)gx.pos_mtx) / 48u, b = (u32)((const u8*)p + n - 1 - (const u8*)gx.pos_mtx) / 48u;
-    gx_xf_rows |= (~0ull >> (63u - b)) & (~0ull << a);
-}
-/* gxsplit: the 16-byte chunks of GxState from tex_map (maps, valid flags, TLUTs) written since the last state event. */
-extern u32 gx_tex_marks;
-static inline void gx_tex_mark(const void* p, u32 n) {
-    const u32 a = (u32)((const u8*)p - (const u8*)gx.tex_map) / 16u, b = (u32)((const u8*)p + n - 1 - (const u8*)gx.tex_map) / 16u;
-    gx_tex_marks |= (~0u >> (31u - b)) & (~0u << a);
-}
-/* gxsplit (S4b): the 16-byte chunks of GxState below tex_map (vertex description, formats, arrays, the transform rest,
- * texgens, channels, lights, TEV, indirect) written since the last state event; the event copies only those. Chunk
- * numbers are absolute (offset / 16). The matrix slots (gx_xf_rows) and the texture block (gx_tex_marks) have their own
- * marks. A writer that cannot say which sets all (gx_cmark_all). */
-#define GX_CM_END ((offsetof(GxState, tex_map) + 15u) / 16u) /* chunks 0 .. END-1 */
-#define GX_CM_WORDS ((GX_CM_END + 31u) / 32u)
-/* the matrix slots (pos_mtx .. cur_pnmtx) are never marked here: words 0 .. LO_W-1 and HI_W0 .. WORDS-1 are the ones used */
-#define GX_CM_LO_W ((((offsetof(GxState, pos_mtx) + 15u) / 16u) + 31u) / 32u)
-#define GX_CM_HI_W0 ((offsetof(GxState, cur_pnmtx) / 16u) / 32u)
-_Static_assert(GX_CM_LO_W <= GX_CM_HI_W0, "gxsplit: the mark words below and above the matrices do not overlap");
-extern u32 gx_cmarks[GX_CM_WORDS];
-static inline void gx_cmark(const void* p, u32 n) {
-    const u32 a = (u32)((const u8*)p - (const u8*)&gx) / 16u;
-    const u32 b = (u32)((const u8*)p + n - 1 - (const u8*)&gx) / 16u;
-    for (u32 c = a; c <= b; c++) {
-        gx_cmarks[c >> 5] |= 1u << (c & 31u);
+/* gxsplit (S5b): the 32-bit words of GxState written since the last state event, one bit per word (gx_wm), and a
+ * summary bit per mark word (gx_wsum), so the event reads only the mark words that are set. Every setter that writes
+ * GxState says which bytes it wrote (gx_cmark / gx_xf_mark / gx_tex_mark / gx_pix_mark are all this one mark); the
+ * event copies the marked words (runs, gx_split.c) and nothing else. A setter that compares first and marks only the
+ * words that differ (the matrix and texture loads) sends less. The copy fields are sent with copy events only. */
+#define GX_NWORDS ((u32)(sizeof(GxState) / 4u))
+#define GX_WM_WORDS ((GX_NWORDS + 31u) / 32u)
+_Static_assert(sizeof(GxState) % 4u == 0, "gxsplit: GxState in words");
+_Static_assert(GX_WM_WORDS <= 64u, "gxsplit: the mark summary is two 32-bit words");
+extern u32 gx_wm[GX_WM_WORDS];
+extern u32 gx_wsum[2]; /* bit i of gx_wsum[i >> 5]: gx_wm[i] has a bit set */
+static inline void gx_wsum_set(u32 i) { gx_wsum[i >> 5] |= 1u << (i & 31u); }
+/* words [a, b] of GxState */
+static inline void gx_wmark_range(u32 a, u32 b) {
+    const u32 i = a >> 5, j = b >> 5;
+    if (__builtin_expect(i == j, 1)) {
+        gx_wm[i] |= (~0u >> (31u - (b & 31u))) & (~0u << (a & 31u));
+        gx_wsum_set(i);
+    } else {
+        gx_wm[i] |= ~0u << (a & 31u);
+        gx_wsum_set(i);
+        for (u32 k = i + 1u; k < j; k++) {
+            gx_wm[k] = ~0u;
+            gx_wsum_set(k);
+        }
+        gx_wm[j] |= ~0u >> (31u - (b & 31u));
+        gx_wsum_set(j);
     }
 }
-static inline void gx_cmark_all(void) {
-    for (u32 i = 0; i < GX_CM_WORDS; i++) {
-        gx_cmarks[i] = ~0u;
+static inline void gx_wmark(const void* p, u32 n) {
+    const u32 off = (u32)((const u8*)p - (const u8*)&gx);
+    gx_wmark_range(off >> 2, (off + n - 1u) >> 2);
+}
+/* the words of `mask` (bit k: word k) from word w0 of GxState, a mask of up to 32 words */
+static inline void gx_wmark_mask(u32 w0, u32 mask) {
+    const u32 i = w0 >> 5, s = w0 & 31u;
+    gx_wm[i] |= mask << s;
+    gx_wsum_set(i);
+    if (s != 0 && (mask >> (32u - s)) != 0) {
+        gx_wm[i + 1u] |= mask >> (32u - s);
+        gx_wsum_set(i + 1u);
     }
 }
-/* A word of GxState written by an nmap delta: marks whichever of the three mark sets covers it. */
+#define gx_cmark gx_wmark
+#define gx_xf_mark gx_wmark
+#define gx_tex_mark gx_wmark
+#define gx_pix_mark gx_wmark
+/* A word of GxState written by an nmap delta. */
 static inline void gx_mark_word(u32 w) {
-    const u32 off = w * 4u;
-    if (off >= offsetof(GxState, tex_map) && off < offsetof(GxState, alpha_comp0)) {
-        gx_tex_marks |= 1u << ((off - offsetof(GxState, tex_map)) / 16u);
-    } else if (off >= offsetof(GxState, pos_mtx) && off < offsetof(GxState, cur_pnmtx)) {
-        gx_xf_rows |= 1ull << ((off - offsetof(GxState, pos_mtx)) / 48u);
-    } else if (off < offsetof(GxState, tex_map)) {
-        gx_cmarks[off / 16u >> 5] |= 1u << (off / 16u & 31u);
-    }
+    gx_wm[w >> 5] |= 1u << (w & 31u);
+    gx_wsum_set(w >> 5);
 }
 extern u32 gx_vtx_version; /* gx_state.c: the vertex state same_state compares changed */
 /* Bumped by every write to a state's vertex description or attribute formats: [0] for `gx`, [1] for the game

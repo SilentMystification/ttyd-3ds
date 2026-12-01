@@ -32,6 +32,7 @@
  * Full ring: drained (decoded) first, never dropped; an event larger than half the ring takes the direct route. */
 #include <malloc.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -49,14 +50,8 @@ enum { EV_STATE = 1, EV_IMM, EV_COPYTEX, EV_COPYDISP, EV_CALL, EV_CALLNS, EV_VER
 #define HDR(k, n) ((u32)(k) << 24 | (u32)(n))
 #define RING_BYTES (256u * 1024u) /* S1: one frame's events est. 85-224 KB with the whole frame converted */
 #define SLOT_MAX 8192u /* pipe slots of one immediate event; more takes the direct route */
-#define CHUNK 16u
-#define NCHUNK ((sizeof(GxState) + CHUNK - 1) / CHUNK)
-#define STATE_MAX_W (8u + NCHUNK * 5u + 1u)
-#define s_rlo_mtx offsetof(GxState, pos_mtx)
-#define s_rlo_xft offsetof(GxState, cur_pnmtx)
-#define s_rlo_tex offsetof(GxState, tex_map)
-#define s_rlo_pix offsetof(GxState, alpha_comp0)
-#define s_rlo_copy offsetof(GxState, copy_src)
+#define STATE_MAX_W (8u + GX_NWORDS + GX_NWORDS / 2u + 2u) /* header, every word, a run word for every other word */
+#define s_rw_copy ((u32)offsetof(GxState, copy_src) / 4u) /* the first word of the copy fields (sent with copy events) */
 
 static u32* s_ring;
 static u32 s_cap, s_wr, s_rd; /* words; s_rd == s_wr: empty */
@@ -77,6 +72,46 @@ static struct {
     u32 direct;   /* words-side draw boundaries outside an event (the direct route) */
     u32 clslate;  /* nmap classes whose state event came after another GX state change (expected 0) */
 } s_st;
+/* Debug tool gxsplitstat=1 (Debug mode only; measurement, TEMPORARY): state words copied per region, and how many of them
+ * differ from what the words side holds (gx_split_w, still the previous state when the event is built: inline decode). */
+enum { SC_VDESC, SC_POS, SC_NRM, SC_TEX, SC_PTTEX, SC_XFREST, SC_TEXGEN, SC_CHAN, SC_TEV, SC_IND, SC_TEXMAP, SC_TLUT, SC_PIX, SC_COPY, SC_N };
+static int s_stat;
+static struct {
+    u32 cw[SC_N], dw[SC_N]; /* words copied, words that differ */
+    u32 ev, evsame;         /* state events, state events whose copied words all equal the words side's */
+    u32 evcls[4];           /* state events by the number of regions touched: 0-1, 2, 3-4, 5+ */
+} s_sc;
+static u32 s_sc_diff; /* words that differ in the event being built */
+static u32 s_sc_regs; /* bit set of the regions the event being built touches */
+static u32 sc_class(u32 off) {
+    if (off < offsetof(GxState, pos_mtx)) return SC_VDESC;
+    if (off < offsetof(GxState, nrm_mtx)) return SC_POS;
+    if (off < offsetof(GxState, tex_mtx)) return SC_NRM;
+    if (off < offsetof(GxState, pttex_mtx)) return SC_TEX;
+    if (off < offsetof(GxState, cur_pnmtx)) return SC_PTTEX;
+    if (off < offsetof(GxState, num_texgens)) return SC_XFREST;
+    if (off < offsetof(GxState, num_chans)) return SC_TEXGEN;
+    if (off < offsetof(GxState, num_tev)) return SC_CHAN;
+    if (off < offsetof(GxState, num_ind)) return SC_TEV;
+    if (off < offsetof(GxState, tex_map)) return SC_IND;
+    if (off < offsetof(GxState, tlut)) return SC_TEXMAP;
+    if (off < offsetof(GxState, alpha_comp0)) return SC_TLUT;
+    if (off < offsetof(GxState, copy_src)) return SC_PIX;
+    return SC_COPY;
+}
+static void sc_words(u32 w0, u32 w1) {
+    const u32* g = (const u32*)&gx;
+    const u32* w = (const u32*)&gx_split_w;
+    for (u32 i = w0; i < w1 && i < GX_NWORDS; i++) {
+        const u32 cl = sc_class(i * 4u);
+        s_sc.cw[cl]++;
+        s_sc_regs |= 1u << cl;
+        if (g[i] != w[i]) {
+            s_sc.dw[cl]++;
+            s_sc_diff++;
+        }
+    }
+}
 static u32* s_co;  /* the open call event */
 static u32 s_cok;  /* its kind */
 static u32 s_cmax; /* its room (words after the header) */
@@ -141,13 +176,10 @@ static void dec_state(const u32* e, u32 n) {
         if (r == 0) {
             break; /* the pad word */
         }
-        u32 at = (r >> 16) * (CHUNK / 4u);
-        u32 words = (r & 0xFFFFu) * (CHUNK / 4u);
+        const u32 at = r >> 16;
+        u32 words = r & 0xFFFFu;
         const u32* src = e + i;
         i += words;
-        if (at + words > (u32)(sizeof(GxState) / 4u)) {
-            words = (u32)(sizeof(GxState) / 4u) - at; /* the last chunk: GxState's own words only */
-        }
         for (u32 k = 0; k < words; k++) {
             w[at + k] = src[k];
         }
@@ -274,130 +306,107 @@ u32* gx_split_wd_slow(void) {
     return &s_wdirty;
 }
 
-/* The state event being built: the ring position, the open run, the last chunk written, the chunks written. */
+/* The state event being built: the ring position, the open run, the end (exclusive) of the last run, the words written. */
 typedef struct {
     u32* e;
-    u32 n, run, last, chunks;
+    u32 n, run, end, words;
 } SE;
 
-/* Chunks [c0, c1) of GxState copied into the event as one run (a run next to the last one extends it; a first chunk
- * the last range wrote already is skipped). */
-static inline void chunks_put(SE* s, u32 c0, u32 c1) {
-    if (s->chunks != 0 && c0 == s->last) {
-        c0++; /* a chunk two ranges share */
+/* Words [w0, w1) of GxState copied into the event as one run (a run that starts where the last one ended extends it;
+ * words an earlier range wrote are skipped). */
+static inline void words_put(SE* s, u32 w0, u32 w1) {
+    if (w0 < s->end) {
+        w0 = s->end;
     }
-    if (c0 >= c1) {
+    if (w0 >= w1) {
         return;
     }
-    if (c0 != s->last + 1u || s->run == 0) {
+    if (w0 != s->end || s->run == 0) {
         s->run = s->n++;
-        s->e[s->run] = c0 << 16;
+        s->e[s->run] = w0 << 16;
     }
-    const u32 k = c1 - c0;
+    const u32 k = w1 - w0;
+    if (__builtin_expect(s_stat, 0)) {
+        sc_words(w0, w1);
+    }
     s->e[s->run] += k;
     u32* d = s->e + s->n;
-    const u32* g = (const u32*)&gx + c0 * 4u;
-    u32 w = k * 4u;
-    if (__builtin_expect(c1 * 16u > (u32)sizeof(GxState), 0)) {
-        const u32 have = (u32)(sizeof(GxState) / 4u) - c0 * 4u; /* the last chunk: GxState's own words, then 0 */
-        for (u32 i = have; i < w; i++) {
-            d[i] = 0;
-        }
-        w = have;
+    const u32* g = (const u32*)&gx + w0;
+    u32 w = k;
+    if (__builtin_expect(s_abl & 4, 0) && gx_perf_frame_no() >= 800u) {
+        w = 0; /* gxsplitabl=4 (Debug, timing only, with 16): from frame 800 the runs are written, the state words are not copied */
     }
     for (u32 i = 0; i < w; i++) {
         d[i] = g[i];
     }
-    s->n += k * 4u;
-    s->last = c1 - 1u;
-    s->chunks += k;
+    s->n += k;
+    s->end = w1;
+    s->words += k;
 }
 
-static inline void range_put(SE* s, u32 lo, u32 hi) { chunks_put(s, lo / CHUNK, (hi + CHUNK - 1u) / CHUNK); }
-
 /* The state event for what changed since the last one (none when nothing did). `copy`: a copy event follows, which
- * reads the copy fields (they are sent with it and with the first event only). Only what the setters marked is
- * copied: the chunks below the texture block (gx_cmarks), the 48-byte matrix slots (gx_xf_rows), the texture
- * chunks (gx_tex_marks); the pixel-engine block when its class is dirty. No comparison: a marked chunk that came
- * back to its old value is sent again (rare). */
+ * reads the copy fields (they are sent with it and with the first event only). Only the words the setters marked
+ * (gx_wm) are copied, as runs; a single unmarked word between two marked ones is copied too (one run word less). No
+ * comparison against the words side: a marked word that came back to its old value is sent again (rare). */
 static void state_event(int copy) {
     const u32 d = gx_dirty, cls = d | s_pend;
     const u32 xfv = gx_xf_version, vtxv = gx_vtx_version, ver = gx.version;
     const u64 vdv = gx_vdesc_ver[0];
     const int full = s_full;
     s_full = 0;
-    u32 tm = gx_tex_marks;
-    gx_tex_marks = 0;
-    u64 rows = gx_xf_rows;
-    gx_xf_rows = 0;
-    u32 cm[GX_CM_WORDS], any = tm | (u32)rows | (u32)(rows >> 32);
-    for (u32 i = 0; i < GX_CM_WORDS; i = i + 1u == GX_CM_LO_W ? GX_CM_HI_W0 : i + 1u) {
-        cm[i] = gx_cmarks[i];
-        any |= cm[i];
-        gx_cmarks[i] = 0;
+    u32 sm[2] = {gx_wsum[0], gx_wsum[1]};
+    gx_wsum[0] = gx_wsum[1] = 0;
+    u32 cm[GX_WM_WORDS];
+    for (u32 h = 0; h < 2u; h++) {
+        for (u32 t = sm[h]; t != 0; t &= t - 1) {
+            const u32 i = h * 32u + (u32)__builtin_ctz(t);
+            cm[i] = gx_wm[i];
+            gx_wm[i] = 0;
+        }
     }
-    if (__builtin_expect(s_abl & 1, 0) && !full) {
+    if (__builtin_expect(s_abl & 1, 0) && !full && gx_perf_frame_no() >= 800u) {
         return; /* timing only: the words side keeps the state it has */
     }
-    if (any == 0 && !full && !copy && d == 0 && cls == 0 && ver == s_m_ver && xfv == s_m_xfv && vtxv == s_m_vtxv &&
+    if ((sm[0] | sm[1]) == 0 && !full && !copy && d == 0 && cls == 0 && ver == s_m_ver && xfv == s_m_xfv && vtxv == s_m_vtxv &&
         vdv == s_m_vdv && s_pcls == NULL) {
         return; /* nothing for the words side */
     }
     if (full) {
-        tm = ~0u;
-        rows = ~0ull;
-        for (u32 i = 0; i < GX_CM_WORDS; i = i + 1u == GX_CM_LO_W ? GX_CM_HI_W0 : i + 1u) {
+        sm[0] = ~0u;
+        sm[1] = ~0u >> (64u - GX_WM_WORDS);
+        for (u32 i = 0; i < GX_WM_WORDS; i++) {
             cm[i] = ~0u;
         }
+        cm[GX_WM_WORDS - 1u] = GX_NWORDS % 32u == 0 ? ~0u : (1u << (GX_NWORDS % 32u)) - 1u;
     }
     u32* e = ring_reserve(STATE_MAX_W);
-    SE se = {e, EV_STATE_HDR, 0, 0xFFFFFFFFu, 0};
-    while (rows != 0) { /* the runs of marked 48-byte slots */
-        const u32 sl = (u32)__builtin_ctzll(rows);
-        u32 sx = sl;
-        while (sx < 64u && (rows >> sx & 1)) {
-            sx++;
-        }
-        rows = sx < 64u ? rows & (~0ull << sx) : 0;
-        u32 hi = s_rlo_mtx + sx * 48u;
-        hi = hi < s_rlo_xft ? hi : s_rlo_xft;
-        range_put(&se, s_rlo_mtx + sl * 48u, hi);
-    }
-    for (u32 i = 0; i < GX_CM_WORDS; i = i + 1u == GX_CM_LO_W ? GX_CM_HI_W0 : i + 1u) {
-        u32 b = cm[i];
-        while (b != 0) { /* runs of marked chunks */
-            const u32 s0 = (u32)__builtin_ctz(b);
-            const u32 r = ~(b >> s0);
-            const u32 len = r == 0 ? 32u - s0 : (u32)__builtin_ctz(r);
-            b = len + s0 >= 32u ? 0 : b & (~0u << (s0 + len));
-            const u32 c0 = i * 32u + s0;
-            u32 c1 = c0 + len;
-            c1 = c1 < (u32)GX_CM_END ? c1 : (u32)GX_CM_END;
-            if (c0 < c1) {
-                chunks_put(&se, c0, c1);
+    SE se = {e, EV_STATE_HDR, 0, 0, 0};
+    for (u32 h = 0; h < 2u; h++) {
+        for (u32 t = sm[h]; t != 0; t &= t - 1) {
+            const u32 i = h * 32u + (u32)__builtin_ctz(t);
+            u32 b = cm[i];
+            b |= (b << 1) & (b >> 1); /* a single hole between two marked words */
+            while (b != 0) {
+                const u32 s0 = (u32)__builtin_ctz(b);
+                const u32 r = ~(b >> s0);
+                const u32 len = r == 0 ? 32u - s0 : (u32)__builtin_ctz(r);
+                b = len + s0 >= 32u ? 0 : b & (~0u << (s0 + len));
+                words_put(&se, i * 32u + s0, i * 32u + s0 + len);
             }
         }
     }
-    while (tm != 0) { /* the runs of marked 16-byte chunks of the texture block */
-        const u32 c0 = (u32)__builtin_ctz(tm);
-        u32 ce = c0;
-        while (ce < 32u && (tm >> ce & 1)) {
-            ce++;
-        }
-        tm = ce < 32u ? tm & (~0u << ce) : 0;
-        u32 hi = s_rlo_tex + ce * 16u;
-        hi = hi < s_rlo_pix ? hi : s_rlo_pix;
-        if (s_rlo_tex + c0 * 16u < hi) {
-            range_put(&se, s_rlo_tex + c0 * 16u, hi);
-        }
-    }
-    if (full || (cls & (GXD_PIX | GXD_SCI))) {
-        range_put(&se, s_rlo_pix, s_rlo_copy);
-    }
     if (full || copy) {
-        range_put(&se, s_rlo_copy, (u32)sizeof(GxState));
+        words_put(&se, s_rw_copy, GX_NWORDS);
     }
-    s_st.rw += se.chunks * 4u;
+    s_st.rw += se.words;
+    if (__builtin_expect(s_stat, 0)) {
+        s_sc.ev++;
+        s_sc.evsame += s_sc_diff == 0;
+        const u32 nr = (u32)__builtin_popcount(s_sc_regs);
+        s_sc.evcls[nr <= 1 ? 0 : nr == 2 ? 1 : nr <= 4 ? 2 : 3]++;
+        s_sc_diff = 0;
+        s_sc_regs = 0;
+    }
     e[1] = d;
     e[2] = xfv;
     e[3] = vtxv;
@@ -424,6 +433,9 @@ static void state_event(int copy) {
 int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     if (n == 0) {
         return GXI_NONE;
+    }
+    if (__builtin_expect(s_abl & 128, 0) && gx_perf_frame_no() >= 800u) {
+        return GXI_DONE; /* gxsplitabl=128 (Debug, timing only, with 48): no immediate event at all */
     }
     if (gx_draw_imm_old()) {
         return GXI_OLD; /* the game side's flags: the GxVertex path (direct) */
@@ -482,6 +494,14 @@ u32* gx_split_call_open(GxSplitFn fn, u32 nw, int nostate) {
         flush_pending();
         return NULL;
     }
+    if (__builtin_expect(s_abl & 256, 0) && gx_perf_frame_no() >= 800u) {
+        /* gxsplitabl=256 (Debug, timing only, with 48): the call's words are written, no state event, no entry */
+        u32* e = ring_reserve(nw + 3u);
+        s_co = e;
+        s_cok = 0;
+        s_cmax = nw;
+        return e + 2;
+    }
     if (!nostate || s_pcls != NULL) {
         state_event(0); /* (a no-state call still lets pending nmap classes run first) */
     }
@@ -496,6 +516,9 @@ u32* gx_split_call_open(GxSplitFn fn, u32 nw, int nostate) {
 u32 gx_split_call_close(u32 nw) {
     if (nw > s_cmax) {
         plat_fatal("gxsplit: call event of %lu words in %lu", (unsigned long)nw, (unsigned long)s_cmax);
+    }
+    if (__builtin_expect(s_cok == 0, 0)) {
+        return 1; /* gxsplitabl=256 */
     }
     ring_commit(s_co, s_cok, nw + 2u);
     ring_drain();
@@ -651,6 +674,18 @@ void gx_split_ring_init(void) {
     gx_dirty = 0;
     gx_split_mode = m;
     s_abl = plat_debug() ? plat_switch_int("gxsplitabl", 0) : 0;
+    s_stat = plat_debug() ? plat_switch_int("gxsplitstat", 0) : 0;
+    if (s_stat) {
+        PLOG_I("gxsplitstat GxState %lu bytes: pos %lu nrm %lu tex %lu pttex %lu xf %lu texgen %lu chan %lu tev %lu ind %lu texmap %lu "
+               "tlut %lu pix %lu copy %lu",
+               (unsigned long)sizeof(GxState), (unsigned long)offsetof(GxState, pos_mtx), (unsigned long)offsetof(GxState, nrm_mtx),
+               (unsigned long)offsetof(GxState, tex_mtx), (unsigned long)offsetof(GxState, pttex_mtx),
+               (unsigned long)offsetof(GxState, cur_pnmtx), (unsigned long)offsetof(GxState, num_texgens),
+               (unsigned long)offsetof(GxState, num_chans), (unsigned long)offsetof(GxState, num_tev),
+               (unsigned long)offsetof(GxState, num_ind), (unsigned long)offsetof(GxState, tex_map),
+               (unsigned long)offsetof(GxState, tlut), (unsigned long)offsetof(GxState, alpha_comp0),
+               (unsigned long)offsetof(GxState, copy_src));
+    }
     PLOG_I("gxsplit=%d: GX events through a %u KB ring, decoded inline (immediate draws, copies, frame end)%s", m,
            RING_BYTES / 1024u, m == 3 ? ", state checked at every draw event" : "");
 }
@@ -682,6 +717,24 @@ void gx_split_log(u32 frames) {
            (unsigned long)(s_st.ev[EV_CALLNS] / f), (unsigned long)(s_st.ev[EV_VERTS] / f),
            (unsigned long)(s_st.bytes[EV_VERTS] / f / 1024u), (unsigned long)(s_st.spw * 4u / f / 1024u),
            (unsigned long)(s_st.direct / f), (unsigned long)s_st.clslate);
+    if (s_stat) {
+        static const char* const nm[SC_N] = {"vdesc", "pos", "nrm", "tex", "pttex", "xfrest", "texgen", "chan", "tev", "ind",
+                                              "texmap", "tlut", "pix", "copy"};
+        char b[400];
+        u32 o = 0, tc = 0, td = 0;
+        for (int c = 0; c < SC_N; c++) {
+            tc += s_sc.cw[c];
+            td += s_sc.dw[c];
+            o += (u32)snprintf(b + o, sizeof(b) - o, " %s %lu/%lu", nm[c], (unsigned long)(s_sc.cw[c] / f),
+                               (unsigned long)(s_sc.dw[c] / f));
+        }
+        PLOG_I("gxsplitstat per frame (copied/differing words):%s", b);
+        PLOG_I("gxsplitstat total %lu/%lu, state events %lu, all-equal %lu, regions 0-1 %lu 2 %lu 3-4 %lu 5+ %lu",
+               (unsigned long)(tc / f), (unsigned long)(td / f), (unsigned long)(s_sc.ev / f), (unsigned long)(s_sc.evsame / f),
+               (unsigned long)(s_sc.evcls[0] / f), (unsigned long)(s_sc.evcls[1] / f), (unsigned long)(s_sc.evcls[2] / f),
+               (unsigned long)(s_sc.evcls[3] / f));
+        memset(&s_sc, 0, sizeof(s_sc));
+    }
     const u32 chk = s_st.chk, bad = s_st.chk_bad, big = s_st.big, wr = s_st.wraps, cl = s_st.clslate;
     memset(&s_st, 0, sizeof(s_st));
     s_st.chk = chk;

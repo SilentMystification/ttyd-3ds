@@ -156,6 +156,8 @@ uint32_t plat_vblank_count(void);
 /* Blocks (kernel address arbiter, no poll) until the vblank thread has counted past `count` (a value of
  * plat_vblank_count). Returns at once when it already has. Before plat_vblank_start: one gspWaitForVBlank. */
 void plat_vblank_wait_past(uint32_t count);
+/* Measurement mode (vsync=0): the present does not wait for the last swap to reach the screen. */
+void plat_gpu_skip_present_wait(int on);
 /* Retrace wake latency (Debug mode, pace line): wakes of a sleeping thread, in us, per window. */
 typedef struct { uint32_t n, late, avg_us, max_us; } PlatWake; /* late: more than 1 ms after the vblank thread's tick */
 void plat_vblank_wake_game(uint64_t now);

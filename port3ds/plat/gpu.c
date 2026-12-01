@@ -7259,9 +7259,13 @@ void __wrap_gfxScreenSwapBuffers(gfxScreen_t scr, bool hasStereo) {
     __real_gfxScreenSwapBuffers(scr, hasStereo);
 }
 
+static volatile int s_skip_present_wait; /* vsync=0: a new image may replace a swap that is still pending */
+
+void plat_gpu_skip_present_wait(int on) { s_skip_present_wait = on; }
+
 static void pace_before_present(Record* r) {
     s_pace_src = r->t_end;
-    if (s_sync_all || !s_gpu_fence) {
+    if (s_sync_all || !s_gpu_fence || s_skip_present_wait) {
         return;
     }
     /* C3D_FrameBegin waited for the last queue, so its swap is requested already: pending means it is not on the

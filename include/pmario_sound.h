@@ -211,6 +211,9 @@ void psndMainInt(void);
 void psndExit(void);
 
 BOOL psndPushGroup(void);
+#ifdef TARGET_PORT
+BOOL port_psndReady(void); // the sound groups are all loaded (the direct boot waits for this)
+#endif
 
 BOOL psndBGMOn(u32 r3, char* bgm_name);
 BOOL psndBGMOn_f(u32 flags, char* bgm_name, u32 fadetime, s32 unused);

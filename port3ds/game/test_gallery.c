@@ -533,6 +533,7 @@ static void battle_start(u32 frame) {
     BattleInformationSetResult(&fbat->info, 0);
     psndSetFlag(PSND_FLAG_SFX_WITH_BGM);
     seqSetSeq(SEQ_BATTLE, NULL, NULL);
+    tst_seed_apply();
     tst_log("battle: start %ld (%s) on %s at frame %lu, npc %s", (long)id, tbl[id].name, gp->currentMapName,
             (unsigned long)frame, npc->description);
     s_btl_start = frame;

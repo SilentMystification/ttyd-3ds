@@ -441,6 +441,9 @@ def main():
     # "Resolution" option saved in the profile's options.txt never changes a test.
     if not any(w.startswith("resmode=") for w in sw):
         sw.append("resmode=0")
+    # Fixed RNG seed: every run starts the map from the same RNG state (A/B tests compare like with like).
+    if not any(w.startswith("seed=") for w in sw):
+        sw.append("seed=1")
     (ttyd_dir / "debug3ds.txt").write_text(" ".join(sw) + "\n")
     game_log = sdmc / args.log
     if game_log.exists():

@@ -10242,6 +10242,13 @@ BOOL psndPushGroup(void) {
     return TRUE;
 }
 
+#ifdef TARGET_PORT
+/** Port test hook (port3ds/game/vi.c, direct boot): TRUE once psndPushGroup has loaded the last sound group. */
+BOOL port_psndReady(void) {
+    return init_f;
+}
+#endif
+
 /**
  * Sets the listener position and facing direction (degrees) used to place 3D sound effects;
  * the field and battle sequences pass the camera's yaw each frame.

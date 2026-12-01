@@ -1132,4 +1132,6 @@ the pre-edit base build, so it is not measured (pre-existing, not chased).
 TARGET_PORT code; not built here). Not worth running: the switch does not help.
 
 **Recommendation.** Remove `gxmtxev` (or leave off). The paper-pose cost is spread over per-draw game code; the only cuts left
+
+**Removed (branch `cs_s12b`):** `gxmtxev` and `gx_macro_mtxcat` are deleted (no gain: A/B equal). The ablation tokens and the posecnt and gxsplitstat timers stay (Debug only).
 are many small memos (light for paper lights, texture key) of about 1 ms each, or the prebuilt-words cache of S9 for core 2.

@@ -6420,7 +6420,6 @@ static inline AnimationPoseData* rpCurData(void) {
  * Fallbacks (counted, drawn through GX): paper and paper-turn poses, poses with a GX callback, animPoseDrawShape,
  * the offscreen and shadow cameras, sets the bake refuses, and the front end's own refusals (no gximmfl, bounding box
  * armed, not shader-eligible). */
-#include "port3ds/gx_macro.h"
 #include "port3ds/nobj.h"
 
 typedef struct {
@@ -6706,17 +6705,10 @@ static void renderProc(s32 shapeId, s32 unused) {
         GXLoadNrmMtxImm(camMtx, 0);
 #else
         camera = camGetCurPtr();
-#ifdef TARGET_PORT
-        // gxmtxev (S12): the view x model and its inverse transpose computed and loaded by gxback, as one event
-        if (!gx_macro_mtxcat(camera->view, *g_modeling_mtx)) {
-#endif
         MTXConcat(camera->view, *g_modeling_mtx, camMtx);
         GXLoadPosMtxImm(camMtx, 0);
         MTXInvXpose(camMtx, invCamMtx);
         GXLoadNrmMtxImm(invCamMtx, 0);
-#ifdef TARGET_PORT
-        }
-#endif
 #endif
 #ifdef TARGET_PORT
         }

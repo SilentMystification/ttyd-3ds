@@ -66,10 +66,4 @@ int gx_macro_rec_begin(GxMacro* m);
 void gx_macro_pass(GxMacro* m, int p);
 void gx_macro_rec_end(GxMacro* m);
 
-/* S12 (switch gxmtxev, TEMPORARY): position matrix 0 = view x model and normal matrix 0 = its inverse transpose, as one
- * call event (the two inputs); gxback computes both. 1 when sent (the caller skips MTXConcat, MTXInvXpose and the two
- * loads); 0: the caller does them. The game side's copy of the two matrices is not valid after a 1 (a later load of
- * either is always sent). Game thread only. */
-int gx_macro_mtxcat(const float view[3][4], const float model[3][4]);
-
 #endif

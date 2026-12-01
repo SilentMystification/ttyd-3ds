@@ -481,6 +481,12 @@ class Session:
         if text:
             (adir / "latest.log").write_text(text)
         for d in s.get("collect_dirs", []):
+            if d == "gpuhang":
+                # collect_direct fetched only the new dumps; a whole-folder fetch takes every old dump again
+                # (megabytes each over the dev server: over a minute per run while the game idles in the map)
+                if (edir / d).is_dir():
+                    shutil.copytree(edir / d, adir / d, dirs_exist_ok=True)
+                continue
             if rc != 2:
                 self.fetch_dir(d, adir / d)
         for f in s.get("collect", []):

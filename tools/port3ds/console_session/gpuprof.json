@@ -1,7 +1,7 @@
 {
   "format": 1,
   "note": "OWNER-GATED: do not run without the owner's go. GPU time per chunk (docs/PORT_3DS_SWITCHES.md, switch gpuprof; Debug mode only): gor_01, pik_00 and battle at defaults (D) with gpuprof=32, short runs (settle 900, 2 windows), no supervisor. The log carries 'gpuprof:' lines every 60 frames: GPU ms per frame, the 10 slowest chunks (draw range, verts, render target, largest texture, blend, depth) and the pass table (ms per render target / depth / blend / texture class). The chunk split adds one GX entry per 32 draws, so the sum of chunks is a little above the unsplit GPU time (compare with the 'gpu avg' of the pace line). gpuprof is a Debug-mode switch, so G0 installs the dev CIA (build/3ds/game-dev/ttyd.cia, from tools/port3ds/build.sh --dev). Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/gpuprof.json.",
-  "defaults": {"timeout_s": 300, "poll_s": 5, "log_poll_s": 10, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
+  "defaults": {"timeout_s": 300, "poll_s": 5, "log_poll_s": 3, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
                "fallback_settle_s": 15, "retries": 1, "tag": true, "fail_on": ["\\[CRASH\\]"]},
   "cias": {"dev": "build/3ds/game-dev/ttyd.cia", "release": "build/3ds/game/ttyd.cia"},
   "vars": {},

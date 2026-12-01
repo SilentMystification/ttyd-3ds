@@ -1,7 +1,7 @@
 {
   "format": 1,
   "note": "OWNER-GATED, MANUAL: the exit-path checks of docs/PORT_3DS_AZAHAR_SANITY_20261130.md ('Exit paths: order and tests'). Every step launches the game with its switches (devupdate restart, so the game must be running and its server up: start TTYD from the HOME Menu before each step if the previous step ended it), then the owner does the action in 'manual' at the console. PASS for every step: the console is back on the HOME Menu without a system restart, and a title started from HOME afterwards (TTYD or any other) starts and draws. The game's exit lines ('gpu: exit (<path>): ...', 'gpu: exit: GPU handed back in N ms', on a reset also 'gpu: exit reset: ... probe list answered') are in sdmc:/3ds/ttyd/latest.log; pull it before the next launch overwrites it (devupdate.py files get latest.log, or FTP). No supervisor: run one step at a time, e.g. session.py run --manifest tools/port3ds/console_session/exitcheck.json --no-supervisor --ip 192.168.8.221 --owner-go --only X1. The dev CIA is needed for the Debug-mode switches (crashtest, gpuhangtest, gpuprobe, calib).",
-  "defaults": {"timeout_s": 180, "poll_s": 5, "log_poll_s": 10, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
+  "defaults": {"timeout_s": 180, "poll_s": 5, "log_poll_s": 3, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
                "fallback_settle_s": 15, "retries": 0, "tag": true, "fail_on": []},
   "cias": {"dev": "build/3ds/game-dev/ttyd.cia", "release": "build/3ds/game/ttyd.cia"},
   "vars": {},

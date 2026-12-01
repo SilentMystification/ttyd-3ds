@@ -1,7 +1,7 @@
 {
   "format": 1,
   "note": "OWNER-GATED: do not run without the owner's go. Repro of 'the GPU hangs after a long render-thread stall' (switch stalltest, Debug mode, temporary: docs/PORT_3DS_SWITCHES.md). pik_00 story=30 at defaults (D); at game frame 830 (about 60 frames after the switch warp at 769-770; there is no warp-relative frame switch) one stall of 200, 1000 or 3000 ms: the render thread sleeps where gpudump writes its files (default), the game thread sleeps (,g), or the render thread writes the card with stdio for that time or 8 MiB (,d). Three runs each, no retry (a hang is the result). Short: settle 181 frames after the warp, one window. Expected on the fixed build (hangstall): the stall ends with 'stalltest: stall over', a stall over 2 s logs 'the game thread has waited 2 s' and NO GPU reset ('no GPU reset, the render thread is not waiting' at most), and the game goes on. A hang shows 'fence wait for seq' and a gpuhang/hang_* dump. stalltest is a Debug-mode switch, so S0 installs the dev CIA. No supervisor: run with --no-supervisor. Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/stall.json --no-supervisor --ip 192.168.8.221 --owner-go.",
-  "defaults": {"timeout_s": 240, "poll_s": 5, "log_poll_s": 10, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
+  "defaults": {"timeout_s": 240, "poll_s": 5, "log_poll_s": 3, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
                "fallback_settle_s": 15, "retries": 0, "tag": true, "fail_on": ["\\[CRASH\\]"]},
   "cias": {"dev": "build/3ds/game-dev/ttyd.cia", "release": "build/3ds/game/ttyd.cia"},
   "vars": {},

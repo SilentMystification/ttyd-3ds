@@ -1663,9 +1663,6 @@ void GXPrefetchTexPort(const void* image, u16 w, u16 h, u32 format, int has_clut
     if (!s_async || s_pre == NULL || image == NULL || s_mode == TF_MIP || s_texmip) {
         return;
     }
-    if (gx_rec_mode != 0 && !gx_tls_translator) {
-        return; /* gxthread=1..3: s_pre is the translator's (pre_take, pre_frame_end); a hint is only a hint */
-    }
     s_as.calls++;
     if (has_clut) {
         s_as.rej_clut++;
@@ -2128,7 +2125,7 @@ void gx_tex_mem_event(int kind, const void* p, u32 n, const void* src) {
     if (!hit) {
         return;
     }
-    if (gx_rec_quiesce()) {
+    if (gx_quiesce()) {
         PLAT_OWNER("gx_tex_mem_event (copy_apply)"); /* other threads queue below, not a violation */
         copy_apply(kind, a, n, (uintptr_t)src);
         return;

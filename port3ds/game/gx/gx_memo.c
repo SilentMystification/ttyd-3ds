@@ -169,7 +169,7 @@ static int apply_layout(const u32* key, u32 n) {
         }
     }
     if (fmt_changed) {
-        gx_vdesc_ver[0]++;
+        gx_vdesc_ver++;
     }
     if (fmt_changed || changed) {
         gx_vtx_version++;
@@ -208,7 +208,7 @@ static void entry_snap(int kind, Entry* e) {
 }
 
 /* Nothing records and no primitive is open: a setter applies to `gx` at once. gxown's bit only adds its hook. */
-static inline int quiet(void) { return (gx_rec_fast.w & ~(uintptr_t)GX_REC_FAST_OWN) == 0; }
+static inline int quiet(void) { return (gx_set_mode.w & ~(uintptr_t)GX_SET_MODE_OWN) == 0; }
 
 int gx_memo_enter(int kind, const u32* key, u32 n) {
     if (__builtin_expect(s_mode < 0, 0)) {
@@ -235,7 +235,7 @@ int gx_memo_enter(int kind, const u32* key, u32 n) {
         static GxState pre;
         memcpy(&pre, &gx, sizeof(GxState));
         const u32 vv = gx_vtx_version;
-        const u64 dv = gx_vdesc_ver[0];
+        const u64 dv = gx_vdesc_ver;
         if (apply_layout(key, n)) {
             s_hits[kind]++;
         } else {
@@ -246,7 +246,7 @@ int gx_memo_enter(int kind, const u32* key, u32 n) {
         s_ver.xfv = gx_xf_version;
         memcpy(&gx, &pre, sizeof(GxState));
         gx_vtx_version = vv;
-        gx_vdesc_ver[0] = dv;
+        gx_vdesc_ver = dv;
         s_ver.pending[kind] = 1;
         return GXMEMO_RUN;
     }

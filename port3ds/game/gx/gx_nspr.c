@@ -31,10 +31,6 @@ void gx_nspr_init(void) {
     if (m < 0 || m > 2) {
         m = 0;
     }
-    if (m != 0 && gx_rec_mode != 0) {
-        PLOG_W("nspr=%d: off (needs gxthread=0)", m);
-        m = 0;
-    }
     gx_nspr_mode = m;
     if (m != 0) {
         PLOG_I("nspr=%d: consecutive GX_QUADS sprites drawn as one primitive%s", m,
@@ -69,7 +65,7 @@ void gx_nspr_run_start(void) {
         s_snap.xf = gx_xf_version;
         s_snap.vtx = gx_vtx_version;
         s_snap.dirty = gx_dirty;
-        s_snap.vdesc = gx_vdesc_ver[0];
+        s_snap.vdesc = gx_vdesc_ver;
     }
 }
 
@@ -95,7 +91,7 @@ void gx_nspr_verify(void* plan, const PPCWGPipe* sl, u32 q, u32 w) {
     s_ns.v_checks++;
     u32 bad = 0;
     if (gx.version != s_snap.version || gx_xf_version != s_snap.xf || gx_vtx_version != s_snap.vtx ||
-        gx_dirty != s_snap.dirty || gx_vdesc_ver[0] != s_snap.vdesc) {
+        gx_dirty != s_snap.dirty || gx_vdesc_ver != s_snap.vdesc) {
         s_ns.v_state++;
         bad++;
     }
@@ -130,19 +126,19 @@ void gx_nspr_verify(void* plan, const PPCWGPipe* sl, u32 q, u32 w) {
 
 void gx_nspr_log(u32 frames) {
     if (gx_nspr_mode == 0 || frames == 0 || (s_ns.runs | s_ns.alone[0] | s_ns.alone[1] | s_ns.alone[2] |
-                                             s_ns.alone[3] | s_ns.alone[4]) == 0) {
+                                             s_ns.alone[3]) == 0) {
         return;
     }
     const u32 f = frames;
     PLOG_I("nspr frame %lu: per frame %lu sprites in %lu draws (%lu in runs of 2+, longest %lu); runs ended by state "
-           "%lu prim %lu fmt %lu caller %lu slots %lu full %lu raw %lu; alone rec %lu dlrec %lu index %lu big %lu "
+           "%lu prim %lu fmt %lu caller %lu slots %lu full %lu raw %lu; alone dlrec %lu index %lu big %lu "
            "slots %lu; verify checks %lu differ %lu state %lu (totals)",
            (unsigned long)gx_perf_frame_no(), (unsigned long)(s_ns.quads / f), (unsigned long)(s_ns.runs / f),
            (unsigned long)(s_ns.joined / f), (unsigned long)s_ns.longest, (unsigned long)(s_ns.end[NSPR_E_STATE] / f),
            (unsigned long)(s_ns.end[NSPR_E_PRIM] / f), (unsigned long)(s_ns.end[NSPR_E_FMT] / f),
            (unsigned long)(s_ns.end[NSPR_E_CALLER] / f), (unsigned long)(s_ns.end[NSPR_E_SLOTS] / f),
            (unsigned long)(s_ns.end[NSPR_E_FULL] / f), (unsigned long)(s_ns.end[NSPR_E_RAW] / f),
-           (unsigned long)(s_ns.alone[NSPR_X_REC] / f), (unsigned long)(s_ns.alone[NSPR_X_DLREC] / f),
+           (unsigned long)(s_ns.alone[NSPR_X_DLREC] / f),
            (unsigned long)(s_ns.alone[NSPR_X_INDEX] / f), (unsigned long)(s_ns.alone[NSPR_X_BIG] / f),
            (unsigned long)(s_ns.alone[NSPR_X_SLOTS] / f), (unsigned long)s_ns.v_checks, (unsigned long)s_ns.v_bad,
            (unsigned long)s_ns.v_state);

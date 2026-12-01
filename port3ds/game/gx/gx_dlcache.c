@@ -165,7 +165,7 @@ static inline DlcEntry* E(u16 i) { return i ? &s_e[i - 1] : NULL; }
 static inline u16 IDX(const DlcEntry* e) { return (u16)(e - s_e + 1); }
 
 /* gxbatch (below) */
-static int s_bat_on;        /* 0 off (no cache, gxscribble, gxthread=3, no memory), 1 on, 2 verify (gxbatch=2) */
+static int s_bat_on;        /* 0 off (no cache, gxscribble, no memory), 1 on, 2 verify (gxbatch=2) */
 static u32 s_dlc_epoch = 1; /* bumped whenever any entry's gen is */
 static void bat_kill_chain(DlcEntry* e);
 static void bat_init(void);
@@ -629,27 +629,6 @@ static u32 trust(DlcEntry* e, u32 epoch) {
     return g;
 }
 
-/* gxthread=3: the array spans of the entry this frame used for `list` (the memory its decode reads). */
-u32 gx_dlcache_spans(const void* list, u32 nbytes, PlatMemSpan* sp, u32 max) {
-    if (s_enabled <= 0) {
-        return 0;
-    }
-    u32 frame = gx_perf_frame_no();
-    for (DlcEntry* e = E(chain_first(list, nbytes)); e; e = E(e->next)) {
-        if (e->list != list || e->nbytes != nbytes || e->state != E_BUILT || e->last_frame != frame) {
-            continue;
-        }
-        const DlcRange* r = e_ranges(e);
-        u32 n = 0;
-        for (u32 i = 0; i < e->nranges && n < max; i++) {
-            sp[n++] = (PlatMemSpan){r[i].base + (u32)r[i].imin * r[i].stride,
-                                    (u32)(r[i].imax - r[i].imin) * r[i].stride + r[i].elem};
-        }
-        return n;
-    }
-    return 0;
-}
-
 static void replay(DlcEntry* e) {
     const DlcDraw* d = e_draws(e);
     const GxVertex* v = e_verts(e);
@@ -731,10 +710,7 @@ static u32 s_form_frame; /* form_end_body's frame (0: this one); form_finalize: 
 
 static inline __attribute__((always_inline)) int call_slow_body(const GxState* st, const void* list, u32 nbytes);
 static int call_slow(const GxState* st, const void* list, u32 nbytes) {
-    int p_ = gx_ph_nested(GPH_T_SLOW);
-    int r_ = call_slow_body(st, list, nbytes);
-    gx_ph_leave(p_);
-    return r_;
+    return call_slow_body(st, list, nbytes);
 }
 
 static inline __attribute__((always_inline)) int call_slow_body(const GxState* st, const void* list, u32 nbytes) {
@@ -963,7 +939,7 @@ decode_plain:
  *   - the pass-group route: every member's record decided "shader" (gx_vsh_dec_epoch), and the group's path this
  *     frame is the shader (gx_vsh_batch_route); otherwise the members are routed one by one as before;
  *   - the texture-coordinate mapping the scale words were made for (unit_attr).
- * Not used: gxcache=2, gxthread=3 (their per-list checks), gxscribble, an armed bounding box, gxdump frames. */
+ * Not used: gxcache=2 (its per-list checks), gxscribble, an armed bounding box, gxdump frames. */
 #define BAT_SLOTS 2048
 #define BAT_MAX_MEMBERS 1024
 #define BAT_MAX_DRAWS 64
@@ -1072,7 +1048,7 @@ static inline GxAttrFmt* b_vat(const Batch* b) { return (GxAttrFmt*)(b_draws(b) 
 #define BAT_INDEX_KB 512u /* the index pool in linear memory */
 
 static void bat_init(void) {
-    if (s_enabled != 1 || s_scribble_at != 0 || plat_switch_int("gxthread", 0) == 3) {
+    if (s_enabled != 1 || s_scribble_at != 0) {
         s_bat_on = 0;
         return;
     }
@@ -1391,10 +1367,7 @@ static u32 w_begin(const u32* a) {
 /* Opens batch b for a call of its first list: 1 when every check passed (the call is consumed). */
 static inline __attribute__((always_inline)) int bat_open_body(Batch* b);
 static int bat_open(Batch* b) {
-    int p_ = gx_ph_nested(GPH_T_BOPEN);
-    int r_ = bat_open_body(b);
-    gx_ph_leave(p_);
-    return r_;
+    return bat_open_body(b);
 }
 
 static inline __attribute__((always_inline)) int bat_open_body(Batch* b) {
@@ -1535,9 +1508,7 @@ static __attribute__((noinline)) void bat_chunk_build(Batch* b) {
 /* Records the draws of the open batch's members called so far. */
 static inline __attribute__((always_inline)) void bat_close_body(void);
 static void bat_close(void) {
-    int p_ = gx_ph_nested(GPH_T_BCLOSE);
     bat_close_body();
-    gx_ph_leave(p_);
 }
 
 /* The words-side part of a batch's close: the draws of its first p members (the prebuilt chunk or per draw), the
@@ -1648,9 +1619,7 @@ static void form_end(void) {
         s_fl_open = 0; /* gxsplit: the run ends here; it is formed at the frame's end (form_finalize) */
         return;
     }
-    int p_ = gx_ph_nested(GPH_T_FORM);
     form_end_body();
-    gx_ph_leave(p_);
 }
 
 static inline __attribute__((always_inline)) void form_end_body(void) {
@@ -1859,9 +1828,7 @@ static void form_add(const void* list, u32 nbytes) {
         form_add_d(list, nbytes); /* gxsplit: into the frame's form log */
         return;
     }
-    int p_ = gx_ph_nested(GPH_T_FORM);
     form_add_body(list, nbytes);
-    gx_ph_leave(p_);
 }
 
 static inline __attribute__((always_inline)) void form_add_body(const void* list, u32 nbytes) {

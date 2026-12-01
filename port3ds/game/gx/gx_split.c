@@ -24,7 +24,7 @@
  *     the game thread waits while the words side reads it);
  *   - a full ring (bounded: the ring holds one frame and a margin).
  * Every wait spins a little, then sleeps on an event with a timeout; a decode thread that does not come back in 3 s is
- * fatal (no unbounded wait). Hand-off as gx_rec.c did: published indices (sequentially consistent), a sleeping flag,
+ * fatal (no unbounded wait). Hand-off (the pattern of the deleted record path): published indices (sequentially consistent), a sleeping flag,
  * the event signalled only for a sleeping thread.
  *
  * Ring: u32 words, a power of two (256 KB inline, 512 KB threaded), monotonic indices, 8-byte aligned entries. Header
@@ -162,7 +162,7 @@ static void* s_pcls;
 static void flush_pending(void);
 static u32 s_pcls_ver, s_pcls_xfv;
 
-/* ---- Threaded hand-off (gx_rec.c's pattern) ---- */
+/* ---- Threaded hand-off ---- */
 
 static u32 s_wr_pub, s_rd_pub;  /* published write and read indices */
 static int s_sleeping;          /* the decode thread is about to sleep or sleeps */
@@ -200,7 +200,7 @@ static void dec_check(int copy) {
         }
         off++;
     }
-    if (off >= sizeof(GxState) && gx_split_w_xfv == gx_xf_version && gx_split_w_vdv == gx_vdesc_ver[0] &&
+    if (off >= sizeof(GxState) && gx_split_w_xfv == gx_xf_version && gx_split_w_vdv == gx_vdesc_ver &&
         s_w_vtxv == gx_vtx_version) {
         return;
     }
@@ -547,7 +547,7 @@ static inline void words_put(SE* s, u32 w0, u32 w1) {
 static void state_event(int copy) {
     const u32 d = gx_dirty, cls = d | s_pend;
     const u32 xfv = gx_xf_version, vtxv = gx_vtx_version, ver = gx.version;
-    const u64 vdv = gx_vdesc_ver[0];
+    const u64 vdv = gx_vdesc_ver;
     const int full = s_full;
     s_full = 0;
     u32 sm[2] = {gx_wsum[0], gx_wsum[1]};
@@ -920,7 +920,7 @@ void gx_split_copy_disp(GXBool clear, const void* caller) {
     s_st.syncs++;
     const u64 t0 = plat_ticks();
     wait_pos(s_wr);
-    gx_rec_fence_add(GXF_DRAWDONE, plat_ticks() - t0);
+    gx_frame_fence_add(GXF_DRAWDONE, plat_ticks() - t0);
     gx_dlcache_frame();
     gx_dlcache_form_finalize();
 }
@@ -944,7 +944,7 @@ void gx_split_fence(int why) {
     const u64 t0 = plat_ticks();
     publish();
     wait_pos(s_wr);
-    gx_rec_fence_add(why, plat_ticks() - t0);
+    gx_frame_fence_add(why, plat_ticks() - t0);
 }
 
 int gx_split_idle(void) { return !gx_split_thr || load_sc(&s_rd_pub) == s_wr; }
@@ -959,10 +959,6 @@ void gx_split_ring_init(void) {
     s_done = 1;
     int m = plat_switch_int("gxsplit", 0);
     if (m != 1 && m != 2 && m != 3) {
-        return;
-    }
-    if (gx_rec_mode != 0) {
-        PLOG_W("gxsplit=%d ignored: it needs gxthread=0", m);
         return;
     }
     int thr = m == 1;
@@ -1038,7 +1034,7 @@ void gx_split_ring_init(void) {
 
 static u32 us_of(u64 ticks, u32 frames) { return (u32)(ticks / (PLAT_TICKS_PER_SEC / 1000000u) / (frames ? frames : 1)); }
 
-/* The `gxthread   split frame N:` line just after the gxthread frame line (gx_rec_frame): ` busy <us> wait <us> syncs
+/* The `gxthread   split frame N:` line just after the gxthread frame line (gx_frame_copydisp): ` busy <us> wait <us> syncs
  * <n> fences <n> full <n> sleeps <n> events <n> kb <n>` per frame; busy is the decode thread's time on core 2 (wake to
  * sleep, its short spins included), wait the game thread's sleeps in its waits (spins not timed). Empty when gxsplit is
  * off. */

@@ -3,13 +3,11 @@
  * docs/PORT_3DS_GX_NATIVE.md step 1. A display list is known by the same key in several places; with gxlobj
  * one open-addressed index answers for all of them on its thread, and the per-module tables become what the
  * index points to (or are not probed when the index has the answer):
- *   - translator side (gx_dlcache.c): the index value is the first cache entry of the key; the entries of one
+ *   - the cache (gx_dlcache.c): the index value is the first cache entry of the key; the entries of one
  *     key are chained through DlcEntry.next. This replaces the bucket array. The entry carries the other
  *     per-list fields: the pass-group record hint (gx_vsh.c rec_for), the gxsdl slot hint, the bounding-box
  *     record and the gxbatch chain of the batches that start with it, so a call needs one index probe.
- *   - game side (gx_rec.c): the value is a small object with the state-list answer of is_state_list and the
- *     gxrecfuse slot hint of fl_get.
- * The two sides are two instances (one per owning thread; there is no lock), both of this layout.
+ * (The record path's game-side instance, a small object per list with the state-list answer, went with batch R2.)
  *
  * Hot index: 8 bytes per slot (address, size / 32, value), a power-of-two slot count, linear probing with
  * masks, at most half full (a probe always ends at an empty slot), deletion by backward shift (no tombstones).
@@ -37,8 +35,7 @@ typedef struct {
 } GxLobjTab;
 
 /* switch gxlobj, read once: 0 off, 1 on, 2 on and verify (gx_dlcache.c: every 64 frames every index slot and
- * every cache entry are checked against each other; gx_rec.c: every kept answer and hint is checked against
- * the tables' own lookup; mismatches counted in "gxlobj verify" lines, must be 0) */
+ * every cache entry are checked against each other; mismatches counted in "gxlobj verify" lines, must be 0) */
 int gx_lobj_switch(void);
 
 static inline int gx_lobj_key_ok(const void* list, uint32_t nbytes) {

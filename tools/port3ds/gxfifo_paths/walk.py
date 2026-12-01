@@ -1,6 +1,6 @@
-# Walk a GX setter's path in objdump -d output with the setter word (gx_rec_fast.w, or .fifo) = W and the caller
-# not on the translator's stack, until the first conditional branch that does not depend on them (inside the
-# inlined gx_rec_call, or the fast body's own compare). Counts instructions and taken branches; follows tail calls.
+# Walk a GX setter's path in objdump -d output with the setter word (gx_set_mode.w, or .fifo) = W and the caller
+# until the first conditional branch that does not depend on it (inside the
+# fast body's own compare). Counts instructions and taken branches; follows tail calls.
 # usage: walk.py dis.txt W name [name...]
 import re, sys
 hdr = re.compile(r'^([0-9a-f]+) <([^>]+)>:$'); ins = re.compile(r'^\s+([0-9a-f]+):\t(\S+)\s*(.*)$')

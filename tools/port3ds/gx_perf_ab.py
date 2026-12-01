@@ -4,15 +4,14 @@
     tools/port3ds/gx_perf_ab.py --a "" --b "gxone=1 gxchunk=1" --scenes gor_01,hei_01
     tools/port3ds/gx_perf_ab.py --a "gxone=1 gxchunk=1" --b "gxone=1 gxchunk=1 gximmfl=1"
 
-Base every A/B on today's defaults (D). Do not carry a `gxthread=2 gxpipeline=1` (C3) A/B over to the console:
-C3 hangs the console GPU (docs/PORT_3DS_SWITCHES.md); the console configs are in hw_baseline.py.
+Base every A/B on today's defaults (D); the console configs are in hw_baseline.py.
 
 Only `gxthreadstats=60` is passed: the expensive timers (mapcost=1, gametime=1, c3dcensus=1, fogcount=1) stay off so busy is clean.
 
 Each run is one run_azahar.py (one Azahar at a time, through its slot lock) with
 `<scene switches> <config> gxthreadstats=60`, stopped when the `gxthread N frame
 <to + 1>:` line appears. The `gxthread` lines of the windows that end in
-(from, to + 1] are averaged: frame, core-0 busy, fence wait, translator and
+(from, to + 1] are averaged: frame, core-0 busy, fence wait and
 render ms (render minus its vblank wait), and with gxsplit=1 the decode thread's ms on core 2 (dec) and the game
 thread's sleeps in its waits (wait; `gxthread   split` line). Azahar's times are ratios between two
 runs of one build, not console times (docs/PORT_3DS_60FPS.md).
@@ -99,7 +98,7 @@ ABS_SCENES.update({
 TEN = "gor_01,gon_02,aaa_00,tik_01,hei_01,jin_00,battle,eki_00,usu_00,pik_00"
 
 LINE = re.compile(r"gxthread (\d) frame (\d+): game us: frame (\d+) busy (\d+) fences (\d+) idle (\d+) \| "
-                  r"translator (\d+) \(copydisp (\d+)\) render (\d+)")
+                  r"render (\d+)")
 RENDER = re.compile(r"gxthread   render \(last frame\): (\d+) us, (\d+) of them")
 # gxsplit=1 (docs/PORT_3DS_CORESPLIT.md, S6): the line just after the gxthread line; busy = the decode thread on core 2
 SPLIT = re.compile(r"gxthread   split frame (\d+): busy (\d+) wait (\d+) syncs (\d+) fences (\d+) full (\d+) sleeps (\d+) "
@@ -148,8 +147,8 @@ def run(scene, config, args, tag):
         return None, f"run failed ({tail[0]})"
     n = len(rows)
     avg = [sum(c) / n / 1000.0 for c in zip(*rows)]
-    out = {"frame": avg[0], "busy": avg[1], "fence": avg[2], "translator": avg[4],
-           "render": (sum(render) / len(render) / 1000.0) if render else avg[6], "windows": n,
+    out = {"frame": avg[0], "busy": avg[1], "fence": avg[2],
+           "render": (sum(render) / len(render) / 1000.0) if render else avg[4], "windows": n,
            "dec": sum(x[0] for x in split) / len(split) / 1000.0 if split else 0.0,
            "wait": sum(x[1] for x in split) / len(split) / 1000.0 if split else 0.0}
     note = ""
@@ -182,7 +181,7 @@ def main():
     configs = [("A", args.a)] + ([("B", args.b)] if args.b is not None else [])
     print(f"A: '{args.a}'" + (f"\nB: '{args.b}'" if args.b is not None else ""))
     print(f"windows ending in frames {args.frm + 1}..{args.to + 1}{'' if args.abs else ' after the warp'}; ms per frame (Azahar)")
-    print(f"{'scene':8} {'cfg':3} {'frame':>7} {'busy':>7} {'fence':>7} {'transl':>7} {'render':>7} {'dec':>7} {'wait':>7}  note")
+    print(f"{'scene':8} {'cfg':3} {'frame':>7} {'busy':>7} {'fence':>7} {'render':>7} {'dec':>7} {'wait':>7}  note")
     bad = 0
     for scene in ",".join(AREAS if x == "areas" else x for x in args.scenes.split(",")).split(","):
         if scene not in SCENES:
@@ -193,7 +192,7 @@ def main():
             best, note = None, ""
             for k in range(args.repeat):
                 res, n = run(scene, cfg, args, f"{name.lower()}")
-                if res is not None and (best is None or res["busy"] + res["translator"] < best["busy"] + best["translator"]):
+                if res is not None and (best is None or res["busy"] < best["busy"]):
                     best, note = res, n
                 elif res is None:
                     note = n
@@ -202,7 +201,7 @@ def main():
                 bad = 1
                 continue
             print(f"{scene:8} {name:3} {best['frame']:7.1f} {best['busy']:7.1f} {best['fence']:7.1f} "
-                  f"{best['translator']:7.1f} {best['render']:7.1f} {best['dec']:7.1f} {best['wait']:7.1f}  {note}", flush=True)
+                  f"{best['render']:7.1f} {best['dec']:7.1f} {best['wait']:7.1f}  {note}", flush=True)
     return bad
 
 

@@ -813,3 +813,19 @@ its vblank wait) and job worker 0.
 - Copy read-back on eviction (`copy_readback`) now writes game memory from gxback; the game does not read those bytes on
   the CPU, but it is not fenced.
 - `gx_wp`/`GXWD` indirection and the inline modes (2, 3) remain until the console decides (S4b note).
+
+## S2 result (2026-12-01): R2 deleted (branch `delr2`)
+
+Owner decision 2026-12-01: delete the record path now, and no extra frame of latency (`gxpipeline` goes too).
+Deleted: `gxthread` (modes 1, 2 and 3 were all the one record: ring, replay at fences, translator thread, verify),
+`gxpipeline`, `gxthreadsplit`, `gxthreadsplitat`, `gxthreaddedup`, `gxthreadrel`, `gxthreadkb`, `gxrecfuse`,
+`gxrecfuseparts`, `gxreclgroup`, `gxnull`, `gxphase` (12 switches); the translator thread, the `gx ring` placement (4 MB of
+heap back), `gx_game` and its getters, the REC record branches of the setters, `gx_rec_*`, `gx_dlcache_spans`,
+`gx_vsh_gimm_*`, `gx_draw_prim_ring`, and the tools' C3 config, HAZARD set, session `hazard` flag and the `G9a`/`G9b` steps.
+Kept for gxsplit: the fence points are the `gx_split_fence(why)` calls (they were already there; the R2 fence call sites in
+gx_misc.c were all under `gx_rec_on()` and are gone, so there is no separate no-op `gx_fence`), `GXF_*`, `gx_quiesce`
+(was `gx_rec_quiesce`, the copy registry rule for gxback), the fence counters (`gx_frame_fence_add`), the event ring. The
+file gx_rec.c is gx_frame.c now: the setters' mode word `gx_set_mode` (0, or 2 | `GX_SET_MODE_OWN` while a display list is
+recorded, a primitive is open or gxown is on), the `gxstatededup` table, the memory hooks and the frame stats. The
+`gxthread 0 frame N:` line lost the `translator` and `rec` fields (`gx_perf_ab.py`, `hw_baseline.py` and the console
+session fake were changed with it); the `gxthread   split frame N:` line is as before.

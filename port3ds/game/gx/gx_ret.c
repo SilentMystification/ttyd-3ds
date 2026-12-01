@@ -135,8 +135,6 @@ int gx_ret_init(void) {
             why = "needs gxone=1";
         } else if (plat_gpu_chunk_active() == 0) {
             why = "needs gxchunk";
-        } else if (gx_rec_mode != 0) {
-            why = "needs gxthread=0";
         } else if (gx_opt_statededup) {
             why = "not with gxstatededup";
         } else if (!gx_dlcache_batches_on()) {
@@ -233,12 +231,12 @@ void gx_ret_state_list(const void* list, u32 nbytes) {
 /* fn on the state filled with pat; the side effects into *dirty, *fx */
 static void bake_run(u8 pat, void (*fn)(void*), void* arg, u32* dirty, u32* fx) {
     u32 vv = gx_vtx_version, xv = gx_xf_version;
-    u64 dv = gx_vdesc_ver[0];
+    u64 dv = gx_vdesc_ver;
     memset(&gx, pat, GXS_BYTES);
     gx_dirty = 0;
     fn(arg);
     *dirty |= gx_dirty;
-    *fx |= (gx_vtx_version != vv ? FX_VTX : 0) | (gx_xf_version != xv ? FX_XF : 0) | (gx_vdesc_ver[0] != dv ? FX_VDESC : 0);
+    *fx |= (gx_vtx_version != vv ? FX_VTX : 0) | (gx_xf_version != xv ? FX_XF : 0) | (gx_vdesc_ver != dv ? FX_VDESC : 0);
 }
 
 __attribute__((noinline, cold)) GxRetState* gx_ret_bake_state(GxRetArena* a, void (*fn)(void*), void* arg,
@@ -323,7 +321,7 @@ void gx_ret_apply(const GxRetState* s) {
             gx_xf_version++;
         }
         if (s->fx & FX_VDESC) {
-            gx_vdesc_ver[0]++;
+            gx_vdesc_ver++;
         }
         s_st.applied++;
     } else {

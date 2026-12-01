@@ -338,7 +338,7 @@ static void parse_place_switch(void) {
             PLOG_W("[MEM] place=%s:%s ignored: too many or too long", item, tname);
         } else {
             if (!known) {
-                /* a placement registered after boot (gx ring) takes it then; a misspelt name never matches */
+                /* a placement registered after boot takes it then; a misspelt name never matches */
                 PLOG_W("[MEM] place=%s:%s: no such placement yet, kept for a later registration", item, tname);
             }
             strcpy(s_force[s_force_count].name, item);

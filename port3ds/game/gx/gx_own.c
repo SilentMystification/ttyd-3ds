@@ -717,10 +717,6 @@ void gx_own_init(void) {
     PLOG_W("gxown: compiled out in the retail build: off");
     return;
 #endif
-    if (gx_rec_mode != 0) {
-        PLOG_W("gxown: needs gxthread=0 (layout K: gxone=1 gxchunk=1 gximmfl=1): off");
-        return;
-    }
     s_c = calloc(ROWS, sizeof(*s_c));
     s_tk = calloc(CB_N, sizeof(u64));
     s_cbk = calloc(CB_N, sizeof(uintptr_t));
@@ -757,7 +753,7 @@ void gx_own_init(void) {
     s_v0 = gx.version + gx_xf_version;
     s_win_t0 = plat_ticks();
     gx_own_on = 1;
-    gx_rec_fast_update(); /* the setters' mode word takes GX_REC_FAST_OWN */
+    gx_set_mode_update(); /* the setters' mode word takes GX_SET_MODE_OWN */
     char line[224];
     int n = snprintf(line, sizeof(line), "[GXOWN] fields frame row kind addr ticks");
     for (u32 k = 0; k < GC_N && n > 0 && (u32)n < sizeof(line); k++) {

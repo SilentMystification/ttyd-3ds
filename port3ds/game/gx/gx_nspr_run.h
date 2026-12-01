@@ -33,7 +33,6 @@ enum {
 
 /* why a sprite could not join a run (drawn alone, as before; counted) */
 enum {
-    NSPR_X_REC,   /* the record ring (gxthread) or a translator */
     NSPR_X_DLREC, /* a display list being recorded or cached */
     NSPR_X_INDEX, /* an indexed attribute (the arrays are read at the draw) */
     NSPR_X_BIG,   /* more than NSPR_MAX_QUAD_SLOTS pipe writes */

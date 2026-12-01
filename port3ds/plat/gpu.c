@@ -2866,7 +2866,6 @@ static u32 s_shot_due;
 static void capture_efb(const Record* r, const char* path);
 static char s_named_path[48];
 static int s_named_shot; /* plat_gpu_shot: the next record submitted with a present takes s_named_path */
-static int (*s_shot_hook)(const char* path);
 
 /* The top screen's render target (s_screen, declared with the copy scratch), linked to the framebuffer: citro3d
  * transfers it and swaps at C3D_FrameEnd. */
@@ -5313,7 +5312,7 @@ static int one_init(void) {
  *    linear memory by default; QTM only with place=gx_frame_list:qtm and qtmgpu, which needs the cb_qtm probe).
  *    At a chunk use the game thread does what oh_draw does before the first draw (stereo mark, flush, the class
  *    blocks whose ids the GPU does not hold), writes the pending uniform rows, then copies the chunk's words (COPY
- *    mode; the last draw's count patched for a batch called in part). No gx_rec record for these draws.
+ *    mode; the last draw's count patched for a batch called in part).
  *  - Each run of words ends with citro3d's split end (pica_enc_list_end): the render thread submits it as a command
  *    list of its own (GX_ProcessCommandList into citro3d's GX queue, after citro3d's pending words as their own
  *    list), and does only the citro3d work between runs. With the queue near full (20 of 32 entries) it copies the
@@ -9112,14 +9111,7 @@ static void take_shot(const Record* r) {
     s_shot_due = frame;
 }
 
-void plat_gpu_set_shot_hook(int (*hook)(const char* path)) {
-    s_shot_hook = hook;
-}
-
 void plat_gpu_shot(const char* path) {
-    if (s_shot_hook != NULL && s_shot_hook(path)) {
-        return; /* recorded: the submitting thread asks again in order */
-    }
     if (__atomic_load_n(&s_named_shot, __ATOMIC_ACQUIRE)) {
         return; /* the last one is not taken yet */
     }

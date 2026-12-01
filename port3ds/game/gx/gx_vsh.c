@@ -903,20 +903,6 @@ const GxVshImm* gx_vsh_imm_build_pal(u8 prim, const GxVertex* v, u32 n) {
     return gx_vsh_imm_done(prim, n, attr_slot);
 }
 
-/* ---- gximmdirect while recording (gxthread=1..3): the game thread's own chunks ----
- * The game thread writes a primitive's vertices at GXEnd into these, the
- * translator draws them from here (or rebuilds GxVertex from them for the CPU
- * path). A chunk is reused once every draw written to it has been translated
- * and 3 frames have been presented since the last of them, the rule of the
- * translator's own ring above. */
-static struct {
-    u8* base;
-    u32 used;         /* game thread */
-    u32 pending;      /* draws written, not yet translated (atomic) */
-    u32 last_frame;   /* translator: presented-frame count when it last translated one (atomic) */
-} s_gimm[IMM_CHUNKS];
-static int s_gimm_cur = -1;
-
 /* The ring's chunks that no draw wrote to for SEG_IDLE_FRAMES presented frames (the current one stays). */
 static void imm_trim_l(void) {
     u32 now = plat_gpu_present_count();
@@ -928,77 +914,6 @@ static void imm_trim_l(void) {
             s_trimmed_kb += (IMM_CHUNK_VERTS * s_imm_stride) >> 10;
         }
     }
-}
-
-u8* gx_vsh_gimm_alloc(u32 n, const void** base, u32* first, u32* chunk) {
-    if (n == 0 || n > IMM_MAX_VERTS) {
-        return NULL;
-    }
-    if (s_gimm_cur < 0 || s_gimm[s_gimm_cur].used + n > IMM_CHUNK_VERTS) {
-        imm_layout_init();
-        u32 now = plat_gpu_present_count();
-        int found = -1;
-        for (int i = 0; i < IMM_CHUNKS; i++) {
-            if (i == s_gimm_cur) {
-                continue;
-            }
-            if (s_gimm[i].base == NULL) {
-                s_gimm[i].base = plat_gpu_stream_alloc(IMM_CHUNK_VERTS * s_imm_stride);
-                if (s_gimm[i].base == NULL) {
-                    break;
-                }
-                __atomic_store_n(&s_gimm[i].last_frame, now - 3, __ATOMIC_RELAXED);
-            }
-            if (__atomic_load_n(&s_gimm[i].pending, __ATOMIC_ACQUIRE) == 0 &&
-                (s32)(now - __atomic_load_n(&s_gimm[i].last_frame, __ATOMIC_RELAXED)) >= 3) {
-                found = i;
-                break;
-            }
-        }
-        if (found < 0) {
-            return NULL;
-        }
-        for (int i = 0; i < IMM_CHUNKS; i++) { /* chunks that nothing wrote to or read for SEG_IDLE_FRAMES presents */
-            if (i != found && s_gimm[i].base != NULL && __atomic_load_n(&s_gimm[i].pending, __ATOMIC_ACQUIRE) == 0 &&
-                (s32)(now - __atomic_load_n(&s_gimm[i].last_frame, __ATOMIC_RELAXED)) >= SEG_IDLE_FRAMES) {
-                plat_gpu_stream_free_now(s_gimm[i].base);
-                s_gimm[i].base = NULL;
-                s_trimmed++;
-                s_trimmed_kb += (IMM_CHUNK_VERTS * s_imm_stride) >> 10;
-            }
-        }
-        s_gimm_cur = found;
-        s_gimm[found].used = 0;
-    }
-    typeof(s_gimm[0])* c = &s_gimm[s_gimm_cur];
-    *base = c->base;
-    *first = c->used;
-    *chunk = (u32)s_gimm_cur;
-    c->used += n;
-    __atomic_fetch_add(&c->pending, 1, __ATOMIC_RELAXED);
-    return c->base + *first * s_imm_stride;
-}
-
-void gx_vsh_gimm_translated(u32 chunk) {
-    if (chunk < IMM_CHUNKS) {
-        __atomic_store_n(&s_gimm[chunk].last_frame, plat_gpu_present_count(), __ATOMIC_RELAXED);
-        __atomic_fetch_sub(&s_gimm[chunk].pending, 1, __ATOMIC_RELEASE);
-    }
-}
-
-/* Translator: a draw the game thread wrote to its chunks, n vertices from `first` of the chunk at `base`. */
-const GxVshImm* gx_vsh_imm_at(u8 prim, const void* base, u32 first, u32 n, const u8 attr_slot[8]) {
-    plat_gpu_stream_commit((const u8*)base + first * s_imm_stride, n * s_imm_stride);
-    u16* dst = imm_idx_dst(prim, n);
-    u16* end = emit_tris(prim, first, n, dst);
-    memcpy(s_imm_out.attr_slot, attr_slot, sizeof(s_imm_out.attr_slot));
-    s_imm_out.base = base;
-    s_imm_out.layout = s_imm_layout;
-    s_imm_out.idx = dst;
-    s_imm_out.nidx = (u32)(end - dst);
-    s_st.imm_vsh++;
-    s_st.imm_verts_vsh += n;
-    return &s_imm_out;
 }
 
 void gx_vsh_stream_free(GxVshStream* s) {
@@ -1683,18 +1598,17 @@ void gx_vsh_log(u32 frames) {
                 held[k] += k ? ISEG_UNITS * 2u : SEG_VERTS * s_seg[i].stride;
             }
         }
-        u32 imm = 0, gimm = 0;
+        u32 imm = 0;
         for (int i = 0; i < IMM_CHUNKS; i++) {
             imm += s_imm[i].base != NULL;
-            gimm += s_gimm[i].base != NULL;
         }
         PLOG_I("gxstats   vsh blocks: vertex segs %lu hold %lu KB (in use now %lu KB, peak %lu KB, peak requested in a frame %lu KB) | "
                "index segs %lu hold %lu KB (in use now %lu KB, peak %lu KB, peak requested in a frame %lu KB) | imm chunks %lu "
-               "gimm chunks %lu (x %lu KB) | freed idle so far %lu blocks %lu KB",
+               "(x %lu KB) | freed idle so far %lu blocks %lu KB",
                (unsigned long)nblk[0], (unsigned long)(held[0] >> 10), (unsigned long)(s_used_b[0] >> 10),
                (unsigned long)(s_usedpk_b[0] >> 10), (unsigned long)(s_reqpk_b[0] >> 10), (unsigned long)nblk[1],
                (unsigned long)(held[1] >> 10), (unsigned long)(s_used_b[1] >> 10), (unsigned long)(s_usedpk_b[1] >> 10),
-               (unsigned long)(s_reqpk_b[1] >> 10), (unsigned long)imm, (unsigned long)gimm,
+               (unsigned long)(s_reqpk_b[1] >> 10), (unsigned long)imm,
                (unsigned long)((IMM_CHUNK_VERTS * s_imm_stride) >> 10), (unsigned long)s_trimmed, (unsigned long)s_trimmed_kb);
         s_usedpk_b[0] = s_used_b[0];
         s_usedpk_b[1] = s_used_b[1];

@@ -181,6 +181,13 @@ void dispDraw(CameraId camId) {
                 gx_own_leave();
                 continue;
             }
+            if (port_gt_on > 0) {
+                // switch gametime (Debug mode): ticks per callback address
+                u64 cb_t0 = port_gt_t0();
+                entry->callback(camId, entry->param);
+                port_gt_cb((const void*)entry->callback, cb_t0, (u32)camId, (u32)entry->renderMode);
+                continue;
+            }
 #endif
             entry->callback(camId, entry->param);
         }

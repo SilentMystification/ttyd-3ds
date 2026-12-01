@@ -911,3 +911,56 @@ output is unchanged by construction (only the hand-off moves).
 
 **Not done:** the prebuilt per-part words, class records for all draws, row dedup beyond `s_urow`, batching of equal-state
 parts. Core 2 stays at 16.5-19 ms in the field (Azahar); the target of under 16.7 ms is not reached by this branch.
+
+## S7 result (2026-12-01): what remains on core 0 with `gxsplit=1` (branch `cs_s7`)
+
+Method: Azahar, LTO non-retail build, config B + `gxsplit=1` ("SP"), direct boot, `gx_perf_ab.py --from 120 --to 240`. Ablations use `ablate=` (clean run, no timers). Per-callback ticks come from `gametime=1` with a new Debug-only timer (see below). Ablation deltas are upper bounds: a removed block also removes the draws and state that depend on it.
+
+**New tool (Debug mode only, switch `gametime=1`, no lifecycle entry):** `dispDraw` times each draw callback by address, camera and render mode, and prints `[GAMETIME] cb <key> us <n> calls <n>` every `gxthreadstats` frames (`port3ds/game/gametime.c`, `src/driver/dispdrv.c`, TARGET_PORT only). Off: one load and branch per callback. No game state is read or written.
+
+### Ranking (core-0 ms per frame, SP; busy 20.3-21.9 gor_01, 21.7 pik_00)
+
+| Block | gor_01 | pik_00 | Basis |
+|---|---|---|---|
+| all draw callbacks (`ablate=cball`) | 16.3 (busy 4.6) | 14.4 (busy 7.3) | ablation |
+| `npcDisp` (NPC and paper poses, 13.5 calls on cam 4) | 5.9 abl / 5.2 timer | 1.4 abl / 1.4 timer | ablation, cb timer |
+| `mapDispMapObj` | 2.8 abl / 2.4 timer | 7.2 abl / 8.4 timer | ablation, cb timer |
+| `mapDispMapGrp` (22 calls) | 3.6 abl / 3.1 timer | - | ablation, cb timer |
+| `shadowDisp` (one call, cam 4 mode 9: cylinder shadows) | 3.0 abl / 2.2 timer | 1.2 abl / 1.4 timer | ablation, cb timer |
+| `poseeval` (animPoseMain gone: paper draws vanish) | 6.0 | - (walk 5.6) | ablation |
+| `mobjDisp` | 1.1 | 1.7 | ablation |
+| `marioDisp` + `partyDisp` | 1.2 | 1.2 | cb timer |
+| `statusWinDisp` | 0.5 | 0.5 | cb timer |
+| `marioMain` logic (rays; `partyMain` 0.9-1.8, `marioMove` 0.7-1.6) | 2.2 (abl 3.5) | 4.2 (partyMain abl 2.2) | timer, ablation |
+| `mapDisp` (the game's) | 0.93 | 1.6 | timer |
+| `evtmgr` | 0.34 | 0.5 | timer |
+| `dispSort` | 0.29 | 0.4 | timer |
+| `npcMain`, `mobjMain`, `mapMain`, `psnd` | 0.3, 0.27, 0.23, 0.15 | 0.2-0.3 | timer |
+
+Ablations of `mapDisp`, `npc` and `evtmgr` are not usable: they also remove the draws or crash the frame (busy 44 ms for `evtmgr`). Battle runs were disturbed by host load (base 18.1 ms against 8.5 in S6) and are not ranked.
+
+Reading: core 0 is 75-80 % draw callbacks (16.3 of 20.9 ms in gor_01). Game logic is 4-6 ms. Within the callbacks the largest items are the NPC and paper-pose draw (5-6 ms), the map callbacks (6-7 ms in both field scenes) and the cylinder shadows (2-3 ms). The shadow call alone is 2.2 ms for 8 shadows: each does three passes, each pass about 10 state setters and 3-4 `GXCallDisplayList` calls. Event counts per frame (gor_01): 1764 events, 193 KB ring, 13000 state words written, 529 call events; layout memo hits 0 % (the vertex arrays change with every shape draw).
+
+### Job switches on SP (A/B, min of 2, core-0 busy ms)
+
+| Config | gor_01 | pik_00 |
+|---|---|---|
+| SP | 20.3 | 21.7 |
+| `mapdispjob=1` | 20.3 | 21.4 |
+| `mapdispjob=1 jobw1=1` | 20.2 | 21.2 |
+| `mapmtxjob=1 jobw1=1` | 20.3 | 21.8 |
+| `sortjob=1 jobw1=1` | 20.3 | 21.6 |
+| `animprejob=1` (with or without `jobw1`) | 20.6 | 21.7 |
+| all five | 20.6 | 21.2 |
+
+Azahar shows at most 0.5 ms (pik_00, `mapdispjob`). `mapDisp` (0.9-1.6 ms) and `dispSort` (0.3-0.4 ms) are small to start with. These switches stay as they are (existing ledger rows); the console decides. determ, SP against SP + all five: pik_00 6/6 and battle 6/6 identical (shots 185-190 after the warp); the gor_01 line was not captured in the log tail.
+
+### Not done, and why
+
+No new identity-safe cut was built. The two candidates from the plan (`sortjob`, `mapmtxjob`) already exist and measure 0 in Azahar. The blocks that hold the ms are GX-state and list-call traffic of the draw callbacks, and cutting them needs one of:
+1. **Shadow volumes** (2-3 ms gor_01): one event per shadow instead of 3 passes x about 10 setters and 3-4 list calls (an event kind for "volume pass" on the words side; touches `gx_split.c`, owned by S8).
+2. **Paper-pose shape draws** (5-6 ms): the matrix block and the material block per shape draw (173 per frame) as one event with the node matrix and the camera view (`PORT_3DS_CORESPLIT.md` "Downstream of pose evaluation": 2-3 ms movable). Also `gx_split.c`.
+3. **Map "format" GX parts** (16 per frame in gor_01, about 1.9 ms): native path for old-format map files (S8 list).
+A frame-to-frame ray cache for `shadowDisp` (0.5 ms) and Mario (about 2.8 ms standing only) needs a collision-world version counter that does not exist yet.
+
+Gates: GC build `configure.py --version G8ME01`, `ninja`: 100 % (dispdrv.c changed under TARGET_PORT only). LTO core-0 busy before/after: unchanged (no cut). Console: nothing to push.

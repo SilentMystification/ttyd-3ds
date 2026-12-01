@@ -149,6 +149,7 @@ extern int port_gt_sub; /* second level on (switch gametime2=1, with gxthreadsta
 int port_gt_probe(void);
 void port_gt_begin(void);   /* start of marioStMain: the clock starts, nothing is charged */
 void port_gt_mark(int slot); /* charge the time since the last mark to slot */
+void port_gt_cb(const void* callback, u64 t0, u32 cam, u32 mode); /* dispDraw callback, by address (S7) */
 void port_gt_add2(int id, u64 t0); /* second level: charge the time since t0 */
 void port_gt_frame(u64 busy_ticks); /* frame hooks, once per game frame */
 static inline int port_gt_active(void) { return port_gt_on > 0 || (port_gt_on < 0 && port_gt_probe() > 0); }

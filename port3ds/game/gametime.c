@@ -18,6 +18,10 @@ PortGtHv port_gt_acc;
 static u64 s_sum2[GT2_NSLOT];
 static u32 s_cnt2[GT2_NSLOT];
 static u64 s_busy;
+/* dispDraw callbacks by address (S7): ticks and calls since the last line */
+#define CBN 48
+static struct { u32 addr, calls; u64 ticks; } s_cb[CBN];
+static u32 s_ncb;
 
 const char* const port_gt_name[GT_NSLOT] = {
     "pre", "seq", "card", "bg", "shadow", "anim", "battle", "cam", "window", "map", "hit", "evtmgr", "mapDisp",
@@ -165,6 +169,24 @@ void port_gt_add2(int id, u64 t0) {
     s_cnt2[id]++;
 }
 
+void port_gt_cb(const void* callback, u64 t0, u32 cam, u32 mode) {
+    u64 d = plat_ticks() - t0;
+    u32 a = ((u32)(uintptr_t)callback & 0xFFFFFEu) | ((cam & 15u) << 24) | ((mode & 15u) << 28);
+    for (u32 i = 0; i < s_ncb; i++) {
+        if (s_cb[i].addr == a) {
+            s_cb[i].ticks += d;
+            s_cb[i].calls++;
+            return;
+        }
+    }
+    if (s_ncb < CBN) {
+        s_cb[s_ncb].addr = a;
+        s_cb[s_ncb].ticks = d;
+        s_cb[s_ncb].calls = 1;
+        s_ncb++;
+    }
+}
+
 static u32 us_of(u64 ticks) {
     return (u32)(ticks / (PLAT_TICKS_PER_SEC / 1000000u) / (s_frames ? s_frames : 1));
 }
@@ -253,6 +275,11 @@ void port_gt_frame(u64 busy_ticks) {
         memset(s_hc, 0, sizeof(s_hc));
         s_hcn = 0;
     }
+    for (u32 i = 0; i < s_ncb; i++) {
+        PLOG_I("[GAMETIME] cb %08lx us %lu calls %lu", (unsigned long)s_cb[i].addr, (unsigned long)us_of(s_cb[i].ticks),
+               (unsigned long)((s_cb[i].calls + s_frames / 2) / s_frames));
+    }
+    s_ncb = 0;
     memset(s_sum, 0, sizeof(s_sum));
     memset(s_sum2, 0, sizeof(s_sum2));
     memset(s_cnt2, 0, sizeof(s_cnt2));

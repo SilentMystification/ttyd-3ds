@@ -45,7 +45,7 @@ such flag.
 
 ### Smoke list (short unattended run)
 
-`tools/port3ds/console_session/smoke.json`, about 25-30 min: `S0` pushes the release CIA; `SM` runs D, P (`pacing=1`),
+`tools/port3ds/console_session/smoke.json`, about 25-30 min: `S0` pushes the release CIA; `SM` runs D, K,
 gpuplace (`gpuplace=1`) and efb608 in gor_01 and battle, each to game frame 1201 (windows end at 1081, 1141, 1201) with
 `vramstats=60`; `HR` is the GPU-hang repro: pik_00 with config D five times to frame 1201, no retry. A hang line
 (`GPU hang`, `fence wait for seq`) or a crash fails the run; the `gpuhang/` files are fetched. The report

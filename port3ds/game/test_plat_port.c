@@ -67,6 +67,10 @@ void tst_set_keys(u32 buttons) {
     if (buttons & PAD_TRIGGER_Z) k |= PLAT_KEY_ZR;
     if (buttons & PAD_TRIGGER_L) k |= PLAT_KEY_L;
     if (buttons & PAD_TRIGGER_R) k |= PLAT_KEY_R;
+    if (buttons & TST_STICK_UP) k |= PLAT_KEY_STICK_UP;
+    if (buttons & TST_STICK_DOWN) k |= PLAT_KEY_STICK_DOWN;
+    if (buttons & TST_STICK_LEFT) k |= PLAT_KEY_STICK_LEFT;
+    if (buttons & TST_STICK_RIGHT) k |= PLAT_KEY_STICK_RIGHT;
     s_keys = k;
     /* fastboot holds the hook until the warp; battles come after it */
     if (k != 0 && !installed) {

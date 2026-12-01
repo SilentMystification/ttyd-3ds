@@ -53,6 +53,38 @@ def wait_port(port, seconds=10):
     return False
 
 
+DEVUPDATE = ROOT / "libs/ctr-devkit/devupdate/devupdate.py"
+AZ_PROFILE = ROOT / "build/azahar-dryrun"
+
+
+def start_azahar_session(cias, profile, wait_s=180):
+    """azahar backend without --port: one `devupdate.py azahar-session start --supervise` on the dev CIA in its own
+    profile (the disc linked in, a slot of AZAHAR_MAX); returns the session's devupdate port or None."""
+    sys.path.insert(0, str(ROOT / "tools/port3ds"))
+    import discfind  # noqa: E402  (header-based disc lookup; links, never copies)
+    cia = dict(c.split("=", 1) for c in cias).get("dev")
+    if not cia:
+        print("dryrun: azahar needs --cia dev=PATH (or --port of a running azahar-session)")
+        return None
+    ttyd = profile / "data/azahar-emu/sdmc/3ds/ttyd"
+    ttyd.mkdir(parents=True, exist_ok=True)
+    if discfind.ensure_in_dir(ttyd, "G8ME01") is None:
+        print("dryrun: no G8ME01 disc image in iso/ to link into", ttyd)
+        return None
+    (ttyd / "debug3ds.txt").write_text("devupdate fastboot\n")
+    r = subprocess.run([PY, str(DEVUPDATE), "azahar-session", "start", "--profile", str(profile), "--boot", str(Path(cia).resolve()),
+                        "--supervise", "--wait", str(wait_s)], cwd=ROOT, text=True, capture_output=True)
+    print((r.stdout + r.stderr).strip())
+    state = profile / "devupdate-session.json"
+    if r.returncode != 0 or not state.is_file():
+        return None
+    return json.loads(state.read_text()).get("port")
+
+
+def stop_azahar_session(profile):
+    subprocess.run([PY, str(DEVUPDATE), "azahar-session", "stop", "--profile", str(profile)], cwd=ROOT)
+
+
 def check(name, ok, detail=""):
     print(f"  {'ok  ' if ok else 'FAIL'} {name}{': ' + detail if detail and not ok else ''}")
     return ok
@@ -63,7 +95,9 @@ def main():
     ap.add_argument("backend", choices=["fake", "azahar"])
     ap.add_argument("--cia", action="append", default=[], metavar="KEY=PATH")
     ap.add_argument("--out", help="the session folder (default: a temp folder)")
-    ap.add_argument("--port", type=int, help="azahar: the session's devupdate port")
+    ap.add_argument("--port", type=int, help="azahar: the devupdate port of a running azahar-session; without it the drill "
+                    "starts one on the dev CIA (--profile) and stops it at the end")
+    ap.add_argument("--profile", default=str(AZ_PROFILE), help="azahar: the profile folder of the session the drill starts")
     ap.add_argument("--timeout-scale", type=float, default=1.0)
     ap.add_argument("--no-supervisor", action="store_true", help="no azsv.py: the session runs with --no-supervisor against the game stand-in alone")
     ap.add_argument("--keep", action="store_true", help="leave the stand-ins running")
@@ -71,6 +105,7 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="cs-dry-"))
     out = Path(a.out) if a.out else tmp / "session"
     procs = []
+    started_session = False
     sv_port = free_port()
     try:
         if a.backend == "fake":
@@ -86,8 +121,14 @@ def main():
                                           stdout=open(tmp / "fakegame.log", "w"), stderr=subprocess.STDOUT))
             cias = ["dev=" + str(tmp / "game.cia"), "release=" + str(tmp / "game.cia")]
         else:
-            game_port = a.port
             cias = a.cia
+            game_port = a.port
+            if game_port is None:  # no running session given: start one (stopped in the finally below)
+                started_session = True
+                game_port = start_azahar_session(cias, Path(a.profile).resolve())
+                if game_port is None:
+                    print("dryrun: the Azahar session did not start")
+                    return 2
         if not wait_port(game_port, 15):
             print("dryrun: the game stand-in does not answer on", game_port)
             return 2
@@ -145,6 +186,8 @@ def main():
         if not a.keep:
             for p in procs:
                 p.terminate()
+            if started_session:
+                stop_azahar_session(Path(a.profile).resolve())
 
 
 if __name__ == "__main__":

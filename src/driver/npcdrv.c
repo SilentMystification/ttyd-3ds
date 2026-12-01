@@ -1,6 +1,9 @@
 // NPC driver: the NPC entries, their movement, collision and events, and the field-battle (fbat)
 // encounter, talk and first-strike checks.
 #include "driver/npcdrv.h"
+#ifdef TARGET_PORT
+#include "port3ds/gamepar.h"
+#endif
 #include "data/npc_data.h"
 #include "battle/battle_event_cmd.h"
 #include "evt/evt_mario.h"
@@ -413,6 +416,11 @@ static void npcDisp_xlu(CameraId cameraId, void* param) {
  * The US and later releases apply the dimmed colour before the switch; JP and the demos only in mode 0.
  */
 static void npcDisp(CameraId camId, void* param) {
+#ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_NPC) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
     NpcEntry* entry = param; // cast to proper type
     Mtx mtx;
     GXColor color;

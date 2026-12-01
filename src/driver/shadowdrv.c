@@ -960,6 +960,11 @@ static inline void shadowBegin(ProjShadowWork* wp, BOOL depth) {
  * or finishes the projected and depth shadow textures.
  */
 static void shadowDisp(CameraId cameraId, void* param) {
+#ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_SHADOW) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
     DispEntry* disp;
     CameraEntry* cam;
 

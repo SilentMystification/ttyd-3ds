@@ -2946,6 +2946,11 @@ static void _mapDispMapGrp(CameraId cam, MapObject* obj) {
 /** dispdrv callback that draws a single map object (queued by mapDisp). */
 static void mapDispMapObj(CameraId cam, MapObject* obj) {
 #ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_MAP) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
+#ifdef TARGET_PORT
     mc_begin();
 #endif
     _mapDispMapObj(cam, obj);
@@ -2956,6 +2961,11 @@ static void mapDispMapObj(CameraId cam, MapObject* obj) {
 
 /** dispdrv callback that draws a group map object and its members (queued by mapDisp). */
 static void mapDispMapGrp(CameraId cam, MapObject* obj) {
+#ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_MAP) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
 #ifdef TARGET_PORT
     mc_begin();
 #endif

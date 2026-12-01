@@ -1323,3 +1323,50 @@ event counts are API-level and do not equal ring events.
 4. After 1-3: re-measure the frame-end fence (core 2 tail); expect about -1.2 ms for free.
 5. Mario and partner rays: world-version counter and ray cache (about -1.5 ms; game logic).
 6. Under 1 ms each, later: mario/party/mobj draws (1.85 ms together) share the material-class cache of item 2; `dispDraw` per-entry blend state as prebuilt blocks (0.7 ms); `mapDisp` list build (1.05 ms, `mapdispjob` measures 0 on Azahar).
+
+## Ablation check of the census (2026-12-02)
+
+Branch `c0ablate`. Question: the census ranked shadows first (6.6 ms); the earlier dev ablation of `shvol` showed only 1.9 ms. Which numbers hold?
+
+**Method.** Azahar, LTO build (`tools/port3ds/build.sh`, CIA, `--build build/3ds/game/ttyd.cia`), Debug mode, no timers (`gxthreadstats=60` only, the `gx_perf_ab.py` rule), direct boot `map=gor_01 story=30`.
+Config = SP string `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1` + `tex16=1 vramtable=1 seed=1`. One run per row, four 60-frame windows ending 121-301 frames after the warp,
+averaged by the tool (not a median; the window values were not kept). Core-0 `busy`, ms per frame. Delta = busy(A) - busy(A + ablation), an upper bound.
+New Debug-only keys (`port3ds/game/ablate.c`): `ablate=cb_shadow|cb_npc|cb_map|cb_mario|cb_party|cb_mobj|cb_win|cb_icon` leave the named dispDraw callback out by name (the same as `cb:<hex>`, but the key is stable across builds).
+Existing keys used: `nmapgx` (map parts that fall back to GX are not drawn), `cball`, `eff`, `dispSort`. Only drawing is removed; game state advances as before except for the work inside the skipped callback (for example the NPC pose and animation evaluation that `npcDisp` runs).
+
+| Item | Census ms (dev, SP) | Ablation busy | Delta ms (LTO, upper bound) | Ratio to census |
+|---|---|---|---|---|
+| A (no ablation) | 27.2 (clean) | 27.0 | - | - |
+| shadows (`cb_shadow`, all of `shadowDisp`) | 6.60 | 17.8 | 9.2 | 1.4 |
+| NPC (`cb_npc`, all of `npcDisp`) | 5.75 | 14.8 | 12.2 | 2.1 |
+| map GX-fallback parts (`nmapgx`; 16 `format` parts + 22 `dyn` parts) | about 2.3 | 18.8 | 8.2 | 3.6 |
+| 2D UI + mobj (`cb_win`, `cb_icon`, `cb_mobj`) | 0.52 + 0.07 + 0.59 = 1.18 | 22.2 | 4.8 | 4.1 |
+| mapDisp all, Mario and party draw, effects, sort and blend set-up | 5.71 / 1.26 / - / 0.98 | not run (5-run budget) | - | - |
+
+Other numbers of the run: frame 34.9 ms and core-2 decode (`dec`) 22.7 ms in A; with shadows out `dec` 15.8, NPC out 12.8, `nmapgx` out 17.3, UI + mobj out 19.7. Lists per frame fall 4,781 to 3,117 with `nmapgx` (the 1,664 list calls of the `format` parts).
+
+**Reading.**
+1. The deltas are NOT additive: 9.2 + 12.2 + 8.2 + 4.8 = 34.4 ms is more than the whole busy of 27.0 ms (game logic alone is about 5 ms). Every delta contains the same shared cost.
+2. The dev census undercounts every item (ratio 1.4 to 4.1), and the old dev `shvol` ablation (1.9 ms) undercounts shadows, because it removed only the volume passes in a build where busy was 21.7 ms. What differs from the census:
+   - Timers measure the time inside the callback on core 0. Under `gxsplit` core 0 also pays outside the callback: the writes of its events into the ring (`gxfifo` folding, 453 KB per frame in this scene), and waits for room in the ring (`full` waits, counted in `busy`; they are not the `wait` sleeps).
+     Core 2 decodes 22.7 ms per frame in A, so the ring runs near full. Whatever the ablation removes from the ring also removes ring waits on core 0, in the callback and after it. This is the main reason for deltas above the census. It fits all four rows, but no `full` count was kept to prove it.
+   - The ablation also removes part of the frame-end fence wait (`GXDrawDone`, 1.64 ms in the census "other" row): with less core-2 work the gxback thread finishes sooner.
+   - The census numbers carry timer overhead (`gametime=1` adds about 1.6 ms) and divide `dispDraw` by callbacks; the per-entry blend set-up of a removed callback is not removed here (only the callback is skipped), so the delta does not include it.
+   - Dev against LTO: the earlier dev ablation (A 21.7 ms of `camDraw`) and this LTO run (A 27.0 busy) are different builds and different load.
+   - NPC: the delta includes `npcDisp`'s own pose and animation work, which the skipped callback no longer runs (cache warm-up for later frames shifts).
+3. Core 0 is not a CPU-bound list of independent items: it is coupled to core 2 through the ring. The right measure of an item is therefore "ring bytes and events it puts into the ring" as much as "ms in the callback". Shadows write 437 of the 453 KB per frame before `gxmacro`, so 9.2 ms is plausible for them as a ring cost.
+
+**Corrected ranked list (upper bounds, core 0 busy, SP gor_01, Azahar LTO, ms).**
+
+| # | Item | Delta | Note |
+|---|---|---|---|
+| 1 | NPC drawing (`npcDisp`) | 12.2 | census 5.75; largest; includes pose work and 927 GX events per frame |
+| 2 | Shadows (`shadowDisp`) | 9.2 | census 6.60; vertex arrays into the ring; `gxmacro` (S11) is the right fix |
+| 3 | Map GX-fallback parts (`format` and `dyn`) | 8.2 | census 2.3; 1,664 list calls per frame; `nmapcov=2` (item 3 of the plan) is the right fix |
+| 4 | 2D UI + mobj (`statusWinDisp`, `iconDisp`, `mobjDisp`) | 4.8 | census 1.18; `statusWinDisp` has 843 setter events per frame |
+| 5 | Mario and party logic | about 2.4 | census only (dev ablation 2.9, 2.5 earlier); not re-measured |
+
+Not measured (budget): mapDisp all (`cb_map`; the native `nmap` share is about 3.4 ms by the census), Mario and party draw (`cb_mario`, `cb_party`), effects (`eff`), sort (`dispSort`). Use the console configs below for the real numbers.
+
+**Console.** `tools/port3ds/console_session/next_after_1202.json`, step `ABL` (11 configs, SP + tex16 + vramtable + `vsync=0`, gor_01, 2 windows each, about 17 min): `ABL0` (none), `ABLsh` (`cb_shadow`), `ABLnpc`, `ABLmapfb` (`nmapgx`), `ABLmap` (`cb_map`), `ABLmp` (`cb_mario,cb_party`), `ABLmobj`, `ABLui` (`cb_win,cb_icon`), `ABLeff` (`eff`), `ABLsort` (`dispSort`), `ABLall` (`cball`).
+Decide the next feature only from the console deltas, and read them with the ring in mind: each delta is core-0 busy including ring waits.

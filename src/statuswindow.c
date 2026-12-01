@@ -1,6 +1,9 @@
 // Status window: the field HUD (HP, FP, star power gauge, coins, star points) and its show/hide logic.
 #include "icon_ids.h"
 #include "statuswindow.h"
+#ifdef TARGET_PORT
+#include "port3ds/gamepar.h"
+#endif
 #include "battle/battle.h"
 #include "battle/battle_unit.h"
 #include "driver/dispdrv.h"
@@ -320,6 +323,11 @@ numDisp(f32 x, f32 y, s32 value, BOOL small) {
  * Mario's and the partner's HP, and the gauge, blinking any value flagged by the stat blink functions.
  */
 static void statusWinDisp(CameraId camId, void* param) {
+#ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_WIN) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
     alwaysDtEntry* e;
     s32 i;
     s32 blinkOn;

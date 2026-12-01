@@ -2488,6 +2488,11 @@ static void marioDispBlur(CameraId camId, void* param) {
  * offsets and tube squash, draws the pose and runs the animation at 75% speed in shallow water.
  */
 static void marioDisp(CameraId camId, void* param) {
+#ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_MARIO) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
     MarioWork* wp = mp;
     Mtx mtx;
     Mtx rotMtx;

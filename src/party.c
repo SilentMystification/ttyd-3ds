@@ -3488,6 +3488,11 @@ static void partyPreDisp(PartyEntry* party) {
  * slowed to 0.75 in shallow water.
  */
 static void partyDisp(CameraId cam, void* param) {
+#ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_PARTY) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
     PartyEntry* party = param;
     Mtx m;
     Mtx t;

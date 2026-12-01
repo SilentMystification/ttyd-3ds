@@ -338,13 +338,35 @@ class Session:
                 got.append(remote)
         rc, out = self.devupdate(["files", "ls", "@/gpuhang"], timeout=150)
         if rc == 0:
+            # only dumps not seen before (by name and size): old dumps stay on the SD card and are megabytes each
+            seen = getattr(self, "_hang_seen", None)
+            first = seen is None
+            if first:
+                seen = self._hang_seen = set()
             for line in out.splitlines():
                 p = line.split(None, 2)
                 if len(p) == 3 and p[0] == "-":
+                    key = (p[2], p[1])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if first and getattr(self, "_hang_baseline", False):
+                        continue
                     rc, _ = self.devupdate(["files", "get", f"@/gpuhang/{p[2]}", "-o", str(edir / "gpuhang" / p[2])], timeout=150)
                     if rc == 0:
                         got.append(f"gpuhang/{p[2]}")
         return got
+
+    def hang_baseline(self):
+        """Remember the dumps already on the card at the session start, so runs fetch only new ones."""
+        self._hang_seen = set()
+        rc, out = self.devupdate(["files", "ls", "@/gpuhang"], timeout=150)
+        if rc == 0:
+            for line in out.splitlines():
+                p = line.split(None, 2)
+                if len(p) == 3 and p[0] == "-":
+                    self._hang_seen.add((p[2], p[1]))
+        return len(self._hang_seen)
 
     def run_direct(self, s, attempt, extra_switches=""):
         """One attempt without the supervisor: `push` (H0-like steps with a CIA) or `restart <switches>`, then the
@@ -737,6 +759,7 @@ class Session:
             except (RuntimeError, OSError):
                 self._crash_prev = ""
             self.log(f"crash.txt baseline: {len(self._crash_prev)} bytes of earlier history ignored")
+            self.log(f"gpuhang baseline: {self.hang_baseline()} dumps already on the card are not fetched again")
         elif not self.sv_alive():
             self.log("STOP: the supervisor does not answer (one-time setup not done, or the address is wrong)")
             return 2

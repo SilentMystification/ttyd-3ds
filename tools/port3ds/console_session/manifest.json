@@ -22,7 +22,7 @@
     "log_heap": "place=log:heap",
     "vramtex_res": "vramtex=1 vramstats=60 vramtexreserve=256 vramtexmax=512",
     "vramfx": "vramtex=1 vramstats=60 fx=indirect",
-    "qtm_idx": "qtmgpu place=log:heap,gx_state:heap,audio_state:heap,gx_index:qtm",
+    "qtm_idx": "qtmgpu place=gx_index:qtm",
     "frame_qtm": "gxone=1 gxchunk=1 qtmgpu place=gx_frame_list:qtm"
   },
   "dry": {

@@ -22,6 +22,10 @@
  * registers its own from a manifest function given to
  * plat_place_set_manifest, which runs before packing.
  *
+ * Switch texqtm=1 (default 0): what the placements leave of the QTM becomes the texture tier's second pool
+ * (plat_qtm_texpool, vramtex.c): the GPU samples hot textures from QTM as fast as from VRAM (console 2026-12-02).
+ * place=gx_record:heap gives the pool the gx record's 1 MiB too. It implies qtmgpu.
+ *
  * Switch gpuplace=1 (default 0; 0 is the behaviour before it): the tier
  * policy from the console measurements of 2026-11-30
  * (docs/console_pulls/20261130_qtmbench/README.md). GPU reads from linear
@@ -89,6 +93,9 @@ static int s_qtm;
 static int s_qtmgpu;
 static int s_packed;
 static u32 s_qtm_next; /* offset of the next free QTM byte */
+static int s_texqtm;   /* switch texqtm: what the placements leave of the QTM is the texture tier's pool */
+static u8* s_qtmtex_base;
+static u32 s_qtmtex_bytes;
 static int s_policy;   /* switch gpuplace */
 static int s_vram_open;
 static u32 s_vram_budget, s_vram_used;
@@ -98,6 +105,16 @@ static const char* const k_tier_name[PLAT_TIER_COUNT] = {"QTM", "LINEAR", "HEAP"
 int plat_place_policy(void) { return s_policy; }
 
 int plat_qtm_available(void) { return s_qtm; }
+
+/* texqtm: the QTM pool of the texture tier (vramtex.c). 0 when the switch is off or no QTM is left. */
+int plat_qtm_texpool(void** base, uint32_t* bytes) {
+    if (s_qtmtex_base == NULL) {
+        return 0;
+    }
+    *base = s_qtmtex_base;
+    *bytes = s_qtmtex_bytes;
+    return 1;
+}
 
 /* The QTM placements taken so far and the application part's size, in bytes (0, 0 when not mapped). */
 void plat_qtm_usage(uint32_t* used, uint32_t* total) {
@@ -348,6 +365,26 @@ static void parse_place_switch(void) {
     }
 }
 
+/* One line: the QTM by placement (KiB), the texture pool and what is free. */
+static void qtm_layout_log(void) {
+    char line[224];
+    int n = snprintf(line, sizeof(line), "[MEM] QTM layout (KiB of %lu):", (unsigned long)(QTM_BYTES >> 10));
+    u32 used = 0;
+    for (int i = 0; i < s_count && n < (int)sizeof(line) - 40; i++) {
+        const Placement* p = &s_table[i];
+        if (p->tier == PLAT_TIER_QTM && !p->reserved) {
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %lu,", p->name, (unsigned long)((p->budget + 63u) >> 10));
+            used += (p->budget + 63u) & ~63u;
+        }
+    }
+    u32 pool = s_qtmtex_bytes;
+    u32 left = QTM_BYTES - (used < QTM_BYTES ? used : QTM_BYTES);
+    left = left > pool ? left - pool : 0;
+    snprintf(line + n, sizeof(line) - (size_t)n, " texture pool %lu, free %lu%s", (unsigned long)(pool >> 10),
+             (unsigned long)(left >> 10), s_qtm ? "" : " (QTM not available)");
+    PLOG_I("%s", line);
+}
+
 void plat_memplace_init(void) {
     /* The platform's own placements; their handles are the PLAT_PLACE_* ids. */
     static const struct {
@@ -357,12 +394,9 @@ void plat_memplace_init(void) {
         u8 prefs[3];
     } k_own[PLAT_PLACE_COUNT] = {
         [PLAT_PLACE_GX_RECORD] = {"gx record", 1u << 20, PLAT_PF_CPU_SHARED, {PLAT_TIER_QTM, PLAT_TIER_HEAP, PLAT_TIER_NONE}},
-        /* gx state and audio state are reservations nothing allocates from yet (docs/PORT_3DS_QTM.md) */
-        [PLAT_PLACE_GX_STATE] = {"gx state", 128u << 10, PLAT_PF_CPU_SHARED, {PLAT_TIER_QTM, PLAT_TIER_HEAP, PLAT_TIER_NONE}},
-        [PLAT_PLACE_AUDIO_STATE] = {"audio state", 128u << 10, PLAT_PF_CPU_SHARED, {PLAT_TIER_QTM, PLAT_TIER_HEAP, PLAT_TIER_NONE}},
-        [PLAT_PLACE_LOG] = {"log", 320u << 10, PLAT_PF_CPU_SHARED, {PLAT_TIER_QTM, PLAT_TIER_HEAP, PLAT_TIER_NONE}},
-        /* 2 x 192 K u16 indices. Linear: the GPU reads them. In QTM only by place=gx_index:qtm with qtmgpu, and
-         * only when room was made (place=log:heap,gx_state:heap,audio_state:heap). */
+        /* the log is cold: heap, so the QTM stays for data the GPU or several cores use (docs/PORT_3DS_QTM.md) */
+        [PLAT_PLACE_LOG] = {"log", 320u << 10, PLAT_PF_CPU_SHARED, {PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}},
+        /* 2 x 192 K u16 indices. Linear: the GPU reads them. In QTM only by place=gx_index:qtm with qtmgpu. */
         [PLAT_PLACE_GX_INDEX] = {"gx index", 2u * (((PLAT_GPU_PADDED(384u << 10)) + 63u) & ~63u), PLAT_PF_GPU_READ,
                                  {PLAT_TIER_LINEAR, PLAT_TIER_NONE, PLAT_TIER_NONE}}, /* each arena with its GPU tail */
     };
@@ -372,9 +406,7 @@ void plat_memplace_init(void) {
         int prio;
     } k_policy[PLAT_PLACE_COUNT] = {
         [PLAT_PLACE_GX_RECORD] = {{PLAT_TIER_QTM, PLAT_TIER_HEAP, PLAT_TIER_NONE}, PRIO_CPU_ONLY},
-        [PLAT_PLACE_GX_STATE] = {{PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}, PRIO_CPU_ONLY + 1},
-        [PLAT_PLACE_AUDIO_STATE] = {{PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}, PRIO_CPU_ONLY + 2},
-        [PLAT_PLACE_LOG] = {{PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}, PRIO_CPU_ONLY + 3},
+        [PLAT_PLACE_LOG] = {{PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}, PRIO_CPU_ONLY + 1},
         [PLAT_PLACE_GX_INDEX] = {{PLAT_TIER_QTM, PLAT_TIER_LINEAR, PLAT_TIER_NONE}, 0},
     };
     s_policy = plat_switch_int("gpuplace", 0) != 0;
@@ -404,7 +436,9 @@ void plat_memplace_init(void) {
      * buffers back in FCRAM (for comparison or a bad QTM). */
     int mapped = qtm_mapped();
     s_qtm = !plat_switch_has("noqtm") && mapped;
-    s_qtmgpu = plat_switch_has("qtmgpu") || s_policy; /* console 2026-11-30: the PICA reads QTM correctly */
+    s_texqtm = plat_switch_int("texqtm", 0) != 0;
+    /* console 2026-11-30: the PICA reads QTM correctly (textures, vertices, indices, command lists) */
+    s_qtmgpu = plat_switch_has("qtmgpu") || s_policy || s_texqtm;
     parse_place_switch();
 
     /* Pack by priority (registration order among equals) into the tiers. */
@@ -421,6 +455,20 @@ void plat_memplace_init(void) {
         plat_memplace_place(order[i]);
     }
     s_packed = 1;
+
+    /* texqtm: what is left of the QTM after the placements is the texture tier's pool (4 KB steps) */
+    if (s_qtm && s_texqtm) {
+        u32 at = (s_qtm_next + 0xFFFu) & ~0xFFFu;
+        u32 left = at < QTM_BYTES ? (QTM_BYTES - at) & ~0xFFFu : 0;
+        if (left >= 0x10000u) {
+            s_qtmtex_base = (u8*)QTM_VADDR + at;
+            s_qtmtex_bytes = left;
+            s_qtm_next = QTM_BYTES;
+        } else {
+            PLOG_W("[MEM] texqtm: only %lu bytes of QTM left, no texture pool", (unsigned long)left);
+        }
+    }
+    qtm_layout_log();
 
     if (s_policy) {
         plat_memplace_report();

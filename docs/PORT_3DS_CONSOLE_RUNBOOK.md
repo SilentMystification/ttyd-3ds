@@ -424,7 +424,7 @@ Skip every row whose probe failed. The method and test numbers are PORT_3DS_QTM.
 | 4 the log alone | `place=log:heap` | - | expected: no difference |
 | 5, 6 textures in VRAM | `vramtex=1 vramstats=60`; then `vramtexreserve=256`, `vramtexmax=512` | - | render, the `vramstats` line (bound KB from VRAM against linear, pressure 0), picture |
 | 7 copy targets under the tier | `vramtex=1 fx=indirect` and the START menu in gor_01 | - | no `gpu: no VRAM` line after the first; `target pressure` count |
-| 8 index arenas in QTM | `qtmgpu place=log:heap,gx_state:heap,audio_state:heap,gx_index:qtm` | `ib_qtm` OK | the picture first (`shots=300 shotmax=2`), then busy and render |
+| 8 index arenas in QTM | `qtmgpu place=gx_index:qtm` | `ib_qtm` OK | the picture first (`shots=300 shotmax=2`), then busy and render |
 | 9 the GX ring in QTM | (deleted with the record path, batch R2, 2026-12-01) | - | - |
 | native frame list | `gxone=1 gxchunk=1 qtmgpu place=gx_frame_list:qtm` against `K` | `cb_qtm` OK (GSP's address check of a QTM list) | picture, hang lines, busy |
 | native chunks/immediate ring | placements of PORT_3DS_GX_NATIVE.md section 4b rows 1-3 (frame list, immediate ring, class blocks) | `cb_qtm`, `vb_qtm` | as above; priority rows 1-2 |

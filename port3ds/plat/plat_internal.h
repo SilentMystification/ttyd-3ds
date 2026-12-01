@@ -75,6 +75,7 @@ void plat_calib_mode_run(void) __attribute__((noreturn));
 /* menu.c: returns 1 while the Select menu is open (it consumed the input). */
 int plat_menu_input(uint32_t held, uint32_t down);
 void plat_qtm_usage(uint32_t* used, uint32_t* total); /* memplace.c: QTM RAM placed and available, bytes (0, 0 when not mapped) */
+int plat_qtm_texpool(void** base, uint32_t* bytes);   /* memplace.c: switch texqtm: the QTM pool of the texture tier (vramtex.c); 0: none */
 void plat_gpu_place_manifest(void);         /* gpu.c: gpuplace reserves the renderer's late placements (memplace.c calls it) */
 void plat_memplace_vram_open(uint32_t budget); /* memplace.c: gpuplace opens the VRAM tier (gpu.c, after the fixed targets) */
 /* vramtable (memplace.c): the fixed VRAM table. Built once at boot from the renderer's fixed targets; with it on, no

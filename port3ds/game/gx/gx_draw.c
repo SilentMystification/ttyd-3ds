@@ -3667,8 +3667,24 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
 }
 
 
+int gx_abl_warm, gx_abl_native;
+static u32 s_abl_cull;
+
 int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 nbytes0, u32* hint0, void** group,
                         u32* cull) {
+    if (__builtin_expect(gx_abl_warm, 0)) {
+        /* ablate=nmapw (Debug, measurement): a warm native part's state build, uniform check and uniform rows are
+         * skipped; the route's bookkeeping runs */
+        int bpa = gx_bp_push(GBP_ROUTE);
+        void* ga = gx_vsh_batch_route(GXW.cur_pnmtx, bat, list0, nbytes0, hint0);
+        gx_bp_pop(bpa);
+        if (ga == NULL) {
+            return 0;
+        }
+        *group = ga;
+        *cull = s_abl_cull;
+        return 1;
+    }
     ensure_state();
     mc_lap_rl(MC_BB_ENS);
     if (empty_target()) {
@@ -3718,6 +3734,7 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
     mc_lap_rl(MC_BB_CONST);
     *group = g;
     *cull = vsh_cull();
+    s_abl_cull = *cull;
     return 1;
 }
 

@@ -106,6 +106,7 @@ enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_
  * run), poseeval (animPoseMain returns at once inside the camDraw window). docs/PORT_3DS_CORESPLIT.md, S1.
  * Off: one load and branch per site. */
 extern int port_abl_gxw;
+extern int port_abl_nmapw; /* ablate=nmapw|nmapwc (S9 bound for prebuilt words per nmap part) */
 extern int port_abl_pose;
 extern int port_abl_nmapgx; /* ablate=nmapfmt|nmapdyn|nmapgx: nmap fallback parts (format 1, dyn 2) are not drawn */
 #include "port3ds/posecost.h"

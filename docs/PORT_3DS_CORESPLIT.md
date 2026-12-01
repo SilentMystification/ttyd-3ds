@@ -911,3 +911,47 @@ output is unchanged by construction (only the hand-off moves).
 
 **Not done:** the prebuilt per-part words, class records for all draws, row dedup beyond `s_urow`, batching of equal-state
 parts. Core 2 stays at 16.5-19 ms in the field (Azahar); the target of under 16.7 ms is not reached by this branch.
+
+## S9 result (2026-12-01): the bound of prebuilt words per nmap part (branch `cs_s9`)
+
+Branch `cs_s9` from `port3ds`. Scope done: the ablation upper bound of ranked cut 1 (S8). The feature is not built; the
+numbers below are the reason.
+
+**Ablation (Debug mode, measurement only, picture changes): `ablate=nmapw` and `ablate=nmapwc`** (`ablate.c`; `w_begin` in
+`gx_dlcache.c`, `gx_draw_batch_begin` in `gx_draw.c`, `dec_state` / `dec_one` in `gx_split.c`). With gxsplit=1, a batch open
+that belongs to a native nmap part (its class mark came just before) and that has run in full once is "warm": its open skips
+`ensure_state`, `vsh_state`, the unit and guard checks and the uniform rows. The route bookkeeping still runs. `nmapwc` also
+drops the class, context and after marks from frame 700. The state-event decode, the chunk copy and the packet words stay.
+This is an upper bound of what a prebuilt block can save, less its replay cost (a key check and a copy of about 44 words per
+draw, 32 K words per frame in gor_01).
+
+LTO non-retail build, config B + gxsplit=1, `gx_perf_ab --repeat 2`, `gxthreadstats=60` only. Core-2 decode ms per frame
+(A / ablated):
+
+| Scene | nmapw (windows 121-241) | nmapwc (windows 520-640) |
+|---|---|---|
+| gor_01 | 24.6 / 22.7 (1.9) | 24.8 / 24.4 (0.4, noise) |
+| pik_00 | 16.6 / 15.0 (1.6) | 16.6 / 14.0 (2.6) |
+| battle | not run | 10.3 / 9.4 (0.9) |
+
+The gor_01 baseline here is 24.6 ms, not the 16.5-19 ms of S8: the host was loaded by other runs, so only the A/B delta
+counts. `gxbprof=60` (gor_01, window ending 481, net sum 22.5 ms, loaded host) against `nmapw`: rows 1194 -> 120 us,
+vsh 1558 -> 775, emit 1473 -> 1151, ens 1903 -> 1501, chunk 1248 -> 1015; net sum 21.6 ms (about 0.9 ms in the profile,
+the profile itself adds noise).
+
+**Decision.** The bound is above 0.5 ms (1.6-2.6 ms of decode in pik_00, 1.9 in gor_01 with nmapw), so the rule allows a
+build. It is not built in this branch, for three reasons:
+- The bound is optimistic: it keeps no replay cost, and it leaves the route bookkeeping and the matrix-keyed group in
+  place, which a cache hit must also repeat. A realistic gain is 1-1.5 ms. That brings core 2 from 16.5-19 ms to about
+  15-17.5 ms: the target of 16.7 ms is not safe from this cut alone.
+- The words depend on the back end's held state (`s_om`, `s_vg` in `plat/gpu.c`: held class ids, pending uniform rows,
+  light and constant ids, sequence numbers, stereo variant). A cache keyed by (part inputs, held-state signature) must
+  also repeat the side effects (pending-row marks, held ids, group counts). The part sequence repeats from frame to frame, so
+  the key can be the pair (previous held signature, this part's record ids and matrix id); this needs a frame-list capture
+  and replay layer inside `plat/gpu.c` with a determ proof of identical words. That is a design step of its own.
+- Cheaper cuts inside the same chain may come first: `rows` (1.2 ms) and `vsh` (1.6 ms) are the largest parts of the bound.
+  A class-keyed skip of the uniform-block rebuild would take most of them without a word cache.
+
+**Not done / next:** the switch `nmapwords` and its ledger row (not added: nothing new behaves differently when off; the
+ablation is a Debug tool under the Debug-mode master switch). Gates not run for the same reason: the ablation off changes
+no word (one load and branch per site).

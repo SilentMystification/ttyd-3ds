@@ -779,6 +779,9 @@ int gx_pipe_native_begin(const void* ident);
  * ablate=gxwords (the words side returns early at the draw boundary), bit 1 is gxsplitcnt=1 (the counters). */
 extern int gx_split_dbg;
 extern int port_abl_gxw;
+extern int port_abl_nmapw;
+extern int gx_abl_warm; /* S9 ablation: the open being decoded is a warm native part's: ens/vsh/rows are skipped */
+extern int gx_abl_native; /* S9 ablation: the next batch open belongs to a native part (its class mark came before) */
 extern int port_abl_on;
 int port_abl_probe(void);
 typedef struct {

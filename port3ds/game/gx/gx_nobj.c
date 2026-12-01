@@ -37,6 +37,37 @@ void nobj_note_fallback(int reason) {
 /* gxsplit (S5): the words side of a mesh draw. Args: format, unique vertices, indices, ident, slots per vertex, span
  * words; then the tuples (u16, packed), the triangle list (u16, packed) and the span records of the arrays the tuples
  * index (copied on the game side: the shared skinning buffers may change before the words side reads them). */
+/* the words side's widen buffer (gxsplit=1: s_exp stays the game thread's, for the verify) */
+static PPCWGPipe* s_exp_w;
+static PPCWGPipe* exp_w(void) {
+    if (!gx_split_thr) {
+        return s_exp;
+    }
+    if (s_exp_w == NULL) {
+        s_exp_w = malloc(NOBJ_MAX_BAKE_VERTS * NOBJ_MAX_SLOTS * sizeof(PPCWGPipe));
+        if (s_exp_w == NULL) {
+            plat_fatal("nobj: no memory for the gxback widen buffer");
+        }
+    }
+    return s_exp_w;
+}
+
+static u32 s_wcpu; /* words side: meshes the route sent to the CPU path (drawn there, gxsplit), counted */
+
+/* The words side's answer for a mesh: drawn by the shader, or nothing to draw, or (the route says the CPU path, or the
+ * GxVertex path) drawn here on the CPU path as the triangle list the GX path's fans make (gxsplit S6: the game side
+ * does not wait for the answer, so the words side draws the fallback itself). */
+static u32 nanim_w(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident) {
+    u32 why;
+    int k = gx_draw_indexed_fl(fmt, sl, n, idx, nidx, ident, &why);
+    if (k == GXI_CPU || k == GXI_OLD) {
+        gx_imm_cpu_indexed_w(fmt, sl, n, idx, nidx);
+        s_wcpu++;
+        k = GXI_DONE;
+    }
+    return (u32)k;
+}
+
 static u32 w_nanim(const u32* a) {
     const u32 n = a[1], nidx = a[2], ns = n * a[4], spw = a[5];
     const u32 tw = (ns + 1u) / 2u, iw = (nidx + 1u) / 2u;
@@ -45,20 +76,37 @@ static u32 w_nanim(const u32* a) {
     if (spw != 0) {
         gx_split_span_apply(a + 6 + tw + iw, spw);
     }
-    u32 why;
-    const int k = gx_draw_indexed_fl((u8)a[0], widen(t, ns, s_exp), n, idx, nidx, (const void*)a[3], &why);
+    const u32 k = nanim_w((u8)a[0], widen(t, ns, exp_w()), n, idx, nidx, (const void*)a[3]);
     if (spw != 0) {
         gx_split_span_restore();
     }
-    return (u32)k;
+    return k;
 }
 
+/* gxsplit=1, a mesh too large for an event: the words side reads the mesh and the arrays in place while the game
+ * thread waits (sync) */
+static u32 w_nanim_ref(const u32* a) {
+    const NobjMesh* m = (const NobjMesh*)a[0];
+    return nanim_w((u8)a[1], widen(m->tuples, m->nverts * m->slots, exp_w()), m->nverts, m->idx, m->nidx,
+                   (const void*)a[2]);
+}
+
+/* gxsplit: the mesh as an event. The GxVertex-path answer (GXI_OLD) comes from the game side's own flags: the caller
+ * draws through GX at once, as without gxsplit; every other answer is the words side's (GXI_DONE here: no wait). */
 static int split_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
+    if (gx_draw_indexed_old_g()) {
+        return GXI_OLD;
+    }
     const u32 ns = m->nverts * m->slots, tw = (ns + 1u) / 2u, iw = (m->nidx + 1u) / 2u;
     const u32 spmax = gx_imm_spans_any() ? GX_SPLIT_SPAN_MAX_W : 0u;
     gx_batch_flush(); /* gx_draw_indexed_fl's first step */
     u32* a = gx_split_call_open(w_nanim, 6u + tw + iw + spmax, 0);
     if (a == NULL) {
+        if (gx_split_thr) {
+            const u32 r[3] = {(u32)m, vtxfmt, (u32)ident};
+            gx_split_sync(w_nanim_ref, r, 3, 0);
+            return GXI_DONE;
+        }
         return -1;
     }
     a[0] = vtxfmt;
@@ -77,11 +125,17 @@ static int split_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
         spw = gx_imm_spans(vtxfmt, m->tuples, 2u, m->nverts, a + 6 + tw + iw, spmax);
         if (spw == ~0u) {
             gx_split_call_abort();
+            if (gx_split_thr) {
+                const u32 r[3] = {(u32)m, vtxfmt, (u32)ident};
+                gx_split_sync(w_nanim_ref, r, 3, 1); /* (the state event is written already) */
+                return GXI_DONE;
+            }
             return -1;
         }
     }
     a[5] = spw;
-    return (int)gx_split_call_close(6u + tw + iw + spw);
+    gx_split_call_close(6u + tw + iw + spw);
+    return GXI_DONE;
 }
 
 int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
@@ -108,7 +162,7 @@ int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
         k = gx_draw_indexed_fl(vtxfmt, pc_sl, m->nverts, m->idx, m->nidx, ident, &why);
         PC_ADD(PC_IDXFL, pc_t1);
     }
-    if (k == GXI_SHADER) {
+    if (k == GXI_SHADER || k == GXI_DONE) { /* GXI_DONE: gxsplit, drawn by the words side (its CPU path counted there) */
         s_ns.draws++;
         s_ns.verts += m->nverts;
         s_ns.src_verts += m->src_verts;
@@ -198,6 +252,9 @@ void gx_nobj_log(u32 frames) {
         return;
     }
     const u32 f = frames;
+    if (gx_split_mode != 0) {
+        PLOG_I("nobj gxsplit: %lu meshes drawn on the CPU path by the words side (total)", (unsigned long)s_wcpu);
+    }
     PLOG_I("nobj frame %lu: per frame %lu native draws (%lu vertices for %lu GX vertices, %lu indices), %lu empty; "
            "fallback draws paper %lu gxfunc %lu drawshape %lu offscreen %lu bake %lu pipe %lu old %lu cpu %lu "
            "verify %lu; verify checks %lu differ %lu skipped %lu (totals)",

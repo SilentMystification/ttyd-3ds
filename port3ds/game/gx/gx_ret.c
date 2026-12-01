@@ -187,6 +187,7 @@ void gx_ret_arena_free(GxRetArena* a) {
     if (a == NULL) {
         return;
     }
+    gx_split_fence(GXF_RELEASE); /* gxsplit=1: pending events may still read class records in the arena */
     for (ArenaBlock* b = a->head; b != NULL;) {
         ArenaBlock* n = b->next;
         s_in_use -= b->cap;

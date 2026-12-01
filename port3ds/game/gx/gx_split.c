@@ -1,35 +1,48 @@
-/* Core split S4/S5 (docs/PORT_3DS_CORESPLIT.md, section 4): the GX event ring, inline.
+/* Core split S4/S5/S6 (docs/PORT_3DS_CORESPLIT.md, section 4): the GX event ring.
  *
- * Switch gxsplit (TEMPORARY, docs/PORT_3DS_SWITCHES.md): 0 off (default); 2 inline: at every draw boundary the game
- * side (core 0) writes the GX state it changed and the draw into a bounded ring, and the same thread decodes the ring
- * at once through the unchanged words side (PICA state build, uniform rows, route, conversion, frame list), which then
- * reads only gx_split_w (the state the events carried) and its own dirty word; 3: as 2, plus a check at every draw
- * event: gx_split_w and the versions equal the game side's (`gxsplit check` counts in the stats line). Needs
- * gxthread=0. S6 moves the decode to its own thread; nothing here waits.
+ * Switch gxsplit (TEMPORARY, docs/PORT_3DS_SWITCHES.md): 0 off (default); 1 threaded (S6): the game side (core 0)
+ * writes the GX state it changed and the draws into a bounded ring, and the decode thread "gxback" (core 2, priority
+ * 0x2F) runs the unchanged words side (PICA state build, uniform rows, route, conversion, frame list) from it; 2 inline:
+ * the same events, decoded at once on the game thread; 3: as 2, plus a check at every draw event: gx_split_w and the
+ * versions equal the game side's (`gxsplit check` counts in the stats line). Needs gxthread=0.
  *
  * Converted: immediate primitives on the gximmfl path (S4; S5: their CPU path decided and drawn on the words side, the
  * arrays they index copied), GXCopyTex, GXCopyDisp (S4); S5: cached display-list hits (the stream, or the CPU replay
  * the route picks), batch opens and closes (dlcache, nmap meshes), every gx_draw_vertices draw (list decodes, the
  * GxVertex path: the vertices copied), nanim meshes (tuples, triangle list and the arrays they index copied), nmap's
- * context, classes and after step (marks on the next entries, no event of their own). The `gxsplit S5` line counts
- * the draw boundaries that still ran outside an event ("direct-route draws"; 0 in the steady frames measured).
- * Answers the game side still reads at once (inline only; S6 must make them data-only or move the decision): a list
- * hit's "drawn by the shader" bit (batch forming), a batch open's result, a nanim draw's GXI_* (its GX-path fallback).
+ * context, classes and after step (marks on the next entries, no event of their own).
  *
- * Ring: RING_BYTES, heap, u32 words, 8-byte aligned entries. Header word: kind << 24 | flags << 16 | length in words
- * (header included, even). The flags are nmap steps that run before the entry (after step, context). Entries:
+ * Threaded (S6). The words side reads only gx_split_w (gx_wp points at it for good), its own dirty word, and the
+ * pipe context the events carry (caller, list identity: gx_split_w_inlist/list/nbytes). gx_split_dec is per thread
+ * (1 on gxback). The game side waits for the decode thread only at:
+ *   - fences (gx_split_fence): the draw sync read, GXDrawDone, bounding-box clear and read, pixel peek, GXInit, a
+ *     memory release reported while events are pending, the removal of game-side structures events still refer to
+ *     (dlcache batches and blobs, nmap arenas), and GXCopyDisp (the frame's end: the words side then runs the game's
+ *     per-frame GX upkeep, gx_perf_frame / gx_dlcache_frame, while the game thread waits);
+ *   - sync events: the answers the game side still reads (a list hit's "shader drew it" bit for batch forming, a
+ *     batch open's result, a nanim draw's GXI_*), and the oversize draws that read game memory by reference (no copy:
+ *     the game thread waits while the words side reads it);
+ *   - a full ring (bounded: the ring holds one frame and a margin).
+ * Every wait spins a little, then sleeps on an event with a timeout; a decode thread that does not come back in 3 s is
+ * fatal (no unbounded wait). Hand-off as gx_rec.c did: published indices (sequentially consistent), a sleeping flag,
+ * the event signalled only for a sleeping thread.
+ *
+ * Ring: u32 words, a power of two (256 KB inline, 512 KB threaded), monotonic indices, 8-byte aligned entries. Header
+ * word: kind << 24 | flags << 16 | length in words (header included, even). EV_WRAP: the rest of the ring is skipped.
+ * The flags are nmap steps that run before the entry (after step, context). Entries:
  *   EV_STATE:    wd (dirty bits for the words side), xf version, vtx version, vdesc version (2 words), state version,
- *                nmap classes to run after the state (0: none), then runs (first 16-byte chunk << 16 | chunks), the
- *                chunks' bytes (of GxState).
+ *                nmap classes to run after the state (0: none), then runs (first word << 16 | words) and the words.
  *   EV_IMM:      prim | fmt << 8 | span words << 16, vertex count, caller, slot count, the slot values (4 bytes each:
  *                the converter reads at most 4 bytes of a pipe slot; the decode rebuilds the 8-byte slots), the span
  *                records (gx_imm_spans: attribute, offset, bytes, the array bytes the indexed steps read).
  *   EV_COPYTEX:  destination, clear.
  *   EV_COPYDISP: clear, caller.
- *   EV_CALL:     fn, its words (a state event before it); EV_CALLNS: the same without a state event (a batch's close).
- *   EV_VERTS:    prim, count, caller, the GxVertex array.
- * The state event's chunks are the 16-byte blocks of GxState the setters marked since the last one (no comparison).
- * Full ring: drained (decoded) first, never dropped; an event larger than half the ring takes the direct route. */
+ *   EV_CALL:     fn, the pipe context (caller, in list, list, bytes), its words (a state event before it); EV_CALLNS: the
+ *                same without a state event.
+ *   EV_VERTS:    prim, count, the pipe context, the GxVertex array.
+ * The state event's words are the 32-bit words of GxState the setters marked since the last one (no comparison).
+ * Full ring: inline, drained (decoded); threaded, the game waits for room. Never dropped. An event over the size limit
+ * takes the direct route (inline) or a sync event by reference (threaded). */
 #include <malloc.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -37,33 +50,45 @@
 #include <string.h>
 
 #include "gx_internal.h"
+#include "plat/owner.h"
 #include "plat/plat.h"
+#include "plat/thread.h"
 
 int gx_split_mode;
-int gx_split_dec;
+int gx_split_thr;
+__thread int gx_split_dec;
 GxState gx_split_w;
 GxState* gx_wp = &gx;
 u32 gx_split_w_xfv;
 u64 gx_split_w_vdv;
+int gx_split_w_inlist;
+const void* gx_split_w_list;
+u32 gx_split_w_nbytes;
 
-enum { EV_STATE = 1, EV_IMM, EV_COPYTEX, EV_COPYDISP, EV_CALL, EV_CALLNS, EV_VERTS, EV_KINDS };
+enum { EV_STATE = 1, EV_IMM, EV_COPYTEX, EV_COPYDISP, EV_CALL, EV_CALLNS, EV_VERTS, EV_KINDS, EV_WRAP = 0x7F };
 #define HDR(k, n) ((u32)(k) << 24 | (u32)(n))
-#define RING_BYTES (256u * 1024u) /* S1: one frame's events est. 85-224 KB with the whole frame converted */
-#define SLOT_MAX 8192u /* pipe slots of one immediate event; more takes the direct route */
+#define RING_BYTES_INLINE (256u * 1024u)
+#define RING_BYTES_THR (512u * 1024u) /* S5: one frame's events 129-318 KB (pik_00 the largest); one frame + margin */
+#define EV_LEN_MAX 0xFFF0u            /* the header's length field */
+#define SLOT_MAX 8192u                /* pipe slots of one immediate event; more takes the direct route */
 #define STATE_MAX_W (8u + GX_NWORDS + GX_NWORDS / 2u + 2u) /* header, every word, a run word for every other word */
+#define CTX_W 4u                                         /* pipe context: caller, in list, list, bytes */
+#define CALL_HDR_W (2u + CTX_W)                          /* header, fn, context */
 #define s_rw_copy ((u32)offsetof(GxState, copy_src) / 4u) /* the first word of the copy fields (sent with copy events) */
 
 static u32* s_ring;
-static u32 s_cap, s_wr, s_rd; /* words; s_rd == s_wr: empty */
-static u32 s_wdirty;          /* the words side's dirty word (GXWD) */
-static u32 s_pend;            /* classes a direct draw took from gx_dirty since the last state event */
-static int s_abl;             /* Debug tool gxsplitabl (with ablate=gxwords): 1 no state diff, 2 no slot copy */
-static int s_full = 1;        /* the next state event compares the whole state */
+static u32 s_cap, s_mask, s_evmax; /* words; the largest event */
+static u32 s_wr;                   /* game side: the next write (monotonic) */
+static u32 s_rd;                   /* words side: the next read (monotonic); inline: the game thread's */
+static u32 s_wdirty;               /* the words side's dirty word (GXWD) */
+static u32 s_pend;                 /* inline: classes a direct draw took from gx_dirty since the last state event */
+static int s_abl;                  /* Debug tool gxsplitabl (with ablate=gxwords): 1 no state diff, 2 no slot copy */
+static int s_full = 1;             /* the next state event sends the whole state */
 static u32 s_m_xfv, s_m_vtxv, s_m_ver; /* game side: the versions the last state event carried */
 static u64 s_m_vdv;
 static u32 s_w_vtxv;          /* words side: the vtx version (S5's list cache reads it) */
 static PPCWGPipe* s_slots;    /* decode: the primitive's pipe slots, rebuilt from the event */
-static int s_k;               /* the decoded draw's answer (GXI_*), inline only */
+static int s_k;               /* the decoded draw's answer (GXI_*), read by the game side after a sync event */
 static struct {
     u32 ev[EV_KINDS], bytes[EV_KINDS], wraps, big, drains, takes;
     u32 chk, chk_bad;
@@ -71,7 +96,17 @@ static struct {
     u32 spw;      /* span words written (indexed attributes' array copies) */
     u32 direct;   /* words-side draw boundaries outside an event (the direct route) */
     u32 clslate;  /* nmap classes whose state event came after another GX state change (expected 0) */
+    u32 syncs;    /* threaded: sync events (the game waited for their answer) */
+    u32 fences;   /* threaded: fences that found events pending */
+    u32 fullw;    /* threaded: waits for room in the ring */
+    u32 sleeps;   /* threaded: game-side waits that slept (the spin was not enough) */
+    u64 t_wait;   /* threaded: ticks the game thread slept in those waits */
+    u32 refs;     /* threaded: oversize draws sent by reference (sync) */
+    u32 foreign;  /* threaded: words-side draw boundaries on the game thread (a bug: expected 0) */
 } s_st;
+/* words side, threaded: busy ticks (wake to sleep, spins included), sleeps; atomics (read by the game side's log) */
+static u64 s_d_busy;
+static u32 s_d_sleeps, s_d_events;
 /* Debug tool gxsplitstat=1 (Debug mode only; measurement, TEMPORARY): state words copied per region, and how many of them
  * differ from what the words side holds (gx_split_w, still the previous state when the event is built: inline decode). */
 enum { SC_VDESC, SC_POS, SC_NRM, SC_TEX, SC_PTTEX, SC_XFREST, SC_TEXGEN, SC_CHAN, SC_TEV, SC_IND, SC_TEXMAP, SC_TLUT, SC_PIX, SC_COPY, SC_N };
@@ -114,7 +149,8 @@ static void sc_words(u32 w0, u32 w1) {
 }
 static u32* s_co;  /* the open call event */
 static u32 s_cok;  /* its kind */
-static u32 s_cmax; /* its room (words after the header) */
+static u32 s_cmax; /* its room (argument words) */
+static int s_csync; /* its answer is read (threaded: the game waits for it) */
 /* span records in force (gx_split_span_apply): the attributes and the array bases they replaced */
 static u8 s_sp_attr[GX_VA_MAX_ATTR];
 static const u8* s_sp_base[GX_VA_MAX_ATTR];
@@ -125,6 +161,21 @@ static u32 s_pflags;
 static void* s_pcls;
 static void flush_pending(void);
 static u32 s_pcls_ver, s_pcls_xfv;
+
+/* ---- Threaded hand-off (gx_rec.c's pattern) ---- */
+
+static u32 s_wr_pub, s_rd_pub;  /* published write and read indices */
+static int s_sleeping;          /* the decode thread is about to sleep or sleeps */
+static int s_want_on;           /* the game thread waits for s_rd_pub to reach s_want_pos */
+static u32 s_want_pos;
+static PlatEvent* s_ev_work;    /* game -> decode thread: events published */
+static PlatEvent* s_ev_done;    /* decode thread -> game: s_want_pos reached */
+static u32 s_spin = 4096;       /* polls before a wait sleeps (switch gxsplitspin) */
+static inline u32 load_sc(const u32* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
+static inline void store_sc(u32* p, u32 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
+static inline int load_sci(const int* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
+static inline void store_sci(int* p, int v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
+static inline int reached(u32 rd, u32 pos) { return (s32)(rd - pos) >= 0; }
 
 /* ---- Words side (decode) ---- */
 
@@ -161,7 +212,7 @@ static void dec_check(int copy) {
     }
 }
 
-/* A state event: the words side's dirty bits, the versions, the state version, then the runs of chunks. */
+/* A state event: the words side's dirty bits, the versions, the state version, then the runs of words. */
 #define EV_STATE_HDR 8u
 static void dec_state(const u32* e, u32 n) {
     s_wdirty |= e[1];
@@ -187,6 +238,14 @@ static void dec_state(const u32* e, u32 n) {
     if (cls != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
         gx_ret_w_cls((void*)cls); /* an nmap item's classes, from the state this event completed */
     }
+}
+
+/* the pipe context a call or vertex event carries: the caller (gx_begin_caller), the display list being run */
+static inline void dec_ctx(const u32* c) {
+    gx_begin_caller = (void*)c[0];
+    gx_split_w_inlist = (int)c[1];
+    gx_split_w_list = (const void*)c[2];
+    gx_split_w_nbytes = c[3];
 }
 
 static void dec_one(const u32* e) {
@@ -218,6 +277,7 @@ static void dec_one(const u32* e) {
     switch (kind) {
     case EV_IMM:
         gx_begin_caller = (void*)e[3];
+        gx_split_w_inlist = 0; /* imm_direct runs only outside a display list */
         {
             /* the 4-byte slot values back into pipe slots (the converter reads at most 4 bytes of a slot) */
             const u32 ns = e[4], spw = e[1] >> 16;
@@ -241,18 +301,33 @@ static void dec_one(const u32* e) {
         }
         break;
     case EV_CALL:
-    case EV_CALLNS: s_k = (int)((GxSplitFn)e[1])(e + 2); break;
+    case EV_CALLNS:
+        dec_ctx(e + 2);
+        s_k = (int)((GxSplitFn)e[1])(e + CALL_HDR_W);
+        break;
     case EV_VERTS:
-        gx_begin_caller = (void*)e[3];
-        gx_draw_vertices((u8)e[1], (const GxVertex*)(e + 4), e[2]);
+        dec_ctx(e + 3);
+        gx_draw_vertices((u8)e[1], (const GxVertex*)(e + 3 + CTX_W), e[2]);
         break;
     case EV_COPYTEX: gx_copy_tex_w((void*)e[1], (GXBool)e[2]); break;
     case EV_COPYDISP: gx_copy_disp_w((GXBool)e[1], (const void*)e[2]); break;
-    default: plat_fatal("gxsplit: event kind %lu", (unsigned long)kind);
+    default: plat_fatal("gxsplit: event kind %lu at %lu", (unsigned long)kind, (unsigned long)(e - s_ring));
     }
 }
 
-/* Every event written so far is decoded (inline: on this thread, now). */
+/* The entry at s_rd: decoded, s_rd past it. Returns 0 for a wrap marker (s_rd moved to the ring's start). */
+static inline void dec_next(void) {
+    const u32* e = s_ring + (s_rd & s_mask);
+    if (__builtin_expect(e[0] >> 24 == EV_WRAP, 0)) {
+        s_rd += s_cap - (s_rd & s_mask);
+        return;
+    }
+    const u32 n = e[0] & 0xFFFFu;
+    dec_one(e);
+    s_rd += n;
+}
+
+/* Inline: every event written so far is decoded (on this thread, now). */
 static void ring_drain(void) {
     if (s_rd == s_wr) {
         return;
@@ -260,24 +335,128 @@ static void ring_drain(void) {
     gx_split_dec = 1;
     gx_wp = &gx_split_w;
     while (s_rd != s_wr) {
-        const u32* e = s_ring + s_rd;
-        s_rd += e[0] & 0xFFFFu;
-        dec_one(e);
+        dec_next();
     }
     gx_wp = &gx;
     gx_split_dec = 0;
 }
 
+/* ---- The decode thread (gxsplit=1) ---- */
+
+#define DEC_STACK (128u * 1024u)
+
+static void dec_main(void* arg) {
+    (void)arg;
+    gx_split_dec = 1;
+    for (;;) {
+        u32 w = load_sc(&s_wr_pub);
+        if (w != s_rd) {
+            u64 t0 = plat_ticks();
+            u32 nev = 0;
+            for (;;) {
+                while (s_rd != w) {
+                    dec_next();
+                    nev++;
+                    store_sc(&s_rd_pub, s_rd); /* after the decode: the game may write over the entry now */
+                    if (load_sci(&s_want_on) && reached(s_rd, load_sc(&s_want_pos)) &&
+                        __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
+                        plat_event_signal(s_ev_done);
+                    }
+                }
+                /* a short spin before the sleep: the game thread writes the next events soon */
+                u32 k = 0;
+                while ((w = load_sc(&s_wr_pub)) == s_rd && ++k < s_spin) {
+                }
+                if (w == s_rd) {
+                    break;
+                }
+            }
+            __atomic_fetch_add(&s_d_busy, plat_ticks() - t0, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&s_d_events, nev, __ATOMIC_RELAXED);
+            continue;
+        }
+        if (load_sci(&s_want_on) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
+            plat_event_signal(s_ev_done); /* (a wait for a position already reached) */
+        }
+        store_sci(&s_sleeping, 1);
+        if (load_sc(&s_wr_pub) != s_rd) {
+            store_sci(&s_sleeping, 0);
+            continue;
+        }
+        __atomic_fetch_add(&s_d_sleeps, 1u, __ATOMIC_RELAXED);
+        while (!plat_event_wait_timeout(s_ev_work, 200000000LL) && load_sc(&s_wr_pub) == s_rd) {
+        }
+        store_sci(&s_sleeping, 0);
+    }
+}
+
+/* Game side: the events written so far are visible to the decode thread (woken only if it sleeps). */
+static inline void publish(void) {
+    store_sc(&s_wr_pub, s_wr);
+    if (load_sci(&s_sleeping) && __atomic_exchange_n(&s_sleeping, 0, __ATOMIC_SEQ_CST)) {
+        plat_event_signal(s_ev_work);
+    }
+}
+
+/* Game side: waits until the decode thread has decoded everything before ring position pos. Bounded: a spin, then
+ * sleeps of 50 ms with a timeout; 3 s without progress is fatal. */
+static void wait_pos(u32 pos) {
+    if (reached(load_sc(&s_rd_pub), pos)) {
+        return;
+    }
+    for (u32 k = 0; k < s_spin; k++) {
+        if (reached(load_sc(&s_rd_pub), pos)) {
+            return;
+        }
+    }
+    s_st.sleeps++;
+    const u64 t0 = plat_ticks();
+    store_sc(&s_want_pos, pos);
+    store_sci(&s_want_on, 1);
+    u32 last = load_sc(&s_rd_pub), stuck = 0;
+    while (!reached(load_sc(&s_rd_pub), pos)) {
+        if (!plat_event_wait_timeout(s_ev_done, 50000000LL)) {
+            const u32 now = load_sc(&s_rd_pub);
+            stuck = now == last ? stuck + 1 : 0;
+            last = now;
+            if (stuck >= 60) {
+                plat_fatal("gxsplit: the decode thread is stuck at %lu (waiting for %lu, written %lu)", (unsigned long)now,
+                           (unsigned long)pos, (unsigned long)s_wr);
+            }
+            store_sci(&s_want_on, 1); /* (the decode thread may have taken it for an earlier position) */
+        }
+    }
+    store_sci(&s_want_on, 0);
+    s_st.t_wait += plat_ticks() - t0;
+}
+
 /* ---- Game side (write) ---- */
 
-/* Room for nw words at the write index (the ring drained first when it has none; a wrap drains and starts at 0). */
+/* Room for nw words at the write index. Inline: the ring is drained (decoded) when it has none. Threaded: the game
+ * waits for the decode thread (bounded). An entry never crosses the ring's end: the rest is skipped (EV_WRAP). */
 static u32* ring_reserve(u32 nw) {
-    if (s_wr + nw > s_cap) {
-        ring_drain();
-        s_wr = s_rd = 0;
-        s_st.wraps++;
+    const u32 off = s_wr & s_mask;
+    const u32 pad = off + nw > s_cap ? s_cap - off : 0;
+    if (!gx_split_thr) {
+        if (pad != 0 || s_wr + nw - s_rd > s_cap) {
+            ring_drain();
+            s_st.wraps += pad != 0;
+        }
+    } else if (!reached(s_rd_pub + s_cap, s_wr + pad + nw)) {
+        s_st.fullw++;
+        publish();
+        wait_pos(s_wr + pad + nw - s_cap);
     }
-    return s_ring + s_wr;
+    if (pad != 0) {
+        s_ring[off] = HDR(EV_WRAP, 0);
+        s_wr += pad;
+        if (!gx_split_thr) {
+            s_rd = s_wr; /* drained above */
+        } else {
+            s_st.wraps++;
+        }
+    }
+    return s_ring + (s_wr & s_mask);
 }
 
 static void ring_commit(u32* e, u32 kind, u32 nw) {
@@ -289,12 +468,29 @@ static void ring_commit(u32* e, u32 kind, u32 nw) {
     s_wr += nw;
     s_st.ev[kind]++;
     s_st.bytes[kind] += nw * 4u;
+    if (gx_split_thr) {
+        publish();
+    }
+}
+
+/* After a commit: inline, decoded now; threaded, `sync`: the game waits for the decode (its answer, or its reads of
+ * game memory by reference). */
+static inline void ring_done(int sync) {
+    if (!gx_split_thr) {
+        ring_drain();
+    } else if (sync) {
+        s_st.syncs++;
+        wait_pos(s_wr);
+    }
 }
 
 u32* gx_split_wd_slow(void) {
     if (!gx_split_dec) {
-        /* a direct (not converted) draw reads the words side's dirty word: it takes the game side's bits, and the
-         * next state event carries those classes to gx_split_w */
+        if (gx_split_thr) {
+            return &gx_dirty; /* threaded, game thread: carried to the words side by the next state event */
+        }
+        /* inline: a direct (not converted) draw reads the words side's dirty word: it takes the game side's bits, and
+         * the next state event carries those classes to gx_split_w */
         const u32 d = gx_dirty;
         if (d != 0) {
             s_wdirty |= d;
@@ -429,6 +625,42 @@ static void state_event(int copy) {
     ring_commit(e, EV_STATE, se.n);
 }
 
+/* The pipe context of the game side now: gx_begin_caller, the display list being run. */
+static inline void put_ctx(u32* c) {
+    c[0] = (u32)gx_begin_caller;
+    gx_pipe_ctx_g(c + 1);
+}
+
+/* ---- Sync calls by reference (threaded: the oversize draws; the game thread waits, so the words side may read the
+ * game's memory in place) ---- */
+
+static u32 w_imm_ref(const u32* a) {
+    const PPCWGPipe* sl = (const PPCWGPipe*)a[2];
+    const u8 prim = (u8)a[0], fmt = (u8)a[1];
+    int k = gx_draw_imm_fl(prim, fmt, sl, a[3]);
+    if (k == GXI_CPU || k == GXI_OLD) {
+        gx_imm_cpu_w(prim, fmt, sl, a[3], k == GXI_OLD);
+        k = GXI_DONE;
+    }
+    return (u32)k;
+}
+
+static u32 w_verts_ref(const u32* a) {
+    gx_draw_vertices((u8)a[0], (const GxVertex*)a[1], a[2]);
+    return 0;
+}
+
+u32 gx_split_sync(GxSplitFn fn, const u32* a, u32 n, int nostate) {
+    u32* d = gx_split_call_open(fn, n, nostate | GXS_SYNC);
+    if (d == NULL) {
+        plat_fatal("gxsplit: a sync call of %lu words does not fit", (unsigned long)n);
+    }
+    for (u32 i = 0; i < n; i++) {
+        d[i] = a[i];
+    }
+    return gx_split_call_close(n);
+}
+
 /* nslots: the pipe slots the game wrote for the primitive (0: not known, the plan says). */
 int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     if (n == 0) {
@@ -437,19 +669,26 @@ int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     if (__builtin_expect(s_abl & 128, 0) && gx_perf_frame_no() >= 800u) {
         return GXI_DONE; /* gxsplitabl=128 (Debug, timing only, with 48): no immediate event at all */
     }
-    if (gx_draw_imm_old()) {
+    if (gx_draw_imm_old_g()) {
         return GXI_OLD; /* the game side's flags: the GxVertex path (direct) */
     }
     gx_batch_flush(); /* an open batch (direct route) draws before this one */
     u32 ns = nslots;
     if (ns == 0) {
-        u32 vw;
-        ns = n * gx_imm_plan_slots(gx_imm_plan(fmt, &vw));
+        ns = n * gx_imm_plan_slots_g(fmt);
     }
     const u32 nw = 5u + ns;
     const u32 spmax = gx_imm_spans_any() ? GX_SPLIT_SPAN_MAX_W : 0u;
-    if (ns > SLOT_MAX || nw + spmax + STATE_MAX_W > s_cap / 2u) {
+    /* colour 1 from an array: the CPU path reads it, the span copy does not hold it (by reference, threaded) */
+    const int clr1 = gx.vtx_desc[GX_VA_CLR1] >= GX_INDEX8;
+    if (ns > SLOT_MAX || nw + spmax + 1u > s_evmax || (gx_split_thr && clr1)) {
         s_st.big++;
+        if (gx_split_thr) {
+            const u32 a[4] = {prim, fmt, (u32)sl, n};
+            s_st.refs++;
+            gx_split_sync(w_imm_ref, a, 4, 0);
+            return GXI_DONE;
+        }
         flush_pending();
         return gx_draw_imm_fl(prim, fmt, sl, n); /* too large for the ring: direct (the ring is empty) */
     }
@@ -468,10 +707,16 @@ int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     s_st.sw += ns;
     u32 spw = 0;
     if (spmax != 0) {
-        /* S6: the game may change the arrays before the words side reads them: the spans the draw indexes go along */
+        /* the game may change the arrays before the words side reads them: the spans the draw indexes go along */
         spw = gx_imm_spans(fmt, sl, sizeof(PPCWGPipe), n, d + e[4], spmax);
         if (spw == ~0u) {
             s_st.big++;
+            if (gx_split_thr) {
+                const u32 a[4] = {prim, fmt, (u32)sl, n};
+                s_st.refs++;
+                gx_split_sync(w_imm_ref, a, 4, 1); /* (the state event is written already) */
+                return GXI_DONE;
+            }
             flush_pending(); /* the state event; the draw then goes direct with the ring empty */
             return gx_draw_imm_fl(prim, fmt, sl, n);
         }
@@ -479,38 +724,44 @@ int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     }
     e[1] = (u32)prim | (u32)fmt << 8 | spw << 16;
     ring_commit(e, EV_IMM, nw + spw);
+    if (gx_split_thr) {
+        return GXI_DONE; /* every answer of the words side is "drawn" (its CPU path included) */
+    }
     ring_drain();
     return s_k;
 }
 
 /* ---- S5: call events, vertex events, spans, the direct-route count ---- */
 
-u32* gx_split_call_open(GxSplitFn fn, u32 nw, int nostate) {
+u32* gx_split_call_open(GxSplitFn fn, u32 nw, int flags) {
+    const int nostate = flags & GXS_NOSTATE;
     if (__builtin_expect(gx_split_dec, 0)) {
         plat_fatal("gxsplit: an event written while one decodes (%p)", (void*)fn);
     }
-    if (nw + 3u + STATE_MAX_W > s_cap / 2u) {
+    if (nw + CALL_HDR_W + 1u > s_evmax) {
         s_st.big++;
         flush_pending();
         return NULL;
     }
     if (__builtin_expect(s_abl & 256, 0) && gx_perf_frame_no() >= 800u) {
         /* gxsplitabl=256 (Debug, timing only, with 48): the call's words are written, no state event, no entry */
-        u32* e = ring_reserve(nw + 3u);
+        u32* e = ring_reserve(nw + CALL_HDR_W + 1u);
         s_co = e;
         s_cok = 0;
         s_cmax = nw;
-        return e + 2;
+        return e + CALL_HDR_W;
     }
     if (!nostate || s_pcls != NULL) {
         state_event(0); /* (a no-state call still lets pending nmap classes run first) */
     }
-    u32* e = ring_reserve(nw + 3u);
+    u32* e = ring_reserve(nw + CALL_HDR_W + 1u);
     e[1] = (u32)fn;
+    put_ctx(e + 2);
     s_co = e;
     s_cok = nostate ? EV_CALLNS : EV_CALL;
     s_cmax = nw;
-    return e + 2;
+    s_csync = (flags & GXS_SYNC) != 0;
+    return e + CALL_HDR_W;
 }
 
 u32 gx_split_call_close(u32 nw) {
@@ -520,9 +771,9 @@ u32 gx_split_call_close(u32 nw) {
     if (__builtin_expect(s_cok == 0, 0)) {
         return 1; /* gxsplitabl=256 */
     }
-    ring_commit(s_co, s_cok, nw + 2u);
-    ring_drain();
-    return (u32)s_k;
+    ring_commit(s_co, s_cok, nw + CALL_HDR_W);
+    ring_done(s_csync);
+    return (u32)s_k; /* threaded and not sync: not an answer (the caller ignores it) */
 }
 
 /* nmap (gx_ret.c) steps as marks, not events: the item's context runs on the words side before the next entry, with
@@ -549,42 +800,54 @@ static u32 w_nop(const u32* a) {
     return 0;
 }
 
-/* Before a direct route: the pending nmap steps into the ring (and decoded), so they keep their place. */
+/* Before a direct route (inline): the pending nmap steps into the ring (and decoded), so they keep their place.
+ * Threaded: written (the sync event that follows waits for them). */
 static void flush_pending(void) {
     if (s_pcls != NULL) {
         state_event(0);
     }
     if (s_pflags != 0) {
-        u32* e = ring_reserve(4);
+        u32* e = ring_reserve(CALL_HDR_W);
         e[1] = (u32)w_nop;
-        ring_commit(e, EV_CALLNS, 2);
+        put_ctx(e + 2);
+        ring_commit(e, EV_CALLNS, CALL_HDR_W);
     }
-    ring_drain();
+    if (!gx_split_thr) {
+        ring_drain();
+    }
 }
 
 void gx_split_call_abort(void) {
     s_st.big++;
     flush_pending();
-    ring_drain(); /* the state event written before it; the direct route then finds the ring empty */
+    if (!gx_split_thr) {
+        ring_drain(); /* the state event written before it; the direct route then finds the ring empty */
+    }
 }
 
 int gx_split_verts(u8 prim, const GxVertex* v, u32 n) {
     const u32 vw = (u32)(sizeof(GxVertex) / 4u) * n;
     _Static_assert(sizeof(GxVertex) % 4u == 0, "GxVertex in words");
-    if (vw + 5u + STATE_MAX_W > s_cap / 2u) {
+    gx_batch_flush(); /* gx_draw_vertices' own first step: an open batch draws before this */
+    if (vw + 4u + CTX_W + 1u > s_evmax) {
         s_st.big++;
+        if (gx_split_thr) {
+            const u32 a[3] = {prim, (u32)v, n};
+            s_st.refs++;
+            gx_split_sync(w_verts_ref, a, 3, 0);
+            return 1;
+        }
         flush_pending();
         return 0;
     }
-    gx_batch_flush(); /* gx_draw_vertices' own first step: an open batch draws before this */
     state_event(0);
-    u32* e = ring_reserve(vw + 5u);
+    u32* e = ring_reserve(vw + 4u + CTX_W);
     e[1] = prim;
     e[2] = n;
-    e[3] = (u32)gx_begin_caller;
-    memcpy(e + 4, v, vw * 4u);
-    ring_commit(e, EV_VERTS, vw + 4u);
-    ring_drain();
+    put_ctx(e + 3);
+    memcpy(e + 3 + CTX_W, v, vw * 4u);
+    ring_commit(e, EV_VERTS, vw + 3u + CTX_W);
+    ring_done(0);
     return 1;
 }
 
@@ -611,13 +874,21 @@ void gx_split_span_restore(void) {
 void gx_split_direct_slow(const void* site) {
     static const void* s_sites[8];
     s_st.direct++;
+    if (gx_split_thr) {
+        s_st.foreign++; /* threaded: words-side code on the game thread (every draw must be an event) */
+    }
     for (u32 i = 0; i < 8u; i++) {
         if (s_sites[i] == site) {
             return;
         }
         if (s_sites[i] == NULL) {
             s_sites[i] = site;
-            PLOG_I("gxsplit: direct-route draw from %p (frame %lu)", site, (unsigned long)gx_perf_frame_no());
+            if (gx_split_thr) {
+                PLOG_E("gxsplit: words-side draw on the game thread from %p (frame %lu)", site,
+                       (unsigned long)gx_perf_frame_no());
+            } else {
+                PLOG_I("gxsplit: direct-route draw from %p (frame %lu)", site, (unsigned long)gx_perf_frame_no());
+            }
             return;
         }
     }
@@ -629,7 +900,7 @@ void gx_split_copy_tex(void* dest, GXBool clear) {
     e[1] = (u32)dest;
     e[2] = clear;
     ring_commit(e, EV_COPYTEX, 3);
-    ring_drain();
+    ring_done(0);
 }
 
 void gx_split_copy_disp(GXBool clear, const void* caller) {
@@ -638,8 +909,45 @@ void gx_split_copy_disp(GXBool clear, const void* caller) {
     e[1] = clear;
     e[2] = (u32)caller;
     ring_commit(e, EV_COPYDISP, 3);
-    ring_drain();
+    if (!gx_split_thr) {
+        ring_drain();
+        gx_dlcache_form_finalize(); /* the frame's batch runs (the words side's results are all in) */
+        return;
+    }
+    /* threaded: the frame's end waits (a fence: the frame counter changes in the words side's gx_perf_frame, here
+     * only), then the game thread runs the display-list cache's per-frame upkeep (its tables are the game side's;
+     * inline and without gxsplit gx_perf_frame runs it) */
+    s_st.syncs++;
+    const u64 t0 = plat_ticks();
+    wait_pos(s_wr);
+    gx_rec_fence_add(GXF_DRAWDONE, plat_ticks() - t0);
+    gx_dlcache_frame();
+    gx_dlcache_form_finalize();
 }
+
+/* ---- Fences ---- */
+
+static int s_fwhy_n[GXF_COUNT];
+
+void gx_split_fence(int why) {
+    /* inline: every event is decoded already (the pending nmap marks go with the next entry, in their place) */
+    if (!gx_split_thr || gx_split_dec) {
+        return;
+    }
+    if (load_sc(&s_rd_pub) == s_wr) {
+        return;
+    }
+    s_st.fences++;
+    if ((unsigned)why < GXF_COUNT) {
+        s_fwhy_n[why]++;
+    }
+    const u64 t0 = plat_ticks();
+    publish();
+    wait_pos(s_wr);
+    gx_rec_fence_add(why, plat_ticks() - t0);
+}
+
+int gx_split_idle(void) { return !gx_split_thr || load_sc(&s_rd_pub) == s_wr; }
 
 /* gx_opts_init (every gx_state_init): the switch once, and the next state event carries the whole state. */
 void gx_split_ring_init(void) {
@@ -650,31 +958,69 @@ void gx_split_ring_init(void) {
     }
     s_done = 1;
     int m = plat_switch_int("gxsplit", 0);
-    if (m != 2 && m != 3) {
+    if (m != 1 && m != 2 && m != 3) {
         return;
     }
     if (gx_rec_mode != 0) {
         PLOG_W("gxsplit=%d ignored: it needs gxthread=0", m);
         return;
     }
-    s_ring = (u32*)memalign(8, RING_BYTES);
+    int thr = m == 1;
+    if (thr && !plat_is_new3ds()) {
+        PLOG_W("gxsplit=1: no core 2 (not a New 3DS): inline (2)");
+        thr = 0;
+        m = 2;
+    }
+    const u32 bytes = thr ? RING_BYTES_THR : RING_BYTES_INLINE;
+    if (thr) {
+        /* a placement (heap by default): the game thread writes it on core 0, gxback reads it on core 2 */
+        const int h = plat_place_register("gx split ring", bytes, 64, PLAT_PREFS(PLAT_TIER_HEAP), PLAT_PF_CPU_SHARED);
+        s_ring = h >= 0 ? (u32*)plat_place_alloc(h, bytes, 64) : NULL;
+    } else {
+        s_ring = (u32*)memalign(8, bytes);
+    }
     if (s_ring == NULL) {
-        PLOG_W("gxsplit=%d ignored: no memory for the %u KB ring", m, RING_BYTES / 1024u);
+        PLOG_W("gxsplit=%d ignored: no memory for the %lu KB ring", m, (unsigned long)(bytes / 1024u));
         return;
     }
     s_slots = (PPCWGPipe*)memalign(8, SLOT_MAX * sizeof(PPCWGPipe));
     if (s_slots == NULL) {
-        free(s_ring);
-        s_ring = NULL;
         PLOG_W("gxsplit=%d ignored: no memory for the slot buffer", m);
         return;
     }
-    s_cap = RING_BYTES / 4u;
-    s_wdirty = gx_dirty;
-    gx_dirty = 0;
-    gx_split_mode = m;
+    s_cap = bytes / 4u;
+    s_mask = s_cap - 1u;
+    s_evmax = s_cap / 2u < EV_LEN_MAX ? s_cap / 2u : EV_LEN_MAX;
+    s_wr = s_rd = s_wr_pub = s_rd_pub = 0;
     s_abl = plat_debug() ? plat_switch_int("gxsplitabl", 0) : 0;
     s_stat = plat_debug() ? plat_switch_int("gxsplitstat", 0) : 0;
+    gx_imm_layout_init(); /* the shared conversion layout, before two threads read it */
+    if (thr) {
+        if (s_abl != 0) {
+            PLOG_W("gxsplitabl=%d ignored with gxsplit=1 (inline timing tool)", s_abl);
+            s_abl = 0;
+        }
+        const int sp = plat_switch_int("gxsplitspin", 4096);
+        s_spin = sp < 0 ? 0 : (u32)sp;
+        s_ev_work = plat_event_create();
+        s_ev_done = plat_event_create();
+        /* every words-side read goes to the decode thread's copy from here on */
+        gx_wp = &gx_split_w;
+        gx_split_thr = 1;
+        PlatThread* t = s_ev_work != NULL && s_ev_done != NULL
+                            ? plat_thread_create(dec_main, NULL, DEC_STACK, 0x2F, 2, "gxback")
+                            : NULL;
+        if (t == NULL) {
+            gx_split_thr = 0;
+            gx_wp = &gx;
+            thr = 0;
+            m = 2;
+            PLOG_W("gxsplit=1: no gxback thread on core 2: inline (2)");
+        }
+    }
+    s_wdirty = gx_dirty;
+    gx_dirty = thr ? GXD_ALL : 0; /* threaded: the first state event carries every class to the words side */
+    gx_split_mode = m;
     if (s_stat) {
         PLOG_I("gxsplitstat GxState %lu bytes: pos %lu nrm %lu tex %lu pttex %lu xf %lu texgen %lu chan %lu tev %lu ind %lu texmap %lu "
                "tlut %lu pix %lu copy %lu",
@@ -686,8 +1032,32 @@ void gx_split_ring_init(void) {
                (unsigned long)offsetof(GxState, tlut), (unsigned long)offsetof(GxState, alpha_comp0),
                (unsigned long)offsetof(GxState, copy_src));
     }
-    PLOG_I("gxsplit=%d: GX events through a %u KB ring, decoded inline (immediate draws, copies, frame end)%s", m,
-           RING_BYTES / 1024u, m == 3 ? ", state checked at every draw event" : "");
+    PLOG_I("gxsplit=%d: GX events through a %lu KB ring, %s%s", m, (unsigned long)(bytes / 1024u),
+           thr ? "decoded by gxback on core 2 (0x2F)" : "decoded inline", m == 3 ? ", state checked at every draw event" : "");
+}
+
+static u32 us_of(u64 ticks, u32 frames) { return (u32)(ticks / (PLAT_TICKS_PER_SEC / 1000000u) / (frames ? frames : 1)); }
+
+/* The `gxthread   split frame N:` line just after the gxthread frame line (gx_rec_frame): ` busy <us> wait <us> syncs
+ * <n> fences <n> full <n> sleeps <n> events <n> kb <n>` per frame; busy is the decode thread's time on core 2 (wake to
+ * sleep, its short spins included), wait the game thread's sleeps in its waits (spins not timed). Empty when gxsplit is
+ * off. */
+void gx_split_frame_stats(u32 frames, char* out, u32 cap) {
+    out[0] = 0;
+    if (gx_split_mode == 0 || frames == 0) {
+        return;
+    }
+    const u32 f = frames;
+    u32 ev = 0, by = 0;
+    for (int k = 1; k < EV_KINDS; k++) {
+        ev += s_st.ev[k];
+        by += s_st.bytes[k];
+    }
+    const u64 busy = __atomic_exchange_n(&s_d_busy, 0, __ATOMIC_RELAXED);
+    snprintf(out, cap, " busy %lu wait %lu syncs %lu fences %lu full %lu sleeps %lu events %lu kb %lu",
+             (unsigned long)us_of(busy, f), (unsigned long)us_of(s_st.t_wait, f), (unsigned long)(s_st.syncs / f),
+             (unsigned long)(s_st.fences / f), (unsigned long)(s_st.fullw / f), (unsigned long)(s_st.sleeps / f),
+             (unsigned long)(ev / f), (unsigned long)(by / f / 1024u));
 }
 
 void gx_split_log(u32 frames) {
@@ -717,6 +1087,18 @@ void gx_split_log(u32 frames) {
            (unsigned long)(s_st.ev[EV_CALLNS] / f), (unsigned long)(s_st.ev[EV_VERTS] / f),
            (unsigned long)(s_st.bytes[EV_VERTS] / f / 1024u), (unsigned long)(s_st.spw * 4u / f / 1024u),
            (unsigned long)(s_st.direct / f), (unsigned long)s_st.clslate);
+    if (gx_split_thr) {
+        PLOG_I("gxsplit S6 per frame: sync events %lu, fences %lu (sync %lu drawdone %lu readback %lu release %lu full %lu "
+               "verify %lu in the window), ring-full waits %lu, sleeps %lu (%lu us), by reference %lu | gxback: %lu events, "
+               "%lu sleeps | words side on the game thread %lu (total, expected 0)",
+               (unsigned long)(s_st.syncs / f), (unsigned long)(s_st.fences / f), (unsigned long)s_fwhy_n[0],
+               (unsigned long)s_fwhy_n[1], (unsigned long)s_fwhy_n[2], (unsigned long)s_fwhy_n[3], (unsigned long)s_fwhy_n[4],
+               (unsigned long)s_fwhy_n[5], (unsigned long)(s_st.fullw / f), (unsigned long)(s_st.sleeps / f),
+               (unsigned long)us_of(s_st.t_wait, f), (unsigned long)(s_st.refs / f),
+               (unsigned long)(__atomic_exchange_n(&s_d_events, 0, __ATOMIC_RELAXED) / f),
+               (unsigned long)(__atomic_exchange_n(&s_d_sleeps, 0, __ATOMIC_RELAXED) / f), (unsigned long)s_st.foreign);
+        memset(s_fwhy_n, 0, sizeof(s_fwhy_n));
+    }
     if (s_stat) {
         static const char* const nm[SC_N] = {"vdesc", "pos", "nrm", "tex", "pttex", "xfrest", "texgen", "chan", "tev", "ind",
                                               "texmap", "tlut", "pix", "copy"};
@@ -735,11 +1117,12 @@ void gx_split_log(u32 frames) {
                (unsigned long)(s_sc.evcls[3] / f));
         memset(&s_sc, 0, sizeof(s_sc));
     }
-    const u32 chk = s_st.chk, bad = s_st.chk_bad, big = s_st.big, wr = s_st.wraps, cl = s_st.clslate;
+    const u32 chk = s_st.chk, bad = s_st.chk_bad, big = s_st.big, wr = s_st.wraps, cl = s_st.clslate, fo = s_st.foreign;
     memset(&s_st, 0, sizeof(s_st));
     s_st.chk = chk;
     s_st.chk_bad = bad;
     s_st.big = big;
     s_st.wraps = wr;
     s_st.clslate = cl;
+    s_st.foreign = fo;
 }

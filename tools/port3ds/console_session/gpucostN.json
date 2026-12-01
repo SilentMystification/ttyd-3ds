@@ -1,0 +1,73 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. GPU cost of the native path against D (docs/PORT_3DS_GPUCOST.md). gor_01 only, 8 runs, 2 windows, after_warp 240. D vs K (gxone gxchunk) vs I (K + gximmfl) vs N (I + nmap nanim nspr gxfifo) at the default resolution: which switch adds the GPU ms. D vs N at resmode=2 (304x240): separates fill cost from the per-frame floor. D vs N with gpuprof=32: pass table per config. Read the gpu field of the gxthread line, the gpuprof lines, and the gxonehop/gxchunk/pace lines. Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/gpucostN.json --ip 192.168.8.221 --owner-go.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 3,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_configs": {
+    "gcK": "gxone=1 gxchunk=1",
+    "gcI": "gxone=1 gxchunk=1 gximmfl=1",
+    "gcN": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1",
+    "gcD2": "resmode=2",
+    "gcN2": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 resmode=2",
+    "gcDp": "gpuprof=32",
+    "gcNp": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 gpuprof=32"
+  },
+  "steps": [
+    {
+      "id": "H0",
+      "phase": "S",
+      "title": "install the dev CIA (Debug mode on)",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=H0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "GCST",
+      "phase": "A",
+      "title": "GPU cost: D, K, I, N, D+R2, N+R2, D+gpuprof, N+gpuprof in gor_01",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D",
+        "gcK",
+        "gcI",
+        "gcN",
+        "gcD2",
+        "gcN2",
+        "gcDp",
+        "gcNp"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ]
+    }
+  ],
+  "after_warp": 240
+}

@@ -33,7 +33,8 @@
 #define TITLE_ROW 3  /* rows 1-2: the tab bar */
 #define FIRST_ROW 5  /* row 4 stays blank, under the title row */
 #define VISIBLE 20   /* options on the screen: rows 5-24, one row each */
-#define SEL_COLOR 36 /* ANSI cyan */
+#define SEL_COLOR 136 /* bright cyan: printed as 96 (36 + 100 marks the bright variant) */
+#define TAB_COLOR 132 /* bright green: the current tab */
 #define HELP_ROW 26
 #define HELP_ROWS 3
 #define STATUS_ROW 29
@@ -195,8 +196,17 @@ static void draw_tabs(const PlatOptMenu* m) {
     if (prev_cur && x < 40) {
         line[r][x] = ']';
     }
-    put(1, line[0]);
-    put(2, line[1]);
+    for (int rr = 0; rr < 2; rr++) {
+        int c0 = 0, c1 = 0;
+        if (s_tab < MAX_TABS && s_bar_row[s_tab] == rr + 1) {
+            c0 = s_bar_x0[s_tab];
+            c1 = s_bar_x1[s_tab] + 1; /* the name and its closing ']' */
+        }
+        plat_console_row_seg(rr + 1, line[rr], c1 > c0 ? TAB_COLOR : 0, c0, c1);
+        if (line[rr][0] != '\0') {
+            PLOG_D("options: screen row %2d |%s|", rr + 1, line[rr]);
+        }
+    }
 }
 
 static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* line, int n) {

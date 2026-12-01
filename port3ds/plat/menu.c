@@ -98,37 +98,63 @@ static void log_window(void) {
 }
 
 static unsigned char s_shadow_col[30]; /* the colour each row was written in (0 = the default) */
+static unsigned short s_shadow_seg[30]; /* the coloured column range of the row (start | end << 8), 0 = whole row */
+
+static void ansi_col(int col) {
+    if (col >= 100) {
+        printf("\x1b[%dm", col - 100 + 60); /* bright: 90-97 (libctru CONSOLE_COLOR_FG_BRIGHT) */
+    } else {
+        printf("\x1b[%dm", col);
+    }
+}
 
 /* Writes one padded line of the 30-row screen without disturbing the log's
  * window or cursor, unless it is already there. Caller holds the console lock. row is 1-based.
- * col: 0 = the default colour, else an ANSI foreground colour code (e.g. 36 = cyan). */
-static void at_col(int row, const char* text, int col) {
+ * col: 0 = the default colour, else an ANSI foreground colour code (e.g. 36 = cyan; +100 = the bright one).
+ * c0..c1 (0-based columns, end exclusive): only that part in the colour; c0 == c1 == 0: the whole row. */
+static void at_seg(int row, const char* text, int col, int c0, int c1) {
     if (s_upd && !s_upd_draw) {
         return; /* the updater screen owns the rows */
     }
     char buf[COLS + 1];
     snprintf(buf, sizeof(buf), "%-40.40s", text);
-    if (strcmp(buf, s_shadow[row - 1]) == 0 && s_shadow_col[row - 1] == (unsigned char)col) {
+    if (c1 > COLS) {
+        c1 = COLS;
+    }
+    if (c0 < 0 || c0 >= c1) {
+        c0 = c1 = 0;
+    }
+    unsigned short seg = (unsigned short)(c0 | c1 << 8);
+    if (strcmp(buf, s_shadow[row - 1]) == 0 && s_shadow_col[row - 1] == (unsigned char)col && s_shadow_seg[row - 1] == seg) {
         return;
     }
     memcpy(s_shadow[row - 1], buf, sizeof(buf));
     s_shadow_col[row - 1] = (unsigned char)col;
+    s_shadow_seg[row - 1] = seg;
     int wx = s_console.windowX, wy = s_console.windowY, ww = s_console.windowWidth, wh = s_console.windowHeight;
     int cx = s_console.cursorX, cy = s_console.cursorY;
     consoleSetWindow(&s_console, 1, 1, COLS, 30);
     s_console.cursorX = 1;
     s_console.cursorY = row;
-    if (col != 0) {
-        printf("\x1b[%dm", col);
-    }
-    fputs(buf, stdout);
-    if (col != 0) {
+    if (col == 0) {
+        fputs(buf, stdout);
+    } else if (seg == 0) {
+        ansi_col(col);
+        fputs(buf, stdout);
         fputs("\x1b[0m", stdout);
+    } else {
+        fwrite(buf, 1, (size_t)c0, stdout);
+        ansi_col(col);
+        fwrite(buf + c0, 1, (size_t)(c1 - c0), stdout);
+        fputs("\x1b[0m", stdout);
+        fputs(buf + c1, stdout);
     }
     consoleSetWindow(&s_console, wx, wy, ww, wh);
     s_console.cursorX = cx;
     s_console.cursorY = cy;
 }
+
+static void at_col(int row, const char* text, int col) { at_seg(row, text, col, 0, 0); }
 
 static void at(int row, const char* text) { at_col(row, text, 0); }
 
@@ -368,6 +394,7 @@ void plat_updater_lines(const char* lines, const uint8_t* kinds, int rows, int r
 
 void plat_console_row(int row, const char* text) { at(row, text); }
 void plat_console_row_color(int row, const char* text, int color) { at_col(row, text, color); }
+void plat_console_row_seg(int row, const char* text, int color, int c0, int c1) { at_seg(row, text, color, c0, c1); }
 int plat_console_ready(void) { return s_console_up; }
 
 int plat_reset_requested(void) {

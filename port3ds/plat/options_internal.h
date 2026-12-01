@@ -41,6 +41,7 @@ void plat_menu_frame(void);
 void plat_uptime_text(char* out, int n); /* "uptime 1:23:45" since the app started */ /* from the frame hook: runs the options menu while it is open */
 void plat_console_row(int row, const char* text); /* 1-based row of the 40x30 bottom console, whole line (caller holds the console lock) */
 void plat_console_row_color(int row, const char* text, int color); /* the same in an ANSI colour (36 = cyan; 0 = default) */
+void plat_console_row_seg(int row, const char* text, int color, int c0, int c1); /* only columns c0..c1-1 (0-based) in the colour */
 int plat_console_ready(void);                     /* the bottom console exists */
 
 /* input.c: key source for the modal menu (scripted or real), edge-tracked. */

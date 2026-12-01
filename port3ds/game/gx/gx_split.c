@@ -354,23 +354,26 @@ static void state_event(int copy) {
     const u64 vdv = gx_vdesc_ver[0];
     const int full = s_full;
     s_full = 0;
-    u64 sm = gx_wsum;
-    gx_wsum = 0;
+    u32 sm[2] = {gx_wsum[0], gx_wsum[1]};
+    gx_wsum[0] = gx_wsum[1] = 0;
     u32 cm[GX_WM_WORDS];
-    for (u64 t = sm; t != 0; t &= t - 1) {
-        const u32 i = (u32)__builtin_ctzll(t);
-        cm[i] = gx_wm[i];
-        gx_wm[i] = 0;
+    for (u32 h = 0; h < 2u; h++) {
+        for (u32 t = sm[h]; t != 0; t &= t - 1) {
+            const u32 i = h * 32u + (u32)__builtin_ctz(t);
+            cm[i] = gx_wm[i];
+            gx_wm[i] = 0;
+        }
     }
     if (__builtin_expect(s_abl & 1, 0) && !full && gx_perf_frame_no() >= 800u) {
         return; /* timing only: the words side keeps the state it has */
     }
-    if (sm == 0 && !full && !copy && d == 0 && cls == 0 && ver == s_m_ver && xfv == s_m_xfv && vtxv == s_m_vtxv &&
+    if ((sm[0] | sm[1]) == 0 && !full && !copy && d == 0 && cls == 0 && ver == s_m_ver && xfv == s_m_xfv && vtxv == s_m_vtxv &&
         vdv == s_m_vdv && s_pcls == NULL) {
         return; /* nothing for the words side */
     }
     if (full) {
-        sm = ~0ull >> (64u - GX_WM_WORDS);
+        sm[0] = ~0u;
+        sm[1] = ~0u >> (64u - GX_WM_WORDS);
         for (u32 i = 0; i < GX_WM_WORDS; i++) {
             cm[i] = ~0u;
         }
@@ -378,16 +381,18 @@ static void state_event(int copy) {
     }
     u32* e = ring_reserve(STATE_MAX_W);
     SE se = {e, EV_STATE_HDR, 0, 0, 0};
-    for (u64 t = sm; t != 0; t &= t - 1) {
-        const u32 i = (u32)__builtin_ctzll(t);
-        u32 b = cm[i];
-        b |= (b << 1) & (b >> 1); /* a single hole between two marked words */
-        while (b != 0) {
-            const u32 s0 = (u32)__builtin_ctz(b);
-            const u32 r = ~(b >> s0);
-            const u32 len = r == 0 ? 32u - s0 : (u32)__builtin_ctz(r);
-            b = len + s0 >= 32u ? 0 : b & (~0u << (s0 + len));
-            words_put(&se, i * 32u + s0, i * 32u + s0 + len);
+    for (u32 h = 0; h < 2u; h++) {
+        for (u32 t = sm[h]; t != 0; t &= t - 1) {
+            const u32 i = h * 32u + (u32)__builtin_ctz(t);
+            u32 b = cm[i];
+            b |= (b << 1) & (b >> 1); /* a single hole between two marked words */
+            while (b != 0) {
+                const u32 s0 = (u32)__builtin_ctz(b);
+                const u32 r = ~(b >> s0);
+                const u32 len = r == 0 ? 32u - s0 : (u32)__builtin_ctz(r);
+                b = len + s0 >= 32u ? 0 : b & (~0u << (s0 + len));
+                words_put(&se, i * 32u + s0, i * 32u + s0 + len);
+            }
         }
     }
     if (full || copy) {

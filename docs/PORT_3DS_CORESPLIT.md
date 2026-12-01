@@ -662,3 +662,66 @@ gor_01 about 25.9 ms, pik_00 27.2, walk 27.3 (B: 31.1 / 32.2 / 33.2), so -5.2 / 
 worker 0. This is about half the S1 bound (gxwords 11.9-13.4 ms): the event cost eats 6.7-7.5 ms of it. Before S6 pays,
 the state traffic must shrink: per-class marks for the pixel block, a compact matrix delta (the CLIP class was 55 KB a
 frame at S1), and no state event for draws whose classes did not change.
+
+## S5b result (2026-12-01): state traffic cut, and what the S5 numbers really held (branch `cs_s5b`)
+
+**Correction to S5 first.** The S5 table (`--to 960`, default `--from 721`) averages four windows (ending 781, 841, 901, 961). The `gxsplitabl` bits act
+from frame 800, so the window ending 781 is fully decoded and the one ending 841 is part decoded: the "game side alone" row was inflated.
+With the clean windows only (901 and 961, `--from 841`) the base build (`port3ds`, S5) gives, gor_01: B 31.3, B+gxsplit=2 36.2, game side alone
+(`gxsplitabl=48`) **21.4**, `ablate=gxwords` 19.4; pik_00 32.3 / 37.3 / 22.5 / 20.2; walk 33.5 / 39.2 / 22.7 / 20.2. So the event cost is **2.0 / 2.3 / 2.5 ms**
+(not 6.7 / 7.0 / 7.5), the decode is 14.8 / 14.8 / 16.5 ms, and the S6 estimate for core 0 is about 21-23 ms, not 26-27. The old "state events about 4.2 ms" estimate does not
+hold either. Ablation on gor_01 (clean windows, an intermediate build with only the pixel-block marks and the TLUT change; game side alone 21.4): no state event work (`gxsplitabl=49`) -1.1, no immediate events (`+128`) -1.3,
+call events written without entry or state event (`+256`) -0.9, all three -2.3 (19.1). The state events' share is 1.1 ms; of that copying the words is 0.4 (`+4`) and the rest (about 0.7 ms,
+1.4 us per event) is per-event fixed work.
+
+**Measured first** (Debug `gxsplitstat=1`, new; per frame, gor_01, base build, words copied / words that differ from what the words side holds):
+vdesc+arrays 4692/721, pos 5329/2447, nrm 1336/883, tex 81/7, pttex 37/0, xf rest 1214/195, texgen 158/58, chan 1632/233, tev 264/144, ind 341/0, texmaps 3862/721,
+TLUT 2170/0, pixel block 7447/891, copy 383/2; total 28.9 K / 6.3 K (22 % differ), 769 state events, 86 of them with every copied word equal, 442 touching 5+ regions.
+The pixel block (every PIX or SCI dirty class copied all of it), the TLUT loads (same object loaded again and again), the texture-valid flag and the 16-byte chunk
+grain (a one-byte change cost 4 words) were the waste.
+
+**Changes.**
+- One mark for everything: a bit per 32-bit word of `GxState` (`gx_wm`, 40 words) with a summary (`gx_wsum`, 2 words). `gx_cmark`, `gx_xf_mark`, `gx_tex_mark`, `gx_pix_mark`
+  are all this mark; the old chunk marks, matrix row marks and texture marks are gone. The state event copies only the marked words, as word runs
+  (first word << 16 | count), one unmarked word between two marked ones included. The decoder copies runs of words. No format change otherwise.
+- The pixel-engine block is marked per setter (no more whole-block copy on PIX/SCI); the viewport no longer sends the scissor block.
+- `GXLoadTlut` marks only when the object differs (the dirty class stays: the palette's memory may change under the same object). The texture-valid flag is marked once.
+- Not done, with the reason: a per-word matrix delta at the setter (`store_diff`: marks only changed words of a matrix or texture object). It cut words to 11.5 K but cost
+  +3.5 to +4 ms on **B** itself (the branch per word on ARM11/Azahar; B gor_01 34.9 against 31.3) and was removed. A compare against the words side's copy was not tried (S4b removed the mirror; S6 cannot share it).
+
+**Result.** Words copied per frame (gor_01 / pik_00 / walk): 28.9 K -> 13.0 K, 26.4 K -> 10.9 K, 30.1 K -> 13.7 K (-55 to -59 %); gor_01 by region now: vdesc 1681/721, pos 5329/2447, nrm 988/883,
+xf rest 917/195, chan 915/233, texmaps 2009/721, pix 824/607, tev 185/143 (13.0 K / 6.0 K). State events per frame did not change (769 / 805 / 789): nearly one per draw (714 draws with a state), so
+there is little to merge (the 50 to 90 extra events come from nmap steps). **Core-0 time did not move** (table): the saved words cost 0.1 ms (`gxsplitabl=4`: 21.4 -> 21.1 now, 0.4 before); the state events' fixed cost
+(1.2 ms in total, `gxsplitabl=49`: 21.3 -> 20.2 on the final build) is what is left, and it does not depend on the words. The game side alone is 21.3 / 22.2 / 22.6 ms (clean), within 0.3 ms of the base build
+(21.4 / 22.5 / 22.7): the target of 20-21 ms is not reached by state traffic; this branch saves 0.1-0.3 ms there.
+
+**Gates (dev build of the final code, B = gxone gxchunk gximmfl nmap nanim nspr gxfifo nmapfast npcmemo hitfast gxsubmit):**
+- determ B vs B+gxsplit=2: gor_01 6/6, pik_00 6/6, battle 6/6 (shots 780-785), walk 6/6 (shots 900-905) identical.
+- Register compare (`gxone=1 gxchunk=2 gximmfl=2 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsplit=2`, to 960): gxchunk verify draws 29782 / 29363 / 13636 differ 0 (gor_01 / pik_00 / battle);
+  gximmfl front-end checks 71611 / 43373 / 62290, route differ 0, index differ 0.
+- `gxsplit=3` mismatches 0: gor_01 (253769 checks), pik_00 (234640), battle (152151), usu_00 (210400), pause (248048).
+
+**PERF** (one LTO non-retail build, `gx_perf_ab`-style windows 781..961, `--repeat 2`, `gxthreadstats=60` only; "literal" = the S5 protocol, all four windows; "clean" = windows 901 and 961). Core-0 busy ms. Base = `port3ds` (S5), one run per cell; S5b = this branch, best of 2.
+
+| Scene | config | base literal | base clean | S5b literal | S5b clean |
+|---|---|---|---|---|---|
+| gor_01 | B | 31.0 | 31.3 | 31.1 | 31.4 |
+| gor_01 | B+gxsplit=2 | 35.9 | 36.2 | 35.4 | 35.7 |
+| gor_01 | game side alone (`gxsplitabl=48`) | 25.8 | 21.4 | 25.6 | 21.3 |
+| gor_01 | `ablate=gxwords` | 19.2 | 19.4 | 19.4 | 19.6 |
+| pik_00 | B | 32.3 | 32.3 | 32.3 | 32.3 |
+| pik_00 | B+gxsplit=2 | 37.3 | 37.3 | 36.8 | 36.8 |
+| pik_00 | game side alone | 27.4 | 22.5 | 27.1 | 22.2 |
+| pik_00 | `ablate=gxwords` | 20.2 | 20.2 | 20.2 | 20.3 |
+| walk | B | 33.3 | 33.5 | 33.4 | 33.6 |
+| walk | B+gxsplit=2 | 38.5 | 39.2 | 38.0 | 38.6 |
+| walk | game side alone | 27.2 | 22.7 | 27.0 | 22.6 |
+| walk | `ablate=gxwords` | 19.9 | 20.2 | 19.9 | 20.2 |
+
+B+gxsplit=2 gains 0.5 / 0.5 / 0.5 ms in the literal protocol (0.5 / 0.5 / 0.6 clean); game side alone 0.1-0.3 ms (noise level, 0.3). Words/frame and entries: gor_01 28.9 K -> 13.0 K words, 1764 entries,
+event cost (game side alone - gxwords, clean) 2.0 -> 1.7 ms = 1.0 us per entry; pik_00 26.4 K -> 10.9 K, 1774 entries, 2.3 -> 1.9 ms; walk 30.1 K -> 13.7 K, 1815 entries, 2.5 -> 2.4 ms.
+
+**Where the rest is** (not done): per-event fixed work in `state_event` (the snapshot of 7 counters, the header, `ring_commit`'s two stats increments, `gx_dirty` and mirror stores: about 1.2 us per entry
+in Azahar). A state event merged into the draw entry that follows (one header, one reserve, one commit, one decode dispatch; 714 of 769 events are followed at once by their draw) is the next cut; it changes
+every draw kind's event layout. Immediate events (1.3 ms for 219 entries: `gx_imm_spans`, slot copies, plan checks) and call events (0.9 ms) are as large as the state events together.
+Debug tools added (Debug mode only): `gxsplitstat=1`; `gxsplitabl` bits 1 and 4 now start at frame 800, 128 (no immediate event) and 256 (call events written without entry or state event).

@@ -227,22 +227,25 @@ extern u64 gx_split_w_vdv;
 #define GX_NWORDS ((u32)(sizeof(GxState) / 4u))
 #define GX_WM_WORDS ((GX_NWORDS + 31u) / 32u)
 _Static_assert(sizeof(GxState) % 4u == 0, "gxsplit: GxState in words");
-_Static_assert(GX_WM_WORDS <= 64u, "gxsplit: the mark summary is 64 bits");
+_Static_assert(GX_WM_WORDS <= 64u, "gxsplit: the mark summary is two 32-bit words");
 extern u32 gx_wm[GX_WM_WORDS];
-extern u64 gx_wsum;
+extern u32 gx_wsum[2]; /* bit i of gx_wsum[i >> 5]: gx_wm[i] has a bit set */
+static inline void gx_wsum_set(u32 i) { gx_wsum[i >> 5] |= 1u << (i & 31u); }
 /* words [a, b] of GxState */
 static inline void gx_wmark_range(u32 a, u32 b) {
     const u32 i = a >> 5, j = b >> 5;
-    if (i == j) {
+    if (__builtin_expect(i == j, 1)) {
         gx_wm[i] |= (~0u >> (31u - (b & 31u))) & (~0u << (a & 31u));
-        gx_wsum |= 1ull << i;
+        gx_wsum_set(i);
     } else {
         gx_wm[i] |= ~0u << (a & 31u);
+        gx_wsum_set(i);
         for (u32 k = i + 1u; k < j; k++) {
             gx_wm[k] = ~0u;
+            gx_wsum_set(k);
         }
         gx_wm[j] |= ~0u >> (31u - (b & 31u));
-        gx_wsum |= (2ull << j) - (1ull << i);
+        gx_wsum_set(j);
     }
 }
 static inline void gx_wmark(const void* p, u32 n) {
@@ -253,10 +256,10 @@ static inline void gx_wmark(const void* p, u32 n) {
 static inline void gx_wmark_mask(u32 w0, u32 mask) {
     const u32 i = w0 >> 5, s = w0 & 31u;
     gx_wm[i] |= mask << s;
-    gx_wsum |= 1ull << i;
+    gx_wsum_set(i);
     if (s != 0 && (mask >> (32u - s)) != 0) {
         gx_wm[i + 1u] |= mask >> (32u - s);
-        gx_wsum |= 2ull << i;
+        gx_wsum_set(i + 1u);
     }
 }
 #define gx_cmark gx_wmark
@@ -264,7 +267,10 @@ static inline void gx_wmark_mask(u32 w0, u32 mask) {
 #define gx_tex_mark gx_wmark
 #define gx_pix_mark gx_wmark
 /* A word of GxState written by an nmap delta. */
-static inline void gx_mark_word(u32 w) { gx_wmark_range(w, w); }
+static inline void gx_mark_word(u32 w) {
+    gx_wm[w >> 5] |= 1u << (w & 31u);
+    gx_wsum_set(w >> 5);
+}
 extern u32 gx_vtx_version; /* gx_state.c: the vertex state same_state compares changed */
 /* Bumped by every write to a state's vertex description or attribute formats: [0] for `gx`, [1] for the game
  * thread's shadow `gx_game`. gx_rec.c keeps the hash of that state per format while its counter stands still.

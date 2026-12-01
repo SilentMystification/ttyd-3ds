@@ -161,7 +161,7 @@ static inline void touch(u32 cls) {
  * (switch gxstatever=0: they bump the state version as every setter does). */
 u32 gx_xf_version;
 u32 gx_wm[GX_WM_WORDS];
-u64 gx_wsum;
+u32 gx_wsum[2];
 
 static inline void touch_xf(u32 cls) {
     if (gx_prim_is_open()) {
@@ -215,18 +215,6 @@ static inline u32 ld32(const void* p) {
     return v;
 }
 static inline void st32(void* p, u32 v) { __builtin_memcpy(p, &v, 4); }
-/* gxsplit (S5b): store n (at most 32) words at dst; the result has a bit for each word that differed (and was stored) */
-static inline u32 store_diff(void* dst, const void* src, u32 n) {
-    u32 m = 0;
-    for (u32 k = 0; k < n; k++) {
-        const u32 v = ld32((const u8*)src + 4 * k);
-        if (v != ld32((const u8*)dst + 4 * k)) {
-            st32((u8*)dst + 4 * k, v);
-            m |= 1u << k;
-        }
-    }
-    return m;
-}
 static inline u32 ld16(const void* p) {
     u16 v;
     __builtin_memcpy(&v, p, 2);
@@ -713,14 +701,11 @@ static inline int words_equal(const void* a, const void* b, u32 n) {
 }
 static FIFO_FAST void load_pos_mtx_fast(const f32 mtx[3][4], u32 id) {
     const u32 i = id / 3;
-    if (i >= GX_POS_MTX_COUNT) {
+    if (i >= GX_POS_MTX_COUNT || words_equal(gx.pos_mtx[i], mtx, 12)) {
         return;
     }
-    const u32 m = store_diff(gx.pos_mtx[i], mtx, 12); /* (S5b) only the words that changed are marked */
-    if (m == 0) {
-        return;
-    }
-    gx_wmark_mask((u32)((const u8*)gx.pos_mtx[i] - (const u8*)&gx) >> 2, m);
+    memcpy(gx.pos_mtx[i], mtx, sizeof(gx.pos_mtx[i]));
+    gx_xf_mark(gx.pos_mtx[i], sizeof(gx.pos_mtx[i]));
     fifo_touch_xf(GXD_CLIP);
 }
 FIFO_VER(load_pos_mtx, (const f32 mtx[3][4], u32 id), (mtx, id), id / 3 < GX_POS_MTX_COUNT ? gx.pos_mtx[id / 3] : NULL,
@@ -750,17 +735,15 @@ static FIFO_COLD void load_nrm_mtx_old(const f32 mtx[3][4], u32 id) { load_nrm_m
 static FIFO_APPLY void load_nrm_mtx_apply(const f32 mtx[3][4], u32 id) { load_nrm_mtx_body(2, mtx, id); }
 static FIFO_FAST void load_nrm_mtx_fast(const f32 mtx[3][4], u32 id) {
     const u32 i = id / 3;
-    if (i >= GX_POS_MTX_COUNT) {
+    if (i >= GX_POS_MTX_COUNT ||
+        (words_equal(gx.nrm_mtx[i][0], mtx[0], 3) && words_equal(gx.nrm_mtx[i][1], mtx[1], 3) &&
+         words_equal(gx.nrm_mtx[i][2], mtx[2], 3))) {
         return;
     }
-    u32 m = 0;
-    for (u32 r = 0; r < 3; r++) {
-        m |= store_diff(gx.nrm_mtx[i][r], mtx[r], 3) << (r * 3u);
+    for (int r = 0; r < 3; r++) {
+        memcpy(gx.nrm_mtx[i][r], mtx[r], sizeof(gx.nrm_mtx[i][r]));
     }
-    if (m == 0) {
-        return;
-    }
-    gx_wmark_mask((u32)((const u8*)gx.nrm_mtx[i] - (const u8*)&gx) >> 2, m);
+    gx_xf_mark(gx.nrm_mtx[i], sizeof(gx.nrm_mtx[i]));
     fifo_touch_xf(GXD_CLIP);
 }
 FIFO_VER(load_nrm_mtx, (const f32 mtx[3][4], u32 id), (mtx, id), id / 3 < GX_POS_MTX_COUNT ? gx.nrm_mtx[id / 3] : NULL,
@@ -836,17 +819,18 @@ static FIFO_FAST void load_tex_mtx_fast(const f32 mtx[][4], u32 id, GXTexMtxType
     }
     const u32 three = type == GX_MTX3x4;
     static const u32 row2[4] = {0, 0, 0x3F800000u, 0}; /* 0, 0, 1.0f, 0 */
-    const u32 m = store_diff(dst, mtx, 8) | store_diff(dst[2], three ? mtx[2] : (const f32*)(const void*)row2, 4) << 8;
-    const int flag = is3x4 != NULL && *is3x4 != (u8)three;
-    if (m == 0 && !flag) {
+    if ((is3x4 == NULL || *is3x4 == three) && words_equal(dst, mtx, 8) &&
+        words_equal(dst[2], three ? mtx[2] : (const f32*)(const void*)row2, 4)) {
         return;
     }
-    if (m != 0) {
-        gx_wmark_mask((u32)((const u8*)dst - (const u8*)&gx) >> 2, m); /* (S5b) only the words that changed */
-    }
-    if (flag) {
+    if (is3x4 != NULL) {
         *is3x4 = (u8)three;
-        gx_wmark(is3x4, 1);
+    }
+    memcpy(dst, mtx, sizeof(f32) * 8);
+    memcpy(dst[2], three ? mtx[2] : (const f32*)(const void*)row2, sizeof(f32) * 4);
+    gx_xf_mark(dst, 48);
+    if (is3x4 != NULL) {
+        gx_xf_mark(is3x4, 1);
     }
     fifo_touch_xf(GXD_TEXROW);
 }
@@ -2191,15 +2175,14 @@ static FIFO_FAST void load_tex_obj_fast(GXTexObj* obj, GXTexMapID id, void* ra) 
     if (__builtin_expect(!tex_obj_ok(t), 0)) {
         tex_obj_warn(obj, ra);
     }
-    const u32 m = store_diff(&gx.tex_map[id], obj, sizeof(GxTexObj) / 4); /* (S5b) only the words that changed are marked */
-    if (m == 0 && gx.tex_map_valid[id]) {
+    if (gx.tex_map_valid[id] && words_equal(&gx.tex_map[id], obj, sizeof(GxTexObj) / 4)) {
         return;
     }
-    if (m != 0) {
-        gx_wmark_mask((u32)((const u8*)&gx.tex_map[id] - (const u8*)&gx) >> 2, m);
-    }
-    if (!gx.tex_map_valid[id]) {
-        gx.tex_map_valid[id] = 1;
+    const u8 was_valid = gx.tex_map_valid[id];
+    gx.tex_map[id] = *t;
+    gx.tex_map_valid[id] = 1;
+    gx_tex_mark(&gx.tex_map[id], sizeof(GxTexObj));
+    if (!was_valid) {
         gx_tex_mark(&gx.tex_map_valid[id], 1);
     }
     fifo_touch(GXD_TEX);

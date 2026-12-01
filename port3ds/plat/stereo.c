@@ -80,6 +80,16 @@ static float s_dclip[2];                                     /* clip x, y per EF
 static float s_dc = -1.0f; /* smoothed convergence depth */
 static float s_slider;
 
+/* Master toggle (switch stereo=0 and the 3D effect option). One cached flag: the game thread copies it into each
+ * record at the record's start and the render thread tests the record's copy, so a change never lands mid-record.
+ * OFF: nothing below is allocated and no code of this file runs per frame. */
+static int s_sw_on = 1;    /* switch stereo (default 1) */
+static int s_opt_on = 1;   /* the 3D effect option */
+static int s_boot_on;      /* the master at boot: the fixed VRAM table reserved the stereo targets only then */
+static int s_vt_mode;      /* vramtable: the stereo targets live in the fixed table, nothing can be added later */
+static int s_master;       /* sw && opt (atomic) */
+static int s_resident;     /* resources exist (render thread) */
+
 /* stats */
 static u32 s_n_st, s_n_mono, s_prep_us_sum;
 static u64 s_render_st, s_render_mono, s_gpu_st, s_gpu_mono, s_tail_sum, s_tailz_sum;
@@ -109,14 +119,39 @@ void stereo_init(const StereoInit* in) {
     }
     s_stats_every = plat_switch_int("stereostats", 0);
     s_scrshot = plat_switch_has("scrshot");
+    s_sw_on = plat_switch_int("stereo", 1) != 0;
+    s_opt_on = opt_get_stereo3d();
+    s_boot_on = s_sw_on && s_opt_on;
+    __atomic_store_n(&s_master, s_boot_on, __ATOMIC_RELEASE);
+    if (!s_boot_on) {
+        PLOG_I("stereo: master off (%s), no marks, right target not allocated",
+               !s_sw_on ? "switch stereo=0" : "option 3D effect");
+    }
     if (s_force >= 0.0f || s_stats_every) {
         PLOG_I("stereo: force %.2f, sep %.1f px, convergence at the %d%% depth, grid %dx%d", (double)s_force,
                (double)s_sep_px, s_conv_pct, s_gw, s_gh);
     }
 }
 
+int stereo_master(void) { return __atomic_load_n(&s_master, __ATOMIC_ACQUIRE); }
+
+/* The 3D effect option changed (options.c; the game thread). Takes effect at the next record start. */
+void plat_stereo_option_changed(int on) {
+    s_opt_on = on != 0;
+    int want = s_sw_on && s_opt_on;
+    if (want && !s_boot_on && s_vt_mode) {
+        PLOG_I("stereo: the 3D effect applies at the next start (the VRAM table has no stereo targets)");
+        return;
+    }
+    if (want != __atomic_load_n(&s_master, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s_master, want, __ATOMIC_RELEASE);
+        PLOG_I("stereo: master %s from the next record%s", want ? "on" : "off",
+               want ? "" : ", no marks, right target freed when idle");
+    }
+}
+
 int stereo_wanted(void) {
-    if (s_failed || !opt_get_stereo3d()) {
+    if (s_failed || !stereo_master()) {
         return 0;
     }
     s_slider = s_force >= 0.0f ? s_force : osGet3DSliderState();
@@ -124,7 +159,7 @@ int stereo_wanted(void) {
 }
 
 int stereo_maybe(void) {
-    if (s_failed || !opt_get_stereo3d() || s_sep_px <= 0.0f) {
+    if (s_failed || !stereo_master() || s_sep_px <= 0.0f) {
         return 0;
     }
     return (s_force >= 0.0f ? s_force : osGet3DSliderState()) > 0.0f;
@@ -137,6 +172,11 @@ static void depth_sample_size(int* w, int* h) {
 }
 
 void stereo_vram_need(uint32_t* right_bytes, uint32_t* dtarget_bytes) {
+    s_vt_mode = 1;
+    if (!s_boot_on) {
+        *right_bytes = *dtarget_bytes = 0; /* master off at boot: no stereo block in the table */
+        return;
+    }
     int w, h;
     depth_sample_size(&w, &h);
     *right_bytes = 240u * 400u * 3u;
@@ -159,7 +199,18 @@ static C3D_RenderTarget* table_target(C3D_Tex* t, void* mem, int w, int h, GPU_T
     return C3D_RenderTargetCreateFromTex(t, GPU_TEXFACE_2D, 0, -1);
 }
 
+static void free_resources(void);
+static int make_resources_inner(void);
+
 static int make_resources(void) {
+    if (!make_resources_inner()) {
+        free_resources(); /* what a half-made set holds goes back */
+        return 0;
+    }
+    return 1;
+}
+
+static int make_resources_inner(void) {
     s_right = s_vt_right != NULL ? table_target(&s_right_tex, s_vt_right, 240, 400, GPU_RGB8, 240u * 400u * 3u)
                                  : C3D_RenderTargetCreate(240, 400, GPU_RB_RGB8, -1);
     if (s_right == NULL) {
@@ -251,6 +302,50 @@ static int make_resources(void) {
     return 1;
 }
 
+/* Everything stereo made: the right eye's target, the colour snapshot, the depth sample target and its linear copy,
+ * the warp meshes. Render thread, outside a frame (citro3d deletes targets only there), the GPU done with them. */
+static void free_resources(void) {
+    if (s_right != NULL) {
+        C3D_RenderTargetDelete(s_right);
+        s_right = NULL;
+    }
+    if (s_dtarget != NULL) {
+        C3D_RenderTargetDelete(s_dtarget);
+        s_dtarget = NULL;
+    }
+    if (s_snap.data != NULL) {
+        C3D_TexDelete(&s_snap);
+    }
+    memset(&s_snap, 0, sizeof(s_snap));
+    if (s_dlin != NULL) {
+        linearFree(s_dlin);
+        s_dlin = NULL;
+    }
+    if (s_idx != NULL) {
+        linearFree(s_idx);
+        s_idx = NULL;
+    }
+    if (s_mesh[0][0] != NULL) {
+        linearFree(s_mesh[0][0]); /* one block: [buffer][eye] are four slices of it */
+    }
+    memset(s_mesh, 0, sizeof(s_mesh));
+    s_dvalid = 0;
+    s_dc = -1.0f;
+}
+
+void stereo_release(void) {
+    if (!s_resident) {
+        return;
+    }
+    free_resources();
+    s_resident = 0;
+    s_ready = 0;
+    s_failed = 0; /* a later ON tries again */
+    gfxSet3D(false);
+    PLOG_I("stereo: resources freed (right target, snapshot, depth grid, meshes); VRAM free %lu KB, linear free %lu KB",
+           (unsigned long)(vramSpaceFree() / 1024), (unsigned long)(linearSpaceFree() / 1024));
+}
+
 int stereo_begin(void) {
     if (s_failed) {
         return 0;
@@ -261,6 +356,7 @@ int stereo_begin(void) {
             return 0;
         }
         s_ready = 1;
+        s_resident = 1;
         gfxSet3D(true); /* a frame without the right target still shows the left image to both eyes */
     }
     return 1;

@@ -769,7 +769,7 @@ int plat_vtable_build(const PlatVramFixed* f) {
         vt_row("copy targets", blk, ct, note);
     }
 
-    /* stereo: reserved at boot, used when the 3D slider goes up */
+    /* stereo: reserved at boot (not at all when the master toggle is off then: bytes 0), used when the 3D slider goes up */
     u32 rb = (f->stereo_right_bytes + 0x7Fu) & ~0x7Fu, db = (f->stereo_dtarget_bytes + 0x7Fu) & ~0x7Fu;
     s_vt_right = rb ? vramAllocAt(rb, VRAM_ALLOC_A) : NULL;
     s_vt_dtarget = db ? vramAllocAt(db, VRAM_ALLOC_A) : NULL;

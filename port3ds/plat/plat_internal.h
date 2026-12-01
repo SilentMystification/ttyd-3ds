@@ -90,6 +90,7 @@ typedef struct {
 int plat_vtable_wanted(void);                          /* switch vramtable=1 */
 int plat_vtable_build(const PlatVramFixed* fixed);     /* 1 when built; call once, after the fixed targets */
 int plat_vtable_on(void);                              /* the table exists */
+void plat_stereo_option_changed(int on);               /* stereo.c: the 3D effect option changed (options.c) */
 void* plat_vtable_stereo(int which);                   /* 0 right eye target, 1 depth sample target; NULL: none */
 void* plat_vtable_ct_alloc(uint32_t bytes);            /* copy target memory (a fixed slot); NULL: none free, use linear */
 int plat_vtable_ct_free(const void* p);                /* 1 when p was a table slot */

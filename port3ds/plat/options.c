@@ -246,6 +246,9 @@ void plat_opt_set(const char* key, int value) {
     if (changed && strcmp(key, PLAT_OPT_KEY_DEBUGMODE) == 0) {
         plat_debug_option_changed(); /* Debug mode: what can change at once does (plat/switches.c) */
     }
+    if (changed && strcmp(key, PLAT_OPT_KEY_STEREO3D) == 0) {
+        plat_stereo_option_changed(value != 0); /* the stereo master flag (stereo.c) */
+    }
     if (changed && s_menu != NULL && s_menu->on_change != NULL) {
         s_menu->on_change(key, value);
     }

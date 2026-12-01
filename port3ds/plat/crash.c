@@ -114,6 +114,10 @@ static void hook_audio(void* u) {
         s_audio_abort();
     }
 }
+static void hook_gpu_release(void* u) {
+    (void)u;
+    plat_gpu_exit_release("crash exit"); /* the GPU back to the system before aptExit (bounded, gpu.c) */
+}
 static void hook_cpu(void* u) {
     (void)u;
     plat_cpu_limit_restore();
@@ -171,6 +175,7 @@ void plat_crash_setup(void) {
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_gpu, NULL, 10);
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_log_sync, NULL, 20);
     crash_add_shutdown_hook(CRASH_STAGE_REPORT_END, hook_audio, NULL, 0);
+    crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_gpu_release, NULL, -10); /* first: it still logs */
     crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_cpu, NULL, 0);
     crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_log, NULL, 10);
 }

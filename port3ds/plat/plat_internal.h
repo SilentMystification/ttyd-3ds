@@ -136,6 +136,9 @@ void plat_set_gpu_shutdown(void (*fn)(void)); /* the GPU back end's teardown, fo
 void plat_set_gpu_abort(void (*fn)(void));    /* teardown for the crash screen: must not wait for other threads */
 void plat_crash_gpu_down(void);
 void plat_vblank_stop(void); /* vblank.c: stop and join the vblank thread before gspExit/gfxExit */
+/* gpu.c: every exit, before aptExit: render thread parked, vblank thread stopped, GX queue waited for (bounded), a hung
+ * GPU reset and probed, gfxExit (gspExit releases the GSP right). Bounded (about 3 s); once per process. */
+void plat_gpu_exit_release(const char* why);
 
 /* The ctr-devkit supervisor link is on (dev build, debug mode, no kill switch): boot.c. */
 int plat_supervisor_link(void);

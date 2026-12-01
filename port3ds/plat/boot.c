@@ -306,10 +306,14 @@ void plat_quit(int relaunch) {
     plat_wd_quiesce();
     plat_console_halt(); /* the log writer must not print to the console once gfxExit has closed GSP */
     if (s_gpu_shutdown != NULL) {
-        s_gpu_shutdown(); /* waits for the render thread, then C3D_Fini and gfxExit */
+        s_gpu_shutdown(); /* waits for the render thread, then C3D_Fini and gfxExit (a hung GPU: reset, gfxExit) */
         s_gpu_shutdown = NULL;
     }
     plat_vblank_stop(); /* also when the GPU stayed up (hung): no thread may use GSP while exit() closes it */
+    /* Every path, also the gpuprobe and calib modes (no gpu_shutdown registered) and a gpu_shutdown that ran
+     * before: a GX queue still running is waited for, a hung GPU is reset, so the HOME Menu gets a working GPU.
+     * A no-op after a clean gpu_shutdown (the queue is idle, gfx is down). */
+    plat_gpu_exit_release("plat_quit");
     plat_cpu_limit_restore();
     plat_devupdate_stop();
     plat_sd_flush();

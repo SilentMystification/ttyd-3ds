@@ -50,9 +50,11 @@
 #include <string.h>
 
 #include "gx_internal.h"
+#include "gx_ret_delta.h"
 #include "plat/owner.h"
 #include "plat/plat.h"
 #include "plat/thread.h"
+#include "port3ds/gx_macro.h"
 
 int gx_split_mode;
 int gx_split_thr;
@@ -397,6 +399,7 @@ static inline void dec_ctx(const u32* c) {
 }
 
 static void dec_one_body(const u32* e, u32 kind);
+static int s_mac_in_w; /* words side: inside a macro event: the replayed draws run without a state compare each (S11) */
 static void dec_one(const u32* e) {
     const u32 kind = e[0] >> 24, n = e[0] & 0xFFFFu, fl = e[0] >> 16 & 0xFFu;
     u32 flx = fl;
@@ -450,7 +453,7 @@ static void dec_one_body(const u32* e, u32 kind) {
         s_k = 1; /* gxsplitabl=16 (Debug, timing only): from frame 800 the draws are not decoded; every answer is "drawn" */
         return;
     }
-    if (gx_split_mode == 3 && kind != EV_CALLNS) {
+    if (gx_split_mode == 3 && kind != EV_CALLNS && !s_mac_in_w) {
         dec_check(kind == EV_COPYTEX || kind == EV_COPYDISP);
     }
     switch (kind) {
@@ -1090,6 +1093,393 @@ void gx_split_direct_slow(const void* site) {
     }
 }
 
+/* ---- S11: GX macro (port3ds/gx_macro.h; switch gxmacro, TEMPORARY) ----
+ * The game side writes one call event per use of a macro (three passes of GX state and draws): the inputs (matrix, two
+ * colours), the macro and its template. The template is the draw events the game side wrote the first use in a loop (the
+ * old way, recorded as written: calls and vertex events; the state events left out), cut into the passes, with a
+ * state marker (MAC_ST + pass) at the place each pass's state event stood. The words side (w_macro) applies each pass's
+ * state to gx_split_w (the baked delta of the pass's constant calls, the pass's inputs: the same compare-and-store and
+ * the same dirty classes and version bumps nmap's gx_ret_apply makes, once per pass that changed a word) and runs the
+ * recorded events through dec_one_body. The game side applies the same three states to `gx` with no marks and no dirty
+ * bits (the words side has them) and sets the versions of the last state event to its own: the next state event finds
+ * nothing to send. A use is drawn this way only after a use of the same macro in the same loop was recorded (gx_macro_loop
+ * starts a loop), so the cache entries and batches the template names are the ones the words side holds. */
+#define MAC_ST 0x40u        /* template record kind: the state of pass (kind - MAC_ST) */
+#define MAC_ARGS 16u        /* the event's words: macro, template, 12 matrix words, 2 colours */
+#define MAC_POOL_W (64u * 1024u)
+#define MAC_REG_MAX 16u
+static int s_mac_on = -1;
+static u32 s_mac_loop = 1;
+static u32* s_tp;           /* the template pool (words); records are even, 8-byte aligned */
+static u32 s_tp_used;
+static GxMacro* s_mac_reg[MAC_REG_MAX];
+static u32 s_mac_nreg;
+static GxMacro* s_rec;      /* the macro being recorded */
+static u32 s_rec_start, s_rec_mark[GXM_PASSES];
+static u32 s_rec_cnt[5];    /* the counters that tell a recording used a route a replay cannot */
+static GxRetArena* s_mac_arena;
+static struct {
+    u32 plays, recs, same, newt, rej, reset, nobake;
+} s_mac_st;
+
+int gx_macro_enabled(void) {
+    if (s_mac_on < 0) {
+        s_mac_on = 0;
+        if (gx_split_mode != 0 && plat_switch_int("gxmacro", 0) > 0) {
+            if (gx_ret_on() > 0) {
+                s_mac_on = 1;
+                PLOG_I("gxmacro=1: GX macros (shadow volumes) as one event each");
+            } else {
+                PLOG_W("gxmacro=1 needs nmap=1 (the bake): off");
+            }
+        }
+    }
+    return s_mac_on > 0;
+}
+
+void gx_macro_loop(void) {
+    if (++s_mac_loop == 0) {
+        s_mac_loop = 1;
+    }
+}
+
+static inline u32 mac_pack(const u8* c) { return (u32)c[0] | (u32)c[1] << 8 | (u32)c[2] << 16 | (u32)c[3] << 24; }
+
+/* Pass p's state into the state words st (gx or gx_split_w): the baked delta, then the pass's inputs (iw: 12 matrix words,
+ * tev colour, material colour). 1 when a word changed (then *dirty and *fx hold what to mark and bump). */
+static u32 mac_apply(u8* st, const GxMacro* m, u32 p, const u32* iw, u32* dirty, u32* fx) {
+    u32 ch = 0;
+    if (m->bk[p] != NULL) {
+        u32 nw, d, f;
+        const u32* dl = gx_ret_state_delta(m->bk[p], &nw, &d, &f);
+        if (gxrd_apply((u32*)(void*)st, dl, nw)) {
+            ch = 1;
+            *dirty |= d;
+            *fx |= f;
+        }
+    }
+    const u32 v = m->pass[p].vars;
+    if (v & GXM_POSMTX0) {
+        u8* d = st + offsetof(GxState, pos_mtx[0]);
+        if (memcmp(d, iw, 48) != 0) {
+            memcpy(d, iw, 48);
+            ch = 1;
+            *dirty |= GXD_CLIP;
+            *fx |= GX_RET_FX_XF;
+        }
+    }
+    if (v & GXM_TEVREG0) {
+        const u32 c = iw[12];
+        const GXColorS10 t = {(s16)(c & 0xFFu), (s16)(c >> 8 & 0xFFu), (s16)(c >> 16 & 0xFFu), (s16)(c >> 24)};
+        u8* d = st + offsetof(GxState, tev_reg[GX_TEVREG0]);
+        if (memcmp(d, &t, sizeof(t)) != 0) {
+            memcpy(d, &t, sizeof(t));
+            ch = 1;
+            *dirty |= GXD_TEV;
+        }
+    }
+    if (v & GXM_MATCOL0) {
+        const u32 c = iw[13];
+        const GXColor t = {(u8)c, (u8)(c >> 8), (u8)(c >> 16), (u8)(c >> 24)};
+        u8* d = st + offsetof(GxState, mat[0]);
+        if (memcmp(d, &t, sizeof(t)) != 0) {
+            memcpy(d, &t, sizeof(t));
+            ch = 1;
+            *dirty |= GXD_CHAN;
+        }
+    }
+    return ch;
+}
+
+/* Words side: the pass's state and what a changed state makes (the version counters are the event's copies). */
+static void mac_state_w(const GxMacro* m, u32 p, const u32* iw) {
+    u32 dirty = 0, fx = 0;
+    if (mac_apply((u8*)&gx_split_w, m, p, iw, &dirty, &fx)) {
+        gx_split_w.version++;
+        if (fx & GX_RET_FX_XF) {
+            gx_split_w_xfv++;
+        }
+        if (fx & GX_RET_FX_VTX) {
+            s_w_vtxv++;
+        }
+        if (fx & GX_RET_FX_VDESC) {
+            gx_split_w_vdv++;
+        }
+        s_wdirty |= dirty;
+    }
+}
+
+static u32 w_macro(const u32* a) {
+    const GxMacro* m = (const GxMacro*)a[0];
+    const u32* t = (const u32*)a[1];
+    const u32* iw = a + 2;
+    const u32 total = t[0];
+    s_mac_in_w = 1;
+    for (u32 i = 1; i < total;) {
+        const u32 kind = t[i] >> 24, len = t[i] & 0xFFFFu;
+        if (kind >= MAC_ST && kind < MAC_ST + GXM_PASSES) {
+            mac_state_w(m, kind - MAC_ST, iw);
+        } else {
+            dec_one_body(t + i, kind);
+        }
+        i += len;
+    }
+    s_mac_in_w = 0;
+    return 0;
+}
+
+/* Game side: the same three states into `gx`, without marks or dirty bits; the versions of the last state event follow. */
+static void mac_state_g(const GxMacro* m, const u32* iw) {
+    for (u32 p = 0; p < GXM_PASSES; p++) {
+        u32 dirty = 0, fx = 0;
+        if (mac_apply((u8*)&gx, m, p, iw, &dirty, &fx)) {
+            gx.version++;
+            if (fx & GX_RET_FX_XF) {
+                gx_xf_version++;
+            }
+            if (fx & GX_RET_FX_VTX) {
+                gx_vtx_version++;
+            }
+            if (fx & GX_RET_FX_VDESC) {
+                gx_vdesc_ver++;
+            }
+        }
+    }
+    s_m_ver = gx.version;
+    s_m_xfv = gx_xf_version;
+    s_m_vtxv = gx_vtx_version;
+    s_m_vdv = gx_vdesc_ver;
+}
+
+static int mac_ok_now(void) {
+    return gx_macro_enabled() && gx_split_game() && gx_set_mode.w == 0 && !gx_dl_recording() && !gx_bbox_active;
+}
+
+static void mac_pool_reset(void) {
+    if (gx_split_thr) {
+        publish();
+        wait_pos(s_wr); /* every event that names a template is decoded */
+    }
+    for (u32 i = 0; i < s_mac_nreg; i++) {
+        s_mac_reg[i]->tmpl = NULL;
+        s_mac_reg[i]->loop = 0;
+    }
+    s_tp_used = 0;
+    s_mac_st.reset++;
+}
+
+static void mac_counters(u32* c) {
+    c[0] = s_st.syncs;
+    c[1] = s_st.refs;
+    c[2] = s_st.big;
+    c[3] = s_st.direct;
+    c[4] = s_st.fences;
+}
+
+int gx_macro_play(GxMacro* m, const GxMacroIn* in) {
+    if (m->loop != s_mac_loop || m->tmpl == NULL || !mac_ok_now()) {
+        return 0;
+    }
+    u32 iw[14];
+    memcpy(iw, in->mtx, 48);
+    iw[12] = mac_pack(in->tev);
+    iw[13] = mac_pack(in->mat);
+    gx_batch_flush(); /* the open batch ends here, as the first list call of the old way would end it */
+    u32* a = gx_split_call_open(w_macro, MAC_ARGS, 0);
+    if (a == NULL) {
+        return 0;
+    }
+    a[0] = (u32)m;
+    a[1] = (u32)m->tmpl;
+    memcpy(a + 2, iw, sizeof(iw));
+    gx_split_call_close(MAC_ARGS);
+    mac_state_g(m, iw);
+    if (gx_split_mode == 3) {
+        dec_check(0); /* inline: the words side holds what the game side holds */
+    }
+    s_mac_st.plays++;
+    return 1;
+}
+
+int gx_macro_rec_begin(GxMacro* m) {
+    if (m->rej == s_mac_loop || m->baked == 2 || !mac_ok_now()) {
+        return 0;
+    }
+    gx_pipe_reset();
+    if (gx_prim_is_open()) {
+        gx_end_open_primitive(__builtin_return_address(0));
+    }
+    gx_batch_flush();
+    if (m->baked == 0) {
+        if (!m->registered) {
+            if (s_mac_nreg == MAC_REG_MAX) {
+                m->baked = 2;
+                return 0;
+            }
+            s_mac_reg[s_mac_nreg++] = m;
+            m->registered = 1;
+        }
+        if (s_mac_arena == NULL) {
+            s_mac_arena = gx_ret_arena_new();
+        }
+        m->baked = 1;
+        for (u32 p = 0; p < GXM_PASSES; p++) {
+            if (m->pass[p].state != NULL) {
+                m->bk[p] = gx_ret_bake_state(s_mac_arena, m->pass[p].state, m->arg, 0);
+                if (m->bk[p] == NULL) {
+                    m->baked = 2; /* refused (state the calls read but do not write), or no room */
+                    s_mac_st.nobake++;
+                    PLOG_W("gxmacro: the bake of pass %lu was refused: this macro draws the old way", (unsigned long)p);
+                    break;
+                }
+            }
+        }
+    }
+    if (m->baked != 1) {
+        return 0;
+    }
+    gx_batch_flush(); /* (a bake flushes too) */
+    if (s_pcls != NULL) {
+        state_event(0); /* the earlier item's classes, before the recording starts */
+    }
+    s_rec = m;
+    s_rec_start = s_wr;
+    for (u32 p = 0; p < GXM_PASSES; p++) {
+        s_rec_mark[p] = s_wr;
+    }
+    mac_counters(s_rec_cnt);
+    return 1;
+}
+
+void gx_macro_pass(GxMacro* m, int p) {
+    if (s_rec == m && (u32)p < GXM_PASSES) {
+        s_rec_mark[p] = s_wr;
+    }
+}
+
+/* The template of the entries [start, end): the state events become pass markers, the draw events are copied (flags
+ * cleared); out == NULL counts only. Returns the words (0: not a template: an event kind or a state event a replay
+ * cannot take). */
+static u32 mac_build(u32* out, u32 start, u32 end, const u32* marks) {
+    int has_st[GXM_PASSES] = {0}, done[GXM_PASSES] = {0};
+    for (u32 pos = start; pos != end;) {
+        const u32* e = s_ring + (pos & s_mask);
+        const u32 kind = e[0] >> 24, len = e[0] & 0xFFFFu;
+        if (kind == EV_WRAP) {
+            pos += s_cap - (pos & s_mask);
+            continue;
+        }
+        if (kind == EV_STATE) {
+            u32 q = 0;
+            while (q + 1 < GXM_PASSES && (s32)(pos - marks[q + 1]) >= 0) {
+                q++;
+            }
+            has_st[q] = 1;
+        }
+        pos += len;
+    }
+    u32 n = 1;
+    u32 nextp = 0;
+#define MAC_EMIT_ST(p)                     \
+    do {                                   \
+        if (out != NULL) {                 \
+            out[n] = HDR(MAC_ST + (p), 2); \
+            out[n + 1] = 0;                \
+        }                                  \
+        n += 2;                            \
+        done[p] = 1;                       \
+    } while (0)
+    for (u32 pos = start; pos != end;) {
+        const u32* e = s_ring + (pos & s_mask);
+        const u32 kind = e[0] >> 24, len = e[0] & 0xFFFFu;
+        if (kind == EV_WRAP) {
+            pos += s_cap - (pos & s_mask);
+            continue;
+        }
+        u32 q = 0;
+        while (q + 1 < GXM_PASSES && (s32)(pos - marks[q + 1]) >= 0) {
+            q++;
+        }
+        for (; nextp < q; nextp++) { /* the passes before this one: their markers stand before its entries */
+            if (!done[nextp]) {
+                MAC_EMIT_ST(nextp);
+            }
+        }
+        if (kind == EV_STATE) {
+            if (e[7] != 0) {
+                return 0; /* nmap classes ride on it */
+            }
+            if (!done[q]) {
+                MAC_EMIT_ST(q);
+            }
+        } else if (kind == EV_CALL || kind == EV_CALLNS || kind == EV_VERTS) {
+            if (!has_st[q] && !done[q]) {
+                MAC_EMIT_ST(q);
+            }
+            if (out != NULL) {
+                memcpy(out + n, e, len * 4u);
+                out[n] &= ~(0xFFu << 16);
+            }
+            n += len;
+        } else {
+            return 0;
+        }
+        pos += len;
+    }
+    for (u32 p = 0; p < GXM_PASSES; p++) {
+        if (!done[p]) {
+            MAC_EMIT_ST(p);
+        }
+    }
+#undef MAC_EMIT_ST
+    if (out != NULL) {
+        out[0] = n;
+    }
+    return n;
+}
+
+void gx_macro_rec_end(GxMacro* m) {
+    if (s_rec != m) {
+        return;
+    }
+    s_rec = NULL;
+    m->loop = 0;
+    s_mac_st.recs++;
+    u32 c[5];
+    mac_counters(c);
+    if (memcmp(c, s_rec_cnt, sizeof(c)) != 0 || s_wr - s_rec_start > s_cap / 2u) {
+        s_mac_st.rej++;
+        m->rej = s_mac_loop; /* a sync, by-reference or direct-route event is in it */
+        return;
+    }
+    const u32 words = mac_build(NULL, s_rec_start, s_wr, s_rec_mark);
+    if (words == 0 || words > MAC_POOL_W / 2u) {
+        s_mac_st.rej++;
+        m->rej = s_mac_loop;
+        return;
+    }
+    if (s_tp == NULL) {
+        s_tp = (u32*)memalign(8, MAC_POOL_W * 4u);
+        if (s_tp == NULL) {
+            s_mac_on = 0;
+            return;
+        }
+    }
+    if (s_tp_used + words > MAC_POOL_W) {
+        mac_pool_reset();
+    }
+    u32* t = s_tp + s_tp_used;
+    mac_build(t, s_rec_start, s_wr, s_rec_mark);
+    if (m->tmpl != NULL && m->tmpl[0] == words && memcmp(m->tmpl, t, words * 4u) == 0) {
+        s_mac_st.same++; /* the template in force is this one: no new pool words */
+    } else {
+        m->tmpl = t;
+        s_tp_used += (words + 1u) & ~1u;
+        s_mac_st.newt++;
+    }
+    m->loop = s_mac_loop;
+}
+
 void gx_split_copy_tex(void* dest, GXBool clear) {
     state_event(1);
     u32* e = ring_reserve(4);
@@ -1289,6 +1679,14 @@ void gx_split_log(u32 frames) {
            (unsigned long)(s_st.ev[EV_CALLNS] / f), (unsigned long)(s_st.ev[EV_VERTS] / f),
            (unsigned long)(s_st.bytes[EV_VERTS] / f / 1024u), (unsigned long)(s_st.spw * 4u / f / 1024u),
            (unsigned long)(s_st.direct / f), (unsigned long)s_st.clslate);
+    if (s_mac_on > 0) {
+        PLOG_I("gxmacro per frame: plays %lu, recordings %lu (same template %lu, new %lu, refused %lu), pool resets %lu, bakes "
+               "refused %lu (totals: plays %lu)",
+               (unsigned long)(s_mac_st.plays / f), (unsigned long)(s_mac_st.recs / f), (unsigned long)(s_mac_st.same / f),
+               (unsigned long)(s_mac_st.newt / f), (unsigned long)(s_mac_st.rej / f), (unsigned long)s_mac_st.reset,
+               (unsigned long)s_mac_st.nobake, (unsigned long)s_mac_st.plays);
+        s_mac_st.plays = s_mac_st.recs = s_mac_st.same = s_mac_st.newt = s_mac_st.rej = 0;
+    }
     if (gx_split_thr) {
         PLOG_I("gxsplit S6 per frame: sync events %lu, fences %lu (sync %lu drawdone %lu readback %lu release %lu full %lu "
                "verify %lu in the window), ring-full waits %lu, sleeps %lu (%lu us), by reference %lu | gxback: %lu events, "

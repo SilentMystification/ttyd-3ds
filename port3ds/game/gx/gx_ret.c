@@ -33,7 +33,7 @@ int gx_nmapfast;
 _Static_assert(sizeof(GxState) % 4 == 0, "GxState in words");
 _Static_assert(sizeof(GxState) / 4 < 65536, "delta word index in 16 bits");
 
-enum { FX_VTX = 1, FX_XF = 2, FX_VDESC = 4 };
+enum { FX_VTX = GX_RET_FX_VTX, FX_XF = GX_RET_FX_XF, FX_VDESC = GX_RET_FX_VDESC };
 struct GxRetState {
     u32 nw;    /* delta words */
     u32 ctx;   /* 1: it writes a word of the class context (gx_ret_ctx) */
@@ -324,6 +324,13 @@ int gx_ret_why_not(void) {
 }
 
 static void ret_mark(uint32_t w) { gx_mark_word(w); } /* gxsplit: the words the delta changed */
+
+const uint32_t* gx_ret_state_delta(const GxRetState* s, uint32_t* nw, uint32_t* dirty, uint32_t* fx) {
+    *nw = s->nw;
+    *dirty = s->dirty;
+    *fx = s->fx;
+    return s->d;
+}
 
 void gx_ret_apply(const GxRetState* s) {
     if (gx_prim_is_open()) {

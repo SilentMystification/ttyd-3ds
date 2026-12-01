@@ -41,6 +41,8 @@ enum {
 };
 
 enum { GX_RET_EX_LIGHTS = 1u << 0 }; /* bake_state: leave the light objects out of the delta */
+/* the version counters a delta's calls bump (gx_ret_state_delta's fx) */
+enum { GX_RET_FX_VTX = 1, GX_RET_FX_XF = 2, GX_RET_FX_VDESC = 4 };
 
 /* Class records per item (stage 1b): a few (context, konst colour 0) -> record entries; zeroed storage is empty. */
 typedef struct {
@@ -66,6 +68,9 @@ int gx_ret_bake_mesh(GxRetArena* a, GxRetMesh* m, const void* const* lists, cons
 /* Per item: GX_RET_R_NONE when the native path may run now, else the reason (count it with gx_ret_count). */
 int gx_ret_why_not(void);
 void gx_ret_apply(const GxRetState* s);
+/* The delta's words (gx_ret_delta.h layout: nw words), the dirty classes and GX_RET_FX_* bumps it makes when it changes a word
+ * (gxsplit's gx macro applies it to both sides' state itself). */
+const uint32_t* gx_ret_state_delta(const GxRetState* s, uint32_t* nw, uint32_t* dirty, uint32_t* fx);
 void gx_ret_draw_mesh(GxRetMesh* m);
 void gx_ret_count(int reason); /* GX_RET_R_NONE: drawn native */
 

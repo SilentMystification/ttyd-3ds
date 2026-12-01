@@ -274,7 +274,7 @@ class NextManifestTests(unittest.TestCase):
     def test_pause_scene_enters_after_the_console_warp(self):
         ns = [s for s in self.steps if s["id"].startswith("NS.pause_hw.")]
         self.assertEqual(len(ns), 2)
-        self.assertIn("padscript=wait*900,start*3", ns[0]["switches"])
+        self.assertIn("padscript=wait*100,start*3", ns[0]["switches"])
 
 
 class VerdictAndRecoveryTests(unittest.TestCase):

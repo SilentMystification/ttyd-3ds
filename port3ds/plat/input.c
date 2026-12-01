@@ -52,8 +52,11 @@ static uint32_t key_of(const char* name, int16_t* cx, int16_t* cy) {
     return 0;
 }
 
+static int s_script_wait; /* switch warprel: the script waits for plat_input_script_start() */
+
 static void script_load(void) {
     s_script_loaded = 1;
+    s_script_wait = plat_switch_has("warprel");
     static char text[4096];
     if (!plat_switch_value("padscript", text, sizeof(text))) {
         return;
@@ -264,7 +267,9 @@ void plat_input_scan(PlatInput* out) {
 static uint32_t s_prev_held; /* last effective key state, for press edges */
 static uint32_t s_block;     /* keys held when a menu closed: hidden from the game until released */
 
-static int script_active(void) { return s_step < s_steps; }
+void plat_input_script_start(void) { s_script_wait = 0; }
+
+static int script_active(void) { return s_step < s_steps && !s_script_wait; }
 
 /* The effective key state: the script's while one runs, else the hardware's. */
 static uint32_t effective_held(uint32_t hw) { return script_active() ? s_script[s_step].keys : hw; }

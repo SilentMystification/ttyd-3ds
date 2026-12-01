@@ -1325,3 +1325,29 @@ static inline s32 logoStoryAlpha(void) {
     return alpha;
 }
 #endif
+
+#ifdef TARGET_PORT
+/**
+ * Port test hook (the map= direct boot, port3ds/game/vi.c): moves the logo sequence past the story screen and the
+ * three timed logos to the state that waits for the sound groups, and answers the "skip the opening" input, so
+ * the title follows as soon as the sound groups are loaded. Does nothing before the video mode is set.
+ * Returns TRUE once the sequence is at or past that state.
+ */
+BOOL port_logoSkip(SequenceWork* work) {
+#if VERSION <= VERSION_JP
+    const s32 first = 2, wait = 9;
+#else
+    const s32 first = 4, wait = 17;
+#endif
+    if (work->state < first) {
+        return FALSE;
+    }
+    wp->skipStory = TRUE;
+    if (work->state < wait) {
+        work->state = wait;
+    } else if (work->state == wait + 2) {
+        seqSetSeq(SEQ_TITLE, NULL, NULL); // the title's own 500 ms fade to white is not waited for
+    }
+    return TRUE;
+}
+#endif

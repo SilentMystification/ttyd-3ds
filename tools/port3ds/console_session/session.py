@@ -93,7 +93,10 @@ def is_hazard_switches(text):
 
 def baseline_runs(step, doc, settle, windows):
     """A baseline step -> its run steps (one per scene and config; "D#2" is a repeat of D). Step fields "settle" and
-    "windows" override the command line's; "extra" adds switch words to every run."""
+    "windows" override the command line's; "extra" adds switch words to every run. A scene with a map= switch is
+    measured relative to the warp when the step or the manifest has "after_warp": N (frames between the log's
+    `warp: ... at game frame W` and the first counted window's start); the run ends N/60 + 1 + windows window lines
+    after the warp line, whatever W is. Without "after_warp": the absolute frames from settle."""
     settle, windows = step.get("settle", settle), step.get("windows", windows)
     scenes = expand(step["scenes"], doc["vars"]).split(",")
     first = hw_baseline.aligned_settle(settle, hw_baseline.WINDOW)
@@ -106,6 +109,10 @@ def baseline_runs(step, doc, settle, windows):
         for raw in step["configs"]:
             cfg, _, rep = raw.partition("#")
             cfg = by_lower.get(cfg.lower(), cfg)
+            after = step.get("after_warp", doc.get("after_warp"))
+            rel = after is not None and "map=" in scene_sw[scene]
+            until = (rf"warp: \S+ [^\n]*at game frame \d+(?:[\s\S]*?gxthread \d frame \d+:)"
+                     rf"{{{-(-after // hw_baseline.WINDOW) + 1 + windows}}}") if rel else rf"gxthread \d frame {last}:"
             sw = " ".join(w for w in (scene_sw[scene], cfg_switches(cfg, doc),
                                       expand(step.get("extra", ""), doc["vars"]),
                                       f"gxthreadstats={hw_baseline.WINDOW}", "fastboot", "livelog") if w)
@@ -113,9 +120,9 @@ def baseline_runs(step, doc, settle, windows):
             out.append({**{k: v for k, v in step.items() if k not in ("type", "scenes", "configs", "extra", "settle",
                                                                         "windows")},
                         "id": sid, "type": "run", "kind": "baseline", "switches": sw,
-                        "until": rf"gxthread \d frame {last}:", "timeout_s": step.get("timeout_s", 300),
+                        "until": until, "timeout_s": step.get("timeout_s", 300),
                         "meta": {"group": step["id"], "scene": scene, "config": cfg, "repeat": int(rep or 1),
-                                 "first": first, "windows": windows}})
+                                 "first": first, "windows": windows, **({"after_warp": after} if rel else {})}})
     return out
 
 
@@ -545,7 +552,7 @@ class Session:
                 return False, f"expected line missing: {rx}"
         if s.get("kind") == "baseline":
             m = s["meta"]
-            rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"])
+            rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"], m.get("after_warp"))
             if len(rows) < m["windows"]:
                 return False, f"only {len(rows)} of {m['windows']} windows"
         return True, ""

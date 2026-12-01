@@ -20,7 +20,7 @@ devupdate switch (docs/PORT_3DS_60FPS.md Step 2 has the exact order). For each s
      busy ms, render ms (render minus its vblank wait) per window, then the mean of the windows.
 
 Windows end at frames 61, 121, ... (every 60). A scene with a `map=` switch warps at a game frame that is NOT
-fixed: about 595 in Azahar, 770-802 on the console (builds #745, #790). The windows that count are therefore
+fixed: about 140-250 in Azahar since the direct boot (595 before it), 770-802 on the console before it (builds #745, #790). The windows that count are therefore
 the first three that START at least --after-warp frames (default 180) after the frame in the log line
 `warp: <map> (switch) at game frame N`. (Until 2026-11-30 the windows were the fixed frames 781/841/901: on
 the console those were the boot screens before the warp, about 31 draws a frame, and every console number

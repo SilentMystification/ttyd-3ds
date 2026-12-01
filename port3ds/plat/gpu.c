@@ -2729,7 +2729,7 @@ static void copy_to_texture(u16 x, u16 y, u16 w, u16 h, u32 handle, u32 dst_w, u
     copy_pass(slot->target, slot->tex.width, slot->tex.height, 0, x, y, w, h, dst_w, dst_h);
 }
 
-static void take_shot(void);
+static void take_shot(const Record* r);
 static u32 s_shot_due;
 static void capture_efb(const Record* r, const char* path);
 static char s_named_path[48];
@@ -8240,7 +8240,7 @@ ns_done:
         ns_log();
     }
     if (r->present && s_shots_every) {
-        take_shot();
+        take_shot(r);
         if (s_shot_due) {
             char path[48];
             snprintf(path, sizeof(path), "shots/%05lu.ppm", (unsigned long)s_shot_due);
@@ -8494,9 +8494,24 @@ uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y) {
 
 /* Decides at each present whether this frame is captured; the capture
  * itself copies the EFB right after the frame is submitted, behind its commands. */
-static void take_shot(void) {
+static int s_shot_rel;         /* switch warprel: shot numbers and shotfrom count game frames after the map= warp */
+static u32 s_shot_base;        /* the game frame (s_frame_counter) of the warp, 0 before it */
+
+/* The map= warp has begun (game/vi.c, game thread): with `warprel`, a shot's number is its game frame minus this one. */
+void plat_gpu_shot_warp(void) {
+    __atomic_store_n(&s_shot_base, s_frame_counter, __ATOMIC_RELEASE);
+}
+
+static void take_shot(const Record* r) {
     static u32 frame;
     frame++;
+    if (s_shot_rel) { /* the record's game frame, not the render thread's count of presents: the warp is a game-thread event */
+        u32 base = __atomic_load_n(&s_shot_base, __ATOMIC_ACQUIRE);
+        if (base == 0 || r->frame <= base) {
+            return;
+        }
+        frame = r->frame - base;
+    }
     if (frame < s_shots_from || frame % s_shots_every != 0 || s_shots_left == 0) {
         return;
     }
@@ -8970,6 +8985,7 @@ void plat_gpu_init(void) {
     s_shots_every = (u32)plat_switch_int("shots", 0);
     s_shots_left = (u32)plat_switch_int("shotmax", 200);
     s_depth_shots = plat_switch_has("gxdepthshot");
+    s_shot_rel = plat_switch_has("warprel");
     s_shots_from = (u32)plat_switch_int("shotfrom", 0); /* first presented frame a shot may be (shots=1: consecutive frames) */
     char dumpcopy[32];
     if (s_shots_every || plat_switch_value("gxdumpcopy", dumpcopy, sizeof(dumpcopy))) { /* its shots go there too */

@@ -41,7 +41,17 @@
 /* The EFB target is TARGET_H rows (switch efb608: 608, else 1024), sampled as a texture through a VIEW_H = 1024 row view
  * at the colour buffer's address (the PICA samples only power-of-two sizes). Viewport pixel y of the target is memory
  * row TARGET_H - 1 - y, so texel v = (y + VIEW_V0) / VIEW_H with VIEW_V0 = VIEW_H - TARGET_H. */
-#define TARGET_W 512
+/* Switch efbnative (temporary A/B, docs/PORT_3DS_SWITCHES.md): 0 the GC resolution above; 1 the EFB is rendered at half
+ * size on both axes (304x240 for TTYD, one top-screen pixel per EFB pixel); 2 at full width and half height (608x240).
+ * Every size below is the scaled one; efb_to_target_rect scales the game's EFB coordinates (s_nk_x for x, s_nk_y for y),
+ * so viewport, scissor, copy source rectangles and peeks need no other change. Copy targets keep the game's size: the
+ * copy quad samples the smaller EFB with the linear filter. */
+static int s_efbnative;
+static float s_nk_x = 1.0f, s_nk_y = 1.0f;
+static int s_target_w = 512;
+static int s_view_h = 1024;
+static int s_region_w = 480;
+#define TARGET_W s_target_w
 static int s_target_h = 1024;
 static int s_region_h = 800;  /* the part shown, rotated: 800 (the picture centred) or 608 (it fills the target) */
 static int s_efb_xoff = 96;   /* (REGION_H - 608) / 2: TTYD's 608-wide EFB centred */
@@ -55,15 +65,16 @@ static int s_efb608;          /* switch efb608 */
 static int s_efbpack;
 static int s_vtable; /* switch vramtable: the fixed VRAM table (memplace.c); implies efbpack=2 */
 static PlatVramFixed s_vfixed; /* what efb_pack_create took, for the table */
-#define EFB_WIN_Y0 88  /* (96 - 1) rounded down to 8 */
-#define EFB_WIN_Y1 712 /* (96 + 608 + 1) rounded up to 8 */
+static int s_win_y0 = 88, s_win_y1 = 712; /* (96 - 1) rounded down to 8, (96 + 608 + 1) rounded up to 8 (scaled by efbnative) */
+#define EFB_WIN_Y0 s_win_y0
+#define EFB_WIN_Y1 s_win_y1
 static int s_clip_y0 = 0, s_clip_y1 = 800; /* viewport rows the scissor clamps to: the allocated rows */
 static u32 s_win_m0 = 0, s_win_rows = 1024; /* allocated memory rows of the EFB target: [m0, m0 + rows) */
 static int s_depth24;                        /* the depth buffer is D24 (3 bytes a pixel), else D24S8 */
 #define TARGET_H s_target_h
-#define VIEW_H 1024
+#define VIEW_H s_view_h
 #define VIEW_V0 (VIEW_H - s_target_h)
-#define REGION_W 480  /* the part shown: twice the top screen, rotated */
+#define REGION_W s_region_w /* the part shown: twice the top screen, rotated (efbnative: scaled) */
 #define REGION_H s_region_h
 #define EFB_X_OFFSET s_efb_xoff
 #define MAX_TEX 4096
@@ -386,7 +397,11 @@ static int s_depth_shots; /* switch gxdepthshot: every shot also saves the depth
  * the top screen (target x runs down the screen from the bottom edge... );
  * modes 1-3 rotate further. Default from the gputest screenshots. */
 static void efb_to_target_rect(float x, float y, float w, float h, float* tx, float* ty, float* tw, float* th) {
-    float ex = x + EFB_X_OFFSET;
+    /* efbnative: the game's EFB coordinates scaled into the smaller target (s_nk_x, s_nk_y are 1.0f otherwise) */
+    float ex = (x + EFB_X_OFFSET) * s_nk_x;
+    w *= s_nk_x;
+    y *= s_nk_y;
+    h *= s_nk_y;
     switch (s_rot) {
     case 1:
         *tx = y;
@@ -2535,9 +2550,9 @@ static void apply_state(const PlatGpuState* st) {
 static void draw_rect_quad(Record* r, u16 x, u16 y, u16 w, u16 h, u32 rgba, u32 depth24, int color, int depth) {
     /* A clear: a screen quad at the clear depth with every test off. */
     (void)r;
-    if (s_efbpack && x + w > s_clip_y1 - EFB_X_OFFSET) {
+    if (s_efbpack && x + w > (int)((float)s_clip_y1 / s_nk_x) - EFB_X_OFFSET) {
         /* efbpack: the clear runs without a scissor; it stays in the allocated rows (EFB x < 616) */
-        int wmax = s_clip_y1 - EFB_X_OFFSET - x;
+        int wmax = (int)((float)s_clip_y1 / s_nk_x) - EFB_X_OFFSET - x;
         if (wmax <= 0) {
             return;
         }
@@ -2852,8 +2867,9 @@ static void present_to(C3D_RenderTarget* screen, int cap) {
     if (s_efbpack) {
         /* the same quad and texel coordinates as efbpack=0, written only over the picture (screen rows 48..351
          * show EFB rows 96..703); the bars stay as the screen target was cleared (black, as the EFB's bar rows) */
-        C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, (u32)(REGION_H - EFB_X_OFFSET - 608) / 2, 240,
-                       (u32)(REGION_H - EFB_X_OFFSET) / 2);
+        const float fr = 400.0f / (float)REGION_H; /* target rows -> screen rows */
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, (u32)(((float)REGION_H - (EFB_X_OFFSET + 608) * s_nk_x) * fr), 240,
+                       (u32)(((float)REGION_H - EFB_X_OFFSET * s_nk_x) * fr));
     } else {
         C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     }
@@ -2868,7 +2884,7 @@ static void present_to(C3D_RenderTarget* screen, int cap) {
     const float u1 = (float)REGION_W / TARGET_W, v1 = (float)(REGION_H + VIEW_V0) / VIEW_H, v0 = (float)VIEW_V0 / VIEW_H;
     /* with efb608 the picture covers the middle REGION_H / 2 of the 400 screen columns; the screen targets are cleared to
      * black once at their creation and the quad never draws the bars */
-    const float k = (float)REGION_H / 800.0f;
+    const float k = (float)REGION_H / (800.0f * s_nk_x);
     const float c[4][4] = {{-1, -k, 0, v1}, {1, -k, u1, v1}, {-1, k, 0, v0}, {1, k, u1, v0}};
     C3D_ImmDrawBegin(GPU_TRIANGLE_STRIP);
     for (int i = 0; i < 4; i++) {
@@ -9178,8 +9194,22 @@ void plat_gpu_init(void) {
     s_merge = plat_switch_int("gxmerge", 1) != 0;
     s_copy_full = plat_switch_int("copyfull", 1) != 0;
     s_efb608 = plat_switch_int("efb608", 0) != 0;
-    s_target_h = s_efb608 ? 608 : 1024;
-    s_region_h = s_efb608 ? 608 : 800;
+    s_efbnative = plat_switch_int("efbnative", 0);
+    if (s_efbnative < 0 || s_efbnative > 2 || (s_efbnative && s_efb608)) {
+        if (s_efbnative) {
+            PLOG_W("efbnative=%d: off (efb608 is set)", s_efbnative);
+        }
+        s_efbnative = 0;
+    }
+    s_nk_x = s_efbnative == 1 ? 0.5f : 1.0f; /* EFB x, the target's rows */
+    s_nk_y = s_efbnative ? 0.5f : 1.0f;      /* EFB y, the target's columns */
+    s_target_w = (int)(512 * s_nk_y);
+    s_region_w = (int)(480 * s_nk_y);
+    s_view_h = s_efb608 ? 1024 : (int)(1024 * s_nk_x);
+    s_win_y0 = (int)((96 * s_nk_x - 1) / 8) * 8;
+    s_win_y1 = ((int)(704 * s_nk_x + 1 + 7) / 8) * 8;
+    s_target_h = s_efb608 ? 608 : (int)(1024 * s_nk_x);
+    s_region_h = s_efb608 ? 608 : (int)(800 * s_nk_x);
     s_efb_xoff = s_efb608 ? 0 : 96;
     s_clip_y1 = s_region_h;
     s_efbpack = s_efb608 ? 0 : plat_switch_int("efbpack", 0);
@@ -9249,7 +9279,7 @@ void plat_gpu_init(void) {
     s_efb_tex.param = GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
                       GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
     StereoInit si = {s_efb, s_screen, &s_attr, 0, 0, SCREEN_TRANSFER_FLAGS, efb_point, TARGET_H, REGION_H,
-                     (int)s_win_m0, (int)s_win_rows, s_depth24};
+                     (int)s_win_m0, (int)s_win_rows, s_depth24, TARGET_W, VIEW_H, REGION_W};
 
     s_dvlb = DVLB_ParseFile((u32*)gx_shbin, gx_shbin_size);
     shaderProgramInit(&s_prog);

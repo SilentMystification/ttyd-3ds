@@ -172,7 +172,9 @@ static int read_file(const char* path, int* exists) {
             bad++;
             continue;
         }
-        snprintf(tmp[n].key, sizeof(tmp[n].key), "%s", line);
+        size_t klen = (size_t)(eq - line); /* below KEY_LEN: checked above */
+        memcpy(tmp[n].key, line, klen);
+        tmp[n].key[klen] = '\0';
         tmp[n].value = (int)v;
         n++;
     }

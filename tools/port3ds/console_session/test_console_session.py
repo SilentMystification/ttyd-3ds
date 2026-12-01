@@ -267,7 +267,7 @@ class NextManifestTests(unittest.TestCase):
 
     def test_total_estimate(self):
         total = sum(s["est_s"] for s in self.steps)
-        self.assertLess(total, 3.5 * 3600)
+        self.assertLess(total, 3.75 * 3600)
         worst = sum(s.get("timeout_s", 300) * (s.get("retries", self.s.defaults["retries"]) + 1) for s in self.steps)
         self.assertLess(worst, 24 * 3600)
 

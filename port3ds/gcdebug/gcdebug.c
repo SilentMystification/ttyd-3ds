@@ -176,6 +176,8 @@ void gcdbg_srand(unsigned int seed) { s_rand_next = seed; }
 
 u32 tst_rand_state(void) { return s_rand_next; }
 
+void tst_srand(u32 seed) { s_rand_next = seed; }
+
 /* main memory, cached or uncached (24 MB) */
 int tst_is_ptr(u32 v) { return (v >= 0x80000000u && v < 0x81800000u) || (v >= 0xC0000000u && v < 0xC1800000u); }
 
@@ -541,6 +543,7 @@ static void warp_switch(void) {
     }
     if (seqGetSeq() == SEQ_TITLE || (seqGetSeq() == SEQ_GAME && strcmp(gp->currentMapName, map) != 0)) {
         warp_new_game(tst_sw_int("story", 0), tst_sw_int("party", 1));
+        tst_seed_apply();
         tst_log("warp: %s %s (switch) at game frame %lu", map, bero, (unsigned long)s_frames);
         seqSetSeq(SEQ_MAP_CHANGE, map, bero[0] ? bero : NULL);
         state = 2;

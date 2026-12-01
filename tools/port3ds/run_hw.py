@@ -66,6 +66,8 @@ def main():
         sw.append("fastboot")  # presses A through the boot screens
     if not any(w.startswith("resmode=") for w in sw):
         sw.append("resmode=0")  # tests run GC Native unless they name a resolution mode (options.txt never decides)
+    if not any(w.startswith("seed=") for w in sw):
+        sw.append("seed=1")  # fixed RNG seed: the map starts from the same RNG state in every run
     if "nolivelog" in sw:
         sw.remove("nolivelog")
     elif "livelog" not in sw:

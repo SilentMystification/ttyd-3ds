@@ -298,6 +298,7 @@ objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained
 
 | Switch | Read at | Does |
 |---|---|---|
+| `seed=N` | test_mode.c `tst_seed_apply` (boot, `map=` warp in vi.c / gcdebug.c, `battle=` start in test_gallery.c) | seeds the game's RNG (MSL `srand`) at boot and again at each direct start, so the map starts from the same RNG state whatever the boot's frame count; `determ` implies `seed=1`. Logs `seed: N (boot and warp)`. Without it nothing changes. KEEP (test switch, not a user option). Test tools add `seed=1` to every run that names no seed (run_azahar.py, run_hw.py, hw_baseline.py, console_session/session.py; determ_ab, gx_perf_ab, region_smoke go through run_azahar.py) |
 | `map`, `story`, `party`, `warpingame`, `storyjump` | vi.c:234, 219, 219, 258, 177; test_mode.c:369 | warp and story set-up |
 | `fastboot` | vi.c:200 | mash through title cards |
 | `sweep` | vi.c:285 | map sweep (`map_sweep.py`) |

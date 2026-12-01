@@ -18,6 +18,7 @@ int tst_sw_int(const char* key, int fallback);
 int tst_sw_value(const char* key, char* out, int n);
 void tst_log(const char* fmt, ...);
 u32 tst_rand_state(void);
+void tst_srand(u32 seed);
 /* 1 if v is an address in this build's game memory (event GWs can hold
  * pointers, which differ between builds: gwdump writes them as P). */
 int tst_is_ptr(u32 v);
@@ -33,6 +34,10 @@ void tst_plat_shot(u32 frame);
 /* ---- the shared core (test_mode.c) ---- */
 /* 1 when the switch determ is on: game time comes from the game frame count. */
 int tst_determ(void);
+/* Switch seed=N (determ implies seed=1): seeds the game's RNG with N. Called at boot and again at each
+ * direct start (warp, battle=), so the start state does not depend on the boot's frame count. No-op
+ * without the switch. */
+void tst_seed_apply(void);
 /* One retrace in OS ticks: 1/60 s, or 1/50 s for a PAL TV format. */
 OSTime tst_retrace_ticks(void);
 /* The game's OSGetTime in determ mode: a fixed date plus one retrace per

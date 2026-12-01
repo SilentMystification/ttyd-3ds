@@ -40,6 +40,8 @@ extern DVDEntry* dvdq;
 static int s_init;
 static int s_determ;
 static int s_gwdump;
+static int s_seed_on;
+static u32 s_seed;
 static u32 s_gwdump_from, s_gwdump_to;
 
 static void tst_init(void) {
@@ -51,8 +53,29 @@ static void tst_init(void) {
     s_gwdump_from = (u32)tst_sw_int("gwdumpfrom", 0);
     s_gwdump_to = (u32)tst_sw_int("gwdumpto", 0);
     s_init = 1;
+    {
+        char text[16];
+        if (tst_sw_value("seed", text, sizeof(text)) && text[0] != '\0') {
+            s_seed_on = 1;
+            s_seed = (u32)tst_sw_int("seed", 0);
+        } else if (s_determ) {
+            s_seed_on = 1;
+            s_seed = 1;
+        }
+        if (s_seed_on) {
+            tst_srand(s_seed);
+            tst_log("seed: %lu (boot and warp)", (unsigned long)s_seed);
+        }
+    }
     if (s_determ) {
         tst_log("determ: on, %lu ticks per retrace", (unsigned long)tst_retrace_ticks());
+    }
+}
+
+void tst_seed_apply(void) {
+    tst_init();
+    if (s_seed_on) {
+        tst_srand(s_seed);
     }
 }
 

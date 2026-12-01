@@ -441,6 +441,7 @@ void plat_devupdate_init(void) {
     cfg.log = log_line;
     cfg.files_dir = "queue"; /* sdmc:/3ds/ttyd/queue: uploaded padfiles, queue.txt, results.txt, out/ */
     cfg.files_ro_dir = "sdmc:/3ds/ttyd"; /* read-only over the PC ("files get @/latest.log"): the game's latest.log and previous.log */
+    cfg.virtual_read = plat_log_virtual_read; /* latest.log from the RAM log buffer unless it is on the card (logsd) */
     cfg.store = &s_store;
     cfg.on_set = on_set;
     int32_t rc = devupdate_start(&cfg);

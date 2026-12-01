@@ -132,6 +132,7 @@ void plat_options_save(void);
  * log, update server, supervisor heartbeat, watchdog, debug switches; plat.h plat_debug).
  * PLAT_OPT_DEBUG_*: auto (default) is on in development builds and off in tagged releases, on always, off never.
  * The switch debug=0/1 (or retail=1) wins over the setting. */
+#define PLAT_OPT_KEY_LOGSD "logsd" /* Debug tab "Log to SD card": latest.log on the card (default off; the switch logsd=0/1 wins) */
 #define PLAT_OPT_KEY_DEBUGMODE "debugmode"
 #define PLAT_OPT_DEBUG_AUTO 0
 #define PLAT_OPT_DEBUG_ON 1

@@ -17,9 +17,10 @@ extern "C" {
 #endif
 
 /* ---- Logging (plat/log.c) ----
- * Lines go to sdmc:/3ds/ttyd/latest.log, the live log (TCP 17492, with switch
- * livelog or when netloaded) and the bottom screen console. Producers only
- * format into a lock-free queue; a writer thread on core 1 does the I/O.
+ * Lines go to a RAM log buffer (served to the PC over devupdate), the live log (TCP 17492, with switch
+ * livelog or when netloaded) and the bottom screen console; to sdmc:/3ds/ttyd/latest.log only with switch logsd=1
+ * or the Debug option "Log to SD card". Producers only copy the format and its raw arguments into a lock-free
+ * queue; a writer thread on core 1 formats the text and does the I/O.
  * Every line starts with #<sequence>, so a gap shows dropped lines. */
 enum { PLAT_LOG_ERROR = 0, PLAT_LOG_WARN = 1, PLAT_LOG_INFO = 2, PLAT_LOG_DEBUG = 3 };
 void plat_log(int level, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -161,7 +162,12 @@ void plat_gpu_skip_present_wait(int on);
 /* Retrace wake latency (Debug mode, pace line): wakes of a sleeping thread, in us, per window. */
 /* The debug pipeline's own cost in one window (plat_log_cost_take, plat/log.c): lines and bytes logged, the us the
  * logging threads spent formatting them, the log writer's wakes and busy us, socket sends and bytes, SD writes, accepts. */
-typedef struct { uint32_t lines, bytes, format_us, writer_wakes, writer_us, sends, sent_bytes, sd_writes, accepts; } PlatLogCost;
+typedef struct {
+    uint32_t lines, bytes, format_us, writer_wakes, writer_us, sends, sent_bytes, sd_writes, accepts;
+    uint32_t call_time_us;    /* estimate of format_us if every line were formatted on the calling thread (every 8th line is timed) */
+    uint32_t deferred;        /* lines whose formatting moved to the writer thread */
+    uint32_t call_time_lines; /* lines formatted on the calling thread (a format the writer cannot replay) */
+} PlatLogCost;
 int plat_log_cost_take(PlatLogCost* c); /* 0 when the cost counters are off */
 typedef struct { uint32_t n, late, avg_us, max_us; } PlatWake; /* late: more than 1 ms after the vblank thread's tick */
 void plat_vblank_wake_game(uint64_t now);

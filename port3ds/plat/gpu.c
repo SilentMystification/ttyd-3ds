@@ -7383,12 +7383,15 @@ void plat_gpu_pace_vblank(u64 now) {
     s_dc_games += games;
     PlatLogCost lc;
     if (++s_dc_windows >= 4 && plat_log_cost_take(&lc)) {
-        PLOG_I("dbgcost: in %lu s: %lu log lines %lu bytes, format on game/render threads %lu us (%lu us per game frame) | "
-               "log writer wakes %lu busy %lu us, accepts %lu, sends %lu (%lu bytes), sd writes %lu",
+        PLOG_I("dbgcost: in %lu s: %lu log lines %lu bytes, format on game/render threads %lu us (%lu us per game frame, args copied only) | "
+               "log writer wakes %lu busy %lu us, accepts %lu, sends %lu (%lu bytes), sd writes %lu | "
+               "formatting at call time would be about %lu us (%lu us per game frame), %lu lines deferred, %lu formatted at call time",
                (unsigned long)s_dc_windows, (unsigned long)lc.lines, (unsigned long)lc.bytes, (unsigned long)lc.format_us,
                (unsigned long)(s_dc_games ? lc.format_us / s_dc_games : 0), (unsigned long)lc.writer_wakes,
                (unsigned long)lc.writer_us, (unsigned long)lc.accepts, (unsigned long)lc.sends,
-               (unsigned long)lc.sent_bytes, (unsigned long)lc.sd_writes);
+               (unsigned long)lc.sent_bytes, (unsigned long)lc.sd_writes, (unsigned long)lc.call_time_us,
+               (unsigned long)(s_dc_games ? lc.call_time_us / s_dc_games : 0), (unsigned long)lc.deferred,
+               (unsigned long)lc.call_time_lines);
         s_dc_windows = s_dc_games = 0;
     }
     u32 keep = s_pv.shown_through;

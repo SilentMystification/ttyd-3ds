@@ -105,6 +105,31 @@ writer is not created when `s_off` (retail, no `retailkeep=log`); the vblank pac
 the watchdog and the guard thread stay (crash handlers). The new cost counters are gated by `plat_debug()`. No
 violation found.
 
+## Log sinks (2026-12-02)
+
+Console numbers before this change: the log writer thread (core 1) was busy 1.4-3.2 s of every 4 s doing 6-8 SD writes
+(blocked in SD IPC), and the game and render threads spent 15-24 us per game frame formatting log lines. Now:
+
+| Sink | When | Notes |
+| --- | --- | --- |
+| RAM log buffer, 128 KB ring, byte count since boot | always in Debug mode (heap, not QTM; none in retail mode) | backlog for a live-log client, the file the PC reads over devupdate, the context kept at a crash |
+| live log socket (TCP 17492) | `livelog` switch, a client connected | first line `@@ livelog offset N`, then the last 32 KB, then every batch |
+| bottom console | as before | |
+| `latest.log` on the card | OFF; `logsd=1` or Debug option "Log to SD card" | one write per batch, `fsync` every 3 s; `previous.log` rotation only then |
+| crash path | always | `crash.txt` (crash library) and, when `latest.log` is off, `crashlog.txt`: the last 64 KB of the RAM log and the crash lines, written by the crashing thread with plain `open`/`write` (no allocation, no lock). Lines with a float argument still queued are written unformatted at a crash |
+
+`devupdate` serves `@/latest.log` from the RAM buffer while `logsd` is off (`DevUpdateConfig.virtual_read`, plat_log_virtual_read):
+the byte offsets are the monotonic count, so `files get @/latest.log OFFSET` and the PC's `--append` keep working; bytes the ring
+overwrote come back as one `[log: N bytes lost]` line of the same length. With `logsd=1` the real file is read as before.
+
+Deferred formatting: `plat_vlog` on the game and render threads reserves a slot, copies the format pointer and the raw
+arguments (`plat/logfmt.c`; `%s` by value) and returns; the log writer thread renders the text (one `snprintf` per
+conversion) and does the I/O. A format that is not a string literal (outside the program image), has `*`, `%n`, `%L`, `%lc`,
+`%ls`, or arguments that do not fit in a slot, is formatted at call time as before (one `log: format not deferred` line shows
+the first). The `dbgcost` line now ends with the estimate of what call-time formatting would have cost (every 8th line is
+also formatted and timed) next to the real figure, and the number of deferred and call-time lines. Host test of the
+formatter: `python3 -m unittest -q tools/port3ds/test_logfmt.py`. Not measured on hardware yet.
+
 ## The A/B
 
 `tools/port3ds/console_session/dbgcost.json`, gor_01, `vsync=0`, 2 windows, `seed=1`, the default config in every run:

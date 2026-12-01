@@ -604,6 +604,19 @@ static void a_debug(int dir) {
     }
 }
 
+static void v_logsd(char* o, int n) {
+    snprintf(o, (size_t)n, "< %s >%s", plat_opt_get(PLAT_OPT_KEY_LOGSD, 0) ? "on" : "off",
+             (plat_opt_get(PLAT_OPT_KEY_LOGSD, 0) != 0) != plat_log_sd_on() ? " (next start)" : "");
+}
+static void a_logsd(int dir) {
+    (void)dir;
+    plat_opt_set(PLAT_OPT_KEY_LOGSD, !plat_opt_get(PLAT_OPT_KEY_LOGSD, 0));
+    plat_options_save(); /* the next start reads it */
+    if (plat_switch_has("logsd")) {
+        plat_options_menu_status("Stored; the logsd switch decides now");
+    }
+}
+
 static const char* const s_level_names[] = {"error", "warn", "info", "debug"};
 static void v_loglevel(char* o, int n) { snprintf(o, (size_t)n, "< %s >", s_level_names[plat_log_level() & 3]); }
 static void a_loglevel(int dir) { plat_log_set_level((plat_log_level() + (dir < 0 ? 3 : 1)) % 4); }
@@ -724,6 +737,10 @@ static const PlatSysRow k_settings_rows[] = {
 static const PlatSysRow k_debug_rows[] = {
     {"Log level", "What latest.log and the bottom screen log keep: error, warn, info or debug.", v_loglevel,
      a_loglevel},
+    {"Log to SD card",
+     "Writes latest.log on the card (default off). The log always goes to RAM and the live log; the PC reads the RAM "
+     "log over devupdate. A crash writes crash.txt and crashlog.txt either way. Applies at the next start.",
+     v_logsd, a_logsd},
     {"HUD full stats", "The HUD's full view: frame times, heap, VRAM and QTM rows (the HUD setting 'full').", v_hudfull,
      a_hudfull},
     {"Dev server",

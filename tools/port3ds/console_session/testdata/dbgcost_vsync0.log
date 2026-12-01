@@ -1,0 +1,13 @@
+#2 TTYD 3DS v0.1.0-dev+75b144a7 build #1081 75b144a7, switches "hwb=DCC.gor_01.D-1 map=gor_01 story=30 vsync=0 fastboot livelog resmode=0 seed=1 ctrdk_from=#1081_75b144a7"
+#76 vsync0: 60 game frames in 5398 ms = 11.1 fps (avg frame 89973 us)
+#85 warp: gor_01  (switch) at game frame 105
+#91 vsync0: 60 game frames in 6552 ms = 9.1 fps (avg frame 109204 us)
+#113 vsync0: 60 game frames in 4919 ms = 12.1 fps (avg frame 81998 us)
+#119 vsync0: 60 game frames in 3522 ms = 17.0 fps (avg frame 58710 us)
+#142 vsync0: 60 game frames in 3133 ms = 19.1 fps (avg frame 52229 us)
+#148 vsync0: 60 game frames in 2603 ms = 23.0 fps (avg frame 43399 us)
+#152 vsync0: 60 game frames in 2618 ms = 22.9 fps (avg frame 43649 us)
+#157 vsync0: 60 game frames in 2668 ms = 22.4 fps (avg frame 44479 us)
+#162 vsync0: 60 game frames in 2654 ms = 22.6 fps (avg frame 44235 us)
+#183 vsync0: 60 game frames in 2652 ms = 22.6 fps (avg frame 44207 us)
+#189 vsync0: 60 game frames in 2683 ms = 22.3 fps (avg frame 44721 us)

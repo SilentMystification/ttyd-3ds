@@ -119,7 +119,8 @@ def baseline_runs(step, doc, settle, windows):
                         "id": sid, "type": "run", "kind": "baseline", "switches": sw,
                         "until": until, "timeout_s": step.get("timeout_s", 300),
                         "meta": {"group": step["id"], "scene": scene, "config": cfg, "repeat": int(rep or 1),
-                                 "first": first, "windows": windows, **({"after_warp": after} if rel else {})}})
+                                 "first": first, "windows": windows, **({"after_warp": after} if rel else {}),
+                                 **({"no_stats": True} if step.get("no_stats") else {})}})
     return out
 
 
@@ -570,7 +571,10 @@ class Session(LiveMixin):
             return self.live_verdict(s, r)
         if s.get("kind") == "baseline":
             m = s["meta"]
-            rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"], m.get("after_warp"))
+            if m.get("no_stats"):  # no gxthread lines: the windows are the vsync0 fps lines
+                rows = hw_baseline.parse_vsync0(text, r["tag"], m["windows"], m["after_warp"])
+            else:
+                rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"], m.get("after_warp"))
             if len(rows) < m["windows"]:
                 return False, f"only {len(rows)} of {m['windows']} windows"
         return True, ""

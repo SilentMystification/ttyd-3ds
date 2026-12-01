@@ -290,6 +290,7 @@ objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained
 | `evtdump`, `npctrace` | debug_dump.c:23, 93 | 0, - | running event scripts at frame N; NPC move trace |
 | `padlog` | pad.c:96 | absent | 3DS keys and GC buttons on change |
 | `loglevel`, `livelog` | log.c:178, boot.c:393 | -, absent | log level; live log over TCP |
+| `logsd` | log.c (plat_log_init) | 0 (or the Debug option "Log to SD card") | `logsd=1`: write `latest.log` on the card; 0 (default): the log lives in RAM and the live log, the PC reads the RAM log over devupdate (`files get @/latest.log`); a crash always writes `crash.txt` and, without `logsd`, `crashlog.txt` (the last 64 KB of the log). The switch wins over the option |
 | `wdog`, `crashwait` | crash.c:130, 131 | 10, 300 | watchdog limit, crash screen wait |
 | `devupdate`, `nodevupdate`, `devupdateport`, `devupdatetoken` | devupdate.c:61, 64, 92, 316 | - | update server on/off, port, token |
 | `gpuprobe`, `probe`, `probefresh`, `probesafe`, `probeselftest`, `probetimeout` | gpuprobe_mode.c:31, 96-101 | - | hardware GPU probe mode |

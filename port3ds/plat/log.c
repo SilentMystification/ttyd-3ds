@@ -13,6 +13,20 @@
  *   - Crash path: the queue is written in the crashing thread, the drain lock
  *     is kept so the writer never runs again, later lines go direct.
  * Every line starts with #<sequence>; a gap means lost lines.
+ *
+ * Sinks (docs/PORT_3DS_DEBUG_COST.md, "Log sinks"):
+ *   - the RAM log buffer (128 KB ring, a monotonic byte count since boot): always, in Debug mode. It is the backlog for
+ *     a live-log client that connects later, the file the PC reads over devupdate when latest.log is not on the card
+ *     (plat_log_virtual_read), and the context kept at a crash;
+ *   - the live log socket, when a client is connected;
+ *   - latest.log on the card: OFF unless the switch logsd=1 or the Debug option "Log to SD card" is on. The log
+ *     writer then writes one batch per wake and fsyncs every few seconds;
+ *   - crash path, always: crash.txt (the crash library), plus crashlog.txt (the last 64 KB of the RAM buffer and the
+ *     crash lines) when latest.log is not being written.
+ *
+ * The producers do not format: plat_vlog copies the raw arguments (logfmt.c, %s strings by value) and the writer
+ * thread renders the text. A format that cannot be replayed, or one that is not a string literal, is formatted at
+ * call time as before.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -28,19 +42,30 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 
+#include "logfmt.h"
+#include "plat/options.h"
 #include "plat_internal.h"
 
 #define LIVE_PORT 17492
-#define RING_BYTES 32768
+#define RING_BYTES 32768 /* the early buffer (static): the lines before plat_log_init allocates the big one */
+#define LOGBUF_BYTES (128u * 1024u) /* the RAM log buffer; a power of two */
+#define REPLAY_BYTES 32768 /* what a live-log client gets on connect */
+#define CRASH_TAIL_BYTES (64u * 1024u)
+#define SD_SYNC_SECONDS 3
 #define SLOTS 1024
 #define SLOT_TEXT 256
 #define SOC_BUFFER_BYTES 0x100000
 #define LIVE_STALL_TICKS (3ull * PLAT_TICKS_PER_SEC)
 
+/* kind 0: text holds the finished line ("#seq text\n"), len its length. kind 1 (deferred): fmt and the raw
+ * arguments (len bytes in text) wait for the writer, seq is the line's number. */
 typedef struct {
     u32 state; /* 0 free, 1 committed */
+    u32 seq;
+    const char* fmt;
     u16 len;
-    u16 pad;
+    u8 kind;
+    u8 has_float; /* the arguments hold a double: not rendered at a crash (float printing can allocate) */
     char text[SLOT_TEXT];
 } Slot;
 
@@ -51,13 +76,21 @@ static int s_level = PLAT_LOG_INFO; /* the chosen level (loglevel=, the Select m
 static int s_max = PLAT_LOG_INFO;   /* the level in force: -1 in retail mode, nothing is formatted */
 static int s_off;                   /* booted in retail mode without retailkeep=log: no file, queue or writer */
 static int s_log_fd = -1;
+static int s_logsd;     /* latest.log is written on the card (logsd=1 or the Debug option) */
+static int s_ready;     /* the big RAM buffer exists: Debug mode, plat_log_init finished */
+static int s_crashlog_fd = -1;
 static int s_writer_on, s_writer_stop, s_crashed, s_dirty;
 static Thread s_writer;
 static LightLock s_drain_lock, s_console_lock;
 static LightEvent s_wake, s_flushed;
 
+/* The log buffer: s_lb points at s_ring until plat_log_init allocates the big one. s_lb_pos counts the bytes since boot
+ * (the byte at monotonic offset x lives at s_lb[x & (size - 1)]). One writer appends (the log writer thread; direct
+ * writes before it and after a crash); the devupdate server and the crash path only read. */
 static char s_ring[RING_BYTES];
-static unsigned s_ring_pos, s_ring_len;
+static char* s_lb = s_ring;
+static u32 s_lb_size = RING_BYTES;
+static u32 s_lb_pos;
 static int s_listen_fd = -1, s_client = -1, s_soc_up;
 static u32* s_soc_buffer;
 static u64 s_live_ok_tick;
@@ -66,7 +99,8 @@ static u64 s_live_ok_tick;
  * Producers add the ticks spent inside plat_vlog (formatting and the queue copy: the game and render thread's cost),
  * the writer adds its own busy ticks and its calls. All racy-free: relaxed atomics, read once per window. */
 static int s_cost_on;
-static u64 s_c_fmt_ticks, s_c_writer_ticks;
+static u64 s_c_fmt_ticks, s_c_writer_ticks, s_c_est_ticks;
+static u32 s_c_deferred, s_c_fallback, s_fb_logged;
 static u32 s_c_lines, s_c_bytes, s_c_wakes, s_c_sends, s_c_sent_bytes, s_c_writes, s_c_accepts;
 
 static char s_console_pending[4096];
@@ -88,26 +122,93 @@ static void (*s_line_hook)(const char* line);
 void plat_log_set_line_hook(void (*fn)(const char* line)) { s_line_hook = fn; }
 unsigned plat_log_dropped(void) { return s_drop_total + s_dropped; }
 
-static void ring_add(const char* s, int n) {
+static void ring_add(const char* src, int n) {
+    u32 pos = s_lb_pos, mask = s_lb_size - 1;
     for (int i = 0; i < n; i++) {
-        s_ring[s_ring_pos++ % RING_BYTES] = s[i];
+        s_lb[(pos + (u32)i) & mask] = src[i];
     }
-    s_ring_len = s_ring_len + (unsigned)n < RING_BYTES ? s_ring_len + (unsigned)n : RING_BYTES;
+    __atomic_store_n(&s_lb_pos, pos + (u32)n, __ATOMIC_RELEASE);
 }
 
+/* The newest REPLAY_BYTES (or what the buffer still holds) to a socket, after the offset line. */
 static void ring_replay(int fd) {
-    unsigned start = s_ring_len < RING_BYTES ? 0 : s_ring_pos % RING_BYTES;
-    for (unsigned off = 0; off < s_ring_len;) {
-        unsigned idx = (start + off) % RING_BYTES;
-        unsigned chunk = RING_BYTES - idx;
-        if (chunk > s_ring_len - off) {
-            chunk = s_ring_len - off;
+    u32 pos = s_lb_pos, mask = s_lb_size - 1;
+    u32 have = pos < s_lb_size ? pos : s_lb_size;
+    u32 take = have < REPLAY_BYTES ? have : REPLAY_BYTES;
+    /* One line first (not part of the log): the byte offset of what follows, so a PC reader can join the stream to
+     * the bytes it read over devupdate (the live stream and the RAM log have the same bytes at the same offsets). */
+    char hello[48];
+    int hn = snprintf(hello, sizeof(hello), "@@ livelog offset %lu\n", (unsigned long)(pos - take));
+    if (send(fd, hello, (size_t)hn, 0) < 0) {
+        return;
+    }
+    for (u32 off = pos - take; off != pos;) {
+        u32 idx = off & mask;
+        u32 chunk = s_lb_size - idx;
+        if (chunk > pos - off) {
+            chunk = pos - off;
         }
-        if (send(fd, s_ring + idx, chunk, 0) < 0) {
+        if (send(fd, s_lb + idx, chunk, 0) < 0) {
             return;
         }
         off += chunk;
     }
+}
+
+/* The RAM log as a file for the devupdate server ("files get @/latest.log OFFSET"): bytes from monotonic offset
+ * off, *total = bytes since boot. Used while latest.log is not on the card; (size_t)-1 means "read the real file".
+ * Bytes that the ring no longer holds are answered as one note of the same length ("[log: N bytes lost]", spaces,
+ * newline), so the offsets the PC keeps stay right. */
+size_t plat_log_virtual_read(const char* rel, uint64_t off, void* out, size_t cap, uint64_t* total, void* user) {
+    (void)user;
+    if (!s_ready || s_logsd || strcmp(rel, "latest.log") != 0) {
+        return (size_t)-1;
+    }
+    char* o = out;
+    u32 size = s_lb_size, mask = size - 1;
+    u32 pos = __atomic_load_n(&s_lb_pos, __ATOMIC_ACQUIRE);
+    *total = pos;
+    if (off >= pos || cap == 0) {
+        return 0;
+    }
+    u32 oldest = pos > size ? pos - size : 0;
+    if (oldest > 0) { /* start at a line: skip the cut one */
+        u32 k = oldest;
+        while (k < pos && k - oldest < 512 && s_lb[k & mask] != '\n') {
+            k++;
+        }
+        oldest = k < pos && s_lb[k & mask] == '\n' ? k + 1 : oldest;
+    }
+    size_t n = 0;
+    u32 at = (u32)off;
+    if (at < oldest) {
+        u32 lost = oldest - at;
+        char note[40];
+        int t = snprintf(note, sizeof(note), "[log: %lu bytes lost]", (unsigned long)lost);
+        size_t fill = lost < cap ? lost : cap;
+        for (size_t i = 0; i < fill; i++) {
+            o[i] = (int)i < t && lost > (u32)t ? note[i] : ' ';
+        }
+        if (fill == lost) {
+            o[fill - 1] = '\n';
+        }
+        n = fill;
+        at += (u32)fill;
+    }
+    u32 want = pos - at;
+    if (want > cap - n) {
+        want = (u32)(cap - n);
+    }
+    for (u32 i = 0; i < want; i++) {
+        o[n + i] = s_lb[(at + i) & mask];
+    }
+    u32 pos2 = __atomic_load_n(&s_lb_pos, __ATOMIC_ACQUIRE);
+    u32 keep = pos2 > size ? pos2 - size : 0; /* the writer went on: the oldest copied bytes may be overwritten */
+    for (u32 i = 0; i < want && at + i < keep; i++) {
+        o[n + i] = ' ';
+    }
+    *total = pos2;
+    return n + want;
 }
 
 static void accept_client(void) {
@@ -165,21 +266,39 @@ void plat_log_init(int live) {
     LightEvent_Init(&s_wake, RESET_ONESHOT);
     LightEvent_Init(&s_flushed, RESET_ONESHOT);
 
-    /* Keep the previous run: a crash trace must survive the next boot. Every
-     * start moves latest.log to previous.log (replacing it) and starts a new one. */
-    unlink("previous.log");
-    rename("latest.log", "previous.log");
+    /* Keep the previous run: a crash trace must survive the next boot. A start that writes latest.log (logsd) moves
+     * the old one to previous.log (replacing it) and starts a new one. */
+    int sd_flag = plat_switch_int("logsd", -1);
+    s_logsd = !plat_retail() && (sd_flag >= 0 ? sd_flag != 0 : plat_opt_get(PLAT_OPT_KEY_LOGSD, 0) != 0);
+    struct stat lst;
+    if (s_logsd || stat("latest.log", &lst) == 0) { /* without logsd an old latest.log still becomes previous.log */
+        unlink("previous.log");
+        rename("latest.log", "previous.log");
+    }
     if (plat_retail() && (PLAT_RETAIL_BUILD || !plat_retail_keeps("log"))) {
         /* Retail mode: no latest.log, no live log, no writer thread; plat_vlog returns at its first compare.
          * The lines kept before this point (the options file read) are dropped. retailkeep=log keeps the log
          * (identity checks with gwdump); the TTYD_RETAIL build has no log to keep. */
         s_off = 1;
         s_max = -1;
-        s_ring_pos = s_ring_len = 0;
+        s_lb_pos = 0;
         s_console_pending_n = 0;
         return;
     }
-    s_log_fd = open("latest.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (s_logsd) {
+        s_log_fd = open("latest.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    }
+    /* The RAM log buffer, from the normal heap (not QTM): the early lines move over, the newest bytes kept. */
+    char* big = malloc(LOGBUF_BYTES);
+    if (big != NULL) {
+        u32 keep = s_lb_pos < RING_BYTES ? s_lb_pos : RING_BYTES;
+        for (u32 x = s_lb_pos - keep; x != s_lb_pos; x++) {
+            big[x & (LOGBUF_BYTES - 1)] = s_lb[x & (RING_BYTES - 1)];
+        }
+        s_lb = big;
+        s_lb_size = LOGBUF_BYTES;
+    }
+    s_ready = 1;
 
     char lv[16];
     if (plat_switch_value("loglevel", lv, sizeof(lv))) {
@@ -246,6 +365,29 @@ static void direct_write(const char* line, int n, const char* body, size_t bl) {
     }
 }
 
+/* The deferred path keeps only the format's address: it must be in the program image (a literal), not on a stack or
+ * heap that is gone when the writer runs. The linker script gives the image's ends. */
+extern char __start__[], __bss_start__[];
+static inline int fmt_is_static(const char* f) { return f >= __start__ && f < __bss_start__; }
+
+/* The text of a line is in t after pre prefix characters and r characters of message (r as vsnprintf returned it):
+ * cut to the slot, end with a newline, NUL after it. Returns the length. */
+static int finish_text(char* t, int pre, int r) {
+    int n = r < 0 ? pre : pre + r;
+    if (n >= SLOT_TEXT) {
+        n = SLOT_TEXT - 1; /* cut: the last character becomes the newline */
+        t[n - 1] = '\n';
+    } else if (n == pre || t[n - 1] != '\n') {
+        if (n < SLOT_TEXT - 1) {
+            t[n++] = '\n';
+        } else {
+            t[n - 1] = '\n';
+        }
+    }
+    t[n] = '\0';
+    return n;
+}
+
 void plat_vlog(int level, const char* fmt, va_list ap) {
     if (PLAT_RETAIL_BUILD || level > s_max) {
         return;
@@ -281,35 +423,59 @@ void plat_vlog(int level, const char* fmt, va_list ap) {
             break;
         }
     }
-    /* Format straight into the slot (the sequence prefix, then the message): one pass, no stack copy. */
     Slot* sl = &s_slots[h % SLOTS];
-    int pre = snprintf(sl->text, SLOT_TEXT, "#%lu ", (unsigned long)__atomic_fetch_add(&s_seq, 1, __ATOMIC_RELAXED));
-    if (pre < 0 || pre >= SLOT_TEXT) {
-        pre = 0;
-    }
-    int r = vsnprintf(sl->text + pre, (size_t)(SLOT_TEXT - pre), fmt, ap);
-    int n = r < 0 ? pre : pre + r;
-    if (n >= SLOT_TEXT) {
-        n = SLOT_TEXT - 1; /* cut: the last character becomes the newline */
-        sl->text[n - 1] = '\n';
-    } else if (n == pre || sl->text[n - 1] != '\n') {
-        if (n < SLOT_TEXT - 1) {
-            sl->text[n++] = '\n';
-        } else {
-            sl->text[n - 1] = '\n';
+    u32 seq = __atomic_fetch_add(&s_seq, 1, __ATOMIC_RELAXED);
+    int n = 0, deferred = 0, has_float = 0;
+    if (fmt_is_static(fmt)) {
+        /* The cheap path: copy the raw arguments, the writer thread formats them. */
+        va_list cp;
+        va_copy(cp, ap);
+        int an = logfmt_capture(fmt, cp, (unsigned char*)sl->text, SLOT_TEXT, &has_float);
+        va_end(cp);
+        if (an >= 0) {
+            sl->fmt = fmt;
+            sl->seq = seq;
+            sl->len = (u16)an;
+            sl->kind = 1;
+            sl->has_float = (u8)has_float;
+            n = an;
+            deferred = 1;
         }
     }
-    sl->text[n] = '\0';
-    sl->len = (u16)n;
+    if (!deferred) {
+        /* Format straight into the slot (the sequence prefix, then the message): one pass, no stack copy. */
+        int pre = snprintf(sl->text, SLOT_TEXT, "#%lu ", (unsigned long)seq);
+        if (pre < 0 || pre >= SLOT_TEXT) {
+            pre = 0;
+        }
+        int r = vsnprintf(sl->text + pre, (size_t)(SLOT_TEXT - pre), fmt, ap);
+        n = finish_text(sl->text, pre, r);
+        sl->len = (u16)n;
+        sl->kind = 0;
+    }
     __atomic_store_n(&sl->state, 1, __ATOMIC_RELEASE);
     u32 t = __atomic_load_n(&s_tail, __ATOMIC_RELAXED);
     if (h == t || h - t == SLOTS / 8) {
         LightEvent_Signal(&s_wake);
     }
     if (s_cost_on) {
-        __atomic_fetch_add(&s_c_fmt_ticks, svcGetSystemTick() - t0, __ATOMIC_RELAXED);
+        u64 t1 = svcGetSystemTick();
+        __atomic_fetch_add(&s_c_fmt_ticks, t1 - t0, __ATOMIC_RELAXED);
         __atomic_fetch_add(&s_c_lines, 1, __ATOMIC_RELAXED);
         __atomic_fetch_add(&s_c_bytes, (u32)n, __ATOMIC_RELAXED);
+        __atomic_fetch_add(deferred ? &s_c_deferred : &s_c_fallback, 1, __ATOMIC_RELAXED);
+        if (deferred && (seq & 7) == 0) {
+            /* What the same line would cost formatted here (every 8th line, scaled): the "before" figure of the cost
+             * line. The scratch text is thrown away. */
+            char scratch[SLOT_TEXT];
+            vsnprintf(scratch, sizeof(scratch), fmt, ap);
+            __atomic_fetch_add(&s_c_est_ticks, (svcGetSystemTick() - t1) * 8, __ATOMIC_RELAXED);
+        } else if (!deferred) {
+            __atomic_fetch_add(&s_c_est_ticks, t1 - t0, __ATOMIC_RELAXED);
+        }
+    }
+    if (!deferred && !__atomic_exchange_n(&s_fb_logged, 1, __ATOMIC_RELAXED)) {
+        plat_log(PLAT_LOG_WARN, "log: format not deferred, done at call time (shown once): %s", fmt);
     }
 }
 
@@ -328,6 +494,9 @@ int plat_log_cost_take(PlatLogCost* c) {
     c->sent_bytes = __atomic_exchange_n(&s_c_sent_bytes, 0, __ATOMIC_RELAXED);
     c->sd_writes = __atomic_exchange_n(&s_c_writes, 0, __ATOMIC_RELAXED);
     c->accepts = __atomic_exchange_n(&s_c_accepts, 0, __ATOMIC_RELAXED);
+    c->call_time_us = (u32)(__atomic_exchange_n(&s_c_est_ticks, 0, __ATOMIC_RELAXED) / us);
+    c->deferred = __atomic_exchange_n(&s_c_deferred, 0, __ATOMIC_RELAXED);
+    c->call_time_lines = __atomic_exchange_n(&s_c_fallback, 0, __ATOMIC_RELAXED);
     return 1;
 }
 
@@ -393,30 +562,48 @@ static void report_drops(void) {
     out_batch(m, n, m, n);
 }
 
-/* The caller holds s_drain_lock. */
+/* The caller holds s_drain_lock. Slots of the deferred kind are turned into text here (the writer thread, or the
+ * crashing thread at a crash: then a line with a float argument is left unformatted, as the printing can allocate). */
 static void drain_locked(void) {
     static char lb[8192], bb[8192];
+    char tx[SLOT_TEXT];
     int ln = 0, bn = 0;
     u32 t = s_tail;
+    int crashed = __atomic_load_n(&s_crashed, __ATOMIC_ACQUIRE);
     for (;;) {
         Slot* sl = &s_slots[t % SLOTS];
         if (__atomic_load_n(&sl->state, __ATOMIC_ACQUIRE) != 1) {
             break;
         }
+        const char* text = sl->text;
         int n = sl->len;
-        const char* sp = memchr(sl->text, ' ', (size_t)n);
-        int skip = sp ? (int)(sp - sl->text) + 1 : 0;
+        if (sl->kind == 1) {
+            int pre = snprintf(tx, sizeof(tx), "#%lu ", (unsigned long)sl->seq);
+            if (pre < 0 || pre >= SLOT_TEXT) {
+                pre = 0;
+            }
+            int r;
+            if (crashed && sl->has_float) {
+                r = snprintf(tx + pre, (size_t)(SLOT_TEXT - pre), "(not formatted at the crash) %s", sl->fmt);
+            } else {
+                r = logfmt_render(sl->fmt, (const unsigned char*)sl->text, sl->len, tx + pre, SLOT_TEXT - pre);
+            }
+            n = finish_text(tx, pre, r);
+            text = tx;
+        }
+        const char* sp = memchr(text, ' ', (size_t)n);
+        int skip = sp ? (int)(sp - text) + 1 : 0;
         if (ln + n > (int)sizeof(lb) || bn + n - skip > (int)sizeof(bb)) {
             out_batch(lb, ln, bb, bn);
             ln = bn = 0;
             report_drops();
         }
-        memcpy(lb + ln, sl->text, (size_t)n);
+        memcpy(lb + ln, text, (size_t)n);
         ln += n;
-        memcpy(bb + bn, sl->text + skip, (size_t)(n - skip));
+        memcpy(bb + bn, text + skip, (size_t)(n - skip));
         bn += n - skip;
         if (s_line_hook != NULL) {
-            s_line_hook(sl->text + skip); /* NUL-terminated by snprintf */
+            s_line_hook(text + skip); /* NUL-terminated */
         }
         __atomic_store_n(&sl->state, 0, __ATOMIC_RELEASE);
         t++;
@@ -457,7 +644,7 @@ static void writer_main(void* arg) {
         }
         u64 now = svcGetSystemTick();
         int stop = __atomic_load_n(&s_writer_stop, __ATOMIC_ACQUIRE);
-        if (s_dirty && s_log_fd >= 0 && (stop || now - last_sync >= PLAT_TICKS_PER_SEC)) {
+        if (s_dirty && s_log_fd >= 0 && (stop || now - last_sync >= SD_SYNC_SECONDS * PLAT_TICKS_PER_SEC)) {
             fsync(s_log_fd);
             s_dirty = 0;
             last_sync = now;
@@ -540,13 +727,23 @@ void plat_log_crash_flush(void) {
     __atomic_store_n(&s_writer_on, 0, __ATOMIC_RELEASE);
 }
 
+int plat_log_sd_on(void) { return s_logsd; }
+
 void plat_log_crash_sync(void) {
     if (s_log_fd >= 0) {
         fsync(s_log_fd);
     }
+    if (s_crashlog_fd >= 0) {
+        fsync(s_crashlog_fd);
+    }
 }
 
 void plat_log_crash_close(void) {
+    if (s_crashlog_fd >= 0) {
+        fsync(s_crashlog_fd);
+        close(s_crashlog_fd);
+        s_crashlog_fd = -1;
+    }
     if (s_log_fd >= 0) {
         fsync(s_log_fd);
         close(s_log_fd);
@@ -566,12 +763,44 @@ void plat_log_always(const char* fmt, ...) {
     if (n > (int)sizeof(line) - 2) {
         n = (int)sizeof(line) - 2;
     }
-    if (!PLAT_RETAIL_BUILD && s_max >= PLAT_LOG_INFO && s_log_fd >= 0) {
+    if (!PLAT_RETAIL_BUILD && s_max >= PLAT_LOG_INFO && s_ready) {
         plat_log(PLAT_LOG_INFO, "%s", line);
         return;
     }
     line[n++] = '\n';
     plat_sd_append("latest.log", line, (size_t)n);
+}
+
+/* At a crash, with latest.log not on the card: the last CRASH_TAIL_BYTES of the RAM log go to crashlog.txt, which then
+ * also gets the crash lines (plat_crash_line), so the lines before the crash are kept. The crashing thread does it:
+ * no allocation, no lock, plain open and write like the crash library's own crash.txt. The log lines the other
+ * threads add meanwhile may be cut or missing; the copy is of the buffer as it is. */
+static void crash_save_tail(void) {
+    if (!s_ready || s_logsd) {
+        return;
+    }
+    s_crashlog_fd = open("crashlog.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (s_crashlog_fd < 0) {
+        return;
+    }
+    u32 pos = __atomic_load_n(&s_lb_pos, __ATOMIC_ACQUIRE), mask = s_lb_size - 1;
+    u32 have = pos < s_lb_size ? pos : s_lb_size;
+    u32 take = have < CRASH_TAIL_BYTES ? have : CRASH_TAIL_BYTES;
+    static const char head[] = "-- crashlog: the last log lines before the crash (latest.log is not on the card) --\n";
+    write(s_crashlog_fd, head, sizeof(head) - 1);
+    for (u32 off = pos - take; off != pos;) {
+        u32 idx = off & mask;
+        u32 chunk = s_lb_size - idx;
+        if (chunk > pos - off) {
+            chunk = pos - off;
+        }
+        if (write(s_crashlog_fd, s_lb + idx, chunk) <= 0) {
+            break;
+        }
+        off += chunk;
+    }
+    static const char mid[] = "\n-- the crash --\n";
+    write(s_crashlog_fd, mid, sizeof(mid) - 1);
 }
 
 /* The crash library's line sink (plat/crash.c). The library itself writes
@@ -582,7 +811,12 @@ void plat_crash_line(const char* s, int n) {
     if (!flushed) {
         flushed = 1;
         plat_log_crash_flush();
+        crash_save_tail();
     }
+    if (s_crashlog_fd >= 0) {
+        write(s_crashlog_fd, s, (size_t)n);
+    }
+    ring_add(s, n); /* the RAM log (devupdate's latest.log while it is off the card) shows the crash lines too */
     if (s_log_fd >= 0) {
         write(s_log_fd, s, (size_t)n); /* no fsync per line (tens of ms each on the card): plat_log_crash_sync */
     }

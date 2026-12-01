@@ -265,6 +265,40 @@ def parse(text, run_id, first, count, after_warp=None):
     return rows
 
 
+VSYNC0 = re.compile(r"vsync0: (\d+) game frames in (\d+) ms = ([\d.]+) fps \(avg frame (\d+) us\)")
+
+
+def parse_vsync0(text, run_id, count, after_warp):
+    """The window rows of a run without gxthreadstats (console_session baseline step with no_stats, vsync=0): the
+    "vsync0: 60 game frames in N ms" lines after the warp line, skipping the settle windows (the same number the step's
+    `until` waits for: after_warp frames rounded up to windows, plus one of misalignment). A row has "frame" (avg frame
+    ms), "fps" and "ms". [] when the run's boot line or the warp line is missing."""
+    lines = text.splitlines()
+    start = None
+    for i, ln in enumerate(lines):
+        if tag_line(ln, run_id):
+            start = i
+    if start is None:
+        return []
+    warp = False
+    skip = -(-after_warp // WINDOW) + 1
+    rows = []
+    for ln in lines[start:]:
+        if not warp:
+            warp = WARP.search(ln) is not None
+            continue
+        m = VSYNC0.search(ln)
+        if m is None or int(m.group(1)) != WINDOW:
+            continue
+        if skip > 0:
+            skip -= 1
+            continue
+        rows.append({"frame": int(m.group(4)) / 1000.0, "fps": float(m.group(3)), "ms": int(m.group(2))})
+        if len(rows) == count:
+            break
+    return rows
+
+
 def mean(rows, key):
     return sum(r[key] for r in rows) / len(rows)
 

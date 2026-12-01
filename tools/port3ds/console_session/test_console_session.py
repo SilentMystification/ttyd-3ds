@@ -325,6 +325,24 @@ class VerdictAndRecoveryTests(unittest.TestCase):
         three = lambda i, n, sw, tag: ("until", boot(tag, "map=gor_01") + window(2, 781) + window(2, 841) + window(2, 901), 0)  # noqa: E731
         self.assertEqual(self.sess(three).do_run({**st, "retries": 0})["status"], "PASS")
 
+    def test_baseline_no_stats_counts_vsync0_windows(self):
+        # dbgcost steps C and D (no gxthreadstats): the windows are the "vsync0: 60 game frames" lines after the warp
+        # (a trimmed log of the console run dbgcost1202, step DCC; it reported "only 0 of 2 windows" before)
+        text = (HERE / "testdata" / "dbgcost_vsync0.log").read_text()
+        tag = "DCC.gor_01.D-1"
+        meta = {"first": 781, "windows": 2, "after_warp": 240, "no_stats": True, "scene": "gor_01", "config": "D",
+                "group": "DCC", "repeat": 1}
+        st = {"id": "DCC.gor_01.D", "kind": "baseline", "meta": meta, "switches": "map=gor_01", "until": "vsync0"}
+        rows = S.hw_baseline.parse_vsync0(text, tag, 2, 240)
+        self.assertEqual(len(rows), 2)
+        # the settle windows (5 after the warp) are skipped: the first counted line is the 6th vsync0 line after it
+        after = [ln for ln in text.splitlines() if "vsync0:" in ln][1:]
+        self.assertIn(f"{rows[0]['ms']} ms", after[5])
+        ok = lambda i, n, sw, t: ("until", text, 0)  # noqa: E731
+        self.assertEqual(self.sess(ok).do_run({**st, "retries": 0})["status"], "PASS")
+        meta2 = {**meta, "windows": 9}
+        self.assertEqual(self.sess(ok).do_run({**st, "meta": meta2, "retries": 0})["status"], "FAIL")
+
     def test_gate_probe_and_step_ok(self):
         f = self.sess(lambda *a: ("until", "", 0))
         fetched = Path(self.tmp.name) / "fetched"

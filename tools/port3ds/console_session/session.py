@@ -119,7 +119,8 @@ def baseline_runs(step, doc, settle, windows):
                         "id": sid, "type": "run", "kind": "baseline", "switches": sw,
                         "until": until, "timeout_s": step.get("timeout_s", 300),
                         "meta": {"group": step["id"], "scene": scene, "config": cfg, "repeat": int(rep or 1),
-                                 "first": first, "windows": windows, **({"after_warp": after} if rel else {})}})
+                                 "first": first, "windows": windows, **({"after_warp": after} if rel else {}),
+                                 **({"no_stats": True} if step.get("no_stats") else {})}})
     return out
 
 
@@ -144,7 +145,9 @@ class Session(LiveMixin):
             cias[k] = str(Path(v).resolve())
         self.vars = {**self.doc["vars"], "OUT": str(self.out / "fetched"), **cias}
         self.vars["release"] = cias["release"]
-        self.net = ["--ip", args.ip, "--port", str(args.port), "--timeout", "30"]
+        self.live_port = int(getattr(args, "live_port", 0) or 0)  # the game's live log socket (0: range reads only)
+        self.net = ["--ip", args.ip, "--port", str(args.port), "--timeout", "30"] + (
+            ["--live-port", str(self.live_port)] if self.live_port else [])
         self.sv_net = [*self.net, "--sv-port", str(args.sv_port)]
         self.abort = None
         self.nosv = bool(getattr(args, "no_supervisor", False))
@@ -332,6 +335,12 @@ class Session(LiveMixin):
         last line that has no newline yet. Returns the text, or None if the console did not answer."""
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        if self.live_port:
+            return self.fetch_log_feed(dest, fresh, final)
+        return self.fetch_log_sub(dest, fresh, final)
+
+    def fetch_log_sub(self, dest, fresh, final):
+        """fetch_log through a devupdate.py subprocess (log --append): also answers over FTP when 5050 is gone."""
         seen = self.__dict__.setdefault("_log_seen", set())
         if fresh or str(dest) not in seen:
             dest.unlink(missing_ok=True)
@@ -342,10 +351,38 @@ class Session(LiveMixin):
             return dest.read_text(errors="replace")
         return None
 
+    def fetch_log_feed(self, dest, fresh, final):
+        """fetch_log with the live log socket: one connection for the run, the console pushes the lines and no poll
+        goes out while it is up. A socket that is down, or a gap after a reconnect, is read with range reads of the
+        RAM log (devupdate files get @/latest.log OFFSET). One feed per destination file, kept between calls."""
+        feeds = self.__dict__.setdefault("_feeds", {})
+        feed = feeds.get(str(dest))
+        if feed is None:
+            feed = feeds[str(dest)] = du.LogFeed(live_port=self.live_port)
+            dest.unlink(missing_ok=True)
+        elif fresh:
+            feed.restart()
+            dest.unlink(missing_ok=True)
+        try:
+            new = feed.poll(self.namespace(timeout=60), partial=final)
+        except (RuntimeError, OSError):
+            text = self.fetch_log_sub(dest, False, final)  # the dev server does not answer: FTP, if the console has it
+            if text is not None:
+                feed.data = dest.read_bytes()
+            return text
+        if feed.reset or new or not dest.exists():
+            dest.write_bytes(feed.data)
+        return feed.data.decode(errors="replace")
+
+    def close_feeds(self):
+        for f in self.__dict__.get("_feeds", {}).values():
+            f.close()
+
     def collect_direct(self, e, edir, s):
         """latest.log (already there), crash.txt, the entry's collect paths and gpuhang/* over devupdate."""
         got = []
-        for remote in ["crash.txt", *e.get("collect", [])]:
+        crashed = "[CRASH]" in (edir / "latest.log").read_text(errors="replace") if (edir / "latest.log").exists() else False
+        for remote in ["crash.txt", *(["crashlog.txt"] if crashed else []), *e.get("collect", [])]:
             rc, _ = self.devupdate(["files", "get", f"@/{remote}", "-o", str(edir / remote)], timeout=150)
             if rc == 0:
                 got.append(remote)
@@ -570,7 +607,10 @@ class Session(LiveMixin):
             return self.live_verdict(s, r)
         if s.get("kind") == "baseline":
             m = s["meta"]
-            rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"], m.get("after_warp"))
+            if m.get("no_stats"):  # no gxthread lines: the windows are the vsync0 fps lines
+                rows = hw_baseline.parse_vsync0(text, r["tag"], m["windows"], m["after_warp"])
+            else:
+                rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"], m.get("after_warp"))
             if len(rows) < m["windows"]:
                 return False, f"only {len(rows)} of {m['windows']} windows"
         return True, ""
@@ -948,6 +988,9 @@ def main():
     ap.add_argument("--settle", type=int, default=hw_baseline.DEFAULT_SETTLE)
     ap.add_argument("--windows", type=int, default=3)
     ap.add_argument("--sv-wait", type=int, default=240, help="seconds to wait for a silent supervisor before the session stops")
+    ap.add_argument("--live-port", type=int, default=17492,
+                    help="the game's live log port: the log is followed from the socket, range reads of the RAM log fill "
+                         "gaps (0: range reads only)")
     ap.add_argument("--no-supervisor", action="store_true", help="the supervisor is not installed (port 5051 silent): every "
                     "run uses the game's dev server (push / restart / log; FTP when 5050 is gone); steps that need the "
                     "supervisor are skipped (listed at the end)")

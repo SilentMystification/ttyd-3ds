@@ -363,10 +363,8 @@ void gx_frame_copydisp(void) {
            (unsigned long)(s_gs.fences[4] / f), (unsigned long)(s_gs.fences[4] * 100 / f % 100),
            (unsigned long)us_of(s_gs.t_fence[4], f), (unsigned long)(s_gs.fences[5] / f),
            (unsigned long)(s_gs.fences[5] * 100 / f % 100), (unsigned long)us_of(s_gs.t_fence[5], f));
-    PLOG_I("gxthread   statecache: %lu of %lu applied state calls per frame returned early (unchanged)",
-           (unsigned long)(s_dda_skipped / f), (unsigned long)(s_dda_calls / f));
+    gx_tev_memo_log(f, (u32)(s_dda_skipped), (u32)(s_dda_calls));
     s_dda_skipped = s_dda_calls = 0;
-    gx_tev_memo_log(f);
     gx_bbox_stats_log(f);
     gx_fog_stats_log(f);
     gx_dirty_log(f);

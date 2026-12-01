@@ -142,11 +142,19 @@ void gx_nspr_log(u32 frames) {
            (unsigned long)(s_ns.alone[NSPR_X_INDEX] / f), (unsigned long)(s_ns.alone[NSPR_X_BIG] / f),
            (unsigned long)(s_ns.alone[NSPR_X_SLOTS] / f), (unsigned long)s_ns.v_checks, (unsigned long)s_ns.v_bad,
            (unsigned long)s_ns.v_state);
+    /* One line for all callers: address sprites/draws over the window. */
+    char cl[200];
+    int cn = snprintf(cl, sizeof(cl), "nspr callers (sprites/draws in %lu frames):", (unsigned long)f);
+    int any = 0;
     for (u32 i = 0; i <= NSPR_CALLERS; i++) {
-        if (s_ns.who[i].runs != 0) {
-            PLOG_I("nspr caller %p: %lu sprites in %lu draws in %lu frames", s_ns.who[i].ra,
-                   (unsigned long)s_ns.who[i].quads, (unsigned long)s_ns.who[i].runs, (unsigned long)f);
+        if (s_ns.who[i].runs != 0 && cn > 0 && cn < (int)sizeof(cl)) {
+            cn += snprintf(cl + cn, sizeof(cl) - (size_t)cn, " %p %lu/%lu", s_ns.who[i].ra,
+                           (unsigned long)s_ns.who[i].quads, (unsigned long)s_ns.who[i].runs);
+            any = 1;
         }
+    }
+    if (any) {
+        PLOG_I("%s", cl);
     }
     u32 vc = s_ns.v_checks, vb = s_ns.v_bad, vs = s_ns.v_state;
     memset(&s_ns, 0, sizeof(s_ns));

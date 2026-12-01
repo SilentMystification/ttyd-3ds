@@ -102,14 +102,20 @@ def baseline_runs(step, doc, settle, windows):
             cfg = by_lower.get(cfg.lower(), cfg)
             after = step.get("after_warp", doc.get("after_warp"))
             rel = after is not None and "map=" in scene_sw[scene]
-            until = (rf"warp: \S+ [^\n]*at game frame \d+(?:[\s\S]*?gxthread \d frame \d+:)"
+            # "no_stats": no gxthreadstats (the windows end on the vsync0 fps lines, so the step needs vsync=0 in
+            # "extra"); "no_livelog": no live log socket. Both are for measuring the debug pipeline's own cost.
+            win_rx = r"vsync0: 60 game frames" if step.get("no_stats") else r"gxthread \d frame \d+:"
+            until = (rf"warp: \S+ [^\n]*at game frame \d+(?:[\s\S]*?{win_rx})"
                      rf"{{{-(-after // hw_baseline.WINDOW) + 1 + windows}}}") if rel else rf"gxthread \d frame {last}:"
+            if step.get("no_stats") and not rel:
+                raise SystemExit(f"step {step['id']}: no_stats needs a scene with map= and after_warp")
             sw = " ".join(w for w in (scene_sw[scene], cfg_switches(cfg, doc),
                                       expand(step.get("extra", ""), doc["vars"]),
-                                      f"gxthreadstats={hw_baseline.WINDOW}", "fastboot", "livelog") if w)
+                                      "" if step.get("no_stats") else f"gxthreadstats={hw_baseline.WINDOW}",
+                                      "fastboot", "" if step.get("no_livelog") else "livelog") if w)
             sid = f"{step['id']}.{scene}.{cfg}" + (f"_r{rep}" if rep else "")
             out.append({**{k: v for k, v in step.items() if k not in ("type", "scenes", "configs", "extra", "settle",
-                                                                        "windows")},
+                                                                        "windows", "no_stats", "no_livelog")},
                         "id": sid, "type": "run", "kind": "baseline", "switches": sw,
                         "until": until, "timeout_s": step.get("timeout_s", 300),
                         "meta": {"group": step["id"], "scene": scene, "config": cfg, "repeat": int(rep or 1),

@@ -1,0 +1,239 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. Debug pipeline cost A/B (docs/PORT_3DS_DEBUG_COST.md). gor_01 only, vsync=0 so the fps is the real one, 2 windows each, after_warp 240, the same default config D in every run; only the debug pipeline differs. A = the usual measured switches (gxthreadstats=60 livelog); B = no livelog; C = no gxthreadstats (fps from the vsync0 line only; the windows end on vsync0 lines); D = neither (minimum debug: devupdate server, supervisor heartbeat and the log file stay); E = A with the PC polling latest.log every 15 s instead of 3 s (the no-supervisor session downloads the whole file at each poll). Order A B C D E, then the same in reverse (drift check). A vs D is the pipeline overhead; A vs E is the cost of the log polling. Read: the vsync0 fps lines (all runs), the gxthread and dbgcost lines (A, B, E; dbgcost is the pipeline's own cost per window). Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/dbgcost.json --ip 192.168.8.221 --owner-go --no-supervisor.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 3,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "after_warp": 240,
+  "steps": [
+    {
+      "id": "H0",
+      "phase": "S",
+      "title": "install the dev CIA (Debug mode on)",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=H0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "DCA",
+      "title": "debug cost A: usual: gxthreadstats=60 livelog",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ]
+    },
+    {
+      "id": "DCB",
+      "title": "debug cost B: no livelog",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "no_livelog": true
+    },
+    {
+      "id": "DCC",
+      "title": "debug cost C: no gxthreadstats (vsync0 line only)",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "no_stats": true
+    },
+    {
+      "id": "DCD",
+      "title": "debug cost D: minimum debug: no livelog, no stats",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "no_livelog": true,
+      "no_stats": true
+    },
+    {
+      "id": "DCE",
+      "title": "debug cost E: usual, log polled every 15 s",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "log_poll_s": 15
+    },
+    {
+      "id": "DCE2",
+      "title": "debug cost E (repeat): usual, log polled every 15 s",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "log_poll_s": 15
+    },
+    {
+      "id": "DCD2",
+      "title": "debug cost D (repeat): minimum debug: no livelog, no stats",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "no_livelog": true,
+      "no_stats": true
+    },
+    {
+      "id": "DCC2",
+      "title": "debug cost C (repeat): no gxthreadstats (vsync0 line only)",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "no_stats": true
+    },
+    {
+      "id": "DCB2",
+      "title": "debug cost B (repeat): no livelog",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "no_livelog": true
+    },
+    {
+      "id": "DCA2",
+      "title": "debug cost A (repeat): usual: gxthreadstats=60 livelog",
+      "phase": "A",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "D"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "extra": "vsync=0",
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ]
+    }
+  ]
+}

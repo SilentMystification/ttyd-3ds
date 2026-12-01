@@ -62,6 +62,13 @@ static int s_listen_fd = -1, s_client = -1, s_soc_up;
 static u32* s_soc_buffer;
 static u64 s_live_ok_tick;
 
+/* Cost counters of the debug pipeline (plat_log_cost_take; on only with gxthreadstats or the switch dbgcost, Debug mode).
+ * Producers add the ticks spent inside plat_vlog (formatting and the queue copy: the game and render thread's cost),
+ * the writer adds its own busy ticks and its calls. All racy-free: relaxed atomics, read once per window. */
+static int s_cost_on;
+static u64 s_c_fmt_ticks, s_c_writer_ticks;
+static u32 s_c_lines, s_c_bytes, s_c_wakes, s_c_sends, s_c_sent_bytes, s_c_writes, s_c_accepts;
+
 static char s_console_pending[4096];
 static unsigned s_console_pending_n;
 static int s_console_up;
@@ -248,14 +255,15 @@ void plat_vlog(int level, const char* fmt, va_list ap) {
         __atomic_fetch_add(&s_dropped, 1, __ATOMIC_RELAXED);
         return;
     }
-    char body[SLOT_TEXT];
-    vsnprintf(body, sizeof(body), fmt, ap);
-    size_t bl = strlen(body);
-    if ((bl == 0 || body[bl - 1] != '\n') && bl + 1 < sizeof(body)) {
-        body[bl++] = '\n';
-        body[bl] = '\0';
-    }
+    u64 t0 = s_cost_on ? svcGetSystemTick() : 0;
     if (!on) {
+        char body[SLOT_TEXT];
+        vsnprintf(body, sizeof(body), fmt, ap);
+        size_t bl = strlen(body);
+        if ((bl == 0 || body[bl - 1] != '\n') && bl + 1 < sizeof(body)) {
+            body[bl++] = '\n';
+            body[bl] = '\0';
+        }
         char line[SLOT_TEXT + 16];
         int n = snprintf(line, sizeof(line), "#%lu %s", (unsigned long)__atomic_fetch_add(&s_seq, 1, __ATOMIC_RELAXED), body);
         if (n > 0) {
@@ -273,21 +281,54 @@ void plat_vlog(int level, const char* fmt, va_list ap) {
             break;
         }
     }
+    /* Format straight into the slot (the sequence prefix, then the message): one pass, no stack copy. */
     Slot* sl = &s_slots[h % SLOTS];
-    int n = snprintf(sl->text, SLOT_TEXT, "#%lu %s", (unsigned long)__atomic_fetch_add(&s_seq, 1, __ATOMIC_RELAXED), body);
-    if (n < 0) {
-        n = 0;
+    int pre = snprintf(sl->text, SLOT_TEXT, "#%lu ", (unsigned long)__atomic_fetch_add(&s_seq, 1, __ATOMIC_RELAXED));
+    if (pre < 0 || pre >= SLOT_TEXT) {
+        pre = 0;
     }
+    int r = vsnprintf(sl->text + pre, (size_t)(SLOT_TEXT - pre), fmt, ap);
+    int n = r < 0 ? pre : pre + r;
     if (n >= SLOT_TEXT) {
-        n = SLOT_TEXT - 1;
+        n = SLOT_TEXT - 1; /* cut: the last character becomes the newline */
         sl->text[n - 1] = '\n';
+    } else if (n == pre || sl->text[n - 1] != '\n') {
+        if (n < SLOT_TEXT - 1) {
+            sl->text[n++] = '\n';
+        } else {
+            sl->text[n - 1] = '\n';
+        }
     }
+    sl->text[n] = '\0';
     sl->len = (u16)n;
     __atomic_store_n(&sl->state, 1, __ATOMIC_RELEASE);
     u32 t = __atomic_load_n(&s_tail, __ATOMIC_RELAXED);
     if (h == t || h - t == SLOTS / 8) {
         LightEvent_Signal(&s_wake);
     }
+    if (s_cost_on) {
+        __atomic_fetch_add(&s_c_fmt_ticks, svcGetSystemTick() - t0, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&s_c_lines, 1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&s_c_bytes, (u32)n, __ATOMIC_RELAXED);
+    }
+}
+
+/* One window of the pipeline's own cost (Debug mode, gxthreadstats or dbgcost): reads and clears. Times in us. */
+int plat_log_cost_take(PlatLogCost* c) {
+    if (!s_cost_on) {
+        return 0;
+    }
+    const u32 us = SYSCLOCK_ARM11 / 1000000u;
+    c->lines = __atomic_exchange_n(&s_c_lines, 0, __ATOMIC_RELAXED);
+    c->bytes = __atomic_exchange_n(&s_c_bytes, 0, __ATOMIC_RELAXED);
+    c->format_us = (u32)(__atomic_exchange_n(&s_c_fmt_ticks, 0, __ATOMIC_RELAXED) / us);
+    c->writer_wakes = __atomic_exchange_n(&s_c_wakes, 0, __ATOMIC_RELAXED);
+    c->writer_us = (u32)(__atomic_exchange_n(&s_c_writer_ticks, 0, __ATOMIC_RELAXED) / us);
+    c->sends = __atomic_exchange_n(&s_c_sends, 0, __ATOMIC_RELAXED);
+    c->sent_bytes = __atomic_exchange_n(&s_c_sent_bytes, 0, __ATOMIC_RELAXED);
+    c->sd_writes = __atomic_exchange_n(&s_c_writes, 0, __ATOMIC_RELAXED);
+    c->accepts = __atomic_exchange_n(&s_c_accepts, 0, __ATOMIC_RELAXED);
+    return 1;
 }
 
 void plat_log(int level, const char* fmt, ...) {
@@ -303,10 +344,15 @@ static void out_batch(const char* lines, int n, const char* bodies, int bn) {
     }
     if (s_log_fd >= 0 && write(s_log_fd, lines, (size_t)n) > 0) {
         s_dirty = 1;
+        s_c_writes++;
     }
     ring_add(lines, n);
     if (s_client >= 0) {
         int r = send(s_client, lines, (size_t)n, 0);
+        s_c_sends++;
+        if (r > 0) {
+            s_c_sent_bytes += (u32)r;
+        }
         if (r >= 0) {
             s_live_ok_tick = 0;
         } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -384,10 +430,23 @@ static void writer_main(void* arg) {
     (void)arg;
     plat_crash_install_thread();
     plat_thread_register("log", 32 * 1024);
-    u64 last_sync = svcGetSystemTick();
+    u64 last_sync = svcGetSystemTick(), last_accept = 0;
     for (;;) {
-        LightEvent_WaitTimeout(&s_wake, 250000000LL);
-        accept_client();
+        int woke = LightEvent_WaitTimeout(&s_wake, 250000000LL) == 0;
+        u64 t_in = s_cost_on ? svcGetSystemTick() : 0;
+        if (woke) {
+            /* A line arrived: wait a little so one wake drains a burst (one SD write and one send for the window's
+             * lines, not one each). The writer is on core 1 at the lowest priority; the log is 25 ms later. */
+            svcSleepThread(25000000LL);
+        }
+        u64 acc_now = svcGetSystemTick();
+        if (acc_now - last_accept >= PLAT_TICKS_PER_SEC / 2) { /* accept is a soc IPC call: twice a second is enough */
+            last_accept = acc_now;
+            accept_client();
+            if (s_cost_on) {
+                __atomic_fetch_add(&s_c_accepts, 1, __ATOMIC_RELAXED);
+            }
+        }
         LightLock_Lock(&s_drain_lock);
         if (!__atomic_load_n(&s_crashed, __ATOMIC_ACQUIRE)) {
             drain_locked();
@@ -403,6 +462,10 @@ static void writer_main(void* arg) {
             s_dirty = 0;
             last_sync = now;
         }
+        if (s_cost_on) {
+            __atomic_fetch_add(&s_c_wakes, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&s_c_writer_ticks, svcGetSystemTick() - t_in, __ATOMIC_RELAXED);
+        }
         if (stop) {
             return;
         }
@@ -413,6 +476,7 @@ void plat_log_start_writer(void) {
     if (s_writer != NULL || s_off) {
         return; /* retail mode: no queue memory, no thread */
     }
+    s_cost_on = plat_debug() && (plat_switch_int("gxthreadstats", 0) > 0 || plat_switch_has("dbgcost"));
     s_slots = plat_place_alloc(PLAT_PLACE_LOG, sizeof(Slot) * SLOTS, 64);
     if (s_slots == NULL) {
         plat_fatal("log: no memory for the log queue");

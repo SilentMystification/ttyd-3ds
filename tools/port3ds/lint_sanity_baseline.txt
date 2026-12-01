@@ -26,7 +26,6 @@ wait port3ds/plat/gpu.c efb_pack_create C3D_SyncMemoryFill
 wait port3ds/plat/gpu.c plat_gpu_tex_read C3D_SyncDisplayTransfer
 wait port3ds/plat/gpu.c render_thread LightEvent_Wait
 wait port3ds/plat/job.c worker_entry LightEvent_Wait
-wait port3ds/plat/sdio.c plat_sd_flush LightEvent_Wait
 wait port3ds/plat/sdio.c plat_sd_read_file LightEvent_Wait
 wait port3ds/plat/stereo.c shot_target C3D_SyncDisplayTransfer
 wait port3ds/plat/thread.c plat_event_wait LightEvent_Wait

@@ -56,6 +56,9 @@ void plat_vblank_wake_take(PlatWake* game, PlatWake* render) {
 }
 
 void plat_vblank_wait_past(uint32_t count) {
+    if (!__atomic_load_n(&s_run, __ATOMIC_ACQUIRE)) {
+        return; /* after plat_vblank_stop (gspExit may follow): gspWaitForVBlank would never return */
+    }
     if (s_thread == NULL) {
         gspWaitForVBlank();
         return;
@@ -63,7 +66,7 @@ void plat_vblank_wait_past(uint32_t count) {
     __atomic_add_fetch(&s_waiters, 1, __ATOMIC_SEQ_CST);
     int slept = 0;
     /* WAIT_IF_LESS_THAN compares signed: s_count wraps after 2^31 vblanks (414 days) */
-    while ((s32)(__atomic_load_n(&s_count, __ATOMIC_SEQ_CST) - count) <= 0) {
+    while ((s32)(__atomic_load_n(&s_count, __ATOMIC_SEQ_CST) - count) <= 0 && __atomic_load_n(&s_run, __ATOMIC_ACQUIRE)) {
         syncArbitrateAddress((s32*)&s_count, ARBITRATION_WAIT_IF_LESS_THAN, (s32)(count + 1));
         slept = 1;
     }
@@ -113,8 +116,8 @@ static void vblank_thread(void* arg) {
 /* Before any gspExit/gfxExit (plat_quit, message_screen): the thread must not touch GSP after that (the exit-to-HOME
  * crash: gspIsPresentPending on unmapped shared memory). The flag is cleared first; then the thread is joined for at
  * most 500 ms (it leaves at the next vblank). When the join times out the thread is left; it checks the flag after
- * every gspWaitForVBlank (which returns with an error once GSP is closed) and exits. Waiters in
- * plat_vblank_wait_past are woken and fall back to gspWaitForVBlank. */
+ * every gspWaitForVBlank and exits (after gspExit that wait does not return: it is a LightEvent_Wait, so the exit
+ * does not depend on it). Waiters in plat_vblank_wait_past are woken and return at once. */
 void plat_vblank_stop(void) {
     if (!__atomic_exchange_n(&s_run, 0, __ATOMIC_ACQ_REL) || s_thread == NULL) {
         return;

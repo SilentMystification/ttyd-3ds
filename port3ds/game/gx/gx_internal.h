@@ -451,7 +451,7 @@ extern int gx_opt_statededup; /* switch gxstatededup (default 0): the early retu
 int gx_dd_apply_same(u32 id, const u32* w, u32 n);
 int gx_dd_probe(u32 id, const u32* w, u32 n); /* gxown census: same / changed / no slot (1 / 0 / -1) */
 void gx_dd_apply_forget(void); /* `gx` was changed behind the setters (gx_state_init) */
-void gx_tev_memo_log(u32 frames);
+void gx_tev_memo_log(u32 frames, u32 dda_skipped, u32 dda_calls);
 
 /* Fence points (the places where the GameCube game waits for the GPU or needs its result). gx_split_fence(why)
  * (gx_split.c) is the call: with gxsplit=1 the game thread waits there until the words side has decoded every event

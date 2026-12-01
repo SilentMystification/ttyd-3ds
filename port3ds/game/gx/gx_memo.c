@@ -328,14 +328,19 @@ void gx_memo_log(u32 frames) {
         return;
     }
     static const char* const names[GXMEMO_KINDS] = {"tev", "chan", "chanmat", "tex", "layout"};
+    /* One line for all kinds: calls/unchanged per frame, the verify totals summed. */
+    char line[200];
+    int n = snprintf(line, sizeof(line), "npcmemo frame %lu: calls/unchanged%s per frame", (unsigned long)gx_perf_frame_no(),
+                     s_mode == 1 ? " (skipped)" : " (not skipped)");
+    unsigned long checks = 0, bad = 0;
     for (int k = 0; k < GXMEMO_KINDS; k++) {
-        if (s_enters[k] == 0 && s_checks[k] == 0) {
-            continue;
+        checks += s_checks[k];
+        bad += s_bad[k];
+        if (s_enters[k] != 0 && n > 0 && n < (int)sizeof(line)) {
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %lu/%lu", names[k], (unsigned long)(s_enters[k] / frames),
+                          (unsigned long)(s_hits[k] / frames));
         }
-        PLOG_I("npcmemo frame %lu: %s per frame %lu calls, %lu unchanged (%lu%%)%s; verify %lu checks, %lu differ (total)",
-               (unsigned long)gx_perf_frame_no(), names[k], (unsigned long)(s_enters[k] / frames),
-               (unsigned long)(s_hits[k] / frames), (unsigned long)(s_enters[k] ? s_hits[k] * 100 / s_enters[k] : 0),
-               s_mode == 1 ? " skipped" : " (not skipped)", (unsigned long)s_checks[k], (unsigned long)s_bad[k]);
         s_enters[k] = s_hits[k] = s_misses[k] = 0;
     }
+    PLOG_I("%s; verify %lu checks, %lu differ (total)", line, checks, bad);
 }

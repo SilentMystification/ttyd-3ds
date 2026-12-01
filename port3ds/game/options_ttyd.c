@@ -171,8 +171,21 @@ static void on_change(const char* key, int32_t value) {
         if (strcmp(key, k_pad_keys[i]) == 0) {
             port_pad_set_button_source(i, k_src_keys[value]);
             if (applied[i] != value) { /* PADInit may run more than once */
-                plat_log(PLAT_LOG_INFO, "options: GC %s <- 3DS %s", k_pad_keys[i] + 4, k_src_names[value]);
-                applied[i] = value;
+                /* The first pass over the 8 buttons is one boot line; a later change is its own line. */
+                static char first[160];
+                static int first_done, first_n;
+                if (!first_done) {
+                    size_t n = strlen(first);
+                    snprintf(first + n, sizeof(first) - n, " %s<-%s", k_pad_keys[i] + 4, k_src_names[value]);
+                    applied[i] = value;
+                    if (++first_n == 8) {
+                        first_done = 1;
+                        plat_log(PLAT_LOG_INFO, "options: GC buttons <- 3DS:%s", first);
+                    }
+                } else {
+                    plat_log(PLAT_LOG_INFO, "options: GC %s <- 3DS %s", k_pad_keys[i] + 4, k_src_names[value]);
+                    applied[i] = value;
+                }
             }
             return;
         }

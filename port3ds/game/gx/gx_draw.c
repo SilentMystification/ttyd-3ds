@@ -1154,13 +1154,20 @@ static void one_init(void) {
 
 static void one_log(u32 frames) {
     static const char* const k_name[OT_N] = {"tev", "tevb", "tex", "pix"};
+    /* One line for the four class tables: hits/misses per frame, entries/capacity, resets (total). */
+    char line[220];
+    int n = snprintf(line, sizeof(line), "gxone frame %lu: classes hits/misses per frame, entries/capacity, resets:",
+                     (unsigned long)gx_perf_frame_no());
     for (int i = 0; i < OT_N; i++) {
         OneTab* t = &s_ot[i];
-        PLOG_I("gxone frame %lu: %s per frame %lu hits %lu misses, %lu entries of %lu, %lu resets (total)",
-               (unsigned long)gx_perf_frame_no(), k_name[i], (unsigned long)(t->hits / frames),
-               (unsigned long)(t->misses / frames), (unsigned long)t->n, (unsigned long)t->cap, (unsigned long)t->resets);
+        if (n > 0 && n < (int)sizeof(line)) {
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %lu/%lu %lu/%lu %lu", k_name[i],
+                          (unsigned long)(t->hits / frames), (unsigned long)(t->misses / frames), (unsigned long)t->n,
+                          (unsigned long)t->cap, (unsigned long)t->resets);
+        }
         t->hits = t->misses = 0;
     }
+    PLOG_I("%s", line);
 }
 
 /* ---- Lighting ---- */
@@ -4197,11 +4204,12 @@ void gx_tev_compile_memo(PlatGpuState* st) {
     memcpy(m->out, &fresh, TEVM_OUT);
 }
 
-void gx_tev_memo_log(u32 frames) {
+void gx_tev_memo_log(u32 frames, u32 dda_skipped, u32 dda_calls) {
     u32 f = frames ? frames : 1;
-    PLOG_I("gxthread   statecache: TEV setups per frame: %lu reused, %lu compiled, %lu too long for the key; verify "
-           "mismatches %lu (total)",
-           (unsigned long)(s_tevm_hits / f), (unsigned long)(s_tevm_misses / f), (unsigned long)(s_tevm_big / f),
-           (unsigned long)s_tevm_bad);
+    /* One line: the state-call filter (calls that returned early) and the kept TEV setups. */
+    PLOG_I("gxthread   statecache: %lu of %lu applied state calls per frame returned early (unchanged) | TEV setups per "
+           "frame: %lu reused, %lu compiled, %lu too long for the key; verify mismatches %lu (total)",
+           (unsigned long)(dda_skipped / f), (unsigned long)(dda_calls / f), (unsigned long)(s_tevm_hits / f),
+           (unsigned long)(s_tevm_misses / f), (unsigned long)(s_tevm_big / f), (unsigned long)s_tevm_bad);
     s_tevm_hits = s_tevm_misses = s_tevm_big = 0;
 }

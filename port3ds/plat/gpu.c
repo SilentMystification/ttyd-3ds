@@ -3833,15 +3833,18 @@ static void direct_log(void) {
     }
     u32 n = s_dlog_n;
     s_dlog_n = 0;
-    /* two lines: the log holds about 250 characters per line */
-    PLOG_I("gxdirect frame %lu: per frame %lu draws, kept tev %lu tex %lu pix %lu lay %lu, captured %lu %lu %lu %lu, "
+    /* two lines: the log holds about 250 characters per line. Both are left out while the gxdirect draw counters are all
+     * zero (the gxone path draws everything), so a window has the data-cache line only. */
+    int live = s_dst.draws != 0 || s_dst.checks != 0 || s_dst.mismatches != 0 || s_dst.uncached != 0 ||
+               s_dst.degenerate != 0 || s_dst.runs != 0;
+    if (live) PLOG_I("gxdirect frame %lu: per frame %lu draws, kept tev %lu tex %lu pix %lu lay %lu, captured %lu %lu %lu %lu, "
            "c3d flushes %lu, unif runs %lu",
            (unsigned long)s_frame_counter, (unsigned long)(s_dst.draws / n), (unsigned long)(s_dst.copied[0] / n),
            (unsigned long)(s_dst.copied[1] / n), (unsigned long)(s_dst.copied[2] / n),
            (unsigned long)(s_dst.copied[3] / n), (unsigned long)(s_dst.captured[0] / n),
            (unsigned long)(s_dst.captured[1] / n), (unsigned long)(s_dst.captured[2] / n),
            (unsigned long)(s_dst.captured[3] / n), (unsigned long)(s_dst.flushes / n), (unsigned long)(s_dst.runs / n));
-    PLOG_I("gxdirect frame %lu, in %lu frames: verify checks %lu mismatches %lu, uncached %lu, degenerate viewport %lu, "
+    if (live) PLOG_I("gxdirect frame %lu, in %lu frames: verify checks %lu mismatches %lu, uncached %lu, degenerate viewport %lu, "
            "largest %lu %lu %lu %lu words",
            (unsigned long)s_frame_counter, (unsigned long)n, (unsigned long)s_dst.checks,
            (unsigned long)s_dst.mismatches, (unsigned long)s_dst.uncached, (unsigned long)s_dst.degenerate,
@@ -6597,12 +6600,15 @@ static void oh_log(void) {
     u32 f = n;
     n = 0;
     PLOG_I("gxonehop frame %lu: per frame %lu draws (%lu merged, %lu skipped), kept tev %lu tex %lu pix %lu lay %lu, "
-           "captures %lu refs %lu, flushes %lu, unif ops %lu, marks %lu, states %lu, runs %lu",
+           "captures %lu refs %lu, flushes %lu, unif ops %lu, marks %lu, states %lu, runs %lu, render words %lu",
            (unsigned long)s_frame_counter, (unsigned long)(s_ost.draws / f), (unsigned long)(s_ost.merged / f),
            (unsigned long)(s_ost.skipped / f), (unsigned long)(s_ost.copied[0] / f), (unsigned long)(s_ost.copied[1] / f),
            (unsigned long)(s_ost.copied[2] / f), (unsigned long)(s_ost.copied[3] / f), (unsigned long)(s_ost.caps / f),
            (unsigned long)(s_ost.refs / f), (unsigned long)(s_ost.flushes / f), (unsigned long)(s_ost.ops / f),
-           (unsigned long)(s_ost.marks / f), (unsigned long)(s_ost.states / f), (unsigned long)(s_ost.chunks / f));
+           (unsigned long)(s_ost.marks / f), (unsigned long)(s_ost.states / f), (unsigned long)(s_ost.chunks / f),
+           (unsigned long)(s_orst.words / f));
+    if ((s_orst.caps | s_orst.refs | s_orst.marks | s_orst.checks | s_orst.mismatches | s_orst.unresolved |
+         s_orst.cmp_words) != 0)
     PLOG_I("gxonehop frame %lu, in %lu frames: render runs %lu words %lu captures %lu refs %lu marks used %lu; verify "
            "records %lu mismatches %lu not compared %lu words %lu",
            (unsigned long)s_frame_counter, (unsigned long)f, (unsigned long)s_orst.chunks, (unsigned long)s_orst.words,
@@ -7358,17 +7364,20 @@ void plat_gpu_pace_vblank(u64 now) {
            (unsigned long)(gw / us / 60u), (unsigned long)(vw / us / 60u), (unsigned long)vws, (unsigned long)gpu_avg,
            (unsigned long)wg.avg_us, (unsigned long)wg.max_us, (unsigned long)wg.late,
            (unsigned long)wr.avg_us, (unsigned long)wr.max_us, (unsigned long)wr.late);
+    /* The debug pipeline's own cost, one line per 4 s (4 pace windows; the counters keep adding until it is taken): the
+     * game and render threads' time inside the log call (format + queue copy; the stats lines are most of it), the log
+     * writer on core 1, socket and SD traffic. The per game frame figure is what the measured frame time carries. */
+    static u32 s_dc_windows, s_dc_games;
+    s_dc_games += games;
     PlatLogCost lc;
-    if (plat_log_cost_take(&lc)) {
-        /* The debug pipeline's own cost over these 60 vblanks (1 s): the game and render threads' time inside the log
-         * call (format + queue copy; the stats lines are most of it), the log writer on core 1, socket and SD traffic.
-         * The per game frame figure is the cost the measured frame time carries. */
-        PLOG_I("dbgcost: %lu log lines %lu bytes, format on game/render threads %lu us (%lu us per game frame) | log writer "
-               "wakes %lu busy %lu us, accepts %lu, sends %lu (%lu bytes), sd writes %lu",
-               (unsigned long)lc.lines, (unsigned long)lc.bytes, (unsigned long)lc.format_us,
-               (unsigned long)(games ? lc.format_us / games : 0), (unsigned long)lc.writer_wakes,
+    if (++s_dc_windows >= 4 && plat_log_cost_take(&lc)) {
+        PLOG_I("dbgcost: in %lu s: %lu log lines %lu bytes, format on game/render threads %lu us (%lu us per game frame) | "
+               "log writer wakes %lu busy %lu us, accepts %lu, sends %lu (%lu bytes), sd writes %lu",
+               (unsigned long)s_dc_windows, (unsigned long)lc.lines, (unsigned long)lc.bytes, (unsigned long)lc.format_us,
+               (unsigned long)(s_dc_games ? lc.format_us / s_dc_games : 0), (unsigned long)lc.writer_wakes,
                (unsigned long)lc.writer_us, (unsigned long)lc.accepts, (unsigned long)lc.sends,
                (unsigned long)lc.sent_bytes, (unsigned long)lc.sd_writes);
+        s_dc_windows = s_dc_games = 0;
     }
     u32 keep = s_pv.shown_through;
     u64 gkeep = s_pv.gpu_sum0;
@@ -9987,6 +9996,9 @@ float plat_gpu_wide_pad(void) { return s_wide_pad; }
 
 /* Debug mode (plat_linstat_log): what the record vertex arenas (2 x ARENA_VERTICES) held, since the last call. */
 void plat_gpu_arena_log(void) {
+    if (s_ar_peak == 0 && s_ar_flush == 0) {
+        return; /* the arenas were not used since the last line: nothing to say */
+    }
     PLOG_I("gpuarena: record vertex peak %lu of %lu (%lu KB of %lu KB), largest draw %lu, frame total peak %lu, segment flushes %lu",
            (unsigned long)s_ar_peak, (unsigned long)ARENA_VERTICES, (unsigned long)(s_ar_peak * sizeof(PlatGpuVertex) >> 10),
            (unsigned long)(ARENA_VERTICES * sizeof(PlatGpuVertex) >> 10), (unsigned long)s_ar_maxdraw,

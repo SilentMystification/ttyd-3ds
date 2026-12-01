@@ -442,6 +442,13 @@ void plat_set_map_list(const char* const* maps, int count) {
     s_map_count = count;
 }
 
+void plat_request_warp(const char* map, const char* bero) {
+    snprintf(s_warp_map, sizeof(s_warp_map), "%s", map);
+    snprintf(s_warp_bero, sizeof(s_warp_bero), "%s", bero != NULL ? bero : "");
+    __atomic_store_n(&s_warp_pending, 1, __ATOMIC_RELEASE);
+    PLOG_I("menu: warp to %s %s", s_warp_map, s_warp_bero);
+}
+
 int plat_take_warp_request(char* map, uint32_t map_size, char* bero, uint32_t bero_size) {
     if (!__atomic_exchange_n(&s_warp_pending, 0, __ATOMIC_ACQ_REL)) {
         return 0;

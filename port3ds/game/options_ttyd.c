@@ -3,7 +3,8 @@
  * The platform stores the values (sdmc:/3ds/ttyd/options.txt); this file is the
  * game data: the labels, the defaults, and the button mapping.
  *
- * Pages (the tabs between the platform's Settings and Debug tabs): Cheats (cheats_ttyd.c, switches stored in
+ * Pages (the tabs between the platform's Settings and Debug tabs): Warp and Battles (warpmenu_ttyd.c, tree pages),
+ * Cheats (cheats_ttyd.c, switches stored in
  * cheats.txt), Controls (GameCube button
  * remap, C-stick source), Display (3D, bottom screen HUD, texture filter, quality), Sound
  * (master volume), Performance (quality: stored only, and the HUD again). The resolution mode goes on the platform's
@@ -77,9 +78,12 @@ static const char* const k_res_names[] = {"GC Native", "GC Wide", "3DS Native", 
 static const char* const k_lang_names[] = {"System", "English", "Deutsch", "Francais", "Espanol", "Italiano", NULL};
 #endif
 
-static const char* const k_pages[] = {"Controls", "Display", "Sound", "Performance", "Cheats", NULL};
-static const char* const k_tabs[] = {"Ctrl", "Display", "Sound", "Perf", "Cheats", NULL}; /* the tab bar's short titles */
-enum { PAGE_CONTROLS, PAGE_DISPLAY, PAGE_SOUND, PAGE_PERF, PAGE_CHEATS };
+/* Warp and Battles are tree pages (warpmenu_ttyd.c): the rows are made there, not listed in k_items. */
+extern const PlatOptTree port_warp_tree, port_battle_tree;
+static const char* const k_pages[] = {"Controls", "Display", "Sound", "Performance", "Cheats", "Warp", "Battles", NULL};
+static const char* const k_tabs[] = {"Ctrl", "Display", "Sound", "Perf", "Cheats", "Warp", "Battles", NULL}; /* the tab bar's short titles */
+static const PlatOptTree* const k_trees[] = {NULL, NULL, NULL, NULL, NULL, &port_warp_tree, &port_battle_tree};
+enum { PAGE_CONTROLS, PAGE_DISPLAY, PAGE_SOUND, PAGE_PERF, PAGE_CHEATS, PAGE_WARP, PAGE_BATTLES };
 
 /* Pad button keys, in the order of the pad layer's GC button enum (pad.c). */
 static const char* const k_pad_keys[8] = {"pad_a", "pad_b", "pad_x", "pad_y", "pad_z", "pad_l", "pad_r", "pad_start"};
@@ -181,7 +185,7 @@ static void on_change(const char* key, int32_t value) {
 }
 
 static const PlatOptMenu k_menu = {k_pages, k_items, (int32_t)(sizeof(k_items) / sizeof(k_items[0])), on_change, k_tabs,
-                                   "cheat_", "cheats.txt"};
+                                   "cheat_", "cheats.txt", k_trees};
 
 /* PADInit calls this: registers the list, which also applies the stored values. */
 void port_options_init(void) {

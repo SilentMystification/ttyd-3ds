@@ -26,6 +26,8 @@ void plat_hud_frame(const PlatHudStats* stats);
 /* Warp requests from the debug menu: returns 1 and the map name (and the
  * entrance, may be empty) when the menu asked for a warp since last time. */
 int plat_take_warp_request(char* map, uint32_t map_size, char* bero, uint32_t bero_size);
+/* A warp from the options menu's Warp tabs: the same request, taken by plat_take_warp_request at the next frame. */
+void plat_request_warp(const char* map, const char* bero);
 /* The game side's list of maps on the disc, for the warp menu ("gor_01"...). */
 void plat_set_map_list(const char* const* maps, int count);
 

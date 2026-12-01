@@ -47,6 +47,9 @@ int port_abl_probe(void) {
         } else if (strcmp(tok, "nmapw") == 0) {
             port_abl_nmapw |= 1;
             hit = 1;
+        } else if (strcmp(tok, "nmapvr") == 0) {
+            port_abl_nmapw |= 5; /* S10: warm native parts skip only vsh_state and the uniform rows (ens and checks run) */
+            hit = 1;
         } else if (strcmp(tok, "nmapwc") == 0) {
             port_abl_nmapw |= 3;
             hit = 1;

@@ -1008,3 +1008,28 @@ build. It is not built in this branch, for three reasons:
 **Not done / next:** the switch `nmapwords` and its ledger row (not added: nothing new behaves differently when off; the
 ablation is a Debug tool under the Debug-mode master switch). Gates not run for the same reason: the ablation off changes
 no word (one load and branch per site).
+
+## S10 result (2026-12-02): class-keyed skip of `rows` and `vsh` (branch `cs_s10`): bound is real, the cut is not safe to build
+
+Branch `cs_s10` from `port3ds`. Scope done: the ablation bound and a census of what a skip could remove. The feature is not
+built; no switch and no ledger row (nothing behaves differently when off).
+
+**New Debug tool `ablate=nmapvr`** (`ablate.c`, `gx_draw_batch_begin`): like `nmapw`, but ens and the checks still run; only
+`vsh_state` and the uniform rows are skipped for a warm native part. Picture changes (measurement only).
+
+LTO non-retail, B + gxsplit=1, `gx_perf_ab --repeat 2`, windows 121-241, core-2 dec ms (A / nmapvr):
+gor_01 21.1 / 19.7 (1.4), pik_00 16.6 / 15.0 (1.6). Host loaded (as S9): read the delta only.
+
+**Census (gor_01, LTO, gxbprof=60, per frame):** `vsh_state_dirty` rebuilds 536; the rebuild changed the published block in
+463 (86 %), left it equal in 68; only 73 rebuilds are caused by a class install alone (no clip or texture-row dirty bit).
+Batch opens 248; opens whose uniform block id equals the one the back end holds (no rows to write) 32. Class installs:
+78 `same`, 150 `installed`.
+
+**Reading.** The bound of 1.4-1.6 ms removes work whose result is needed: nearly every rebuild changes the block (a new
+matrix per part, texture rows), so the rows words differ from what the GPU holds and must still be written. A skip keyed
+on "inputs equal to the last rebuild for the same held state" can only remove the redundant part: 68 rebuilds at about
+2.8 us (0.2 ms) and 32 row calls (under 0.1 ms) per frame, below the 0.5 ms rule. The rest needs the content of the block
+for a part to be known without a rebuild: the prebuilt-words cache of S9 (key: previous held block, record ids, matrix
+id), with its own replay cost and a block id that is stable across frames (ids are new on every change today). That is
+the design step S9 named; it is not a class-keyed skip. Gates not run (no code path changed when the ablation is off).
+Core 2 stays at 16.5-19 ms in the field.

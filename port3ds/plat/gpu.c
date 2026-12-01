@@ -5288,6 +5288,7 @@ typedef struct {
     u32 cull; /* the GX cull mode the chunk's cull word is for */
     u16 nd, d0;
     u32 callw; /* gxcall: the words a call fetches (16-byte padded, then the return) */
+    u16 lay_n, sc_n; /* gxckheld: the first draw's layout block and scale-row words (the cull word and packet follow) */
 } CkHdr;
 typedef struct {
     u16 end, cnt;  /* words up to the end of this draw's packet; the offset of its count word */
@@ -5311,6 +5312,13 @@ static struct {
     u8 called[2];
 } s_ck;
 static VUnif s_ck_vu, s_ck_rvu; /* scratch rows: the chunk's, gxchunk=2's per-draw words */
+/* switch gxckheld (temporary A/B, docs/PORT_3DS_KSLOW.md): a copied chunk sends its head (the first draw's layout
+ * block, scale rows and cull word) only where oh_draw would. Counters: uses, layout blocks and cull words not sent,
+ * head words not sent (the scale rows counted whole), scale rows that did go out (they changed). */
+static int s_ckheld;
+static struct {
+    u32 uses, lay, cull, words, rows;
+} s_ckhst;
 static struct {
     u32 built, notnow, never, resets, uses, stale, draws, words;
     u32 subs, subcopy, splits; /* render thread */
@@ -5405,7 +5413,7 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
     u32* w0 = s_ck.mem + s_ck.used;
     u32* w = w0;
     CkDraw* cd = s_ck.d + s_ck.dused;
-    u32 cum = 0;
+    u32 cum = 0, lay_n = 0, sc_n = 0;
     for (u32 i = 0; i < n; i++) {
         if (i == 0 || d[i].stream != d[i - 1].stream || d[i].layout != d[i - 1].layout) {
             u32 ln;
@@ -5416,9 +5424,16 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
             }
             memcpy(w, lw, ln * 4);
             w += ln;
+            if (i == 0) {
+                lay_n = ln;
+            }
         }
         if (i == 0 || d[i].scales != d[i - 1].scales) {
+            u32* ws = w;
             w = ck_scales(w, d[i].scales);
+            if (i == 0) {
+                sc_n = (u32)(w - ws);
+            }
         }
         if (i == 0) {
             w = enc_write(w, GPUREG_FACECULLING_CONFIG, (u32)vsh_cull(cull) & 3);
@@ -5436,7 +5451,7 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
         nw += 2;
     }
     CkHdr* h = &s_ck.h[s_ck.hused];
-    *h = (CkHdr){s_ck.used, cull, (u16)n, (u16)s_ck.dused, 0};
+    *h = (CkHdr){s_ck.used, cull, (u16)n, (u16)s_ck.dused, 0, (u16)lay_n, (u16)sc_n};
     s_ck.used += nw;
     if (s_call) {
         u32 rw = pica_enc_ret(w); /* gxcall: the return; a copy writes only the words up to the last packet */
@@ -5554,9 +5569,19 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
         r = oh_rec();
         u32 a0 = r->now;
         CkReg* g = s_chunk == 2 ? ck_ref(r, d, nd, last, cull, a0) : NULL;
+        int call = s_call && nd == h->nd && last == d[nd - 1].nidx && r->ncall < CK_CALLS;
+        u32 wn = nw; /* the words written into the frame list */
+        if (s_ckheld && !call && d[0].scales != s_om.v_scales) {
+            /* gxckheld: the first draw's scale rows as oh_draw sends them: only the rows whose values change */
+            vsh_scales_rows(&s_vg, d[0].scales);
+            s_om.v_scales = d[0].scales;
+            for (int k = 0; k < 3; k++) {
+                s_ckhst.rows += (u32)__builtin_popcount(s_vg.pend[k] & s_ck.smask[k]);
+            }
+        }
         oh_unif_flush();
         u32* w = r->ow + r->now;
-        if (s_call && nd == h->nd && last == d[nd - 1].nidx && r->ncall < CK_CALLS) {
+        if (call) {
             /* gxcall: the whole chunk is called; its words stay where they are (the continuation's size is patched
              * when the run ends, oh_close) */
             u32 at = r->now, sz0, hf = s_ck.half;
@@ -5573,6 +5598,43 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
             r->now += len;
             r->xcall += nw > len ? nw - len : 0; /* oh_need_room counts the record as copied (ck_put_calls) */
             s_ckst.calls++;
+        } else if (s_ckheld) {
+            /* gxckheld: the chunk's head (the first draw's layout block, its four scale rows, its cull word) goes out
+             * only where oh_draw would send it: the layout when the GPU does not hold this stream and layout, the
+             * cull word when the cull mode differs; the scale rows went out above (changed rows only). The rest of
+             * the chunk (from the first draw packet) is copied as it is. */
+            const u32* src = s_ck.mem + h->off;
+            u32 pre = (u32)h->lay_n + h->sc_n + 2u; /* the first draw packet's offset in the chunk */
+            u32* p = w;
+            if (!s_om.lay_valid || s_om.v_stream != d[0].stream || s_om.v_layout != d[0].layout) {
+                memcpy(p, src, h->lay_n * 4u);
+                p += h->lay_n;
+            } else {
+                s_ckhst.lay++;
+                s_ckhst.words += h->lay_n;
+            }
+            if (cull != s_om.v_cull) {
+                p[0] = src[h->lay_n + h->sc_n];
+                p[1] = src[h->lay_n + h->sc_n + 1u];
+                p += 2;
+            } else {
+                s_ckhst.cull++;
+                s_ckhst.words += 2;
+            }
+            s_ckhst.words += h->sc_n;
+            s_ckhst.uses++;
+            u32 x = (u32)(p - w); /* the head's words written */
+            memcpy(p, src + pre, (nw - pre) * 4u);
+            if (last != d[nd - 1].nidx) {
+                p[d[nd - 1].cnt - pre] = last; /* the batch was called in part */
+            }
+            if (g != NULL) {
+                for (u32 j = 0; j < nd; j++) {
+                    r->ckend[(g->e + j) * 2] = r->now + x + d[j].end - pre;
+                }
+            }
+            wn = x + nw - pre;
+            r->now += wn;
         } else {
             memcpy(w, s_ck.mem + h->off, nw * 4);
             if (last != d[nd - 1].nidx) {
@@ -5600,7 +5662,7 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
         for (int k = 0; k < 3; k++) {
             s_vg.pend[k] &= ~s_ck.smask[k];
         }
-        s_ckst.words += nw;
+        s_ckst.words += wn;
     }
     s_om.gdraw += nd; /* gpudrawcut/gpudrawskip numbering (gxchunk is off with them) */
     if (cls == OHS_SCENE) {
@@ -6167,6 +6229,13 @@ static void ck_log(u32 f) {
            (unsigned long)s_frame_counter, (unsigned long)(s_ckst.subs / f), (unsigned long)(s_ckst.splits / f),
            (unsigned long)(s_ckst.subcopy / f), (unsigned long)s_ckst.vchecks, (unsigned long)s_ckst.vdiffer,
            (unsigned long)s_ckst.vone, (unsigned long)s_ckst.vunres, (unsigned long)s_ckst.vover);
+    if (s_ckheld) {
+        PLOG_I("gxckheld frame %lu: per frame chunk uses %lu, layout blocks held %lu, cull words held %lu, scale rows "
+               "sent %lu, head words not sent %lu (scale rows counted whole)",
+               (unsigned long)s_frame_counter, (unsigned long)(s_ckhst.uses / f), (unsigned long)(s_ckhst.lay / f),
+               (unsigned long)(s_ckhst.cull / f), (unsigned long)(s_ckhst.rows / f), (unsigned long)(s_ckhst.words / f));
+        memset(&s_ckhst, 0, sizeof(s_ckhst));
+    }
     if (s_call) {
         PLOG_I("gxcall frame %lu: per frame calls %lu, copied uses %lu, calls copied by the render thread %lu; store "
                "waits %lu, half %lu; verify calls %lu bad %lu (counts since the last line)",
@@ -9439,6 +9508,7 @@ void plat_gpu_init(void) {
     if (s_call == 2) {
         s_chunk = 2; /* the verify: gxchunk=2's register-file compare, the calls expanded on the CPU */
     }
+    s_ckheld = plat_switch_int("gxckheld", 0) == 1 && s_chunk; /* temporary A/B (docs/PORT_3DS_KSLOW.md) */
     if (s_onehop) {
         s_direct = 1; /* gxonehop implies gxdirect=1 (its verify mode is gxonehop=2) */
     }

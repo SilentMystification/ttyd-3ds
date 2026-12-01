@@ -325,11 +325,21 @@ class Session(LiveMixin):
                 return False
             self.sleep(10)
 
-    def fetch_log(self, dest):
-        Path(dest).parent.mkdir(parents=True, exist_ok=True)
-        rc, _ = self.devupdate(["log", "-o", str(dest)], timeout=150)
-        if rc == 0 and Path(dest).exists():
-            return Path(dest).read_text(errors="replace")
+    def fetch_log(self, dest, fresh=False, final=False):
+        """latest.log into dest, fetching only what is new: the local copy is the offset (devupdate log --append).
+        fresh=True drops the local copy first (a whole fetch: used until this run's boot line is seen, because an
+        older run's log may be longer than the offset). The first call per file is always fresh. final=True keeps a
+        last line that has no newline yet. Returns the text, or None if the console did not answer."""
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        seen = self.__dict__.setdefault("_log_seen", set())
+        if fresh or str(dest) not in seen:
+            dest.unlink(missing_ok=True)
+            seen.add(str(dest))
+        argv = ["log", "-o", str(dest), "--append"] + (["--partial"] if final else [])
+        rc, _ = self.devupdate(argv, timeout=150)
+        if rc == 0 and dest.exists():
+            return dest.read_text(errors="replace")
         return None
 
     def collect_direct(self, e, edir, s):
@@ -420,7 +430,7 @@ class Session(LiveMixin):
             self.sleep(e["fallback_settle_s"])
         started = False
         while self.now() < end:
-            text = self.fetch_log(logf)
+            text = self.fetch_log(logf, fresh=True)
             if text is not None and (not tagged or f"hwb={tag}" in text):
                 started = True
                 break
@@ -474,8 +484,12 @@ class Session(LiveMixin):
                 res = "unreachable"
                 detail += f"; no answer from the dev server or FTP for {self.unreach_s} s"
             else:
-                new = self.fetch_log(logf)
+                new = self.fetch_log(logf, final=True)
                 text = new if new is not None else text
+        elif rc != 2:
+            # one last incremental fetch: the lines written since the previous poll
+            new = self.fetch_log(logf, final=True)
+            text = new if new is not None else text
         # 5. collect (supervisor-free)
         crash = ""
         if rc != 2:

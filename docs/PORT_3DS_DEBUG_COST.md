@@ -45,6 +45,16 @@ on the game thread per window, i.e. 20 us per frame at 60 frames per window. At 
    one SD read through `plat/sdio.c` (core 1) plus a soc transfer, every 3 s, with the server thread and the log
    writer competing for the SD sysmodule. No game thread waits, but core 1 sysmodule time (fs, soc) is shared with
    the GPU driver and with the OS. Estimated 5 to 30 ms of sysmodule time per poll. The A/B step E tests this.
+   **Changed (logtail):** `files get PATH OFFSET [LENGTH]` returns only the bytes from OFFSET and the file size
+   (one seek, one read of the range on the read-only root; the old whole-file get is unchanged). `session.py` and
+   `livetools.py` keep a local latest.log copy per attempt (`devupdate.py log -o FILE --append`: the local size is
+   the offset) and each poll moves only the new lines, by estimate a few KB (the lines of one 3 s poll) instead of the
+   whole file (not measured on the console); the first fetches until the boot line is seen are whole, and one last incremental fetch ends the
+   step. Only whole lines are kept until their newline arrives; a file smaller than the offset (new run) starts
+   again at 0. `devupdate.py loop` polls the same way (`LogTail`). Not changed: `devupdate.py log` without
+   `--append` and `supervisor log` still fetch the whole file (one-shot reads), as do `azsv.py`'s status polls
+   (`up_log`, a test fake) and the collect steps. The A/B step E still measures the remaining cost (reads of a
+   few KB now).
 2. **Stats formatting on the game thread**: 1 to 1.5 ms per 60 frame window (above). Negligible per frame, but it is
    a 1 ms hitch in one frame of the window.
 3. **Log writer SD writes**: one `write` per drain (about 4 per second before, fewer now), one fsync per second. All

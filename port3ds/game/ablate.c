@@ -64,7 +64,8 @@ int port_abl_probe(void) {
             port_abl_pose = hit = 1;
         } else if (strncmp(tok, "pc_", 3) == 0) {
             static const struct { const char* n; int bit; } pc[] = {{"pc_disp", PCA_DISP}, {"pc_mtx", PCA_MTX}, {"pc_mat", PCA_MAT},
-                {"pc_nat", PCA_NAT}, {"pc_idx", PCA_IDX}, {"pc_flush", PCA_FLUSH}};
+                {"pc_nat", PCA_NAT}, {"pc_idx", PCA_IDX}, {"pc_flush", PCA_FLUSH}, {"pc_light", PCA_LIGHT}, {"pc_tex", PCA_TEX},
+                {"pc_blend", PCA_BLEND}, {"pc_tev", PCA_TEV}, {"pc_ptype", PCA_PTYPE}, {"pc_layout", PCA_LAYOUT}, {"pc_fan", PCA_FAN}};
             for (unsigned i = 0; i < sizeof(pc) / sizeof(pc[0]); i++) {
                 if (strcmp(tok, pc[i].n) == 0) {
                     port_pc_abl |= pc[i].bit;

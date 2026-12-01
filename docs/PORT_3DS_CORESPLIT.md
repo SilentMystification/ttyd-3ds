@@ -1089,3 +1089,49 @@ replayed); the check is the picture (determ) and the state compare. Not done: gx
 
 **Not reached.** gor_01 core 0 on the console was 32-38 ms: about 5 Azahar ms is 2 ms console at the 2.4 ratio, so core 0
 stays above 33 ms from this cut alone; core 2 gains about 2 Azahar ms.
+
+## S12 result (2026-12-02): paper-pose shape draws (branch `cs_s12`, switch `gxmtxev`): the one-event design does not hold
+
+Branch `cs_s12` from `port3ds` (with split3fix merged). Azahar only, LTO non-retail, B + gxsplit=1 ("SP"), gor_01, windows 121-241,
+`gx_perf_ab --repeat 2`. Result: the cut that was built (matrix block as one event) gives no gain. Nothing else was built.
+
+**Draw path.** `dispProc` -> `renderProc` (`src/driver/animdrv.c`), once per shape draw (211 per frame in gor_01: 165 through GX
+fan loops, 46 native). Per draw: node matrix push, matrix block (MTXConcat, MTXInvXpose, two loads), material block (light,
+texture, last-stage blend and fog, TEV), vertex layout (memo), then nanim or the fan loops.
+
+**Bounds (new Debug ablations `ablate=pc_light,pc_tex,pc_blend,pc_tev,pc_ptype,pc_layout,pc_fan`; core-0 busy / core-2 dec, ms,
+base 25.3 / 22.1; the host was loaded, read the deltas; they overlap, because a removed block also removes state changes):**
+pc_mat 16.9 / 15.5 (-8.4 / -6.6), pc_mtx 20.6 / 17.4 (-4.7 / -4.7), pc_light 22.2 / 20.1, pc_tex 18.6 / 16.5, pc_blend 24.4 / 21.4,
+pc_tev 19.6 / 18.2, pc_fan 18.9 / 14.0, pc_ptype and pc_layout 0, poseeval (all 173 paper draws) 14.8 / 12.9 (-10.5 / -9.2).
+
+**Where core 0 goes (`posecnt=1` timers, inflated, per frame):** renderProc 11.9 ms for 211 draws: matrix block 2.1, material 5.7
+(texture 1.6, light 1.3, TEV 0.9, blend and fog 0.4), layout 0.7, nanim checks and nobj 1.0, fan loops 0.4, node push 1.1; about
+3.6 ms is left over (the state and immediate events, written lazily at the next GX call). There is no single block: the cost is
+about 45 us (Azahar) of small game-side computations per draw. The setters themselves are cheap (gxfifo). Core 2 for these
+draws is the per-draw chain (ens, vsh, route, rows, emit, about 53 us per draw), which a game-side event does not touch.
+`gxsplitstat` timers (new, game thread): state events 750-950 per frame, immediate events 200 per frame.
+
+**Why the macro of S11 does not fit.** The recorded draws of a macro are the same every use. A paper draw's immediate event
+carries copies of the pose's position and normal arrays (spans), which change every frame; the material block reads lights,
+camera, texture animation and pose flags, so a baked material delta needs a key of all of them (not safe to prove by determ
+alone). The matrix block is the one clean input set (view, model).
+
+**Built: `gxmtxev=1`** (TEMPORARY, default 0, ledger row). `gx_macro_mtxcat` (`gx_macro.h`, `gx_split.c`): one call event with
+the view and the model (24 words); gxback computes position matrix 0 and normal matrix 0 with the same functions and writes
+them to its state (xf version, clip class, state version as two loads do). The game side sets its copy to a pattern no later
+load equals. `gxsplit=3` computes the real values for the state compare. Known difference: a singular normal matrix leaves
+the old one (the old code loaded stack garbage; the draw is empty).
+
+**A/B (LTO, ms, core-0 busy / core-2 dec, SP / SP+gxmtxev=1):** gor_01 23.5 / 20.9 against 24.4 / 21.7; pik_00 21.3 / 16.6
+against 21.2 / 16.8; walk 25.5 / 21.7 against 25.3 / 22.2. No gain on core 0 (the event costs what the compute saves in Azahar)
+and core 2 gains nothing from it. battle: the LTO build faults in Azahar (unmapped Read32 0x3F800000, 550 lines) in A and B and in
+the pre-edit base build, so it is not measured (pre-existing, not chased).
+
+**Gates run:** determ SP against SP+gxmtxev=1: gor_01, pik_00, battle (shots 185-190), walk (300-305): 6 of 6 identical each.
+**Not run:** gxmacro=1 combined, gxsplit=3, gxbprof before and after, the GameCube build (the `src/` change is macros and
+TARGET_PORT code; not built here). Not worth running: the switch does not help.
+
+**Recommendation.** Remove `gxmtxev` (or leave off). The paper-pose cost is spread over per-draw game code; the only cuts left
+
+**Removed (branch `cs_s12b`):** `gxmtxev` and `gx_macro_mtxcat` are deleted (no gain: A/B equal). The ablation tokens and the posecnt and gxsplitstat timers stay (Debug only).
+are many small memos (light for paper lights, texture key) of about 1 ms each, or the prebuilt-words cache of S9 for core 2.

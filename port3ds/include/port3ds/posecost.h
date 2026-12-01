@@ -8,10 +8,11 @@
  * as [POSECOST] lines. ablate=pc_disp,pc_mtx,pc_mat,pc_nat,pc_idx,pc_flush leave the named block out.
  * Off: one load and branch per site. */
 enum { PC_POSE, PC_DISP, PC_NODE, PC_RP, PC_RPMTX, PC_RPMAT, PC_RPLAY, PC_NANIM, PC_NOBJ, PC_WIDEN, PC_IDXFL, PC_CONV, PC_GXLOOP,
-       PC_FLUSH, PC_POSEMAIN, PC_NSLOT };
+       PC_FLUSH, PC_POSEMAIN, PC_LIGHTT, PC_TEXT, PC_BLENDT, PC_TEVT, PC_PTYPET, PC_NSLOT };
 enum { PCN_POSEDRAW, PCN_POSEDISP, PCN_GROUPS, PCN_GROUPSVIS, PCN_RPCALL, PCN_DRAWS, PCN_DRAWSMAT, PCN_NATIVE, PCN_GXFALL,
        PCN_DRAWCALLS, PCN_GXVERTS, PCN_NVERTS, PCN_NIDX, PCN_POSEMAIN, PCN_POSEMAINCAM, PCN_NSLOT };
-enum { PCA_DISP = 1, PCA_MTX = 2, PCA_MAT = 4, PCA_NAT = 16, PCA_IDX = 32, PCA_FLUSH = 64 };
+enum { PCA_DISP = 1, PCA_MTX = 2, PCA_MAT = 4, PCA_NAT = 16, PCA_IDX = 32, PCA_FLUSH = 64, PCA_LIGHT = 128, PCA_TEX = 256, PCA_BLEND = 512, PCA_TEV = 1024, PCA_PTYPE = 2048,
+       PCA_LAYOUT = 4096, PCA_FAN = 8192 }; /* S12: parts of the material block, the paper-texture block, the layout, the fan loops */
 extern int port_pc_on;  /* 0 off, 1 on (read with the ablation switch) */
 extern int port_pc_abl; /* PCA_ bits */
 uint64_t port_pc_ticks(void);

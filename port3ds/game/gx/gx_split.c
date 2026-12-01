@@ -743,7 +743,7 @@ static inline void words_put(SE* s, u32 w0, u32 w1) {
  * reads the copy fields (they are sent with it and with the first event only). Only the words the setters marked
  * (gx_wm) are copied, as runs; a single unmarked word between two marked ones is copied too (one run word less). No
  * comparison against the words side: a marked word that came back to its old value is sent again (rare). */
-static void state_event(int copy) {
+static void state_event_i(int copy) {
     const u32 d = gx_dirty, cls = d | s_pend;
     const u32 xfv = gx_xf_version, vtxv = gx_vtx_version, ver = gx.version;
     const u64 vdv = gx_vdesc_ver;
@@ -834,6 +834,20 @@ static void state_event(int copy) {
     ring_commit(e, EV_STATE, se.n);
 }
 
+/* Debug gxsplitstat=1: the game thread's ticks in state events and in immediate events (S12 measurement) */
+static u64 s_tm_state, s_tm_imm;
+static u32 s_tn_state, s_tn_imm;
+static void state_event(int copy) {
+    if (__builtin_expect(s_stat, 0)) {
+        const u64 t0 = plat_ticks();
+        state_event_i(copy);
+        s_tm_state += plat_ticks() - t0;
+        s_tn_state++;
+        return;
+    }
+    state_event_i(copy);
+}
+
 /* The pipe context of the game side now: gx_begin_caller, the display list being run. */
 static inline void put_ctx(u32* c) {
     c[0] = (u32)gx_begin_caller;
@@ -871,7 +885,7 @@ u32 gx_split_sync(GxSplitFn fn, const u32* a, u32 n, int nostate) {
 }
 
 /* nslots: the pipe slots the game wrote for the primitive (0: not known, the plan says). */
-int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
+static int gx_split_imm_i(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     if (n == 0) {
         return GXI_NONE;
     }
@@ -938,6 +952,18 @@ int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     }
     ring_drain();
     return s_k;
+}
+
+int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
+    if (__builtin_expect(s_stat, 0)) {
+        const u64 t0 = plat_ticks();
+        const u64 ts0 = s_tm_state;
+        const int r = gx_split_imm_i(prim, fmt, sl, n, nslots);
+        s_tm_imm += plat_ticks() - t0 - (s_tm_state - ts0); /* the state event inside is counted on its own */
+        s_tn_imm++;
+        return r;
+    }
+    return gx_split_imm_i(prim, fmt, sl, n, nslots);
 }
 
 /* ---- S5: call events, vertex events, spans, the direct-route count ---- */
@@ -1726,6 +1752,11 @@ void gx_split_log(u32 frames) {
                (unsigned long)(s_sc.evcls[0] / f), (unsigned long)(s_sc.evcls[1] / f), (unsigned long)(s_sc.evcls[2] / f),
                (unsigned long)(s_sc.evcls[3] / f));
         memset(&s_sc, 0, sizeof(s_sc));
+        PLOG_I("gxsplitstat game-thread time per frame: state events %lu us / %lu, immediate events %lu us / %lu (state events inside not counted)",
+               (unsigned long)us_of(s_tm_state, f), (unsigned long)(s_tn_state / f), (unsigned long)us_of(s_tm_imm, f),
+               (unsigned long)(s_tn_imm / f));
+        s_tm_state = s_tm_imm = 0;
+        s_tn_state = s_tn_imm = 0;
     }
     const u32 chk = s_st.chk, bad = s_st.chk_bad, big = s_st.big, wr = s_st.wraps, cl = s_st.clslate, fo = s_st.foreign;
     memset(&s_st, 0, sizeof(s_st));

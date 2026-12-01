@@ -7,13 +7,13 @@
  * Bottom console rows (1-based, 40 columns; the menu covers the whole screen
  * while it is open, and the HUD and log come back on close, see plat/menu.c):
  *   1-2      the tab bar over two rows (tabs that do not fit on row 1 go on row 2), the current tab in [brackets]
- *   3        the current tab's full title, the uptime ("uptime 1:23:45"), [Close] button
+ *   3        the current tab's full title, [Close] button
  *   4        blank
  *   5-24     the tab's options, one row each (label, value); the selected option in cyan
  *            (20 options visible; scrolls when there are more)
  *   26-28    help for the selected row (platform rows, and game items that have help)
  *   29       status: the result of the last action, else a pending-restart note
- *   30       key help
+ *   30       key help, the uptime on the right ("uptime 1:23:45")
  * Keys: L/R tab, Up/Down move, Left/Right change a value, A changes it too
  * (or runs an action), B or SELECT closes. Touch: tap a tab, tap a row to
  * select and change it (as A), tap [Close] to close.
@@ -273,9 +273,6 @@ static void draw(const PlatOptMenu* m) {
     char buf[48];
     snprintf(buf, sizeof(buf), " %s", tab_title(m, s_tab));
     memcpy(line, buf, strlen(buf) < 30 ? strlen(buf) : 30);
-    plat_uptime_text(buf, (int)sizeof(buf));
-    size_t ul = strlen(buf) < 16 ? strlen(buf) : 16;
-    memcpy(line + 30 - ul, buf, ul); /* right-aligned before [ Close ] (tab titles are <= 12 characters) */
     memcpy(line + 31, "[ Close ]", 9);
     put(TITLE_ROW, line);
     put(FIRST_ROW - 1, "");
@@ -304,7 +301,11 @@ static void draw(const PlatOptMenu* m) {
                     : plat_sys_status(page == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS
                                       : page == PLAT_OPT_PAGE_DEBUG  ? PLAT_SYS_DEBUG
                                                                      : -1));
-    put(30, "L/R tab Up/Dn move </> A set B close");
+    {
+        char foot[48];
+        plat_footer_text(foot, (int)sizeof(foot), "L/R Up/Dn </> A B close"); /* the uptime at the bottom right */
+        put(30, foot);
+    }
     plat_console_unlock();
 }
 

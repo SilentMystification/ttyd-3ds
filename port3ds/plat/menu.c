@@ -48,14 +48,15 @@ static float s_fps;
 static PrintConsole s_console;
 
 /* Screen layout (1-based rows of the 40x30 console):
- *   1-6    HUD: frame rate and frame time, CPU and GPU times, RAM, VRAM, QTM, uptime
- *   7-9    blank, a line of '-', blank
- *   10-26  the log (17 rows, scrolling)
+ *   1-5    HUD: frame rate and frame time, CPU and GPU times, RAM, VRAM, QTM
+ *   6-8    blank, a line of '-', blank
+ *   9-26   the log (18 rows, scrolling)
  *   27-29  blank, a line of '-', blank
- *   30     the build: version, build number and hash
- * HUD off blanks rows 1-6 (the touch label stays on row 1); the separators and the build row stay. */
+ *   30     the build (version, build number, region) and the uptime on the right
+ * HUD off blanks rows 1-5 (the touch label stays on row 1); the separators and row 30 stay. */
 #define COLS 40
-#define HUD_ROWS 6
+static void footer_row(void);
+#define HUD_ROWS 5
 #define LOG_ROWS 28 /* rows of log text kept; the last LOG_VIS are on the screen */
 #define LOG_FIRST (HUD_ROWS + 4)
 #define LOG_LAST 26
@@ -176,11 +177,27 @@ static void repaint(int force) {
     at(FOOT_FIRST, "");
     at(FOOT_FIRST + 1, k_dashes);
     at(FOOT_FIRST + 2, s_notice);
-    at(FOOT_FIRST + 3, s_build_row);
+    footer_row();
     log_window();
     for (int r = LOG_FIRST - 1; r < LOG_LAST; r++) {
         s_shadow[r][0] = 1; /* the log scrolls again */
     }
+}
+
+/* "<left>   uptime 1:23:45": the left text and the uptime right-aligned in 40 columns (every bottom screen's
+ * last row). */
+void plat_footer_text(char* out, int n, const char* left) {
+    char up[24];
+    plat_uptime_text(up, (int)sizeof(up));
+    int ul = (int)strlen(up);
+    snprintf(out, (size_t)n, "%-*.*s%s", COLS - ul, COLS - ul - 1, left, up);
+}
+
+/* Row 30 of the normal screen: the build row and the uptime. Caller holds the console lock. */
+static void footer_row(void) {
+    char row[COLS + 8];
+    plat_footer_text(row, (int)sizeof(row), s_build_row);
+    at(FOOT_FIRST + 3, row);
 }
 
 void plat_console_init(void) {
@@ -189,16 +206,22 @@ void plat_console_init(void) {
     }
     consoleInit(GFX_BOTTOM, &s_console);
     {
-        /* plat_build_string() is "#<n> <hash>"; the hash is already in PORT3DS_VERSION, so show only "#<n>". */
+        /* "v<version> #<n> <region>": the version without its "+<hash>" part, the build number without the hash
+         * (owner: the version number is the useful part). The uptime is added on the right by footer_row(). */
         const char* b = plat_build_string();
         int n = 0;
         while (b[n] != '\0' && b[n] != ' ') {
             n++;
         }
+        const char* v = PORT3DS_VERSION;
+        int vn = 0;
+        while (v[vn] != '\0' && v[vn] != '+') {
+            vn++;
+        }
 #ifndef PORT3DS_REGION_NAME
 #define PORT3DS_REGION_NAME "?"
 #endif
-        snprintf(s_build_row, sizeof(s_build_row), "v%s %.*s %s", PORT3DS_VERSION, n, b, PORT3DS_REGION_NAME);
+        snprintf(s_build_row, sizeof(s_build_row), "v%.*s %.*s %s", vn, v, n, b, PORT3DS_REGION_NAME);
     }
     memset(s_shadow, 1, sizeof(s_shadow));
     s_console_up = 1;
@@ -787,7 +810,7 @@ void plat_hud_frame(const PlatHudStats* stats) {
     if (mode == PLAT_OPT_HUD_FULL && plat_retail()) {
         mode = PLAT_OPT_HUD_FPS; /* retail mode: no heap walk (mallinfo), VRAM probe or timing rows */
     }
-    char l[HUD_ROWS][48] = {"", "", "", "", "", ""};
+    char l[HUD_ROWS][48] = {"", "", "", "", ""};
     if (mode != PLAT_OPT_HUD_OFF) {
         snprintf(l[0], sizeof(l[0]), "%4.1f fps  %4.1f ms", (double)s_fps, s_fps > 0.0f ? 1000.0 / (double)s_fps : 0.0);
         if (mode == PLAT_OPT_HUD_FULL) {
@@ -842,13 +865,6 @@ void plat_hud_frame(const PlatHudStats* stats) {
         snprintf(l[3], sizeof(l[3]), "vram%5lu/%luK%3lu%% big %luK", vused, (unsigned long)VRAM_TOTAL_KB,
                  vused * 100 / VRAM_TOTAL_KB, s_big);
     }
-    /* the uptime on a row of its own: row 2 with FPS only, row 6 with full; not with the HUD off */
-    if (mode != PLAT_OPT_HUD_OFF) {
-        char up[24];
-        plat_uptime_text(up, (int)sizeof(up));
-        char* row = mode == PLAT_OPT_HUD_FULL ? l[5] : l[1];
-        snprintf(row, sizeof(l[0]), "%s", up);
-    }
     /* the touch hint on row 1, where the line leaves room */
     if (strlen(l[0]) <= 30) {
         char head[sizeof(l[0])];
@@ -857,6 +873,9 @@ void plat_hud_frame(const PlatHudStats* stats) {
     }
     for (int r = 0; r < HUD_ROWS; r++) {
         hud_line(1 + r, l[r]);
+    }
+    if (!s_menu_mode && !s_upd) {
+        footer_row(); /* the uptime at the bottom right (a menu draws its own last row) */
     }
     if (s_notice[0] != '\0' && (int32_t)(now - s_notice_until) >= 0) {
         s_notice[0] = '\0'; /* plat_notice: its time is up */

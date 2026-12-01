@@ -269,6 +269,7 @@ objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained
 | `gxdepthshot` | gpu.c:6484 | absent | shots also save the depth buffer |
 | `texstats`, `texcensus`, `texframe`, `texverify` | gx_tex.c:2024, 1869, 2035, 2032 | 0 | texture counters, census, per-frame line, trust verify |
 | `vramstats` | vramtex.c:126 | 0 | VRAM tier and bind lines |
+| `texfmtlog` | gx_tex.c (`gx_tex_init`, `fmtlog_frame_end`), gx_draw.c (`tex_units_from`) | 0 | Debug mode only. `texfmtlog=N`: every N frames (1: 120) log the textures looked up in the frame just ended by GC format -> PICA format, place (lin / vram / qtm) and size bucket, and the top 8 by bytes bound. Diagnostic tool (docs/PORT_3DS_GPUCOST.md section 5.4), stays |
 | `stereostats`, `stereolog` | stereo.c:107, gpu.c:2512 | 0, -1 | stereo timing, draw order of stereo frames |
 | `gpudump`, `gpudrawcut`, `gpudrawrec`, `gpudrawskip` | gpudump.c:214-219 | -1 | PICA list dump of frame N; hang bisect filters |
 | `gpuhangloc` | gpu.c (hangloc_*) | 0 | TEMPORARY (added 2026-11-30, branch `hangloc`; Debug mode only). Cuts each frame's command list into chunks of N draws (one GX entry each, up to 20 per record) and, on a GPU hang, logs the chunk the GPU stops in and writes `gpuhang/hang_f<F>_r<R>_loc.txt`. Console run: `tools/port3ds/console_session/hangloc.json`. Remove after the hang is located (code in gpu.c: `hangloc_*`, `s_hl_*`, the calls in render_record, mid_frame_drain, ck_submit and the two hang paths); removal commit: pending |

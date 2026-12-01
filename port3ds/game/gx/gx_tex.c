@@ -2612,9 +2612,157 @@ void gx_tex_invalidate_all(void) {
     GXWD |= GXD_TEX; /* gxdirty: the texture units are looked up again */
 }
 
+/* ---- texfmtlog=N (Debug mode, default 0): what the draws of a frame bind, by GameCube source format ----
+ * Every texture lookup of a state build (gx_draw.c tex_units_from; a draw that reuses the previous state does not
+ * look up again) is noted with the texture's GameCube format, the PICA format the converter chose (pick_format_ex),
+ * where its memory is (lin / vram / qtm) and its size. Once every N frames (1: 120) the frame just ended is logged:
+ * the groups (GC format -> PICA format, place, size bucket) and the 8 textures with the most bytes bound. Copy
+ * targets (GXCopyTex results) show as "copy". The cost is a few compares per lookup; off, one branch. */
+int gx_texfmtlog_on;
+#define FL_TEX 96
+typedef struct {
+    u32 handle, bytes, binds;
+    u16 w, h;
+    u8 gfmt, copy, pfmt, place;
+} FlTex;
+static FlTex s_fl[FL_TEX];
+static u32 s_fl_n, s_fl_over, s_fl_binds, s_fl_window, s_fl_frames;
+
+static const char* fl_gc_name(u32 f, int copy) {
+    if (copy) {
+        return "copy";
+    }
+    switch (f) {
+    case 0x0: return "I4";
+    case 0x1: return "I8";
+    case 0x2: return "IA4";
+    case 0x3: return "IA8";
+    case 0x4: return "RGB565";
+    case 0x5: return "RGB5A3";
+    case 0x6: return "RGBA8";
+    case 0x8: return "C4";
+    case 0x9: return "C8";
+    case 0xA: return "C14X2";
+    case 0xE: return "CMPR";
+    default: return "other";
+    }
+}
+
+static const char* fl_pica_name(u32 f) {
+    static const char* const n[16] = {"RGBA8", "RGB8", "RGBA5551", "RGB565", "RGBA4", "LA8", "?6", "L8",
+                                      "A8",    "LA4",  "L4",       "A4",     "ETC1",  "ETC1A4", "?E", "?F"};
+    return n[f & 15];
+}
+
+static u32 fl_bucket(u32 bytes) {
+    return bytes <= (16u << 10) ? 0 : bytes <= (64u << 10) ? 1 : bytes <= (256u << 10) ? 2 : bytes <= (1024u << 10) ? 3 : 4;
+}
+
+void gx_tex_fmtlog_note(const GxTexObj* t, u32 handle) {
+    if (handle == 0) {
+        return;
+    }
+    s_fl_binds++;
+    for (u32 i = 0; i < s_fl_n; i++) {
+        if (s_fl[i].handle == handle) {
+            s_fl[i].binds++;
+            return;
+        }
+    }
+    u32 fmt = 0, place = 0, bytes = 0;
+    if (s_fl_n >= FL_TEX || !plat_gpu_tex_info(handle, &fmt, &place, &bytes)) {
+        s_fl_over++;
+        return;
+    }
+    FlTex* f = &s_fl[s_fl_n++];
+    f->handle = handle;
+    f->bytes = bytes;
+    f->binds = 1;
+    f->w = t->width;
+    f->h = t->height;
+    f->gfmt = (u8)(t->format & 0x3F);
+    f->copy = s_last.copy;
+    f->pfmt = (u8)fmt;
+    f->place = (u8)place;
+}
+
+static void fmtlog_frame_end(void) {
+    static const char* const place_name[3] = {"lin", "vram", "qtm"};
+    static const char* const bucket_name[5] = {"<=16K", "<=64K", "<=256K", "<=1M", ">1M"};
+    s_fl_frames++;
+    if (s_fl_frames % s_fl_window == 0) {
+        typedef struct {
+            u8 gfmt, copy, pfmt, place, bucket;
+            u32 ntex, binds, bytes, bound;
+        } Grp;
+        Grp g[32];
+        u32 ng = 0, total = 0, bound = 0;
+        for (u32 i = 0; i < s_fl_n; i++) {
+            const FlTex* f = &s_fl[i];
+            u8 b = (u8)fl_bucket(f->bytes);
+            u32 k = 0;
+            while (k < ng && !(g[k].gfmt == f->gfmt && g[k].copy == f->copy && g[k].pfmt == f->pfmt &&
+                               g[k].place == f->place && g[k].bucket == b)) {
+                k++;
+            }
+            if (k == ng) {
+                if (ng == 32) {
+                    continue;
+                }
+                memset(&g[ng], 0, sizeof g[ng]);
+                g[ng].gfmt = f->gfmt;
+                g[ng].copy = f->copy;
+                g[ng].pfmt = f->pfmt;
+                g[ng].place = f->place;
+                g[ng].bucket = b;
+                ng++;
+            }
+            g[k].ntex++;
+            g[k].binds += f->binds;
+            g[k].bytes += f->bytes;
+            g[k].bound += f->bytes * f->binds;
+            total += f->bytes;
+            bound += f->bytes * f->binds;
+        }
+        PLOG_I("texfmtlog: frame %u: %u lookups, %u textures (%u KB), %u KB bound, %u not tracked (table full)",
+               (unsigned)s_fl_frames, (unsigned)s_fl_binds, (unsigned)s_fl_n, (unsigned)(total >> 10),
+               (unsigned)(bound >> 10), (unsigned)s_fl_over);
+        for (u32 n = 0; n < ng && n < 12; n++) { /* the groups, most bytes bound first */
+            u32 best = n;
+            for (u32 k = n + 1; k < ng; k++) {
+                best = g[k].bound > g[best].bound ? k : best;
+            }
+            Grp tmp = g[n];
+            g[n] = g[best];
+            g[best] = tmp;
+            PLOG_I("texfmtlog:   %-6s -> %-8s %-4s %-6s: %u textures %u KB, %u lookups %u KB bound",
+                   fl_gc_name(g[n].gfmt, g[n].copy), fl_pica_name(g[n].pfmt), place_name[g[n].place % 3],
+                   bucket_name[g[n].bucket], (unsigned)g[n].ntex, (unsigned)(g[n].bytes >> 10), (unsigned)g[n].binds,
+                   (unsigned)(g[n].bound >> 10));
+        }
+        for (u32 n = 0; n < 8 && n < s_fl_n; n++) { /* the 8 textures with the most bytes bound */
+            u32 best = n;
+            for (u32 k = n + 1; k < s_fl_n; k++) {
+                best = s_fl[k].bytes * s_fl[k].binds > s_fl[best].bytes * s_fl[best].binds ? k : best;
+            }
+            FlTex tmp = s_fl[n];
+            s_fl[n] = s_fl[best];
+            s_fl[best] = tmp;
+            const FlTex* f = &s_fl[n];
+            PLOG_I("texfmtlog:   top %u: %ux%u %s -> %s %s, %u KB x %u lookups", (unsigned)(n + 1), (unsigned)f->w,
+                   (unsigned)f->h, fl_gc_name(f->gfmt, f->copy), fl_pica_name(f->pfmt), place_name[f->place % 3],
+                   (unsigned)(f->bytes >> 10), (unsigned)f->binds);
+        }
+    }
+    s_fl_n = s_fl_over = s_fl_binds = 0;
+}
+
 void gx_tex_frame_end(void) {
     PLAT_OWNER("gx_tex_frame_end");
     stat_frame_end();
+    if (gx_texfmtlog_on) {
+        fmtlog_frame_end();
+    }
     mode_refresh();
     if (s_census_every && ++s_census_frames % (u32)s_census_every == 0) {
         census_report();
@@ -2794,6 +2942,8 @@ void gx_tex_init(void) {
     s_stats_every = plat_switch_int("texstats", 0);
     s_trust_on = plat_switch_int("textrust", 1) != 0;
     s_compact = plat_switch_int("texcompact", 0);
+    gx_texfmtlog_on = plat_debug() ? plat_switch_int("texfmtlog", 0) : 0;
+    s_fl_window = gx_texfmtlog_on > 1 ? (u32)gx_texfmtlog_on : 120u;
     s_tex16 = plat_switch_int("tex16", 0) != 0;
     s_etc1 = plat_switch_int("texetc1", 0) != 0;
     s_texmip = plat_switch_int("texmip", 0) != 0;

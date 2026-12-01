@@ -11,8 +11,9 @@
  *   probe=ids             only these case ids, groups, or prefix* (comma list)
  *   probesafe             skip the cases that may fault memory
  *   probetimeout=ms       wait per case
- *   gpuprobe=cost         the PICA cost probe instead (last paragraph); probe=ids selects its cases, probetimeout=ms
- *                         is the wait per frame (default 3000)
+ *   gpuprobe=cost         the PICA cost probe instead (last paragraph); probe=ids selects its cases (groups cost,
+ *                         costvtx, texfill, texchg, state, lists; or ids and prefix*), probetimeout=ms is the wait
+ *                         per frame (default 3000)
  *
  * Output: sdmc:/3ds/ttyd/gpuprobe.txt (table), gpuprobe.journal, gpuprobe/<case>.bin; from the PC:
  *   devupdate.py files get @/gpuprobe.txt
@@ -107,6 +108,10 @@ static void show(const char* l1, const char* l2) {
 #define COST_TEX_W 512 /* the texture the textured modes sample (an EFB copy is about this size) */
 #define COST_TEX_H 512
 #define COST_DEFAULT_TIMEOUT_MS 3000
+#define SM_N 200      /* small quads per frame in the texture change, state and list cases */
+#define SM_SIDE 16    /* their side in pixels: the fill is negligible */
+#define SM_NTEX 16    /* most textures a change case cycles through */
+#define STAGE_BYTES (512u * 512u * 4u) /* the largest texture: 512x512 RGBA8 */
 
 typedef struct { /* the game's CPU-path vertex (plat/gpu.c s_attr): clip position, colour, three texture coordinates */
     float pos[4];
@@ -121,6 +126,7 @@ typedef struct { /* the shader path's layout: position, colour, normal (v0, v1, 
 } CostTriVtx;
 
 enum { COST_FLAT, COST_BLEND, COST_DEPTH, COST_TEX_VRAM, COST_TEX_LIN, COST_NMODES };
+#define COST_TEX_FILL COST_NMODES /* the texture-format cases: the texture is cs.fill_tex (not a table mode) */
 static const char* const k_mode_name[COST_NMODES] = {"flat", "blend", "depth", "texvram", "texlin"};
 
 static struct {
@@ -138,6 +144,15 @@ static struct {
     CostTriVtx* tris;   /* COST_VTX vertices, linear */
     C3D_Tex tex_vram, tex_lin;
     int have_tex_vram, have_tex_lin;
+    /* the texture format, texture change, state and list cases */
+    u32* stage;         /* linear staging buffer: random bytes every texture is loaded from */
+    CostQuadVtx* smalls; /* SM_N small quads of 4 vertices, linear */
+    C3D_BufInfo small_buf;
+    C3D_Tex ctex[SM_NTEX];
+    int nctex;
+    C3D_Tex* fill_tex;
+    u8* qtm_base;      /* the free QTM for the probe textures (NULL: none) */
+    u32 qtm_bytes, qtm_next;
 } cs;
 
 static void cost_out(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -222,10 +237,12 @@ static int cost_quad_frame(C3D_RenderTarget* rt, int mode, int nq) {
         return 0;
     }
     C3D_FrameDrawOn(rt);
-    int tex = mode == COST_TEX_VRAM || mode == COST_TEX_LIN;
+    int tex = mode == COST_TEX_VRAM || mode == COST_TEX_LIN || mode == COST_TEX_FILL;
     cost_common_state(tex);
     if (tex) {
-        C3D_TexBind(0, mode == COST_TEX_VRAM ? &cs.tex_vram : &cs.tex_lin);
+        C3D_TexBind(0, mode == COST_TEX_FILL ? cs.fill_tex : mode == COST_TEX_VRAM ? &cs.tex_vram : &cs.tex_lin);
+    } else {
+        C3D_TexBind(0, NULL); /* no unit stays enabled from an earlier case */
     }
     if (mode == COST_BLEND) {
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
@@ -535,6 +552,571 @@ static void cost_vertex_cases(void) {
     }
 }
 
+/* ---- Texture format, texture change, state and list cases ------------------------------------------------ */
+
+/* Where a texture lives. QTM is the New 3DS extra RAM (the free part of the 2 MiB application window; the PICA
+ * reads it as fast as VRAM, console 2026-11-30 qtmbench). */
+enum { PL_VRAM, PL_LIN, PL_QTM, PL_N };
+static const char* const k_place_name[PL_N] = {"vram", "lin", "qtm"};
+
+/* probe=ids: true when a case id starting with `prefix` (or the group) can be selected */
+static int cost_any_selected(const char* group, const char* prefix) {
+    if (cs.only == NULL || cs.only[0] == '\0') {
+        return 1;
+    }
+    char buf[128];
+    snprintf(buf, sizeof buf, "%s", cs.only);
+    size_t pn = strlen(prefix);
+    for (char* tok = strtok(buf, ","); tok != NULL; tok = strtok(NULL, ",")) {
+        size_t n = strlen(tok);
+        if (strcmp(tok, group) == 0 || strncmp(tok, prefix, pn) == 0) {
+            return 1;
+        }
+        if (n > 0 && tok[n - 1] == '*' && strncmp(prefix, tok, n - 1) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Times of nlo and nhi units of one frame kind: the least of COST_REPS each; false when the GPU hung. */
+typedef float (*CostTimeFn)(C3D_RenderTarget* rt, const void* arg, int n);
+
+static int cost_lohi(CostTimeFn fn, C3D_RenderTarget* rt, const void* arg, int nlo, int nhi, float* lo, float* hi) {
+    *lo = 1e9f;
+    *hi = 1e9f;
+    for (int r = 0; r < COST_REPS; r++) {
+        float a = fn(rt, arg, nlo);
+        float b = a < 0 ? -1.0f : fn(rt, arg, nhi);
+        if (a < 0 || b < 0) {
+            return 0;
+        }
+        *lo = a < *lo ? a : *lo;
+        *hi = b < *hi ? b : *hi;
+        plat_wd_progress();
+    }
+    return 1;
+}
+
+/* QTM arena for the probe textures: the free part of the application window, handed out in order and reset
+ * between cases. Empty (qtm_bytes 0) with no QTM, on an emulator (Azahar faults on a command list at a QTM
+ * address) or when the window is full. */
+static void cost_qtm_init(void) {
+    uint32_t used = 0, total = 0;
+    plat_qtm_usage(&used, &total);
+    uint32_t off = (used + 0xFFFu) & ~0xFFFu;
+    cs.qtm_base = NULL;
+    cs.qtm_bytes = 0;
+    cs.qtm_next = 0;
+    if (on_emulator()) {
+        PLOG_I("gpuprobe cost: QTM placement skipped on an emulator");
+    } else if (!plat_qtm_available() || off + 0x10000u > total) {
+        PLOG_I("gpuprobe cost: no free QTM (mapped %d, %lu of %lu bytes placed): the qtm rows are skipped",
+               plat_qtm_available(), (unsigned long)used, (unsigned long)total);
+    } else {
+        cs.qtm_base = (u8*)(uintptr_t)(PROBE_QTM_VADDR + off);
+        cs.qtm_bytes = total - off;
+        PLOG_I("gpuprobe cost: QTM for the textures at %08lX, %lu bytes free", (unsigned long)(PROBE_QTM_VADDR + off),
+               (unsigned long)cs.qtm_bytes);
+    }
+}
+
+static void* cost_qtm_take(u32 bytes) {
+    u32 at = (cs.qtm_next + 255u) & ~255u;
+    if (cs.qtm_base == NULL || at + bytes > cs.qtm_bytes) {
+        return NULL;
+    }
+    cs.qtm_next = at + bytes;
+    return cs.qtm_base + at;
+}
+
+/* One texture of the given format and size in the given place, loaded from the staging buffer. false when it
+ * does not fit. A QTM texture is a linear texture whose data pointer is moved (the citro3d fields stay right);
+ * it is never passed to C3D_TexDelete. */
+static int cost_tex_make(C3D_Tex* t, int w, int h, int fmt, int place) {
+    int ok = place == PL_VRAM ? C3D_TexInitVRAM(t, (u16)w, (u16)h, (GPU_TEXCOLOR)fmt)
+                              : C3D_TexInit(t, (u16)w, (u16)h, (GPU_TEXCOLOR)fmt);
+    if (!ok) {
+        return 0;
+    }
+    if (t->size > STAGE_BYTES) {
+        C3D_TexDelete(t);
+        return 0;
+    }
+    if (place == PL_QTM) {
+        void* q = cost_qtm_take((u32)t->size);
+        if (q == NULL) {
+            C3D_TexDelete(t);
+            return 0;
+        }
+        linearFree(t->data);
+        t->data = q;
+        memcpy(q, cs.stage, t->size);
+        GSPGPU_FlushDataCache(q, (u32)t->size);
+    } else {
+        C3D_TexLoadImage(t, cs.stage, GPU_TEXFACE_2D, 0); /* VRAM: a GPU copy; linear: a copy and a flush */
+    }
+    C3D_TexSetFilter(t, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    return 1;
+}
+
+static void cost_tex_free(C3D_Tex* t, int place) {
+    if (place != PL_QTM) {
+        C3D_TexDelete(t);
+    }
+}
+
+/* the staging buffer (random bytes: a non-uniform pattern; any 64-bit block is a valid ETC1 block) and the small
+ * quads; false when there is no linear memory */
+static int cost_new_init(void) {
+    cs.stage = linearAlloc(STAGE_BYTES);
+    cs.smalls = linearAlloc(SM_N * 4 * sizeof(CostQuadVtx));
+    if (cs.stage == NULL || cs.smalls == NULL) {
+        PLOG_W("gpuprobe cost: no linear memory for the texture and state cases: skipped");
+        if (cs.stage != NULL) {
+            linearFree(cs.stage);
+            cs.stage = NULL;
+        }
+        if (cs.smalls != NULL) {
+            linearFree(cs.smalls);
+            cs.smalls = NULL;
+        }
+        return 0;
+    }
+    u32 x = 0x2545F491u;
+    for (u32 k = 0; k < STAGE_BYTES / 4; k++) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        cs.stage[k] = x;
+    }
+    GSPGPU_FlushDataCache(cs.stage, STAGE_BYTES);
+    BufInfo_Init(&cs.small_buf);
+    BufInfo_Add(&cs.small_buf, cs.smalls, sizeof(CostQuadVtx), 5, 0x43210);
+    cost_qtm_init();
+    return 1;
+}
+
+static void cost_new_free(void) {
+    if (cs.stage != NULL) {
+        linearFree(cs.stage);
+        cs.stage = NULL;
+    }
+    if (cs.smalls != NULL) {
+        linearFree(cs.smalls);
+        cs.smalls = NULL;
+    }
+}
+
+/* SM_N quads of SM_SIDE x SM_SIDE pixels on a 240x400 target in a grid; the texture coordinates cover
+ * SM_SIDE texels of a texture of `tex_size` (about one texel per pixel). */
+static void cost_make_smalls(int tex_size) {
+    float span = (float)SM_SIDE / (float)tex_size;
+    float dx = 2.0f * (float)SM_SIDE / 240.0f, dy = 2.0f * (float)SM_SIDE / 400.0f;
+    for (int i = 0; i < SM_N; i++) {
+        float x0 = -1.0f + (float)(i % 12) * dx, y1 = 1.0f - (float)(i / 12) * dy;
+        float xs[4] = {x0, x0 + dx, x0, x0 + dx}, ys[4] = {y1, y1, y1 - dy, y1 - dy};
+        float us[4] = {0, span, 0, span}, vs[4] = {0, 0, span, span};
+        for (int k = 0; k < 4; k++) {
+            CostQuadVtx* v = &cs.smalls[i * 4 + k];
+            v->pos[0] = xs[k];
+            v->pos[1] = ys[k];
+            v->pos[2] = -0.5f;
+            v->pos[3] = 1.0f;
+            v->clr[0] = 255;
+            v->clr[1] = 128;
+            v->clr[2] = 64;
+            v->clr[3] = 255;
+            for (int u = 0; u < 3; u++) {
+                v->tc[u][0] = us[k];
+                v->tc[u][1] = vs[k];
+            }
+        }
+    }
+    GSPGPU_FlushDataCache(cs.smalls, SM_N * 4 * sizeof(CostQuadVtx));
+}
+
+/* ---- group texfill: ns per pixel by texture format, placement and filter ---- */
+
+static const struct {
+    int fmt;
+    const char* name;
+} k_fill_fmts[] = {{GPU_RGBA8, "rgba8"},       {GPU_RGB8, "rgb8"}, {GPU_RGB565, "rgb565"}, {GPU_RGBA4, "rgba4"},
+                   {GPU_RGBA5551, "rgba5551"}, {GPU_LA8, "la8"},   {GPU_L8, "l8"},         {GPU_ETC1, "etc1"},
+                   {GPU_ETC1A4, "etc1a4"}};
+#define FILL_NFMT ((int)(sizeof k_fill_fmts / sizeof k_fill_fmts[0]))
+
+static float cost_fill_time(C3D_RenderTarget* rt, const void* arg, int n) {
+    (void)arg;
+    return cost_quad_time(rt, COST_TEX_FILL, n);
+}
+
+static float cost_flat_time(C3D_RenderTarget* rt, const void* arg, int n) {
+    (void)arg;
+    return cost_quad_time(rt, COST_FLAT, n);
+}
+
+/* One fill row for the id; false when the GPU hung. */
+static int cost_fill_row(const char* id, CostTimeFn fn, C3D_RenderTarget* rt, const char* what, double* ns_out) {
+    float lo, hi;
+    *ns_out = -1.0;
+    if (!cost_lohi(fn, rt, NULL, COST_NLO, COST_NHI, &lo, &hi)) {
+        cost_row(id, "texfill", "HANG", 0, "px", 0, 0, "frame wait timed out");
+        return 0;
+    }
+    double ns = (double)(hi - lo) * 1e6 / (double)(COST_NHI - COST_NLO) / (512.0 * 608.0);
+    char note[96];
+    snprintf(note, sizeof note, "%d vs %d quads of 512x608, %s%s", COST_NLO, COST_NHI, what,
+             hi <= lo ? " (no difference)" : "");
+    cost_row(id, "texfill", "OK", ns, "px", lo, hi, note);
+    cs.measured++;
+    *ns_out = ns;
+    return 1;
+}
+
+static void cost_texfill_cases(void) {
+    if (!cost_any_selected("texfill", "texfill_") || cs.hung) {
+        return;
+    }
+    C3D_RenderTarget* rt = C3D_RenderTargetCreate(512, 608, GPU_RB_RGBA8, -1);
+    if (rt == NULL) {
+        PLOG_W("gpuprobe cost: no VRAM for the texfill target: skipped");
+        cost_row("texfill_init", "texfill", "SKIP", 0, "px", 0, 0, "target allocation failed");
+        cs.skipped++;
+        return;
+    }
+    double ns;
+    if (cost_selected("texfill_flat", "texfill") && !cost_fill_row("texfill_flat", cost_flat_time, rt, "no texture", &ns)) {
+        cs.hung = 1;
+        return;
+    }
+    for (int f = 0; f < FILL_NFMT && !cs.hung; f++) {
+        for (int pl = 0; pl < PL_N && !cs.hung; pl++) {
+            char id_lin[56], id_near[56];
+            snprintf(id_lin, sizeof id_lin, "texfill_%s_%s_linear", k_fill_fmts[f].name, k_place_name[pl]);
+            snprintf(id_near, sizeof id_near, "texfill_%s_%s_nearest", k_fill_fmts[f].name, k_place_name[pl]);
+            int nearest_too = k_fill_fmts[f].fmt == GPU_RGB8 || k_fill_fmts[f].fmt == GPU_RGB565;
+            int want_lin = cost_selected(id_lin, "texfill");
+            int want_near = nearest_too && cost_selected(id_near, "texfill");
+            if (!want_lin && !want_near) {
+                continue;
+            }
+            cs.qtm_next = 0;
+            C3D_Tex t;
+            if (!cost_tex_make(&t, 512, 512, k_fill_fmts[f].fmt, pl)) {
+                PLOG_W("gpuprobe cost: texfill %s %s: no room for the texture", k_fill_fmts[f].name, k_place_name[pl]);
+                const char* why = pl == PL_QTM ? "no free QTM for the texture" : "texture allocation failed";
+                if (want_lin) {
+                    cost_row(id_lin, "texfill", "SKIP", 0, "px", 0, 0, why);
+                    cs.skipped++;
+                }
+                if (want_near) {
+                    cost_row(id_near, "texfill", "SKIP", 0, "px", 0, 0, why);
+                    cs.skipped++;
+                }
+                continue;
+            }
+            double res[2] = {-1.0, -1.0};
+            cs.fill_tex = &t;
+            for (int nf = 0; nf < 2 && !cs.hung; nf++) {
+                if (!(nf ? want_near : want_lin)) {
+                    continue;
+                }
+                GPU_TEXTURE_FILTER_PARAM fl = nf ? GPU_NEAREST : GPU_LINEAR;
+                C3D_TexSetFilter(&t, fl, fl);
+                char what[64];
+                snprintf(what, sizeof what, "512x512 %s %s %s", k_fill_fmts[f].name, k_place_name[pl],
+                         nf ? "nearest" : "linear");
+                if (!cost_fill_row(nf ? id_near : id_lin, cost_fill_time, rt, what, &res[nf])) {
+                    cs.hung = 1;
+                }
+            }
+            cs.fill_tex = NULL;
+            if (!cs.hung) {
+                PLOG_I("gpuprobe cost: texfill 512x512 %s %s ns/px: linear %.3f nearest %.3f", k_fill_fmts[f].name,
+                       k_place_name[pl], res[0], res[1]);
+                cost_tex_free(&t, pl);
+            }
+        }
+    }
+    if (!cs.hung) {
+        C3D_RenderTargetDelete(rt);
+    }
+}
+
+/* ---- the small-draw frames: texture change, state change and list cases ---- */
+
+enum { SM_TEX, SM_STATE, SM_LISTS };
+enum { ST_BASE, ST_TEV, ST_UNIF, ST_FIXED };
+typedef struct {
+    int kind;    /* SM_* */
+    int ntex;    /* SM_TEX: textures cycled (draw i uses texture i % ntex) */
+    int rebind;  /* SM_TEX: bind the texture before every draw; else once before the first */
+    int variant; /* SM_STATE: ST_* */
+    int nlists;  /* SM_LISTS: command lists the frame is split into */
+} CostSmallArg;
+
+/* One frame of n small quads, then the time of the frame: the next, empty frame's begin has waited. */
+static float cost_small_time(C3D_RenderTarget* rt, const void* argp, int n) {
+    const CostSmallArg* a = (const CostSmallArg*)argp;
+    if (!cost_begin()) {
+        return -1.0f;
+    }
+    C3D_FrameDrawOn(rt);
+    int textured = a->kind == SM_TEX;
+    cost_common_state(textured);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_SetAttrInfo(&cs.quad_attr);
+    C3D_SetBufInfo(&cs.small_buf);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, cs.u_rot0, 1, 0, 0, 0);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, cs.u_rot1, 0, 1, 0, 0);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_vsh, false);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_lit, false);
+    C3D_TexBind(0, textured ? &cs.ctex[0] : NULL);
+    int seg = a->kind == SM_LISTS && a->nlists > 1 ? n / a->nlists : 0;
+    for (int i = 0; i < n; i++) {
+        int odd = i & 1;
+        if (textured && a->rebind) {
+            C3D_TexBind(0, &cs.ctex[i % a->ntex]);
+        }
+        if (a->kind == SM_STATE) {
+            if (a->variant == ST_TEV) { /* a TEV stage 0 config change every draw */
+                C3D_TexEnv* env = C3D_GetTexEnv(0);
+                C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR, odd ? GPU_PRIMARY_COLOR : GPU_CONSTANT,
+                              GPU_PRIMARY_COLOR);
+                C3D_TexEnvFunc(env, C3D_Both, odd ? GPU_MODULATE : GPU_REPLACE);
+            } else if (a->variant == ST_UNIF) { /* 4 vec4 rows uploaded every draw (the clip matrix rows) */
+                for (int r = 0; r < 4; r++) {
+                    C3D_FVUnifSet(GPU_VERTEX_SHADER, cs.u_clip + r, (float)((i + r) & 7), 0, 0, 1);
+                }
+            } else if (a->variant == ST_FIXED) { /* blend + depth + alpha test sent every draw */
+                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, odd ? GPU_SRC_ALPHA : GPU_ONE,
+                               odd ? GPU_ONE_MINUS_SRC_ALPHA : GPU_ZERO, odd ? GPU_SRC_ALPHA : GPU_ONE,
+                               odd ? GPU_ONE_MINUS_SRC_ALPHA : GPU_ZERO);
+                C3D_DepthTest(true, odd ? GPU_LEQUAL : GPU_ALWAYS, GPU_WRITE_ALL);
+                C3D_AlphaTest(odd != 0, GPU_GEQUAL, 0);
+            }
+        }
+        C3D_DrawArrays(GPU_TRIANGLE_STRIP, i * 4, 4);
+        if (seg > 0 && (i + 1) % seg == 0 && i + 1 < n) {
+            C3D_FrameSplit(0); /* FRAMEBUFFER_FLUSH/INVALIDATE, EARLYDEPTH_CLEAR, FINALIZE and one list submit */
+        }
+    }
+    C3D_FrameEnd(0);
+    if (!cost_begin()) {
+        return -1.0f;
+    }
+    float ms = C3D_GetDrawingTime();
+    C3D_FrameEnd(0);
+    return ms;
+}
+
+static C3D_RenderTarget* cost_small_target(void) {
+    C3D_RenderTarget* rt = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    if (rt == NULL) {
+        PLOG_W("gpuprobe cost: no VRAM for the small-draw target: skipped");
+    }
+    return rt;
+}
+
+/* ---- group texchg: ns per draw of a texture change ---- */
+
+static const struct {
+    int size, fmt;
+    const char* fname;
+} k_chg_sizes[] = {{64, GPU_RGB565, "rgb565"}, {512, GPU_ETC1, "etc1"}}; /* 16 x 512x512 RGB565 would not fit VRAM */
+static const char* const k_chg_mode[4] = {"same", "rebind", "alt2", "cyc16"};
+
+static void cost_texchg_cases(void) {
+    if (!cost_any_selected("texchg", "texchg_") || cs.hung) {
+        return;
+    }
+    C3D_RenderTarget* rt = cost_small_target();
+    if (rt == NULL) {
+        cost_row("texchg_init", "texchg", "SKIP", 0, "draw", 0, 0, "target allocation failed");
+        cs.skipped++;
+        return;
+    }
+    for (int s = 0; s < 2 && !cs.hung; s++) {
+        for (int pl = 0; pl < PL_N && !cs.hung; pl++) {
+            char ids[4][56];
+            int any = 0;
+            for (int m = 0; m < 4; m++) {
+                snprintf(ids[m], sizeof ids[m], "texchg_%d_%s_%s", k_chg_sizes[s].size, k_place_name[pl], k_chg_mode[m]);
+                any |= cost_selected(ids[m], "texchg");
+            }
+            if (!any) {
+                continue;
+            }
+            cs.qtm_next = 0;
+            cs.nctex = 0;
+            while (cs.nctex < SM_NTEX && cost_tex_make(&cs.ctex[cs.nctex], k_chg_sizes[s].size, k_chg_sizes[s].size,
+                                                       k_chg_sizes[s].fmt, pl)) {
+                cs.nctex++;
+            }
+            if (cs.nctex < 2) {
+                PLOG_W("gpuprobe cost: texchg %d %s: room for %d textures: skipped", k_chg_sizes[s].size,
+                       k_place_name[pl], cs.nctex);
+                for (int m = 0; m < 4; m++) {
+                    if (cost_selected(ids[m], "texchg")) {
+                        cost_row(ids[m], "texchg", "SKIP", 0, "draw", 0, 0,
+                                 pl == PL_QTM ? "no free QTM for the textures" : "texture allocation failed");
+                        cs.skipped++;
+                    }
+                }
+                for (int i = 0; i < cs.nctex; i++) {
+                    cost_tex_free(&cs.ctex[i], pl);
+                }
+                cs.nctex = 0;
+                continue;
+            }
+            cost_make_smalls(k_chg_sizes[s].size);
+            double same = -1.0, res[4] = {-1, -1, -1, -1};
+            for (int m = 0; m < 4 && !cs.hung; m++) {
+                int sel = cost_selected(ids[m], "texchg");
+                if (!sel && m != 0) {
+                    continue; /* the "same" base is always measured: the others report their difference to it */
+                }
+                CostSmallArg a = {SM_TEX, m == 2 ? 2 : m == 3 ? cs.nctex : 1, m != 0, 0, 1};
+                float lo, hi;
+                if (!cost_lohi(cost_small_time, rt, &a, 0, SM_N, &lo, &hi)) {
+                    cost_row(ids[m], "texchg", "HANG", 0, "draw", 0, 0, "frame wait timed out");
+                    cs.hung = 1;
+                    break;
+                }
+                double ns = (double)(hi - lo) * 1e6 / (double)SM_N;
+                res[m] = ns;
+                if (m == 0) {
+                    same = ns;
+                }
+                if (!sel) {
+                    continue;
+                }
+                char note[128];
+                int nn = snprintf(note, sizeof note, "%d draws of %dx%d px, %dx%d %s %s, %d textures", SM_N, SM_SIDE,
+                                  SM_SIDE, k_chg_sizes[s].size, k_chg_sizes[s].size, k_chg_sizes[s].fname,
+                                  k_place_name[pl], a.ntex);
+                if (m > 0 && same >= 0 && nn > 0 && nn < (int)sizeof note) {
+                    snprintf(note + nn, sizeof note - (size_t)nn, "; %+.0f ns vs same", ns - same);
+                }
+                cost_row(ids[m], "texchg", "OK", ns, "draw", lo, hi, note);
+                cs.measured++;
+            }
+            if (!cs.hung) {
+                PLOG_I("gpuprobe cost: texchg %d %s ns/draw: same %.0f rebind %.0f alt2 %.0f cyc16 %.0f",
+                       k_chg_sizes[s].size, k_place_name[pl], res[0], res[1], res[2], res[3]);
+                for (int i = 0; i < cs.nctex; i++) {
+                    cost_tex_free(&cs.ctex[i], pl);
+                }
+                cs.nctex = 0;
+            }
+        }
+    }
+    if (!cs.hung) {
+        C3D_RenderTargetDelete(rt);
+    }
+}
+
+/* ---- groups state and lists: other per-draw costs, and command list ends ---- */
+
+static void cost_state_cases(void) {
+    static const char* const st_ids[4] = {"state_base", "state_tev", "state_unif4", "state_fixed"};
+    static const char* const st_what[4] = {"no state change", "TEV stage 0 function and source changed every draw",
+                                           "4 vec4 uniform rows uploaded every draw",
+                                           "blend + depth test + alpha test sent every draw"};
+    int want_state = cost_any_selected("state", "state_"), want_lists = cost_any_selected("lists", "lists_");
+    if ((!want_state && !want_lists) || cs.hung) {
+        return;
+    }
+    C3D_RenderTarget* rt = cost_small_target();
+    if (rt == NULL) {
+        cost_row("state_init", "state", "SKIP", 0, "draw", 0, 0, "target allocation failed");
+        cs.skipped++;
+        return;
+    }
+    cost_make_smalls(64);
+    if (want_state) {
+        double base = -1.0;
+        for (int v = 0; v < 4 && !cs.hung; v++) {
+            int sel = cost_selected(st_ids[v], "state");
+            if (!sel && v != 0) {
+                continue;
+            }
+            CostSmallArg a = {SM_STATE, 1, 0, v, 1};
+            float lo, hi;
+            if (!cost_lohi(cost_small_time, rt, &a, 0, SM_N, &lo, &hi)) {
+                cost_row(st_ids[v], "state", "HANG", 0, "draw", 0, 0, "frame wait timed out");
+                cs.hung = 1;
+                break;
+            }
+            double ns = (double)(hi - lo) * 1e6 / (double)SM_N;
+            if (v == 0) {
+                base = ns;
+            }
+            if (!sel) {
+                continue;
+            }
+            char note[128];
+            int nn = snprintf(note, sizeof note, "%d draws of %dx%d px, %s", SM_N, SM_SIDE, SM_SIDE, st_what[v]);
+            if (v > 0 && base >= 0 && nn > 0 && nn < (int)sizeof note) {
+                snprintf(note + nn, sizeof note - (size_t)nn, "; %+.0f ns vs base", ns - base);
+            }
+            cost_row(st_ids[v], "state", "OK", ns, "draw", lo, hi, note);
+            cs.measured++;
+        }
+    }
+    if (want_lists && !cs.hung) {
+        static const int nl[3] = {1, 2, 4};
+        static const char* const l_ids[3] = {"lists_1", "lists_2", "lists_4"};
+        float best1 = -1.0f;
+        for (int i = 0; i < 3 && !cs.hung; i++) {
+            int sel = cost_selected(l_ids[i], "lists");
+            if (!sel && i != 0) {
+                continue;
+            }
+            CostSmallArg a = {SM_LISTS, 1, 0, 0, nl[i]};
+            float best = 1e9f;
+            int bad = 0;
+            for (int r = 0; r < COST_REPS && !bad; r++) {
+                float t = cost_small_time(rt, &a, SM_N);
+                if (t < 0) {
+                    bad = 1;
+                } else {
+                    best = t < best ? t : best;
+                }
+                plat_wd_progress();
+            }
+            if (bad) {
+                cost_row(l_ids[i], "lists", "HANG", 0, "list", 0, 0, "frame wait timed out");
+                cs.hung = 1;
+                break;
+            }
+            if (i == 0) {
+                best1 = best;
+            }
+            if (!sel) {
+                continue;
+            }
+            char note[96];
+            if (i == 0) {
+                snprintf(note, sizeof note, "%d draws in 1 list (the base; lo = hi = the frame time)", SM_N);
+                cost_row(l_ids[i], "lists", "OK", 0, "list", best, best, note);
+            } else {
+                double ns = (double)(best - best1) * 1e6 / (double)(nl[i] - 1);
+                snprintf(note, sizeof note, "%d draws in %d lists; ns per extra list end + submit%s", SM_N, nl[i],
+                         best <= best1 ? " (no difference)" : "");
+                cost_row(l_ids[i], "lists", "OK", ns, "list", best1, best, note);
+            }
+            cs.measured++;
+        }
+    }
+    if (!cs.hung) {
+        C3D_RenderTargetDelete(rt);
+    }
+}
+
 static void cost_log(int level, const char* text, void* user) {
     (void)user;
     if (level == 0) {
@@ -570,6 +1152,24 @@ static void cost_texture_fill(C3D_Tex* t, int in_vram) {
     C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 }
 
+/* true when a texvram or texlin case of the old table is selected */
+static int cost_any_tex_selected(void) {
+    for (int s = 0; s < 3; s++) {
+        for (int c = 0; c < 2; c++) {
+            for (int d = 0; d < 4; d++) {
+                for (int m = COST_TEX_VRAM; m <= COST_TEX_LIN; m++) {
+                    char id[56];
+                    cost_case_id(id, sizeof id, s, c, d, m);
+                    if (cost_selected(id, "cost")) {
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 /* Runs the whole probe. The result is in the file; cs.hung says the GPU stopped answering. */
 static void cost_run(void) {
     memset(&cs, 0, sizeof cs);
@@ -589,6 +1189,21 @@ static void cost_run(void) {
         fprintf(f, "# vtx: ns per vertex = (frame of %d vertices - empty frame) / %d; zero-area triangles, shader path\n",
                 COST_VTX, COST_VTX);
         fprintf(f, "# modes: flat; blend (src alpha); depth (LEQUAL test + write); texvram, texlin (512x512 RGBA8, linear filter)\n");
+        fprintf(f, "# group texfill: ns per pixel = (frame of %d quads - frame of %d quads) / %d / (512 x 608); full-target quads of a\n"
+                   "#   512x512 texture (random bytes) in vram, lin (linear FCRAM) or qtm (New 3DS extra RAM), RGBA8 target, no depth;\n"
+                   "#   nearest filter for rgb8 and rgb565 only; texfill_flat is the untextured reference\n",
+                COST_NHI, COST_NLO, COST_NHI - COST_NLO);
+        fprintf(f, "# group texchg: ns per draw = (frame of %d draws of %dx%d px - frame of none) / %d; mode same: one texture bound once;\n"
+                   "#   rebind: the same texture bound before every draw; alt2: 2 textures alternate; cyc16: up to 16 textures in turn;\n"
+                   "#   the note gives the difference to same; 64x64 is rgb565, 512x512 is etc1 (16 of them must fit VRAM)\n",
+                SM_N, SM_SIDE, SM_SIDE, SM_N);
+        fprintf(f, "# group state: ns per draw = (frame of %d draws of %dx%d px - frame of none) / %d; base: no state change; tev: TEV stage\n"
+                   "#   0 changed; unif4: 4 vec4 uniform rows; fixed: blend + depth test + alpha test; the note gives the difference to base\n",
+                SM_N, SM_SIDE, SM_SIDE, SM_N);
+        fprintf(f, "# group lists: the same %d draws split into 1, 2 and 4 command lists with C3D_FrameSplit; ns per extra list =\n"
+                   "#   (frame of k lists - frame of 1 list) / (k - 1): FRAMEBUFFER_FLUSH + INVALIDATE + EARLYDEPTH_CLEAR + FINALIZE and one\n"
+                   "#   GX_ProcessCommandList submit (plus whatever citro3d re-sends after a split)\n",
+                SM_N);
         fprintf(f, "%-40s %-7s %-6s %10s %-4s %9s %9s  %s\n", "case", "group", "result", "ns", "unit", "lo_ms", "hi_ms",
                 "note");
         fclose(f);
@@ -668,8 +1283,23 @@ static void cost_run(void) {
         cost_quad_pass(COST_FLAT, COST_DEPTH);
         /* the vertex cases before the textured ones: a failure in the textured cases keeps these rows */
         cost_vertex_cases();
+        /* the texture format, texture change, state and list cases (before the old textured pass) */
+        if (!cs.hung && (cost_any_selected("texfill", "texfill_") || cost_any_selected("texchg", "texchg_") ||
+                         cost_any_selected("state", "state_") || cost_any_selected("lists", "lists_"))) {
+            if (cost_new_init()) {
+                cost_texfill_cases();
+                cost_texchg_cases();
+                cost_state_cases();
+                if (!cs.hung) {
+                    cost_new_free();
+                }
+            } else {
+                cost_row("texfill_init", "texfill", "SKIP", 0, "px", 0, 0, "no linear memory for the staging buffer");
+                cs.skipped++;
+            }
+        }
         /* pass 2: the two texture sources (a texture is bound only from here on) */
-        if (!cs.hung) {
+        if (!cs.hung && cost_any_tex_selected()) {
             cs.have_tex_vram = C3D_TexInitVRAM(&cs.tex_vram, COST_TEX_W, COST_TEX_H, GPU_RGBA8);
             cs.have_tex_lin = C3D_TexInit(&cs.tex_lin, COST_TEX_W, COST_TEX_H, GPU_RGBA8);
             if (!cs.have_tex_vram) {

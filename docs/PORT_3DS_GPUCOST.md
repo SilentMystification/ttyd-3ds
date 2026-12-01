@@ -75,3 +75,95 @@ shows the gap in one texture class or render target, look at texture format and 
 gcK - D stays 3.5 ms, the next code step is a K frame with one list and no marks (the clear as a fixed block, `gxstereo=1`;
 docs/PORT_3DS_KSLOW.md section 6), and a `gpuprobe` case for the cost of a list end (FB flush + invalidate + early-depth clear)
 and of a mark.
+
+## 5. Texture formats on the PICA path (code reading, 2026-12-02; nothing here is implemented yet)
+
+Console fact (gor_01, `gpuprof`): the first 32 draws of a frame cost 7.4-8.4 ms; their largest texture is 512x512 RGB8 in
+linear memory. This section says where such a texture comes from. Nothing was measured for it: the numbers come from the
+cost probe (section 6) and from `texfmtlog=1`.
+
+### 5.1 How a GC texture becomes a PICA texture (`port3ds/game/gx/gx_tex.c`)
+
+The converter does not map format to format. Every texture is first decoded to RGBA8 (`gx_tex_decode_rgba8`; a CI texture
+goes through its TLUT), then `pick_format_ex` looks at the **texels** and takes the smallest PICA format that holds them
+exactly (switch `tex16=0`, the default). The texture is then tiled in that format (`tile_level`, or the transfer engine with
+`texdt`), put in linear memory by `plat_gpu_tex_create_begin`, and moved to VRAM only by the `vramtex` / `vramtable` tier.
+Texture size is rounded up to a power of two (`pow2`, 8..1024). EFB copies (`GXCopyTex`) are render targets of their own
+(RGBA8 / RGB565 / RGB5A1 / RGBA4, `plat/gpu.c` `tex_init_*`), not part of this table.
+
+Decision order in `pick_format_ex` (defaults: `texcompact=0`, `texetc1=0`, `tex16=0`):
+
+1. grey texel set (R = G = B everywhere) -> **LA8** (16 bits). With `texcompact=1`: L4 / LA4 when every channel is a
+   multiple of 17 and there is no mip chain; L8 when also fully opaque.
+2. opaque, every colour exactly representable in 5-6-5 (by GX's own widening or by PICA bit replication) -> **RGB565**;
+   otherwise **RGB8** (24 bits), or RGBA4 with `texcompact` when every channel is a multiple of 17.
+3. alpha only 0 or 255 (cut-out), colours exact in 5-5-5 -> **RGBA5551**; otherwise **RGBA8**.
+4. any other alpha -> **RGBA8** (RGBA4 with `texcompact` when every channel is a multiple of 17).
+5. `texetc1=1`: not grey, no mip chain, opaque or cut-out, power-of-two 64..512 -> **ETC1** / **ETC1A4** (checked before 2-4).
+
+### 5.2 Mapping by GC source format
+
+| GC format | Decode (alpha) | PICA format by default | Why | PICA bits/texel (GC bits) |
+|---|---|---|---|---|
+| I4 | grey, alpha = I | LA8 (LA4 / L4 with `texcompact=1` when n x 17) | alpha equals intensity, so it is never opaque: L8 is not reachable | 16 (4) |
+| I8 | grey, alpha = I | LA8 | same | 16 (8) |
+| IA4 | grey + 4-bit alpha | LA8 (LA4 with `texcompact=1`) | grey | 16 (8) |
+| IA8 | grey + 8-bit alpha | LA8 | grey | 16 (16) |
+| RGB565 | opaque | RGB565 | exact | 16 (16) |
+| RGB5A3, opaque texels (555) | opaque | RGB8 in most textures, RGB565 when every green is a 6-bit value | a 5-bit green widened by `n * 255 / 31` is rarely a 6-bit value, so `fit6` fails and `tex16=0` goes up to RGB8 | 24 (16) |
+| RGB5A3, 3-bit alpha texels | partial alpha | RGBA8 (RGBA4 with `texcompact=1` if n x 17) | alpha `n * 255 / 7` is not 4-bit exact | 32 (16) |
+| RGBA8 | any alpha | RGB565 / RGB8 if opaque, RGBA5551 / RGBA8 if cut-out, else RGBA8 | content decides | 16-32 (32) |
+| CMPR (DXT1) | opaque, or a 1-bit alpha in the palette | **RGB8** when opaque (the 1/3 and 2/3 palette colours are 8-bit values that do not fit 5-6-5); RGBA8 when cut-out (palette colours again); RGBA5551 only if a block set happens to fit | the decoder interpolates in 8 bits (`pal[2] = (2 * c0 + c1) / 3`), so nearly every CMPR texture is "not exact" in 16 bits | 24 or 32 (4) |
+| C4 / C8 / C14X2 | through the TLUT (IA8, RGB565 or RGB5A3 entries) | as the decoded colours decide: LA8 for an IA8 palette, RGB565 / RGB8 for an RGB565 palette, as RGB5A3 above | content decides | 16-32 (4-14 + palette) |
+
+A 512x512 RGB8 texture (768 KB) in a scene is therefore, almost certainly, a **CMPR** texture (4 bits a texel in the game,
+128 KB) or an opaque **RGB5A3** one (16 bits a texel, 512 KB). `texfmtlog=1` (section 5.4) names them.
+
+### 5.3 Conversion options per GC format (not implemented; owner allows a lower colour depth, game state stays identical)
+
+Only the picture the GPU samples changes. Sizes for 512x512.
+
+| GC format | Now | Option | Size | What it changes visually |
+|---|---|---|---|---|
+| CMPR opaque | RGB8, 768 KB | **RGB565** | 512 KB | The 1/3 and 2/3 palette colours are rounded to 5-6-5: at most 4/255 per channel (R, B) and 2/255 (G). Smooth gradients can band; flat art and photos look the same. `tex16=1` is this choice already, for every texture. |
+| CMPR opaque | RGB8 | **ETC1** (`texetc1=1` is an RGB-first encoder) | 128 KB | Same size as the GC source. Lossy in a different way than DXT1: small colour shifts in 4x4 blocks, soft at hard colour edges. A transcode DXT1 -> ETC1 per block (no full RGBA8 decode) would be cheaper than the current encoder. |
+| CMPR cut-out | RGBA8, 1 MB | **ETC1A4** (8 bits) or **RGBA5551** | 256 KB / 512 KB | ETC1A4 keeps the cut-out edge (4-bit alpha is enough for 0 / 255); colour as ETC1. RGBA5551 as RGB565 plus a 1-bit alpha. |
+| RGB5A3 opaque | RGB8 | **RGBA5551** (the source is 5-5-5) | 512 KB | PICA widens 5 bits by bit replication, GX by `n * 255 / 31`: at most 1/255 difference. Effectively identical. (RGB565 is the same size; with green shifted a bit.) |
+| RGB5A3 with alpha | RGBA8 | **RGBA4** | 512 KB | Colour 4 bits (the source stores 4 bits for texels with alpha, so exact there); the opaque texels of a mixed texture lose one colour bit. Alpha 3 -> 4 bits: exact. |
+| RGBA8 | RGB8 / RGBA8 | RGB565 / RGBA4 / ETC1(A4) | 512 / 512 / 128 KB | Banding on smooth alpha or colour ramps; usable for backgrounds and effects, not for UI text. |
+| I8, IA8 | LA8 | **L8** when the draw can take alpha from the red channel (TEV alpha operand `GPU_TEVOP_A_SRC_R` for I8); keep LA8 for IA8 | 256 KB | Exact. Needs the TEV alpha operand of draws using such a texture to change; not checked against `gx_tev.c`. |
+| I4, IA4 | LA8 (LA4 / L4 with `texcompact=1`) | LA4 / L4 as a default | 128 / 128 KB | Exact (n x 17). `texcompact=1` is already this, console A/B pending (see the switch ledger). |
+| C4 / C8 | as decoded | keep; or an index-based format does not exist on PICA | - | The PICA has no palette texture; the TLUT is decoded at upload. A C8 texture with an RGB565 palette becomes RGB565 anyway. |
+
+Rule for all of these: the choice is content-independent per GC format (a fixed table), not per texel set, so a texture
+never changes format between uploads. Cost per option: encoder or tiler time on a texasync worker (not measured), memory
+(above), and the texture fill / bind cost of the format (`gpuprobe=cost probe=texfill`, section 6).
+
+### 5.4 `texfmtlog=1` (Debug mode)
+
+Log line group `texfmtlog:` every 120 frames (`texfmtlog=N`: every N frames) for the frame that just ended: lookups, textures,
+KB, and per group (GC format -> PICA format, place `lin` / `vram` / `qtm`, size bucket of the PICA bytes) the textures,
+KB, lookups and KB bound; then the 8 textures with the most bytes bound (`top n: WxH <GC> -> <PICA> <place>, KB x lookups`). A
+lookup is a texture lookup of a state build (`tex_units_from`): a draw that reuses the previous state does not look up again,
+so the lookup count is the number of texture binds in changed states, not the number of draws. Copy targets show as `copy`.
+Run: `restart "texfmtlog=1 ..."` on gor_01 with the other switches of the run, and read the lines of the steady windows.
+
+## 6. PICA cost probe, new cases (`gpuprobe=cost`, `plat/gpuprobe_mode.c`)
+
+Run: `restart "gpuprobe=cost probe=texfill,texchg,state,lists"` (groups; or ids, or `prefix*`, e.g.
+`probe=texfill_rgb8*,texchg_512*`). Output: `files get @/gpuprobe_cost.txt`. The old table needs `probe=cost,costvtx`.
+No `probe=` runs everything (run time not measured on the console; the new groups are about 100 cases of a few frames each). Placements: `vram`, `lin` (linear FCRAM), `qtm` (the free part of the 2 MiB
+application window; rows are skipped with a log line when it does not fit or on an emulator).
+
+| Group | Ids | What the row means |
+|---|---|---|
+| `texfill` | `texfill_<fmt>_<place>_<linear\|nearest>`, `texfill_flat` | ns per pixel of full-target quads (512x608 RGBA8 target, no depth) sampling a 512x512 texture of random bytes; formats rgba8 rgb8 rgb565 rgba4 rgba5551 la8 l8 etc1 etc1a4; nearest only for rgb8 and rgb565; `texfill_flat` is the untextured reference |
+| `texchg` | `texchg_<64\|512>_<place>_<same\|rebind\|alt2\|cyc16>` | ns per draw of 200 quads of 16x16 px (fill negligible): `same` one texture bound once; `rebind` the same texture bound before every draw; `alt2` two textures alternate; `cyc16` up to 16 textures in turn. The note gives the difference to `same`. 64x64 is RGB565, 512x512 is ETC1 (16 of them fit VRAM) |
+| `state` | `state_base`, `state_tev`, `state_unif4`, `state_fixed` | ns per draw of the same 200 quads with: no change; TEV stage 0 function and source changed every draw; 4 vec4 uniform rows uploaded every draw; blend + depth test + alpha test sent every draw. The note gives the difference to `state_base` |
+| `lists` | `lists_1`, `lists_2`, `lists_4` | the same 200 draws in 1, 2, 4 command lists (`C3D_FrameSplit`); the row ns is the cost of one extra list end + submit; `lists_1` shows the base frame time in lo/hi |
+
+The texture rows of the old table (`texvram`, `texlin`) were missing in console build #964 because that build's
+`cost_texture_fill` wrote the VRAM texture from the CPU: the CPU mapping of VRAM is read-only (`port3ds/rsf/ttyd.rsf`,
+`1f000000-1f5fffff:r`), so the first store faulted (data abort, `far=1f000000`, `crash.txt` of the K1 run) after the 72 quad
+rows of the three non-textured modes. Commit e6eea14a fixed that (staging in linear memory, vertex cases first); the rows
+have not been measured on the console since.

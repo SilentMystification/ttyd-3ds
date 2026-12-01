@@ -452,7 +452,15 @@ class Session:
         if rc != 2:
             got = self.collect_direct(e, edir, s)
             if (edir / "crash.txt").exists():
-                crash = (edir / "crash.txt").read_text(errors="replace")
+                full = (edir / "crash.txt").read_text(errors="replace")
+                # crash.txt on the console is an append-only history (it cannot be deleted over devupdate):
+                # only the part added since the last fetch belongs to this attempt.
+                prev = getattr(self, "_crash_prev", None)
+                if prev is None:
+                    crash = full  # no baseline: the session start fetch failed
+                else:
+                    crash = full[len(prev):] if full.startswith(prev) else full
+                self._crash_prev = full
             self.log(f"  collected {len(got)} files: {' '.join(got) or 'none'}")
         if text:
             (adir / "latest.log").write_text(text)
@@ -723,6 +731,12 @@ class Session:
             if not self.wait_reach(0):
                 self.log("STOP: neither the dev server nor FTP answers: start TTYD (or ftpd) on the console, or check the address")
                 return 2
+            # baseline of the console's append-only crash.txt: only entries added after this are judged
+            try:
+                self._crash_prev = du.files_get(self.namespace(), "@/crash.txt").decode(errors="replace")
+            except (RuntimeError, OSError):
+                self._crash_prev = ""
+            self.log(f"crash.txt baseline: {len(self._crash_prev)} bytes of earlier history ignored")
         elif not self.sv_alive():
             self.log("STOP: the supervisor does not answer (one-time setup not done, or the address is wrong)")
             return 2

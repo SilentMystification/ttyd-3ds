@@ -52,14 +52,27 @@ static u32 s_frames;
 static u64 s_frame_start;
 static u64 s_pause_base; /* plat_paused_ticks() when the frame began: a menu or update pause is not frame time */
 
+/* Switch vsync=0 (Debug mode only, live-switchable): a measurement mode. The game frame does not wait for the retrace, so the
+ * frame rate is the real one, not rounded to 60/30/20. Each game frame runs one virtual retrace (callbacks and retrace
+ * count, in VIWaitForRetrace); the real retrace only wakes sleepers. Audio keeps its own output clock (ai.c), so it
+ * neither under- nor overruns; game speed may run faster than real time. */
+static volatile int s_vsync0;
+
+void port_vi_set_vsync0(int on) {
+    s_vsync0 = on && plat_debug() && !tst_determ();
+    plat_gpu_skip_present_wait(s_vsync0);
+}
+
 static void retrace(void) {
     port_irq_enter();
-    /* determ (test mode): the callbacks run once per game frame, in VIWaitForRetrace */
-    int callbacks = !tst_determ();
+    /* determ (test mode) and vsync=0: the callbacks run once per game frame, in VIWaitForRetrace */
+    int callbacks = !tst_determ() && !s_vsync0;
     if (s_pre != NULL && callbacks) {
         s_pre(s_retrace_count);
     }
-    s_retrace_count++;
+    if (callbacks) {
+        s_retrace_count++;
+    }
     if (s_post != NULL && callbacks) {
         s_post(s_retrace_count);
     }
@@ -121,6 +134,7 @@ void VIInit(void) {
         port_ai_set_frame_paced(1);
     }
     OSInitThreadQueue(&s_retrace_queue);
+    port_vi_set_vsync0(plat_switch_int("vsync", 1) == 0);
     plat_vblank_start(vblank);
 }
 
@@ -798,9 +812,43 @@ static void dvd_settle(void) {
     }
 }
 
+/* vsync=0: one virtual retrace in place of the wait, and one frame-rate line per 60 game frames. */
+static void vsync0_retrace(void) {
+    static u64 s_t0;
+    static u32 s_n;
+    OSYieldThread(); /* cooperative threads (the DVD manager) run as they did while the game thread slept */
+    port_irq_enter();
+    if (s_pre != NULL) {
+        s_pre(s_retrace_count);
+    }
+    s_retrace_count++;
+    if (s_post != NULL) {
+        s_post(s_retrace_count);
+    }
+    port_irq_leave();
+    u64 now = plat_ticks();
+    if (s_n == 0) {
+        s_t0 = now;
+    }
+    if (++s_n == 60) {
+        u64 us = (now - s_t0) / (PLAT_TICKS_PER_SEC / 1000000u);
+        PLOG_I("vsync0: 60 game frames in %lu ms = %lu.%lu fps (avg frame %lu us)", (unsigned long)(us / 1000),
+               (unsigned long)(us ? 60000000ull / us : 0), (unsigned long)(us ? 60000000ull * 10 / us % 10 : 0),
+               (unsigned long)(us / 60));
+        s_n = 0;
+    }
+}
+
 void VIWaitForRetrace(void) {
     frame_hooks();
     bench_frame(plat_ticks());
+    if (s_vsync0) {
+        vsync0_retrace();
+        s_frame_start = plat_ticks();
+        s_pause_base = plat_paused_ticks();
+        plat_set_phase("game frame");
+        return;
+    }
     wait_retrace();
     if (tst_determ()) {
         determ_retrace();

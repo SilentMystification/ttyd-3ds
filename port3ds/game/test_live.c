@@ -34,6 +34,8 @@ typedef struct {
 static int split_thread_up(void) { return gx_split_thr != 0; }
 static int nmap_running(void) { return gx_ret_mode == 1 && !gx_split_thr; }
 
+void port_vi_set_vsync0(int on); /* game/vi.c */
+static int ap_vsync(int v) { port_vi_set_vsync0(v == 0); return 1; }
 static int ap_hitfast(int v) { hitfastSetLive(v); return 1; }
 static int ap_npcmemo(int v) { gx_memo_live_set(v); return 1; }
 static int ap_nmapfast(int v) { return gx_ret_live_nmapfast(v); }
@@ -41,6 +43,8 @@ static int ap_gxsplitpub(int v) { return gx_split_live_pub(v); }
 
 static const LiveSwitch k_live[] = {
     /* collision rays: the entry walk tests the box pointer per entry, boxes of the loaded map stay as they are */
+    /* measurement: 0 = no retrace wait, one virtual retrace per game frame (Debug mode only) */
+    {"vsync", 0, 1, "", NULL, ap_vsync},
     {"hitfast", 0, 1, "", NULL, ap_hitfast},
     /* GX setter memo: entries are emptied at the change; =2 (verify) keeps per-call snapshots, not live */
     {"npcmemo", 0, 1, "", NULL, ap_npcmemo},

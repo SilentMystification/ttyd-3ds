@@ -202,6 +202,7 @@ extern int plat_gpudump_filter_on;
 int plat_gpudump_draw_filter_fn(u32 frame, u32 seq, u32 idx); /* switches gpudrawcut / gpudrawskip: 0 drops the draw */
 int plat_gpudump_test_hang_from(u32 frame);
 static void gpudump_note(void);
+static void stall_point(int thread, u32 frame); /* switch stalltest */
 /* switch gpuhangloc=N (Debug mode; temporary, see docs/PORT_3DS_SWITCHES.md): the GX queue entry the GPU stops at */
 extern u32 __C3D_Context[]; /* citro3d's context: its first member is the GX queue (gxCmdQueue_s) */
 static void hangloc_begin(int new_record);
@@ -230,6 +231,9 @@ static void gpu_fence_wait(u32 seq) {
             PLOG_W("gpu: fence wait for seq %lu: done seq %lu, busy %d, game frame %lu, render phase %lu (rec %lu)",
                    (unsigned long)seq, (unsigned long)__atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE),
                    (int)s_busy, (unsigned long)s_frame_counter, (unsigned long)s_rphase, (unsigned long)s_rseq);
+            if (s_rphase != 1) {
+                continue; /* the render thread is not waiting for the GPU (see gpu_reset_try): no hang dump, no reset */
+            }
             __atomic_store_n(&s_fence_overdue, 1, __ATOMIC_RELEASE);
             /* First timeout: the command list of the record the GPU is stuck on, to sdmc:/3ds/ttyd/gpuhang/. The
              * memory dump can take seconds on the SD card: the watchdog is held meanwhile, so the reset below
@@ -450,6 +454,22 @@ static void* rec_put(u16 type, u32 size) {
 static volatile u32 s_apt_hold;
 static volatile int s_apt_parked, s_apt_discard, s_apt_off;
 
+/* Crash screen or exit (gpu_abort, plat_gpu_exit_release): the GPU is no longer the render thread's. It parks at
+ * the next point where it would hand work to the GPU (before C3D_FrameEnd, after a queue wait returns) instead of
+ * going on: gpu_abort unbinds the GX queue, and a C3D_FrameEnd after that sent its list and display transfer
+ * straight to GSP, past the queue, while the crash screen and the exit used the GPU (console #964: the watchdog
+ * report came while the render thread was still in a gpudump write; its C3D_FrameEnd ran after gpu_abort). */
+static volatile int s_dead, s_dead_parked;
+static void dead_park(void) {
+    if (!__atomic_load_n(&s_dead, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    __atomic_store_n(&s_dead_parked, 1, __ATOMIC_RELEASE);
+    for (;;) {
+        svcSleepThread(1000000000LL);
+    }
+}
+
 static void wait_idle(void) {
     u64 t0 = svcGetSystemTick();
     int logged = 0;
@@ -457,7 +477,15 @@ static void wait_idle(void) {
     while (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE)) {
         /* Waits as long as the render thread works (a frame cannot be abandoned), but a render thread that does
          * not finish in 2.5 s is waiting for a hung GPU (C3D_FrameBegin or a transfer): reset the GPU, and again
-         * every 2 s until the limit in gpu_reset_try. Not while the app is suspended or asleep. */
+         * every 2 s until the limit in gpu_reset_try. Not while the app is suspended or asleep.
+         * s_done is sticky: cleared here, then s_busy is read again (the render thread clears s_busy before it
+         * signals). Before this clear the event stayed set after the first record: the wait returned at once,
+         * the loop spun on s_busy and the timeout branch below never ran (console #964: no "waited 2 s" line
+         * while the render thread spent over 10 s in a gpudump write). */
+        LightEvent_Clear(&s_done);
+        if (!__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE)) {
+            break;
+        }
         if (LightEvent_WaitTimeout(&s_done, 1000000000LL) != 0) {
             u64 now = svcGetSystemTick();
             if (!logged && now - t0 > 2ull * SYSCLOCK_ARM11) {
@@ -465,8 +493,9 @@ static void wait_idle(void) {
                 PLOG_W("gpu: the game thread has waited 2 s for the render thread (hold %u, parked %d, vblank %lu): %s",
                        (unsigned)s_apt_hold, s_apt_parked, (unsigned long)plat_vblank_count(), plat_gpu_phase_line());
             }
+            /* phase 1 only: see gpu_reset_try (a render thread busy with CPU or card work is not a GPU hang) */
             if ((s64)(now - next_reset) >= 0 && !__atomic_load_n(&s_apt_hold, __ATOMIC_ACQUIRE) &&
-                !__atomic_load_n(&s_apt_parked, __ATOMIC_ACQUIRE)) {
+                !__atomic_load_n(&s_apt_parked, __ATOMIC_ACQUIRE) && s_rphase == 1) {
                 next_reset = now + 2ull * SYSCLOCK_ARM11;
                 __atomic_store_n(&s_fence_overdue, 1, __ATOMIC_RELEASE);
                 plat_wd_hold(1); /* the dump's SD writes (see gpu_fence_wait) */
@@ -979,6 +1008,7 @@ static u32 s_clean_n;
 
 /* C3D_FrameEnd for the renderer: gpuclean's heap store, or citro3d's own whole-heap flush. */
 static void frame_end(void) {
+    dead_park(); /* after gpu_abort nothing more goes to the GPU */
     if (s_gpuclean) {
         u64 t0 = svcGetSystemTick();
         svcStoreProcessDataCache(CUR_PROCESS_HANDLE, __ctru_linear_heap, __ctru_linear_heap_size);
@@ -1431,6 +1461,7 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     rec_put(CMD_FRAME_END, 0);
     s_stats_frame.record_bytes = s_rec[s_cur].used;
     s_rec[s_cur].t_end = svcGetSystemTick();
+    stall_point(1, s_frame_counter); /* stalltest=F,MS,g */
     submit(1);
     s_stats.draws = s_stats_frame.draws;
     s_stats.vertices = s_stats_frame.vertices;
@@ -2632,6 +2663,7 @@ static void mid_frame_drain(void) {
     frame_end();
     RPHASE(1);
     C3D_FrameBegin(0);
+    dead_park();
     s_cen.begins++;
     s_cen.drains++;
     hangloc_begin(0);
@@ -7638,6 +7670,7 @@ static int ns_wait_gpu(void) {
             break;
         }
     }
+    dead_park(); /* before the native frame binds its own queue again */
     u32 runs = __atomic_load_n(&s_ns_runs, __ATOMIC_ACQUIRE);
     u64 t0 = svcGetSystemTick();
     while (__atomic_load_n(&s_ns_dones, __ATOMIC_ACQUIRE) != runs && !gpu_reset_pending() &&
@@ -7931,6 +7964,75 @@ static void ns_shutdown_wait(void) {
     }
 }
 
+/* ---- stalltest (switch stalltest=F,MS[,g|d]; Debug mode, temporary repro, docs/PORT_3DS_SWITCHES.md) ----
+ * The console hangs came after long stalls (a gpudump write on the render thread, a map load). At game frame F one
+ * stall of MS ms: default the render thread sleeps where gpudump writes its files (inside the present record's frame,
+ * just before C3D_FrameEnd); g: the game thread sleeps at the end of frame F instead (before the hand-over); d: the
+ * render thread writes a file to the card with stdio at that point for MS ms or 8 MiB, whichever comes first (the same
+ * kind of write the gpudump does, without the dump; Azahar's clock runs on during card writes, hence the size cap),
+ * then deletes it. Once per boot. */
+static int s_st_frame = -1, s_st_ms, s_st_kind, s_st_done; /* kind: 0 render sleep, 1 game sleep, 2 render card write */
+
+static void stall_init(void) {
+    char v[32];
+    if (!plat_debug() || !plat_switch_value("stalltest", v, sizeof(v))) {
+        return;
+    }
+    char* e;
+    long f = strtol(v, &e, 10);
+    long ms = *e == ',' ? strtol(e + 1, &e, 10) : -1;
+    if (e == v || f < 0 || ms <= 0 || ms > 60000) {
+        PLOG_W("stalltest=%s: not understood (stalltest=F,MS[,g|d])", v);
+        return;
+    }
+    s_st_kind = *e == ',' && e[1] == 'g' ? 1 : *e == ',' && e[1] == 'd' ? 2 : 0;
+    s_st_frame = (int)f;
+    s_st_ms = (int)ms;
+    PLOG_W("stalltest: at game frame %d the %s %d ms", s_st_frame,
+           s_st_kind == 1 ? "game thread sleeps" : s_st_kind == 2 ? "render thread writes the card for" : "render thread sleeps",
+           s_st_ms);
+}
+
+static void stall_card_write(u32 ms) {
+    static u32 s_blk[16384]; /* 64 KiB */
+    u64 t0 = svcGetSystemTick(), lim = (u64)ms * (SYSCLOCK_ARM11 / 1000u);
+    u32 bytes = 0;
+    FILE* f = fopen("stalltest.bin", "wb");
+    if (f == NULL) {
+        PLOG_W("stalltest: stalltest.bin cannot be opened; sleeping instead");
+        svcSleepThread((s64)ms * 1000000LL);
+        return;
+    }
+    while (svcGetSystemTick() - t0 < lim && bytes < (8u << 20)) { /* at most 8 MiB, the size of a large gpudump */
+        s_blk[0] = bytes;
+        if (fwrite(s_blk, sizeof(s_blk), 1, f) != 1) {
+            break;
+        }
+        bytes += sizeof(s_blk);
+    }
+    fclose(f);
+    remove("stalltest.bin");
+    PLOG_W("stalltest: %lu KiB written to the card", (unsigned long)(bytes >> 10));
+}
+
+/* thread 0: the render thread (record r, before C3D_FrameEnd); 1: the game thread (frame end, before submit). */
+static void stall_point(int thread, u32 frame) {
+    if (s_st_frame < 0 || s_st_done || (s_st_kind == 1) != (thread == 1) || (s32)(frame - (u32)s_st_frame) < 0) {
+        return;
+    }
+    s_st_done = 1;
+    PLOG_W("stalltest: stall starts (game frame %lu, %s)", (unsigned long)frame, plat_gpu_phase_line());
+    u64 t0 = svcGetSystemTick();
+    if (s_st_kind == 2) {
+        stall_card_write((u32)s_st_ms);
+    } else {
+        svcSleepThread((s64)s_st_ms * 1000000LL);
+    }
+    PLOG_W("stalltest: stall over after %lu ms (vblank %lu, done seq %lu)",
+           (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u)), (unsigned long)plat_vblank_count(),
+           (unsigned long)__atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE));
+}
+
 static void render_record(Record* r) {
     u64 t0 = svcGetSystemTick();
     s_rseq = r->seq;
@@ -7994,6 +8096,7 @@ static void render_record(Record* r) {
     }
     if (s_gpu_fence) {
         C3D_FrameBegin(0);
+        dead_park(); /* a crash or exit reset the GPU while this thread waited: nothing more is sent */
         if (gpu_reset_pending()) {
             /* The GPU was reset while this thread waited in C3D_FrameBegin for the queue: the frame is open,
              * and marking the context dirty is all it needs. */
@@ -8011,6 +8114,7 @@ static void render_record(Record* r) {
         }
     } else {
         C3D_FrameBegin(s_begin_records == 0 || s_sync_all ? C3D_FRAME_SYNCDRAW : 0);
+        dead_park();
     }
     RPHASE(2);
     s_begin_wait_acc += svcGetSystemTick() - tw;
@@ -8491,6 +8595,9 @@ eye_again:
     }
     RPHASE(7);
     gpudump_note();
+    if (r->present) {
+        stall_point(0, r->frame); /* stalltest: where gpudump writes its files */
+    }
     hangloc_end();
     if (r->present) {
         pace_before_present(r);
@@ -8687,6 +8794,17 @@ static int gpu_reset_try(const char* why) {
     if (!s_threaded || __atomic_load_n(&s_apt_hold, __ATOMIC_ACQUIRE)) {
         return 0;
     }
+    /* Only a render thread that waits for the GPU (phase 1: C3D_FrameBegin's queue wait, gxsubmit's queue wait, the
+     * gpuhangtest stop) can be waiting for a hung GPU. In any other phase it is doing CPU or card work (a gpudump
+     * write, a long replay, a map-load copy): the GPU is idle and a reset would throw away the GPU state citro3d sent
+     * in earlier frames while a frame is open, so the frame's list would run on a reset GPU. */
+    if (s_rphase != 1) {
+        static u32 s_not_gpu;
+        if (s_not_gpu++ % 8 == 0) {
+            PLOG_W("gpu: %s: no GPU reset, the render thread is not waiting for the GPU (%s)", why, plat_gpu_phase_line());
+        }
+        return 0;
+    }
     /* A process that was suspended (Rosalina menu) wakes with its timeouts expired: wait a little and see
      * whether anything moves before touching the GPU. */
     u32 done0 = __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), rseq0 = s_rseq, ph0 = s_rphase;
@@ -8754,7 +8872,6 @@ static void c3d_dirty_all(void) {
     c3d_hook->callback(APTHOOK_ONRESTORE, c3d_hook->param);
 }
 
-static volatile int s_dead;
 static void render_thread(void* arg) {
     (void)arg;
     plat_crash_install_thread();
@@ -8996,6 +9113,95 @@ static void gpu_abort(void) {
     GX_BindQueue(NULL);
 }
 
+/* ---- Exit: the GPU back to the system ----
+ * Every exit ends here before aptExit: plat_quit (Exit to Home Screen, Reboot Game, a HOME Menu or power-button
+ * close, a devupdate relaunch, the gpuprobe and calib modes) through gpu_shutdown or directly, and the crash,
+ * watchdog and recovery exits through the crash library's EXIT hook (plat/crash.c). The HOME Menu takes the GPU
+ * next. Console #964: a process that ended with its GX queue stuck left the console needing a restart, and the
+ * next start of the game hung at its first frame although the start-up probe answered.
+ * Order: the render thread parks at its next GPU step (s_dead); the vblank thread stops (no GSP call after gspExit);
+ * the GX queue is waited for, bounded; a queue that does not finish (or a fence already overdue) means a hung GPU:
+ * gpureset_core (ends libctru's queue, GSPGPU_ResetGpuCore), then a probe list (does the GPU answer?), a second
+ * reset if not; then gfxExit, whose gspExit unregisters the interrupt queue and releases the GSP right (libctru
+ * gspExit sends GSPGPU_ReleaseRight while it holds the right). The GSP steps run on a helper thread, waited for at
+ * most 2.5 s: a GSP stuck behind the GPU must not stop the exit (the caller's aptExit and exit come next). */
+static int s_gfx_up; /* gfxInitDefault ran in plat_gpu_init and no gfxExit since */
+static volatile int s_rel_started, s_rel_done;
+static const char* volatile s_rel_why = "-";
+
+static int gx_idle_wait(u32 ms) {
+    u64 t0 = svcGetSystemTick(), lim = (u64)ms * (SYSCLOCK_ARM11 / 1000u);
+    while (!gxCmdQueueWait(NULL, SYSCLOCK_ARM11 / 20)) { /* ticks, as in ns_wait_gpu */
+        if (svcGetSystemTick() - t0 >= lim) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void exit_release_main(void* arg) {
+    (void)arg;
+    u64 t0 = svcGetSystemTick();
+    int idle = gx_idle_wait(600);
+    int overdue = __atomic_load_n(&s_fence_overdue, __ATOMIC_ACQUIRE);
+    Result rc = 0;
+    int probe = -2, second = 0; /* probe -2: not tried (the GPU was idle) */
+    u32 us = 0;
+    if (!idle || overdue) {
+        rc = gpureset_core();
+        /* the render thread wakes from its queue wait at the next GSP event and parks (dead_park) */
+        for (int i = 0; i < 20 && s_threaded && __atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) &&
+                        !__atomic_load_n(&s_dead_parked, __ATOMIC_ACQUIRE);
+             i++) {
+            svcSleepThread(5000000LL);
+        }
+        GX_BindQueue(NULL); /* the probe list goes to GSP directly, not into citro3d's queue */
+        probe = gpureset_probe(200, &us);
+        if (probe != 1) {
+            second = 1;
+            gpureset_core();
+            probe = gpureset_probe(400, &us);
+        }
+    }
+    PLOG_I("gpu: exit (%s): GX queue %s%s, %s", s_rel_why, idle ? "idle" : "not finished in 600 ms",
+           overdue ? ", fence overdue" : "", probe == -2 ? "no reset" : "GPU reset");
+    if (probe != -2) {
+        PLOG_W("gpu: exit reset: GSPGPU_ResetGpuCore %08lX%s, probe list %s (%lu us)", (unsigned long)rc,
+               second ? " and a second reset" : "", probe == 1 ? "answered" : probe == 0 ? "NOT answered" : "not sent",
+               (unsigned long)us);
+    }
+    if (s_gfx_up) {
+        s_gfx_up = 0;
+        gfxExit(); /* gspExit: interrupt queue unregistered, GSP right released */
+    }
+    PLOG_I("gpu: exit: GPU handed back in %lu ms",
+           (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u)));
+    __atomic_store_n(&s_rel_done, 1, __ATOMIC_RELEASE);
+}
+
+void plat_gpu_exit_release(const char* why) {
+    if (__atomic_exchange_n(&s_rel_started, 1, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    s_rel_why = why != NULL ? why : "-";
+    __atomic_store_n(&s_apt_off, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_apt_discard, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_dead, 1, __ATOMIC_RELEASE);
+    plat_vblank_stop(); /* bounded (500 ms); a no-op when it ran already */
+    Thread t = threadCreate(exit_release_main, NULL, 16 * 1024, 0x30, -2, false);
+    if (t == NULL) {
+        exit_release_main(NULL);
+        return;
+    }
+    u64 t0 = svcGetSystemTick();
+    while (!__atomic_load_n(&s_rel_done, __ATOMIC_ACQUIRE) && svcGetSystemTick() - t0 < 5ull * SYSCLOCK_ARM11 / 2) {
+        svcSleepThread(5000000LL);
+    }
+    if (!__atomic_load_n(&s_rel_done, __ATOMIC_ACQUIRE)) {
+        PLOG_W("gpu: exit (%s): the GPU hand-back did not finish in 2.5 s (GSP stuck?), exiting without it", s_rel_why);
+    }
+}
+
 static volatile int s_fini_done;
 static void gpu_fini_main(void* arg) {
     (void)arg;
@@ -9010,12 +9216,17 @@ static void gpu_shutdown(void) {
     u64 t0 = svcGetSystemTick();
     while (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) && svcGetSystemTick() - t0 < 3ull * SYSCLOCK_ARM11 &&
            !__atomic_load_n(&s_fence_overdue, __ATOMIC_ACQUIRE)) {
+        LightEvent_Clear(&s_done); /* sticky: cleared before each wait (see wait_idle) */
+        if (!__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE)) {
+            break;
+        }
         LightEvent_WaitTimeout(&s_done, 50000000LL);
     }
     if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) || __atomic_load_n(&s_fence_overdue, __ATOMIC_ACQUIRE)) {
-        PLOG_W("gpu: shutdown with a hung GPU (busy %d, fence overdue %d): no C3D_Fini, no gfxExit", (int)s_busy,
-               (int)s_fence_overdue);
+        PLOG_W("gpu: shutdown with a hung GPU (busy %d, fence overdue %d): no C3D_Fini; GPU reset and gfxExit",
+               (int)s_busy, (int)s_fence_overdue);
         gpu_abort();
+        plat_gpu_exit_release("shutdown, GPU hung");
         return;
     }
     wait_idle(); /* the render thread has queued its last record */
@@ -9039,9 +9250,11 @@ static void gpu_shutdown(void) {
         }
     }
     if (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE)) {
-        PLOG_W("gpu: C3D_Fini did not finish in 4 s (a frame is still in flight): no gfxExit");
+        PLOG_W("gpu: C3D_Fini did not finish in 4 s (a frame is still in flight): GPU reset and gfxExit");
+        plat_gpu_exit_release("shutdown, C3D_Fini stuck");
         return;
     }
+    s_gfx_up = 0;
     gfxExit();
 }
 
@@ -9091,6 +9304,7 @@ void plat_gpu_init(void) {
      * after citro3d's on restore and wake (see the APT section) */
     aptHook(&s_apt_last, apt_hook_last, NULL);
     gfxInitDefault();
+    s_gfx_up = 1;
     gfxSet3D(false);
     /* A GPU hung by an earlier run stays hung across the process: its first command list would hang this one
      * too. Test it with a tiny list and reset it before citro3d starts. */
@@ -9452,6 +9666,7 @@ void plat_gpu_init(void) {
     }
     s_hang_recover = plat_switch_int("gpuhangrecover", 0) != 0; /* with gpuhangtest=N: the pretend hang ends at a GPU reset */
     s_hang_times = plat_switch_int("gpuhangtimes", 1);          /* how many records pretend to hang */
+    stall_init();
     LightEvent_Init(&s_fence_ev, RESET_STICKY);
     PLOG_I("gpu: gpusyncall %d gpufence %d pacing %d gxflushrender %d gxstatedelta %d gxurow %d gxsync %d", s_sync_all,
            s_gpu_fence, s_pacing, s_flush_on_render, s_state_delta, s_urow, !s_threaded);

@@ -76,6 +76,7 @@ typedef struct {
     u16 frame_binds;
     u16 frames_used;
     u8 arena;
+    u64 bw; /* texbw: bytes sampled (binds x level-0 size) in the interval */
 } VtEnt;
 
 typedef struct {
@@ -110,6 +111,16 @@ static volatile int s_pressure;
 static u32 s_pause_until;
 static u32 s_reserve, s_cap, s_rate, s_budget;
 static u32 s_stats_every;
+/* texbw=N (Debug switch, default 0): every N frames one "texbw:" line: texture bandwidth proxy per frame. A bind is
+ * one C3D_TexBind (about one draw of that texture); sampled bytes = binds x level-0 bytes (the texels a draw could
+ * read at most, not what it reads). Split by memory (linear / VRAM), by format and by mip chain. */
+static u32 s_bw_every;
+static struct {
+    u32 frames, binds, binds_mip;
+    u64 bytes_lin, bytes_vram, texels, mipbytes;
+    u64 fmt_bytes[VT_FORMATS], fmt_texels[VT_FORMATS];
+    u64 dist_lin, dist_vram; /* distinct textures bound a frame: bytes (all levels) */
+} s_bw;
 static int s_policy;        /* gpuplace */
 static int s_place = -1;    /* gpuplace: the "vram textures" placement */
 static int s_table_want;    /* vramtable: promotion by bytes sampled, arenas from the fixed VRAM table (memplace.c) */
@@ -132,6 +143,7 @@ static const char* const k_fmt[VT_FORMATS] = {"RGBA8", "RGB8", "RGBA5551", "RGB5
 static void vt_init(void) {
     LightLock_Init(&s_lock);
     s_stats_every = (u32)plat_switch_int("vramstats", 0);
+    s_bw_every = (u32)plat_switch_int("texbw", 0);
     s_table_want = plat_vtable_wanted();
     int on = plat_switch_int("vramtex", 0) != 0 || s_table_want; /* vramtable=1 implies the tier */
     if (on && plat_switch_int("vramfail", 0) == 1) {
@@ -148,7 +160,7 @@ static void vt_init(void) {
     s_max_copies = s_table_want ? VT_MAX_COPIES : 4;
     s_budget = (u32)plat_switch_int("vramtexkb", 6144) << 10;
     s_policy = plat_place_policy();
-    int mode = on ? 2 : s_stats_every != 0 ? 1 : 0;
+    int mode = on ? 2 : (s_stats_every != 0 || s_bw_every != 0) ? 1 : 0;
     if (mode != 0) {
         s_ent = calloc(VT_SLOTS, sizeof(VtEnt));
         if (s_ent == NULL) {
@@ -432,6 +444,49 @@ static u32 vt_tier_bytes(void) {
     return n;
 }
 
+static void vt_bw_line(void) {
+    u32 f = s_bw.frames ? s_bw.frames : 1;
+    u64 sb = s_bw.bytes_lin + s_bw.bytes_vram;
+    PLOG_I("texbw: frame %lu: per frame %lu binds (%lu of mipped textures), sampled %lu KB (linear %lu, VRAM %lu; mipped %lu), "
+           "%lu K texels; distinct bound %lu KB (linear %lu, VRAM %lu)",
+           (unsigned long)s_frame, (unsigned long)(s_bw.binds / f), (unsigned long)(s_bw.binds_mip / f),
+           (unsigned long)(sb / f >> 10), (unsigned long)(s_bw.bytes_lin / f >> 10), (unsigned long)(s_bw.bytes_vram / f >> 10),
+           (unsigned long)(s_bw.mipbytes / f >> 10), (unsigned long)(s_bw.texels / f >> 10),
+           (unsigned long)((s_bw.dist_lin + s_bw.dist_vram) / f >> 10), (unsigned long)(s_bw.dist_lin / f >> 10),
+           (unsigned long)(s_bw.dist_vram / f >> 10));
+    char line[320];
+    int n = 0;
+    for (int k = 0; k < VT_FORMATS && n < (int)sizeof(line) - 56; k++) {
+        if (s_bw.fmt_texels[k] != 0) {
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %luKB/%luKtexel(%lu.%02lu B/t)", k_fmt[k],
+                          (unsigned long)(s_bw.fmt_bytes[k] / f >> 10), (unsigned long)(s_bw.fmt_texels[k] / f >> 10),
+                          (unsigned long)(s_bw.fmt_bytes[k] / s_bw.fmt_texels[k]),
+                          (unsigned long)(s_bw.fmt_bytes[k] * 100 / s_bw.fmt_texels[k] % 100));
+        }
+    }
+    PLOG_I("texbw:   by format (sampled per frame):%s", n ? line : " none");
+    for (int r = 0; r < 5; r++) {
+        VtEnt* best = NULL;
+        for (u32 i = 0; i < VT_SLOTS; i++) {
+            VtEnt* e = &s_ent[i];
+            if (e->tex != NULL && e->bw != 0 && (best == NULL || e->bw > best->bw)) {
+                best = e;
+            }
+        }
+        if (best == NULL) {
+            break;
+        }
+        PLOG_I("texbw:   top %d: %ux%u %s %s levels %u: %lu KB a frame sampled", r + 1, (unsigned)best->tex->width,
+               (unsigned)best->tex->height, k_fmt[best->tex->fmt < VT_FORMATS ? best->tex->fmt : 0],
+               best->vram != NULL ? "VRAM" : "linear", (unsigned)best->tex->maxLevel, (unsigned long)(best->bw / f >> 10));
+        best->bw = 0;
+    }
+    for (u32 i = 0; i < VT_SLOTS; i++) {
+        s_ent[i].bw = 0;
+    }
+    memset(&s_bw, 0, sizeof(s_bw));
+}
+
 static void vt_stats_line(void) {
     u32 f = s_st.frames ? s_st.frames : 1;
     u32 live = 0, live_vram = 0;
@@ -539,6 +594,24 @@ static void vt_use(int unit, C3D_Tex* tex) {
         return;
     }
     s_st.binds++;
+    if (s_bw_every != 0) {
+        u32 bk = tex->fmt < VT_FORMATS ? tex->fmt : 0;
+        u64 sb = tex->size;
+        s_bw.binds++;
+        s_bw.texels += (u64)tex->width * tex->height;
+        s_bw.fmt_bytes[bk] += sb;
+        s_bw.fmt_texels[bk] += (u64)tex->width * tex->height;
+        if (e->vram != NULL) {
+            s_bw.bytes_vram += sb;
+        } else {
+            s_bw.bytes_lin += sb;
+        }
+        if (tex->maxLevel != 0) {
+            s_bw.binds_mip++;
+            s_bw.mipbytes += sb;
+        }
+        e->bw += sb;
+    }
     if (e->frame_binds != 0xFFFF) {
         e->frame_binds++;
     }
@@ -548,6 +621,13 @@ static void vt_use(int unit, C3D_Tex* tex) {
             e->frames_used++;
         }
         u32 k = tex->fmt < VT_FORMATS ? tex->fmt : 0;
+        if (s_bw_every != 0) {
+            if (e->vram != NULL) {
+                s_bw.dist_vram += e->bytes;
+            } else {
+                s_bw.dist_lin += e->bytes;
+            }
+        }
         if (e->vram != NULL) {
             s_st.tex_vram++;
             s_st.bytes_vram += e->bytes;
@@ -654,8 +734,12 @@ static void vt_frame(void) {
             s_st.promoted_bytes += e->bytes;
         }
     }
+    s_bw.frames++;
     if (s_stats_every != 0 && s_frame % s_stats_every == 0) {
         vt_stats_line();
+    }
+    if (s_bw_every != 0 && s_frame % s_bw_every == 0) {
+        vt_bw_line();
     }
 }
 

@@ -294,6 +294,70 @@ static int s_last_state_valid; /* s_last_state was recorded in the current recor
 static u32 s_last_fog_hash;
 static u32 s_last_fog_id; /* PlatGpuState.fog_lut_id of the last LUT sent (0: s_last_fog_hash is) */
 static PlatGpuStats s_stats, s_stats_frame;
+
+/* texbw=N (Debug switch, default 0): every N frames a "texbw draws:" line. At each draw call (plat_gpu_draw and the three
+ * vsh draw entries; a merged draw counts as a call) the textures of the current state's three units count: one unit
+ * sample = one draw x the texture's level-0 bytes and texels (the most a draw can read, not what it reads), split by
+ * memory (VRAM = data address in the VRAM window), by format and by mip chain. Texture units the draw does not use
+ * may still count. The C3D_TexBind counters of vramtex.c ("texbw:") miss the draws a pica_enc block binds. */
+static u32 s_bw_every, s_bw_frames;
+static struct {
+    u32 draws, unit_draws, mip_draws;
+    u64 bytes_lin, bytes_vram, texels, fmtb[16], fmtt[16];
+} s_bwg;
+static void bw_note(void) {
+    if (__builtin_expect(s_bw_every == 0, 1)) {
+        return;
+    }
+    s_bwg.draws++;
+    for (int u = 0; u < 3; u++) {
+        u32 h = s_last_state.tex[u].handle;
+        if (h == 0 || h >= MAX_TEX || s_tex[h].tex.data == NULL) {
+            continue;
+        }
+        const C3D_Tex* t = &s_tex[h].tex;
+        u64 texels = (u64)t->width * t->height, bytes = t->size;
+        u32 f = (u32)t->fmt & 15;
+        s_bwg.unit_draws++;
+        s_bwg.texels += texels;
+        s_bwg.fmtb[f] += bytes;
+        s_bwg.fmtt[f] += texels;
+        if ((u32)t->data >= 0x1F000000u && (u32)t->data < 0x1F600000u) {
+            s_bwg.bytes_vram += bytes;
+        } else {
+            s_bwg.bytes_lin += bytes;
+        }
+        s_bwg.mip_draws += t->maxLevel != 0;
+    }
+}
+static void bw_frame(void) {
+    static const char* const k_f[14] = {"RGBA8", "RGB8", "RGBA5551", "RGB565", "RGBA4", "LA8", "HILO8",
+                                        "L8",    "A8",   "LA4",      "L4",     "A4",    "ETC1", "ETC1A4"};
+    if (s_bw_every == 0) {
+        return;
+    }
+    s_bw_frames++;
+    if (s_bw_frames < s_bw_every) {
+        return;
+    }
+    u32 f = s_bw_frames;
+    char line[400];
+    int n = 0;
+    for (int k = 0; k < 14 && n < (int)sizeof(line) - 64; k++) {
+        if (s_bwg.fmtt[k] != 0) {
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s %luKB/%luKtexel(%lu.%02lu B/t)", k_f[k],
+                          (unsigned long)(s_bwg.fmtb[k] / f >> 10), (unsigned long)(s_bwg.fmtt[k] / f >> 10),
+                          (unsigned long)(s_bwg.fmtb[k] / s_bwg.fmtt[k]), (unsigned long)(s_bwg.fmtb[k] * 100 / s_bwg.fmtt[k] % 100));
+        }
+    }
+    PLOG_I("texbw draws: per frame %lu draw calls, %lu texture samples (%lu of mipped textures); sampled %lu KB (linear %lu, VRAM %lu), "
+           "%lu K texels; by format:%s",
+           (unsigned long)(s_bwg.draws / f), (unsigned long)(s_bwg.unit_draws / f), (unsigned long)(s_bwg.mip_draws / f),
+           (unsigned long)((s_bwg.bytes_lin + s_bwg.bytes_vram) / f >> 10), (unsigned long)(s_bwg.bytes_lin / f >> 10),
+           (unsigned long)(s_bwg.bytes_vram / f >> 10), (unsigned long)(s_bwg.texels / f >> 10), n ? line : " none");
+    memset(&s_bwg, 0, sizeof(s_bwg));
+    s_bw_frames = 0;
+}
 static int s_rot;              /* orientation mode, see efb_to_target */
 static u32 s_shots_every, s_shots_left, s_shots_from;
 /* switch gxmerge (default 1): a draw that continues the previous one in the
@@ -828,6 +892,7 @@ void plat_gpu_draw(const PlatGpuVertex* vertices, uint32_t count) {
     }
     u32 first = (u32)(vertices - r->verts);
     s_stats_frame.calls++;
+    bw_note();
     if (s_merge && s_last_draw != NULL && s_last_draw[0] + (s_last_draw[1] & ~CMD_DRAW_DROP) == first &&
         (s_last_draw[1] & ~CMD_DRAW_DROP) % 3 == 0) {
         /* same state, no command since, contiguous triangles: one draw */
@@ -1200,6 +1265,7 @@ void plat_gpu_vsh_draw(const void* stream, uint32_t layout, uint32_t scales, uin
     r->nidx += nidx;
     s_stats_frame.vsh_calls++;
     s_stats_frame.vsh_indices += nidx;
+    bw_note();
     if (s_onehop == 1) {
         /* the merge test of the record below, on what the words hold */
         VshDraw* l = s_last_vdraw;
@@ -1311,6 +1377,7 @@ void plat_gpu_vsh_drawp(const void* stream, uint32_t layout, uint32_t scales, ui
     }
     s_stats_frame.vsh_calls += calls;
     s_stats_frame.vsh_indices += nidx;
+    bw_note();
     if (s_onehop) {
         oh_draw(stream, layout, scales, cull, idx, nidx, 1, 0);
         if (s_onehop == 1) {
@@ -1343,6 +1410,7 @@ void plat_gpu_vsh_drawl(const void* stream, uint32_t layout, uint32_t scales, ui
     }
     s_stats_frame.vsh_calls++;
     s_stats_frame.vsh_indices += nidx;
+    bw_note();
     if (s_onehop == 1) {
         VshDraw* l = s_last_vdraw;
         int merged = s_merge && l != NULL && l->stream == stream && l->layout == layout && l->scales == scales &&
@@ -1445,6 +1513,7 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     s_stats.stream_kb = s_stream_bytes >> 10;
     s_stats.stream_pending = s_stream_npending;
     memset(&s_stats_frame, 0, sizeof(s_stats_frame));
+    bw_frame();
     s_frame_counter++;
     if (s_ar_frame > s_ar_framepk) {
         s_ar_framepk = s_ar_frame;
@@ -8767,6 +8836,7 @@ void plat_gpu_place_manifest(void) {
 int plat_vsh_stride_old; /* switch vstrideold, see gpu.h */
 
 void plat_gpu_init(void) {
+    s_bw_every = (u32)plat_switch_int("texbw", 0);
     plat_owner_init();
     plat_vsh_stride_old = plat_switch_int("vstrideold", 0) != 0;
     s_gpuclean = plat_switch_int("gpuclean", 0) != 0;

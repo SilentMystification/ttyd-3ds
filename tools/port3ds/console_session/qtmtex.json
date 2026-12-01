@@ -1,0 +1,76 @@
+{
+ "format": 1,
+ "after_warp": 240,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "note": "OWNER-GATED: not run. Texture tier A/B in gor_01 (vsync=0): linear only, VRAM table, VRAM table + QTM pool (texqtm=1); then the same three with the winning format switch (tex16=1 is a placeholder: replace it with the winner of tex2_1202). Every config logs texfmtlog=60 (place column lin/vram/qtm) and vramstats=60 (one 'textier:' line a window). The QTM pool is 1024 KiB by default; add place=gx_record:heap to a texqtm config for about 2048 KiB. GPU ms decides. Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/qtmtex.json",
+ "extra_configs": {
+  "D": "vsync=0 texfmtlog=60 vramstats=60",
+  "DVT": "vsync=0 texfmtlog=60 vramstats=60 vramtable=1",
+  "DVQ": "vsync=0 texfmtlog=60 vramstats=60 vramtable=1 texqtm=1",
+  "DVQ2": "vsync=0 texfmtlog=60 vramstats=60 vramtable=1 texqtm=1 place=gx_record:heap",
+  "F16": "vsync=0 texfmtlog=60 vramstats=60 tex16=1",
+  "F16VT": "vsync=0 texfmtlog=60 vramstats=60 tex16=1 vramtable=1",
+  "F16VQ": "vsync=0 texfmtlog=60 vramstats=60 tex16=1 vramtable=1 texqtm=1"
+ },
+ "steps": [
+  {
+   "id": "Q0",
+   "phase": "S",
+   "title": "install the dev CIA",
+   "cia": "dev",
+   "switches": "devupdate fastboot livelog",
+   "until": "switches",
+   "timeout_s": 240,
+   "expect": [
+    "hwb=Q0"
+   ],
+   "retries": 2
+  },
+  {
+   "id": "QT",
+   "phase": "N",
+   "title": "texture tier: linear, VRAM, VRAM + QTM; then with the format switch; gor_01, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "D",
+    "DVT",
+    "DVQ",
+    "DVQ2",
+    "F16",
+    "F16VT",
+    "F16VQ"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

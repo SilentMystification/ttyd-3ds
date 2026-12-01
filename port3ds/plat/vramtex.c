@@ -59,7 +59,10 @@
 #define VT_COLD 120u
 #define VT_MAX_COPIES 8 /* the most a frame can copy (vramtable; s_max_copies is 4 without it) */
 #define VT_ZOMBIES 128
-#define VT_ARENAS PLAT_VT_TIER_MAX
+#define VT_VARENAS PLAT_VT_TIER_MAX /* VRAM arenas */
+#define VT_QARENA VT_VARENAS        /* texqtm: the QTM pool is the last arena */
+#define VT_ARENAS (VT_VARENAS + 1)
+#define VT_QTM_COPY (256u << 10)    /* the most a frame copies into QTM (CPU memcpy on the render thread) */
 #define VT_ALIGN 0x80u
 #define VT_FREE_DELAY 3u /* frames between an eviction and the reuse of its VRAM */
 #define VT_PAUSE 600u    /* frames without the tier after a failed target allocation */
@@ -111,15 +114,18 @@ static volatile int s_pressure;
 static u32 s_pause_until;
 static u32 s_reserve, s_cap, s_rate, s_budget;
 static u32 s_stats_every;
+static int s_qtm_want;     /* texqtm: the QTM pool is on */
+static int s_vram_pool = 1; /* the VRAM arenas are on (vramtex, vramtable or gpuplace; not texqtm alone) */
+static int s_wide;         /* promotion by bytes sampled (vramtable or texqtm) */
 /* texbw=N (Debug switch, default 0): every N frames one "texbw:" line: texture bandwidth proxy per frame. A bind is
  * one C3D_TexBind (about one draw of that texture); sampled bytes = binds x level-0 bytes (the texels a draw could
  * read at most, not what it reads). Split by memory (linear / VRAM), by format and by mip chain. */
 static u32 s_bw_every;
 static struct {
     u32 frames, binds, binds_mip;
-    u64 bytes_lin, bytes_vram, texels, mipbytes;
+    u64 bytes_lin, bytes_vram, bytes_qtm, texels, mipbytes;
     u64 fmt_bytes[VT_FORMATS], fmt_texels[VT_FORMATS];
-    u64 dist_lin, dist_vram; /* distinct textures bound a frame: bytes (all levels) */
+    u64 dist_lin, dist_vram, dist_qtm; /* distinct textures bound a frame: bytes (all levels) */
 } s_bw;
 static int s_policy;        /* gpuplace */
 static int s_place = -1;    /* gpuplace: the "vram textures" placement */
@@ -128,8 +134,8 @@ static u32 s_max_copies = 4;
 /* census, summed over the interval */
 static struct {
     u32 frames;
-    u32 tex_lin, tex_vram;          /* distinct tracked textures bound per frame */
-    u64 bytes_lin, bytes_vram;      /* their bytes */
+    u32 tex_lin, tex_vram, tex_qtm; /* distinct tracked textures bound per frame */
+    u64 bytes_lin, bytes_vram, bytes_qtm; /* their bytes */
     u64 fmt_lin[VT_FORMATS], fmt_vram[VT_FORMATS];
     u32 binds, binds_other;
     u32 promoted, evicted, pressure, nofit;
@@ -145,7 +151,11 @@ static void vt_init(void) {
     s_stats_every = (u32)plat_switch_int("vramstats", 0);
     s_bw_every = (u32)plat_switch_int("texbw", 0);
     s_table_want = plat_vtable_wanted();
-    int on = plat_switch_int("vramtex", 0) != 0 || s_table_want; /* vramtable=1 implies the tier */
+    s_qtm_want = plat_switch_int("texqtm", 0) != 0;
+    int vram_on = plat_switch_int("vramtex", 0) != 0 || s_table_want; /* vramtable=1 implies the tier */
+    int on = vram_on || s_qtm_want;
+    s_vram_pool = vram_on;
+    s_wide = s_table_want || s_qtm_want;
     if (on && plat_switch_int("vramfail", 0) == 1) {
         PLOG_W("vramtex: off with vramfail=1 (copy targets in linear memory cannot be told from textures)");
         on = 0;
@@ -156,8 +166,8 @@ static void vt_init(void) {
         s_cap = 1024; /* the stereo colour snapshot (2 MiB, written by the GPU) must never qualify */
     }
     s_cap <<= 10;
-    s_rate = (u32)plat_switch_int("vramtexrate", s_table_want ? 1024 : 256) << 10;
-    s_max_copies = s_table_want ? VT_MAX_COPIES : 4;
+    s_rate = (u32)plat_switch_int("vramtexrate", s_wide ? 1024 : 256) << 10;
+    s_max_copies = s_wide ? VT_MAX_COPIES : 4;
     s_budget = (u32)plat_switch_int("vramtexkb", 6144) << 10;
     s_policy = plat_place_policy();
     int mode = on ? 2 : (s_stats_every != 0 || s_bw_every != 0) ? 1 : 0;
@@ -166,6 +176,17 @@ static void vt_init(void) {
         if (s_ent == NULL) {
             PLOG_W("vramtex: no memory for the table: off");
             mode = 0;
+        }
+    }
+    if (mode == 2 && s_qtm_want) {
+        void* qb = NULL;
+        u32 qn = 0;
+        if (plat_qtm_texpool(&qb, &qn)) {
+            s_arena[VT_QARENA].base = qb;
+            s_arena[VT_QARENA].size = qn;
+            PLOG_I("vramtex: QTM pool %lu KB at %08lx (texqtm)", (unsigned long)(qn >> 10), (unsigned long)(uintptr_t)qb);
+        } else {
+            PLOG_W("vramtex: texqtm without a QTM pool (QTM not mapped or full): the tier is VRAM only");
         }
     }
     if (mode == 2) {
@@ -306,6 +327,9 @@ static void* vt_alloc(u32 bytes, u8* arena_out) {
     return NULL;
 }
 
+/* In the QTM pool (the GPU samples it at VRAM speed, console 2026-12-02). */
+static inline int vt_in_qtm(const VtEnt* e) { return e->vram != NULL && e->arena == VT_QARENA; }
+
 static u32 vt_arena_used(u32 a) {
     u32 used = 0;
     for (u32 i = 0; i < VT_SLOTS; i++) {
@@ -356,7 +380,7 @@ static void vt_make_arena_placed(void) {
 /* One block per VRAM bank, as large as the reserve and the budget allow. */
 /* vramtable: the arenas are the table's tier blocks, fixed for the whole run (never given back). */
 static void vt_make_arenas_table(void) {
-    for (int a = 0; a < VT_ARENAS; a++) {
+    for (int a = 0; a < VT_VARENAS; a++) {
         void* base = NULL;
         u32 bytes = 0;
         s_arena[a].release = 0;
@@ -369,6 +393,10 @@ static void vt_make_arenas_table(void) {
 }
 
 static void vt_make_arenas(void) {
+    if (!s_vram_pool) {
+        s_arenas_made = 1; /* texqtm alone: the QTM pool is set at init, no VRAM arena */
+        return;
+    }
     if (plat_vtable_on()) {
         vt_make_arenas_table();
         return;
@@ -422,7 +450,7 @@ static void vt_zombies_reap(void) {
         for (u32 i = 0; i < s_zombies; i++) {
             busy |= s_zombie[i].arena == a;
         }
-        if (!busy && plat_vtable_on()) {
+        if (!busy && (plat_vtable_on() || a == VT_QARENA)) {
             s_arena[a].release = 0; /* the table's block stays; it is usable again */
         } else if (!busy) {
             if (s_policy) {
@@ -438,7 +466,7 @@ static void vt_zombies_reap(void) {
 
 static u32 vt_tier_bytes(void) {
     u32 n = 0;
-    for (u32 a = 0; a < VT_ARENAS; a++) {
+    for (u32 a = 0; a < VT_VARENAS; a++) {
         n += s_arena[a].size;
     }
     return n;
@@ -446,14 +474,16 @@ static u32 vt_tier_bytes(void) {
 
 static void vt_bw_line(void) {
     u32 f = s_bw.frames ? s_bw.frames : 1;
-    u64 sb = s_bw.bytes_lin + s_bw.bytes_vram;
-    PLOG_I("texbw: frame %lu: per frame %lu binds (%lu of mipped textures), sampled %lu KB (linear %lu, VRAM %lu; mipped %lu), "
-           "%lu K texels; distinct bound %lu KB (linear %lu, VRAM %lu)",
+    u64 sb = s_bw.bytes_lin + s_bw.bytes_vram + s_bw.bytes_qtm;
+    PLOG_I("texbw: frame %lu: per frame %lu binds (%lu of mipped textures), sampled %lu KB (linear %lu, VRAM %lu, QTM %lu; mipped %lu), "
+           "%lu K texels; distinct bound %lu KB (linear %lu, VRAM %lu, QTM %lu)",
            (unsigned long)s_frame, (unsigned long)(s_bw.binds / f), (unsigned long)(s_bw.binds_mip / f),
            (unsigned long)(sb / f >> 10), (unsigned long)(s_bw.bytes_lin / f >> 10), (unsigned long)(s_bw.bytes_vram / f >> 10),
-           (unsigned long)(s_bw.mipbytes / f >> 10), (unsigned long)(s_bw.texels / f >> 10),
-           (unsigned long)((s_bw.dist_lin + s_bw.dist_vram) / f >> 10), (unsigned long)(s_bw.dist_lin / f >> 10),
-           (unsigned long)(s_bw.dist_vram / f >> 10));
+           (unsigned long)(s_bw.bytes_qtm / f >> 10), (unsigned long)(s_bw.mipbytes / f >> 10),
+           (unsigned long)(s_bw.texels / f >> 10),
+           (unsigned long)((s_bw.dist_lin + s_bw.dist_vram + s_bw.dist_qtm) / f >> 10),
+           (unsigned long)(s_bw.dist_lin / f >> 10), (unsigned long)(s_bw.dist_vram / f >> 10),
+           (unsigned long)(s_bw.dist_qtm / f >> 10));
     char line[320];
     int n = 0;
     for (int k = 0; k < VT_FORMATS && n < (int)sizeof(line) - 56; k++) {
@@ -478,7 +508,7 @@ static void vt_bw_line(void) {
         }
         PLOG_I("texbw:   top %d: %ux%u %s %s levels %u: %lu KB a frame sampled", r + 1, (unsigned)best->tex->width,
                (unsigned)best->tex->height, k_fmt[best->tex->fmt < VT_FORMATS ? best->tex->fmt : 0],
-               best->vram != NULL ? "VRAM" : "linear", (unsigned)best->tex->maxLevel, (unsigned long)(best->bw / f >> 10));
+               vt_in_qtm(best) ? "QTM" : best->vram != NULL ? "VRAM" : "linear", (unsigned)best->tex->maxLevel, (unsigned long)(best->bw / f >> 10));
         best->bw = 0;
     }
     for (u32 i = 0; i < VT_SLOTS; i++) {
@@ -489,8 +519,8 @@ static void vt_bw_line(void) {
 
 static void vt_stats_line(void) {
     u32 f = s_st.frames ? s_st.frames : 1;
-    u32 live = 0, live_vram = 0;
-    u64 live_bytes = 0, live_vram_bytes = 0, live_fmt[VT_FORMATS] = {0};
+    u32 live = 0, live_vram = 0, live_qtm = 0;
+    u64 live_bytes = 0, live_vram_bytes = 0, live_qtm_bytes = 0, live_fmt[VT_FORMATS] = {0};
     for (u32 i = 0; i < VT_SLOTS; i++) {
         const VtEnt* e = &s_ent[i];
         if (e->tex == NULL) {
@@ -499,10 +529,30 @@ static void vt_stats_line(void) {
         live++;
         live_bytes += e->bytes;
         live_fmt[e->tex->fmt < VT_FORMATS ? e->tex->fmt : 0] += e->bytes;
-        if (e->vram != NULL) {
+        if (vt_in_qtm(e)) {
+            live_qtm++;
+            live_qtm_bytes += e->bytes;
+        } else if (e->vram != NULL) {
             live_vram++;
             live_vram_bytes += e->bytes;
         }
+    }
+    /* the tier in one line: where the live textures are and where the bound bytes came from */
+    {
+        u32 pool_v = 0;
+        for (u32 a = 0; a < VT_VARENAS; a++) {
+            pool_v += s_arena[a].size;
+        }
+        u32 lin_n = live - live_vram - live_qtm;
+        u64 lin_b = live_bytes - live_vram_bytes - live_qtm_bytes;
+        PLOG_I("textier: frame %lu: live VRAM %lu tex %lu KB (of %lu), QTM %lu tex %lu KB (of %lu), linear %lu tex %lu KB; "
+               "bound per frame VRAM %lu KB, QTM %lu KB, linear %lu KB; promoted %lu (%lu KB), evicted %lu, no room %lu",
+               (unsigned long)s_frame, (unsigned long)live_vram, (unsigned long)(live_vram_bytes >> 10),
+               (unsigned long)(pool_v >> 10), (unsigned long)live_qtm, (unsigned long)(live_qtm_bytes >> 10),
+               (unsigned long)(s_arena[VT_QARENA].size >> 10), (unsigned long)lin_n, (unsigned long)(lin_b >> 10),
+               (unsigned long)(s_st.bytes_vram / f >> 10), (unsigned long)(s_st.bytes_qtm / f >> 10),
+               (unsigned long)(s_st.bytes_lin / f >> 10), (unsigned long)s_st.promoted,
+               (unsigned long)(s_st.promoted_bytes >> 10), (unsigned long)s_st.evicted, (unsigned long)s_st.nofit);
     }
     PLOG_I("vramstats: frame %lu: per frame %lu textures bound from linear (%lu KB), %lu from VRAM (%lu KB), %lu binds "
            "(+%lu of targets); live %lu textures %lu KB, %lu of them in VRAM (%lu KB of %lu KB); "
@@ -568,7 +618,7 @@ static void vt_forget(C3D_Tex* tex, int restore) {
         if (!vt_zombie(e)) {
             /* no room to remember the block: it stays allocated until the arena is released */
             s_arena[e->arena].release = 1;
-            s_pressure = 1;
+            s_pressure = e->arena != VT_QARENA; /* a full QTM block waits until the pool is empty; no VRAM pressure */
         }
         if (restore) {
             tex->data = e->lin;
@@ -601,7 +651,9 @@ static void vt_use(int unit, C3D_Tex* tex) {
         s_bw.texels += (u64)tex->width * tex->height;
         s_bw.fmt_bytes[bk] += sb;
         s_bw.fmt_texels[bk] += (u64)tex->width * tex->height;
-        if (e->vram != NULL) {
+        if (vt_in_qtm(e)) {
+            s_bw.bytes_qtm += sb;
+        } else if (e->vram != NULL) {
             s_bw.bytes_vram += sb;
         } else {
             s_bw.bytes_lin += sb;
@@ -622,13 +674,19 @@ static void vt_use(int unit, C3D_Tex* tex) {
         }
         u32 k = tex->fmt < VT_FORMATS ? tex->fmt : 0;
         if (s_bw_every != 0) {
-            if (e->vram != NULL) {
+            if (vt_in_qtm(e)) {
+                s_bw.dist_qtm += e->bytes;
+            } else if (e->vram != NULL) {
                 s_bw.dist_vram += e->bytes;
             } else {
                 s_bw.dist_lin += e->bytes;
             }
         }
-        if (e->vram != NULL) {
+        if (vt_in_qtm(e)) {
+            s_st.tex_qtm++;
+            s_st.bytes_qtm += e->bytes;
+            s_st.fmt_vram[k] += e->bytes;
+        } else if (e->vram != NULL) {
             s_st.tex_vram++;
             s_st.bytes_vram += e->bytes;
             s_st.fmt_vram[k] += e->bytes;
@@ -641,7 +699,7 @@ static void vt_use(int unit, C3D_Tex* tex) {
 }
 
 /* Rank of a candidate. Default: binds per frame. vramtable: bytes sampled per frame (binds x texture size). */
-static inline u64 vt_score(const VtEnt* e) { return s_table_want ? (u64)e->heat * e->bytes : e->heat; }
+static inline u64 vt_score(const VtEnt* e) { return s_wide ? (u64)e->heat * e->bytes : e->heat; }
 
 /* A frame was queued to the GPU (render thread, outside a frame). */
 static void vt_frame(void) {
@@ -654,11 +712,11 @@ static void vt_frame(void) {
         s_st.pressure++;
         u32 n = 0;
         for (u32 i = 0; i < VT_SLOTS; i++) {
-            if (s_ent[i].tex != NULL && s_ent[i].vram != NULL && vt_evict(&s_ent[i])) {
+            if (s_ent[i].tex != NULL && s_ent[i].vram != NULL && s_ent[i].arena != VT_QARENA && vt_evict(&s_ent[i])) {
                 n++;
             }
         }
-        for (u32 a = 0; a < VT_ARENAS; a++) {
+        for (u32 a = 0; a < VT_VARENAS; a++) { /* the QTM pool is not VRAM: it stays */
             s_arena[a].release = s_arena[a].base != NULL;
         }
         s_pause_until = s_frame + VT_PAUSE;
@@ -678,8 +736,8 @@ static void vt_frame(void) {
         if (s_mode != 2 || e->vram != NULL || e->bytes > s_cap || e->bytes < 16) {
             continue;
         }
-        if (s_table_want) {
-            /* vramtable: bound in the last 60 frames, bound in at least 2 of them, a few frames old */
+        if (s_wide) {
+            /* vramtable or texqtm: bound in the last 60 frames, bound in at least 2 of them, a few frames old */
             if (done - e->last_frame >= VT_RECENT || done - e->born < 8 || e->frames_used < 2) {
                 continue;
             }
@@ -703,7 +761,7 @@ static void vt_frame(void) {
         if (!s_arenas_made) {
             vt_make_arenas();
         }
-        u32 copied = 0;
+        u32 copied = 0, qcopied = 0;
         for (u32 k = 0; k < s_max_copies && best[k] != NULL; k++) {
             VtEnt* e = best[k];
             if (copied + e->bytes > s_rate && copied != 0) {
@@ -721,17 +779,28 @@ static void vt_frame(void) {
                 }
                 continue;
             }
-            /* raw copy, contiguous (gap 0); the linear data was flushed when it was filled */
-            u32 width = e->bytes & 0xFFFFu ? e->bytes & 0xFFFFu : 0x8000u;
-            if (!plat_gpu_xfer_sync(1, (u32*)e->lin, GX_BUFFER_DIM(width, 0), (u32*)v, GX_BUFFER_DIM(width, 0), e->bytes, 8)) {
-                break; /* a GPU reset came first: nothing was committed, try again later */
+            if (arena == VT_QARENA) {
+                /* QTM is CPU-writable: copy, then flush so the GPU reads the new data (as the qtmbench did) */
+                if (qcopied + e->bytes > VT_QTM_COPY && qcopied != 0) {
+                    continue;
+                }
+                memcpy(v, e->lin, e->bytes);
+                GSPGPU_FlushDataCache(v, e->bytes);
+                qcopied += e->bytes;
+            } else {
+                /* raw copy, contiguous (gap 0); the linear data was flushed when it was filled */
+                u32 width = e->bytes & 0xFFFFu ? e->bytes & 0xFFFFu : 0x8000u;
+                if (!plat_gpu_xfer_sync(1, (u32*)e->lin, GX_BUFFER_DIM(width, 0), (u32*)v, GX_BUFFER_DIM(width, 0), e->bytes,
+                                        8)) {
+                    break; /* a GPU reset came first: nothing was committed, try again later */
+                }
+                copied += e->bytes;
             }
             e->vram = v;
             e->arena = arena;
             e->tex->data = v;
             plat_tex_epoch_bump();
             vt_rebind(e->tex);
-            copied += e->bytes;
             s_st.promoted++;
             s_st.promoted_bytes += e->bytes;
         }

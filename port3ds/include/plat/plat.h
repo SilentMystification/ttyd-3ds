@@ -242,9 +242,7 @@ void* plat_place_alloc(int handle, size_t size, size_t align);
  * this order, so an id is also its handle. */
 enum {
     PLAT_PLACE_GX_RECORD = 0,  /* GX record buffers, core 0 writes, core 2 reads */
-    PLAT_PLACE_GX_STATE,       /* GX state tracker and caches */
-    PLAT_PLACE_AUDIO_STATE,    /* MusyX voice state and aux working buffers */
-    PLAT_PLACE_LOG,            /* log queue and profiler counters */
+    PLAT_PLACE_LOG,            /* log queue and profiler counters (heap) */
     PLAT_PLACE_GX_INDEX,       /* index arenas of the frame records: CPU writes, GPU reads (linear by default) */
     PLAT_PLACE_COUNT
 };

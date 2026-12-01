@@ -24,12 +24,10 @@ The CIA's ExHeader maps `1e800000-1e9fffff` read/write (`port3ds/rsf/ttyd.rsf`).
 
 | Placement | Budget | In use | Who touches it | Why it is there |
 |---|---|---|---|---|
-| `gx record` | 1024 KiB | 2 x 512 KiB (`plat/gpu.c`, `RECORD_BYTES`) | the game thread (core 0) writes one record per frame, the render thread (core 2) reads it; 170 KiB of it per frame in gor_01 (build #484; 409 KiB before state deltas) | the largest per-frame CPU-to-CPU stream; the plan's first candidate |
-| `log` | 320 KiB | the log slots (`plat/log.c`) | every thread writes, the writer on core 1 reads | shared by all cores; cold in a normal run (25 lines per 420 frames) |
-| `gx state` | 128 KiB | **0: nothing allocates from it** | | reserved for the GX state tracker, which is static data in the image |
-| `audio state` | 128 KiB | **0: nothing allocates from it** | | reserved for MusyX state, which is static data and game heap |
+| `gx record` | 1024 KiB | 2 x 512 KiB (`plat/gpu.c`, `RECORD_BYTES`) | the game thread (core 0) writes one record per frame, the render thread (core 2) reads it; 170 KiB of it per frame in gor_01 (build #484; 409 KiB before state deltas) | the largest per-frame CPU-to-CPU stream; the plan's first candidate. `place=gx_record:heap` moves it out |
+| texture pool (`texqtm=1` only) | the rest: 1024 KiB (2048 KiB with `place=gx_record:heap`) | the QTM arena of the texture tier (section 6) | the GPU samples it; the render thread copies textures into it | the PICA reads QTM at VRAM speed (section 4) |
 
-So 1344 KiB are in use by two buffers, 256 KiB are dead reservations and 448 KiB are free. The two reservations stay for now (no default changes); `place=gx_state:heap,audio_state:heap` returns their room for an experiment.
+Layout since branch `qtmtex` (2026-12-02): the dead `gx state` and `audio state` reservations are gone and the `log` (320 KiB, cold) is in the normal heap, with or without `gpuplace`. With `texqtm=0` the QTM holds the 1024 KiB `gx record` and 1024 KiB are free. With `texqtm=1` the free part is the texture pool (at least 960 KiB wanted; 1024 KiB now). The boot log has one line: `[MEM] QTM layout (KiB of 2048): gx record 1024, texture pool 1024, free 0`. The HUD's `QTM` count includes the pool.
 
 In the data samples below, QTM gets 0 to 1.8% of the sampled accesses (the record, written by `memcpy` and read by `render_record`).
 
@@ -117,13 +115,13 @@ Whether any of this buys frame time is the benchmark's contention test (CPU agai
 
 ## 4. Data shared between CPU and GPU
 
-Does the PICA read QTM? **Unknown on hardware.** What is known:
+Does the PICA read QTM? **Yes (console, 2026-11-30 `qtmbench`, 2026-12-02 `gpuprobe=cost`).** The PICA reads textures, vertex buffers, index buffers and command lists from QTM correctly (0 bad pixels), texture reads from QTM are as fast as from VRAM (3.82 to 3.89 ns a pixel for every format, against 6.0 to 8.0 ns for linear FCRAM) and they do not load the FCRAM bus. Writing into QTM with the GPU (`GX_TextureCopy`) gives wrong data, so the CPU fills QTM (`memcpy` and `GSPGPU_FlushDataCache`). What is known:
 
-- Azahar: the probe's `GX_TextureCopy` between QTM and linear memory fails in both directions (PORT_3DS_TESTING.md, "Hardware probe"), but its GPU does read index buffers from QTM: with `qtmgpu place=...,gx_index:qtm` the gor_01 shots are byte-identical to the default's (section 10). Azahar is no evidence either way.
-- libctru's `osConvertVirtToPhys` maps `0x1E800000` to physical `0x1F000000`, so a QTM address can be written into a GPU register. Whether the PICA's bus reaches that memory is the benchmark's GPU read and write test.
-- The placement table refuses `GPU_READ`/`GPU_WRITE` placements in QTM unless the switch `qtmgpu` is given; `DSP` placements never go there.
+- Azahar: the probe's `GX_TextureCopy` between QTM and linear memory fails in both directions (PORT_3DS_TESTING.md, "Hardware probe"), but its GPU does read index buffers and (with `texqtm=1`) textures from QTM: the gor_01 shots are byte-identical to the default's (section 10). Azahar does not model memory speed.
+- libctru's `osConvertVirtToPhys` maps `0x1E800000` to physical `0x1F000000`, so a QTM address can be written into a GPU register (a texture's `data` pointer works as it is).
+- The placement table refuses `GPU_READ`/`GPU_WRITE` placements in QTM unless the switch `qtmgpu` is given (`gpuplace` and `texqtm` imply it); `DSP` placements never go there.
 
-If the PICA reads QTM, the candidates are the per-frame CPU-written, GPU-read buffers: the index arenas (768 KiB, registered as `gx index`), the command buffer (citro3d allocates it itself with `linearAlloc`; it needs a hook in the renderer), and the immediate-mode part of the vertex streams. Static GPU data (textures, cached streams) belongs in VRAM, not QTM. If the PICA does not read QTM, QTM holds CPU-only data and this section is closed.
+If the PICA reads QTM, the candidates are the per-frame CPU-written, GPU-read buffers: the index arenas (768 KiB, registered as `gx index`), the command buffer (citro3d allocates it itself with `linearAlloc`; it needs a hook in the renderer), and the immediate-mode part of the vertex streams. Static GPU data (textures) belongs in VRAM first, then in the QTM pool of the texture tier (section 6). If the PICA does not read QTM, QTM holds CPU-only data and this section is closed.
 
 With the GX rework (prebuilt PICA command lists per cached display list) the per-frame CPU-written data shrinks to the record, the uniform values and the lists of the frame's new or changed display lists. The prebuilt lists are static GPU-read data: linear memory, or VRAM if the benchmark shows the GPU reading command lists from VRAM (not known to work; test it before planning on it).
 
@@ -227,6 +225,10 @@ Needed: `PLAT_TEXFMT_L8/A8/LA4/L4/A4/RGBA4` in `plat/gpu.h`, cases in `tile_leve
 - **Ranking.** "Bytes sampled per frame" cannot be counted: the PICA has no counter for it. The tier ranks by binds per frame, and `vramstats` reports bound bytes as the upper bound.
 - **Known weak points, to tune once the console says the tier is worth having.** (a) Ranking by binds favours many small textures (gor_01: 50 textures in 950 KB); bytes moved per VRAM byte are the same for any fully read texture, so this costs nothing in bytes, only in copies. (b) After a scene change the old scene's textures hold the VRAM until they have been unbound for 120 frames: in the battle run at frame 840 the tier's 959 KB held 66 textures of which only 39 (243 KB) were bound, and it reached 654 of 1852 bound KB from VRAM by frame 900. Evicting by heat as well as by age fixes that. (c) The tier's block is rounded down to 64 KiB and taken from one bank: 960 of the 998 KB the reserve allows.
 
+### The QTM pool of the texture tier (switch `texqtm=1`, branch `qtmtex`, default off)
+
+The tier of `vramtex.c` gets one more arena, the QTM left after the placements (`plat_qtm_texpool`, `memplace.c`). Promotion is as with `vramtable=1`: any texture bound in the last 60 frames (and in 2 of them) is a candidate, ranked by smoothed binds times size; each takes the first arena with room, the VRAM arenas first and the QTM pool last. A QTM promotion is a CPU `memcpy` of the linear copy plus `GSPGPU_FlushDataCache` on the render thread (at most 256 KiB a frame), not a GPU copy; the linear copy stays, so eviction (cold for 120 frames) is the same data pointer swap, and a freed QTM block is reused when the GPU fence passes (or 3 frames). A VRAM allocation failure of the renderer (pressure) leaves the QTM pool alone. `texqtm=1` alone gives a QTM-only tier (no VRAM arenas); with `vramtex=1` or `vramtable=1` both pools exist. `vramstats=N` prints a `textier:` line a window: live textures and KB in VRAM, QTM and linear, bound KB per frame by place, promoted and evicted; `texfmtlog` has the place column `lin / vram / qtm`; `texbw` splits its bytes the same way. `place=gx_record:heap` gives the pool about 2 MiB.
+
 ### The EFB as 512x608 (approved; for the GX agent)
 
 The PICA samples only power-of-two textures, and the EFB is sampled as a texture by `present()`, by every EFB copy (`copy_pass`) and by stereo (the depth view and the snapshot rows). An exact 480x608 target could not be bound by any of them, and a power-of-two copy for them is 2 MiB, more than the change frees. So:
@@ -282,13 +284,14 @@ After the EFB change about 3.0 MiB is free. Claims on it, in the order the censu
 
 ## 7. Budget of the 2 MiB of QTM
 
-No default changes now. The split this plan would move to, each line conditional on its console result:
+The split this plan would move to (the log and the dead reservations already left), each line conditional on its console result:
 
 | Use | KiB | Condition |
 |---|---|---|
 | `gx record` | 1024 | stays if `place=gx_record:heap` is not faster |
-| `log` | 320 | cold; first to leave if room is needed |
-| `gx state`, `audio state` | 0 (256 returned) | drop the reservations when something else needs the room |
+| `log` | 0 (moved to the heap, 2026-12-02) | cold |
+| `gx state`, `audio state` | 0 (removed, 2026-12-02) | |
+| texture pool | the rest (1024; 2048 without `gx record`) | `texqtm=1`, console A/B pending |
 | `gx index` | 768 | only if the PICA reads QTM and the A/B gains |
 | `gx ring` | up to 512 with a small `gxthreadkb` | only with `gxthread=2`, if its A/B gains |
 | hot code | 256 | only if section 5's two conditions hold |
@@ -326,7 +329,7 @@ Run these **after the benchmark CIA**, and skip what its numbers already rule ou
 | 5 | Textures in VRAM | `vramtex=1` | render and GPU time; the `vramstats` line (bound KB from VRAM against linear, pressure 0); the picture |
 | 6 | Tier size | `vramtex=1 vramtexreserve=256`, `vramtex=1 vramtexmax=512` | as 5 |
 | 7 | Copy targets under the tier | `vramtex=1` with `fx=indirect` and the START menu in `gor_01` | no `gpu: no VRAM` line after the first; `target pressure` count |
-| 8 | Index arenas in QTM (only if test 0 says the PICA reads QTM) | `qtmgpu place=log:heap,gx_state:heap,audio_state:heap,gx_index:qtm` | the picture first, then busy and render |
+| 8 | Index arenas in QTM (only if test 0 says the PICA reads QTM) | `qtmgpu place=gx_index:qtm` | the picture first, then busy and render |
 | 9 | The GX ring in QTM | `gxthread=2 gxthreadkb=256` against the same with `place=gx_ring:qtm` | busy, translator time |
 | 10 | Data sampling with real addresses | `memmap`, and `pc_sample.py --pid <PID> --port 4000 --data --memmap <log> --interval 20 --duration 60` (Rosalina) | the ranking of section 2 at 50 Hz instead of 2 Hz |
 
@@ -351,3 +354,5 @@ Each run: the CIA in Azahar, `determ shots=1 shotfrom=900 shotmax=3 vramstats=60
 Counted in these runs: citro3d's command buffer is 151/1000 of its 1 MiB half per record in gor_01, about 155 KB (census row 6).
 
 **Not exercised:** the tier's pressure path (a copy target failing to get VRAM). `fx=indirect` made no EFB copy in the frames shot (`0 copies`, `target pressure 0`), so eviction of everything and the pause are untested; console test 7 or an Azahar run of a scene with a large copy target covers it. No timing in these runs means anything.
+
+Branch `qtmtex` (2026-12-02): `determ_ab.py` gor_01, D against `texqtm=1 vramtable=1 vramstats=60 texfmtlog=60`, shots 185 to 190: 6 of 6 identical. By then (the `textier` line at frame 480) 17 textures (1024 KB, the pool full) were in QTM and 52 (1083 KB) in VRAM, 169 linear, and the `texfmtlog` place column showed `qtm`. Azahar's GPU reads textures from QTM correctly. Speed is a console question (`tools/port3ds/console_session/qtmtex.json`).

@@ -109,6 +109,8 @@ a note such as **Debug mode applies after Reboot Game**.
 | Performance | Quality mode | the same setting as Display / Quality |
 | Performance | FPS / perf HUD | the same setting as Display / Bottom screen HUD |
 | Cheats | (see below) | switches and one-shot actions, all off by default; see "Cheats" |
+| Warp | (see below) | go to any map of any area; see "Warp and Battles" |
+| Battles | (see below) | start a battle of the area you are in, bosses too; see "Warp and Battles" |
 | Debug | Log level | error, warn, info or debug: what the log keeps |
 | Debug | HUD full stats | on: the HUD's full view (frame times, heap, VRAM, QTM); off: FPS only. The same setting as Bottom screen HUD |
 | Debug | Dev server | on or off: the update server for unattended access from a PC (`libs/ctr-devkit/devupdate/devupdate.py`, TCP port 5050). Kept in `options.txt` at once, so a HOME Menu start of the CIA has it too. While it runs the status row shows the console's IP address and port; a change applies after **Reboot Game** |
@@ -165,7 +167,20 @@ Notes:
 
 - Max HP and the like change what the save would hold. If you want a save without them, do not save after using them, or keep a backup: **`sdmc:/3ds/ttyd/card/`** (see Saves).
 - Cheats from the Paper Mario 64 port that the Thousand-Year Door has no counterpart for: Merlee's spell type and casts (Merlee's curse here is a different mechanic), fortress keys, star spirits' separate levels and frame advance.
-- Warp is on the Debug tab (Debug mode only), not here; see the Debug tab row above.
+- The Warp and Battles tabs are described below. The Debug tab keeps its flat **Warp to / Warp now** rows too (Debug mode only).
+
+### Warp and Battles
+
+Two tabs of the Options menu, after Cheats. Both work as nested lists: **A** opens a row, **B** goes back up one level (at the first list **B** closes the menu), and **Up / Down** move. The list you left is shown again with the cursor where it was.
+
+**Warp.** The first list has a warning row, **Warping is dangerous.** (its help line adds **A warp can break the save file.**), then one row per area of the game (Rogueport, Rogueport Sewers, Hooktail Castle, Petal Meadows, Boggly Woods, the Great Tree, Glitzville, Creepy Steeple, Keelhaul Key, the Excess Express, the X-Naut Fortress, the Palace of Shadow, the Pit and so on). The value column shows the area's code and how many maps it has; a star marks the area you are in. **A** on an area lists its maps (the names the game itself uses, such as `gor_01`); **A** on a map warps there at the map's default entrance and closes the menu. A warp keeps your game as it is: the story, the items, the coins, the party and the badges do not change, and nothing is reset. Because of that a warp can put you at a place the story has not reached yet, and a map's scripts may then act oddly or get stuck. The warp is not a save: if you save afterwards, the save holds that place. Use a copy of your save (**`sdmc:/3ds/ttyd/card/`**) if it matters. A warp from the title screen starts a new game on that map.
+
+**Battles.** The first list is the areas. The game stores the battles of an area (its "battle setups": the enemy group, the stage and the music, bosses included) in the area's own module, and the game has that module only while you are in the area. So:
+
+- In the area you are in (its row says `here` and the number of battles), **A** lists its battles. Each row shows the number of the setup, the first enemy's name as the game stores it (for example `kuriboo`), `x3` for the number of enemies and `boss` when the battle uses a boss music track. **A** on a row starts that battle at once and closes the menu, the way the test switch `battle=` does it. It works in the field only. The first character on the map stands in for the enemy, so a character that fights may disappear if you win. A few setups at the top of a list are stage tests with no real enemy.
+- Any other area has one row, **Warp to <first map>**. **A** warps there (the same warp as above); open the Battles tab again in the new area to see its battles.
+
+Warping and starting a battle never change the story, as in the Paper Mario 64 port's Warp area and Start a Battle menus. The Paper Mario 64 port also has a separate **Story progress** folder on its Debug tab that sets the story point. This port does not have it. The menus of both tabs use the game's own data for the map names and the battle setups, so they work for the US, Japanese and PAL versions alike.
 
 ## Saves
 

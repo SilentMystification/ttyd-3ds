@@ -14,6 +14,8 @@
  *   26-28    help for the selected row (platform rows, and game items that have help)
  *   29       status: the result of the last action, else a pending-restart note
  *   30       key help, the uptime on the right ("uptime 1:23:45")
+ * A tab can be a tree page (PlatOptTree, include/plat/options.h): the rows are the game's list at the current
+ * depth, A may open a row as the next list, B goes up one level (and closes the menu at the first list).
  * Keys: L/R tab, Up/Down move, Left/Right change a value, A changes it too
  * (or runs an action), B or SELECT closes. Touch: tap a tab, tap a row to
  * select and change it (as A), tap [Close] to close.
@@ -38,11 +40,12 @@
 #define HELP_ROW 26
 #define HELP_ROWS 3
 #define STATUS_ROW 29
-#define MAX_TAB_ROWS 32
+#define MAX_TAB_ROWS 128 /* a tree list can be long (60 battles in one area) */
 #define MAX_TABS 12
 
+enum { ENT_ITEM, ENT_SYS, ENT_TREE };
 typedef struct {
-    int sys; /* 1: a platform row (plat_sys_rows), 0: a game item */
+    int kind; /* ENT_SYS: a platform row (plat_sys_rows), ENT_ITEM: a game item, ENT_TREE: a row of the tab's tree */
     int idx;
 } Entry;
 
@@ -52,6 +55,8 @@ static int s_redraw;
 static Entry s_ent[MAX_TAB_ROWS]; /* the current tab's rows */
 static int s_ent_n;
 static char s_note[41];
+static int s_path[PLAT_TREE_MAX_DEPTH + 1], s_depth; /* the open tree list: the rows opened to reach it */
+static int s_up_sel[PLAT_TREE_MAX_DEPTH + 1], s_up_scroll[PLAT_TREE_MAX_DEPTH + 1]; /* the cursor of each level above */
 static int s_item_armed = -1; /* a game ACTION item waiting for its second A (its index in the item list) */
 static int s_bar_x0[MAX_TABS], s_bar_x1[MAX_TABS]; /* tab bar columns (0-based, end exclusive) for touch */
 static int s_bar_row[MAX_TABS];                    /* tab bar row (1 or 2) for touch */
@@ -81,19 +86,31 @@ static const char* tab_title(const PlatOptMenu* m, int t) {
     return p == PLAT_OPT_PAGE_SETTINGS ? "Settings" : p == PLAT_OPT_PAGE_DEBUG ? "Debug" : m->pages[p];
 }
 
+static const PlatOptTree* tab_tree(const PlatOptMenu* m, int t) {
+    int p = tab_page(m, t);
+    return p >= 0 && m->trees != NULL ? m->trees[p] : NULL;
+}
+
 static void build_tab(const PlatOptMenu* m) {
     s_ent_n = 0;
     int page = tab_page(m, s_tab);
+    const PlatOptTree* tree = tab_tree(m, s_tab);
+    if (tree != NULL) {
+        int n = tree->count(s_path, s_depth);
+        for (int i = 0; i < n && s_ent_n < MAX_TAB_ROWS; i++) {
+            s_ent[s_ent_n++] = (Entry){ENT_TREE, i};
+        }
+    }
     if (page < 0) {
         int n = 0;
         plat_sys_rows(page == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS : PLAT_SYS_DEBUG, &n);
         for (int i = 0; i < n && s_ent_n < MAX_TAB_ROWS; i++) {
-            s_ent[s_ent_n++] = (Entry){1, i};
+            s_ent[s_ent_n++] = (Entry){ENT_SYS, i};
         }
     }
     for (int i = 0; i < m->item_count && s_ent_n < MAX_TAB_ROWS; i++) {
         if (m->items[i].page == page) {
-            s_ent[s_ent_n++] = (Entry){0, i};
+            s_ent[s_ent_n++] = (Entry){ENT_ITEM, i};
         }
     }
     if (s_sel >= s_ent_n) {
@@ -105,6 +122,7 @@ static void enter_tab(const PlatOptMenu* m, int t) {
     s_tab = t;
     s_sel = 0;
     s_scroll = 0;
+    s_depth = 0;
     s_note[0] = '\0';
     plat_sys_disarm();
     s_item_armed = -1;
@@ -211,8 +229,13 @@ static void draw_tabs(const PlatOptMenu* m) {
 
 static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* line, int n) {
     char val[24] = "";
+    char lab[24];
     const char* label;
-    if (e->sys) {
+    if (e->kind == ENT_TREE) {
+        lab[0] = val[0] = '\0';
+        tab_tree(m, s_tab)->row(s_path, s_depth, e->idx, lab, (int)sizeof(lab), val, (int)sizeof(val));
+        label = lab;
+    } else if (e->kind == ENT_SYS) {
         int cnt = 0;
         const PlatSysRow* r = &plat_sys_rows(tab_page(m, s_tab) == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS
                                                                                           : PLAT_SYS_DEBUG,
@@ -272,6 +295,13 @@ static void draw(const PlatOptMenu* m) {
     line[40] = '\0';
     char buf[48];
     snprintf(buf, sizeof(buf), " %s", tab_title(m, s_tab));
+    if (tab_tree(m, s_tab) != NULL) {
+        char sub[32] = "";
+        tab_tree(m, s_tab)->title(s_path, s_depth, sub, (int)sizeof(sub));
+        if (sub[0] != '\0') {
+            snprintf(buf, sizeof(buf), " %s > %s", tab_title(m, s_tab), sub);
+        }
+    }
     memcpy(line, buf, strlen(buf) < 30 ? strlen(buf) : 30);
     memcpy(line + 31, "[ Close ]", 9);
     put(TITLE_ROW, line);
@@ -287,7 +317,10 @@ static void draw(const PlatOptMenu* m) {
     }
     put(FIRST_ROW + VISIBLE, "");
     const char* help = NULL;
-    if (s_sel < s_ent_n && s_ent[s_sel].sys) {
+    if (s_sel < s_ent_n && s_ent[s_sel].kind == ENT_TREE) {
+        const PlatOptTree* tr = tab_tree(m, s_tab);
+        help = tr->help != NULL ? tr->help(s_path, s_depth, s_ent[s_sel].idx) : NULL;
+    } else if (s_sel < s_ent_n && s_ent[s_sel].kind == ENT_SYS) {
         int cnt = 0;
         help = plat_sys_rows(tab_page(m, s_tab) == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS : PLAT_SYS_DEBUG,
                              &cnt)[s_ent[s_sel].idx]
@@ -309,8 +342,41 @@ static void draw(const PlatOptMenu* m) {
     plat_console_unlock();
 }
 
+/* A row of the tab's tree: ask the game; it can open the row as the next list or close the menu. */
+static void step_tree(const PlatOptMenu* m, const Entry* e, int dir) {
+    s_note[0] = '\0';
+    int r = tab_tree(m, s_tab)->act(s_path, s_depth, e->idx, dir, s_note, (int)sizeof(s_note));
+    if (r == PLAT_TREE_CLOSE) {
+        s_open = 0;
+    } else if (r == PLAT_TREE_OPEN && s_depth < PLAT_TREE_MAX_DEPTH) {
+        s_up_sel[s_depth] = s_sel;
+        s_up_scroll[s_depth] = s_scroll;
+        s_path[s_depth++] = e->idx;
+        s_sel = 0;
+        s_scroll = 0;
+        build_tab(m);
+    }
+}
+
+/* B in a tree list: up one level, the cursor back on the row that was opened. 1 when it did. */
+static int tree_up(const PlatOptMenu* m) {
+    if (tab_tree(m, s_tab) == NULL || s_depth == 0) {
+        return 0;
+    }
+    s_depth--;
+    s_note[0] = '\0';
+    build_tab(m);
+    s_sel = s_up_sel[s_depth] < s_ent_n ? s_up_sel[s_depth] : 0;
+    s_scroll = s_up_scroll[s_depth];
+    return 1;
+}
+
 static void step_value(const PlatOptMenu* m, const Entry* e, int dir) {
-    if (e->sys) {
+    if (e->kind == ENT_TREE) {
+        step_tree(m, e, dir);
+        return;
+    }
+    if (e->kind == ENT_SYS) {
         int cnt = 0;
         const PlatSysRow* r = &plat_sys_rows(tab_page(m, s_tab) == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS
                                                                                           : PLAT_SYS_DEBUG,
@@ -396,6 +462,10 @@ static void turn_tab(const PlatOptMenu* m, int dir) {
 
 /* One frame of menu input. down: PLAT_KEY_* pressed this frame (with repeats). */
 static void handle(const PlatOptMenu* m, uint32_t down) {
+    if ((down & PLAT_KEY_B) && !(down & PLAT_KEY_SELECT) && tree_up(m)) {
+        s_redraw = 1;
+        return;
+    }
     if (down & (PLAT_KEY_B | PLAT_KEY_SELECT)) {
         s_open = 0;
         return;

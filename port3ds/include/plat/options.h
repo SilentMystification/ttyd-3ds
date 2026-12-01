@@ -52,6 +52,27 @@ typedef struct {
 #define PLAT_OPT_PAGE_SETTINGS (-1)
 #define PLAT_OPT_PAGE_DEBUG (-2)
 
+/* ---- Tree pages (a page made of nested lists: TTYD's Warp and Battles tabs) ----
+ * A tab whose page has a tree shows the rows of the tree's current list. The game numbers the rows; path[0..depth)
+ * are the rows opened to reach the list (depth 0 is the first list). A on a row, or Left or Right, calls act; the
+ * answer opens the row as a list one level deeper, closes the menu, or does nothing. B goes up one level, and at
+ * depth 0 closes the menu. L/R and a tab touch leave the tree and return to depth 0 when it is entered again. */
+#define PLAT_TREE_MAX_DEPTH 6
+enum {
+    PLAT_TREE_NONE = 0,  /* nothing more (the note, if set, shows on the status row) */
+    PLAT_TREE_OPEN = 1,  /* open the row as a list: count/row/title are asked with the longer path */
+    PLAT_TREE_CLOSE = 2  /* close the menu (a warp or a battle has started) */
+};
+typedef struct {
+    int (*count)(const int* path, int depth);                   /* rows of the list, at most 128 are shown */
+    /* label and value text of row r (the menu shows 21 and 16 characters; both are NUL-terminated) */
+    void (*row)(const int* path, int depth, int r, char* label, int ln, char* value, int vn);
+    void (*title)(const int* path, int depth, char* out, int n); /* the list's name after the tab title, "" for none */
+    /* dir: 0 for A or a touch, -1 Left, 1 Right. note: a status line to show (40 characters). */
+    int (*act)(const int* path, int depth, int r, int dir, char* note, int n);
+    const char* (*help)(const int* path, int depth, int r);      /* may be NULL, and may return NULL */
+} PlatOptTree;
+
 typedef struct {
     const char* const* pages; /* page titles, NULL-terminated, <= 12 chars each */
     const PlatOptItem* items; /* in display order */
@@ -66,6 +87,9 @@ typedef struct {
      * aux_file (same format as options.txt), not in options.txt. Both NULL: one store. */
     const char* aux_prefix;
     const char* aux_file;
+    /* One entry per page (the same order as pages): the page's tree, or NULL for a page of items. The array may
+     * be NULL when no page is a tree. */
+    const PlatOptTree* const* trees;
 } PlatOptMenu;
 
 /* The game registers its list once, early (before the first pad read).

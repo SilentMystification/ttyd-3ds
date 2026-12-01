@@ -397,6 +397,7 @@ static u32 s_btl_start;
 #define BTL_MAX 96
 static char s_btl_list[BTL_MAX][24];
 static int s_btl_n, s_btl_i;
+static int s_btl_now; /* tst_battle_now: start at the next frame, without the wait */
 
 static void btl_add(const char* word) {
     const char* dash = strchr(word, '-');
@@ -472,6 +473,28 @@ static NpcEntry* battle_npc(void) {
         }
     }
     return any;
+}
+
+/* The options menu's Battles tab (port3ds/game/warpmenu_ttyd.c): start battle <id> of the current area's table
+ * at the next frame, as battle=<id> does without its wait. NULL when it is queued, else the reason it is not. */
+const char* tst_battle_now(int id) {
+    if (gp == NULL || seqGetSeq() != SEQ_GAME || gp->inBattle) {
+        return "Needs the field";
+    }
+    if (s_btl_state == 1 || s_btl_state == 2) {
+        return "A battle is running";
+    }
+    if (battle_npc() == NULL) {
+        return "No NPC on this map";
+    }
+    sprintf(s_btl_list[0], "%d", id);
+    s_btl_n = 1;
+    s_btl_i = 0;
+    strcpy(s_btl_word, s_btl_list[0]);
+    s_btl_wait = 0;
+    s_btl_now = 1;
+    s_btl_state = 1;
+    return NULL;
 }
 
 static void battle_start(u32 frame) {
@@ -602,7 +625,8 @@ static void battle_frame(u32 frame) {
             tst_log("battle: %s after %d frames on the map (%d in the list)", s_btl_word, s_btl_wait, s_btl_n);
         }
     }
-    if (s_btl_state == 1 && s_map_frames >= (u32)s_btl_wait && seqGetSeq() == SEQ_GAME) {
+    if (s_btl_state == 1 && (s_btl_now || s_map_frames >= (u32)s_btl_wait) && seqGetSeq() == SEQ_GAME) {
+        s_btl_now = 0;
         if (s_btl_n > 1) {
             btl_heal();
         }

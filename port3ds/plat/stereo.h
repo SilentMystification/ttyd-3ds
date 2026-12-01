@@ -42,6 +42,12 @@ int stereo_wanted(void);
 /* Any thread: stereo_wanted's answer without its side effects (the game thread's guess at a record's start;
  * gpu.c switch gxstereo). */
 int stereo_maybe(void);
+/* The master toggle (switch stereo and the 3D effect option): one cached flag, any thread. Off: no marks in the
+ * records started while it is off, no slider reads, no resources. gpu.c copies it into each record at its start. */
+int stereo_master(void);
+/* Render thread, before C3D_FrameBegin, the GPU done with the right eye (the last stereo frame two records back):
+ * frees every stereo resource and does gfxSet3D(false). */
+void stereo_release(void);
 /* Still before C3D_FrameBegin: creates what a stereo frame needs (once);
  * 0 when it cannot (no memory), then the frame is mono. */
 int stereo_begin(void);

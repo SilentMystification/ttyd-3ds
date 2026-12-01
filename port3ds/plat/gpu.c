@@ -148,6 +148,7 @@ typedef struct {
     u32 side_used;
     s32 oh_split;              /* byte offset in data of the last stereo mark (gxonehop=1), -1: none */
     u32 oh_tail_draws, oh_tail_z; /* draws after that mark, and those of them writing depth (stereostats) */
+    int st_on;                 /* the stereo master flag at the record's start (stereo.h); off: no marks, always mono */
     int oh_st;                 /* gxstereo: the game thread saw 3D on at the record's start (marks written) */
     u32* tv_w;                 /* gxstereo=4: the tail start built at the record's end (past `now`), compared when the record comes back */
     u32 tv_n, tv_n1, tv_full;
@@ -637,6 +638,7 @@ static void submit(int present) {
         render_record(r);
     }
     s_cur ^= 1;
+    s_rec[s_cur].st_on = stereo_master(); /* a change of the master flag starts with this record, never inside one */
     if (s_gpu_fence && s_rec[s_cur].seq != 0) {
         u64 tf = svcGetSystemTick();
         gpu_fence_wait(s_rec[s_cur].seq); /* the record refilled next is finished on the GPU */
@@ -4110,8 +4112,8 @@ static void oh_record_start(void) {
     s_om.lit = -1;
     s_om.lcount = -1;
     s_om.seq = s_submit_seq + 1;
-    r->oh_st = !s_gxstereo || stereo_maybe();
-    s_om.st_off = s_gxstereo != 0 && s_gxstereo != 2 && !r->oh_st;
+    r->oh_st = !s_gxstereo || (r->st_on && stereo_maybe());
+    s_om.st_off = !r->st_on || (s_gxstereo != 0 && s_gxstereo != 2 && !r->oh_st); /* master off: no mark at all */
     s_tm.valid = 0;
     r->tv_w = NULL;
     r->tv_off = -1;
@@ -4246,6 +4248,9 @@ static void oh_mark(void) {
 }
 
 static void oh_stereo_after(int cls, int zwrite) {
+    if (s_om.st_off) {
+        return; /* no marks in this record: no scene or layer bookkeeping for them */
+    }
     Record* r = oh_rec();
     if (cls == OHS_SCENE) {
         s_om.after_scene = 1;
@@ -4272,7 +4277,7 @@ static void oh_record_end(int present) {
 
 static void oh_c3d_cmd(int what) {
     if (what == OHC_DRAW0 || what == OHC_DRAW) {
-        if (s_last_state_valid && oh_class(&s_last_state) != OHS_SCENE && s_om.after_scene) {
+        if (s_om.after_scene && s_last_state_valid && oh_class(&s_last_state) != OHS_SCENE) {
             oh_mark();
         }
     } else if (what == OHC_CLEAR && s_om.after_scene) {
@@ -7667,7 +7672,7 @@ static void ns_unif_load(const NsUnif* s) {
 
 /* The record's commands as gxsubmit sees them: NSR_OK when only a steady frame's kinds are there. */
 static int ns_shape(const Record* r) {
-    if (r->present && stereo_wanted()) {
+    if (r->present && r->st_on && stereo_wanted()) {
         return NSR_STEREO;
     }
     /* the whole record is read: the reason counted is the first of copy, CPU-path draw, state, other, list end */
@@ -8246,16 +8251,24 @@ static void stall_point(int thread, u32 frame) {
            (unsigned long)__atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE));
 }
 
+static int s_st_res;   /* render thread: stereo resources may exist */
+static u32 s_st_last;  /* the seq of the last record drawn in stereo */
 static void render_record(Record* r) {
     u64 t0 = svcGetSystemTick();
     s_rseq = r->seq;
     s_render_rec = r;
     vunif_reset();
     reap_targets();
+    /* master off: the last stereo frame is two records back (C3D_FrameBegin of the one between waited for it), so the
+     * right eye and the rest are free to go (outside a frame, as reap_targets) */
+    if (s_st_res && !r->st_on && r->seq >= s_st_last + 2) {
+        s_st_res = 0;
+        stereo_release();
+    }
     /* stereo (stereo.h): 0 mono, else the 2D tail's start; the 3D part is replayed once */
     u32 tail_cmds = 0, tail_zwrites = 0;
     u8* split = NULL;
-    if (r->present && stereo_wanted()) {
+    if (r->present && r->st_on && stereo_wanted()) {
         if (s_onehop == 1) {
             /* the last stereo mark (gxonehop): the tail after it is self-contained */
             split = r->oh_split >= 0 ? r->data + r->oh_split : NULL;
@@ -8265,10 +8278,14 @@ static void render_record(Record* r) {
             split = stereo_split(r, &tail_cmds, &tail_zwrites);
         }
     }
-    if (s_gxstereo && r->present && s_onehop == 1 && split == NULL && stereo_wanted()) {
+    if (s_gxstereo && r->present && r->st_on && s_onehop == 1 && split == NULL && stereo_wanted()) {
         s_gst.mono_frames++; /* 3D on, but the record has no split (gxstereo=1/3: it started in mono, or 3: no tail start) */
     }
     int stereo = split != NULL && stereo_begin();
+    if (stereo) {
+        s_st_res = 1;
+        s_st_last = r->seq;
+    }
     s_ohv_on = s_onehop == 2 && !stereo; /* gxonehop=2: compare mono records */
     s_ohv_gn = 0;
     /* C3D_FrameBegin waits until the GPU has finished the work queued so far (the previous record): the fence
@@ -8862,7 +8879,9 @@ ns_done:
                 memset(&s_gst, 0, sizeof(s_gst));
             }
         }
-        stereo_frame_done(stereo, s_stats.render_us, s_stats.gpu_us, tail_cmds, tail_zwrites);
+        if (r->st_on) {
+            stereo_frame_done(stereo, s_stats.render_us, s_stats.gpu_us, tail_cmds, tail_zwrites);
+        }
         ns_log();
     }
     if (r->present && s_shots_every) {
@@ -9904,6 +9923,7 @@ void plat_gpu_init(void) {
     s_vr.direct = s_direct != 0;
     s_vg.direct = 1;
     vunif_reset_u(&s_vg);
+    s_rec[s_cur].st_on = stereo_master();
     if (s_onehop) {
         oh_record_start(); /* the first record */
     }

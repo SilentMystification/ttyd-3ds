@@ -6392,11 +6392,15 @@ static void materialProc(s32 shapeId, s32 xluStage) {
 // S12 Debug ablations (ablate=pc_light, pc_tex, pc_blend, pc_tev, pc_ptype, pc_layout, pc_fan): measurement only
 #define PORT_ABL(bit) if (!PC_ABL(bit))
 #define PORT_PTYPE && !PC_ABL(PCA_PTYPE)
+#define PORT_PC_T0 const u64 pc_tx = PC_T();
+#define PORT_PC_ADD(slot) PC_ADD(slot, pc_tx);
 #define PORT_FAN && !PC_ABL(PCA_FAN)
 #else
 #define PORT_ABL(bit)
 #define PORT_PTYPE
 #define PORT_FAN
+#define PORT_PC_T0
+#define PORT_PC_ADD(slot)
 #endif
 // FAKE: renderProc's per-draw pose-data read as an inline (the source notes "inlined function here"); its call-site temp gives the target wp/data register order
 static inline AnimationPoseData* rpCurData(void) {
@@ -6416,6 +6420,7 @@ static inline AnimationPoseData* rpCurData(void) {
  * Fallbacks (counted, drawn through GX): paper and paper-turn poses, poses with a GX callback, animPoseDrawShape,
  * the offscreen and shadow cameras, sets the bake refuses, and the front end's own refusals (no gximmfl, bounding box
  * armed, not shader-eligible). */
+#include "port3ds/gx_macro.h"
 #include "port3ds/nobj.h"
 
 typedef struct {
@@ -6701,10 +6706,17 @@ static void renderProc(s32 shapeId, s32 unused) {
         GXLoadNrmMtxImm(camMtx, 0);
 #else
         camera = camGetCurPtr();
+#ifdef TARGET_PORT
+        // gxmtxev (S12): the view x model and its inverse transpose computed and loaded by gxback, as one event
+        if (!gx_macro_mtxcat(camera->view, *g_modeling_mtx)) {
+#endif
         MTXConcat(camera->view, *g_modeling_mtx, camMtx);
         GXLoadPosMtxImm(camMtx, 0);
         MTXInvXpose(camMtx, invCamMtx);
         GXLoadNrmMtxImm(invCamMtx, 0);
+#ifdef TARGET_PORT
+        }
+#endif
 #endif
 #ifdef TARGET_PORT
         }
@@ -6767,16 +6779,26 @@ static void renderProc(s32 shapeId, s32 unused) {
                     PC_N(PCN_DRAWSMAT, 1);
 #endif
                     lightPos = (Vec){0.0f, 0.0f, 0.0f};
+                    {
+                    PORT_PC_T0
                     PORT_ABL(PCA_LIGHT) {
                     MTXMultVec(*g_modeling_mtx, &lightPos, &lightPos);
                     lightPos2 = lightPos;
                     mapSetMaterialLight(wp->curPose->materialLightFlag, lightPos2);
                     }
+                    PORT_PC_ADD(PC_LIGHTT)
+                    }
+                    {
+                    PORT_PC_T0
                     PORT_ABL(PCA_TEX)
                     animSetMaterial_Texture(draw->texCount, draw->texDataIds, wp->curPoseData->texData,
                                             wp->curPose->texAnimEntries, wp->curPoseData->texBindCount,
                                             wp->curPoseData->texBinds,
                                             &wp->textures[wp->files[wp->curPose->fileId].textureId]);
+                    PORT_PC_ADD(PC_TEXT)
+                    }
+                    {
+                    PORT_PC_T0
                     PORT_ABL(PCA_BLEND) {
                     mapSetMaterialLastStageBlend(wp->curPose->materialFlag, wp->curPose->materialColor,
                                                  wp->curPose->materialColor2);
@@ -6785,8 +6807,14 @@ static void renderProc(s32 shapeId, s32 unused) {
                         mapSetMaterialFog();
                     }
                     }
+                    PORT_PC_ADD(PC_BLENDT)
+                    }
+                    {
+                    PORT_PC_T0
                     PORT_ABL(PCA_TEV)
                     mapSetMaterialTev(texCount, draw->drawMode, wp->curPose->materialFlag, *g_modeling_mtx);
+                    PORT_PC_ADD(PC_TEVT)
+                    }
                 }
 #ifdef TARGET_PORT
                 PC_ADD(PC_RPMAT, pc_tmat);

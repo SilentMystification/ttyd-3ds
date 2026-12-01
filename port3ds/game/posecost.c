@@ -19,7 +19,9 @@ static const char* const s_tn[PC_NSLOT] = {
     "      renderProc: matrix block (view concat, inverse-transpose, GXLoad*Mtx)", "      renderProc: material block (per draw)",
     "      renderProc: vertex layout (npcmemo)", "      nanimDraw total (incl. checks)", "        nobj_draw total",
     "          widen tuples", "          gx_draw_indexed_fl total", "            gx_imm_convert_plan", "      GX fallback loops",
-    "  DCFlushRange + GXInvalidateVtxCache", "animPoseMain evaluation (camDraw window, not ablated)"};
+    "  DCFlushRange + GXInvalidateVtxCache", "animPoseMain evaluation (camDraw window, not ablated)", "        material: light (MTXMultVec, mapSetMaterialLight)",
+    "        material: texture (animSetMaterial_Texture)", "        material: last-stage blend and fog", "        material: TEV (mapSetMaterialTev)",
+    "      paper texture block (typeFlags)"};
 static const char* const s_nn[PCN_NSLOT] = {"_animPoseDrawMtx calls", "  of them reaching dispProc", "dispProc groups walked",
                                             "  groups visible", "renderProc calls (shape)", "shape draws", "  with material block",
                                             "  drawn native (nanim)", "  drawn through GX loops", "GX draw calls (fans)",

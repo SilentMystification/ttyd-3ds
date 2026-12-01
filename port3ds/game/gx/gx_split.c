@@ -743,7 +743,7 @@ static inline void words_put(SE* s, u32 w0, u32 w1) {
  * reads the copy fields (they are sent with it and with the first event only). Only the words the setters marked
  * (gx_wm) are copied, as runs; a single unmarked word between two marked ones is copied too (one run word less). No
  * comparison against the words side: a marked word that came back to its old value is sent again (rare). */
-static void state_event(int copy) {
+static void state_event_i(int copy) {
     const u32 d = gx_dirty, cls = d | s_pend;
     const u32 xfv = gx_xf_version, vtxv = gx_vtx_version, ver = gx.version;
     const u64 vdv = gx_vdesc_ver;
@@ -834,6 +834,20 @@ static void state_event(int copy) {
     ring_commit(e, EV_STATE, se.n);
 }
 
+/* Debug gxsplitstat=1: the game thread's ticks in state events and in immediate events (S12 measurement) */
+static u64 s_tm_state, s_tm_imm;
+static u32 s_tn_state, s_tn_imm;
+static void state_event(int copy) {
+    if (__builtin_expect(s_stat, 0)) {
+        const u64 t0 = plat_ticks();
+        state_event_i(copy);
+        s_tm_state += plat_ticks() - t0;
+        s_tn_state++;
+        return;
+    }
+    state_event_i(copy);
+}
+
 /* The pipe context of the game side now: gx_begin_caller, the display list being run. */
 static inline void put_ctx(u32* c) {
     c[0] = (u32)gx_begin_caller;
@@ -871,7 +885,7 @@ u32 gx_split_sync(GxSplitFn fn, const u32* a, u32 n, int nostate) {
 }
 
 /* nslots: the pipe slots the game wrote for the primitive (0: not known, the plan says). */
-int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
+static int gx_split_imm_i(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     if (n == 0) {
         return GXI_NONE;
     }
@@ -938,6 +952,18 @@ int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
     }
     ring_drain();
     return s_k;
+}
+
+int gx_split_imm(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, u32 nslots) {
+    if (__builtin_expect(s_stat, 0)) {
+        const u64 t0 = plat_ticks();
+        const u64 ts0 = s_tm_state;
+        const int r = gx_split_imm_i(prim, fmt, sl, n, nslots);
+        s_tm_imm += plat_ticks() - t0 - (s_tm_state - ts0); /* the state event inside is counted on its own */
+        s_tn_imm++;
+        return r;
+    }
+    return gx_split_imm_i(prim, fmt, sl, n, nslots);
 }
 
 /* ---- S5: call events, vertex events, spans, the direct-route count ---- */
@@ -1490,6 +1516,99 @@ void gx_macro_rec_end(GxMacro* m) {
     m->loop = s_mac_loop;
 }
 
+/* ---- S12: the model-view and normal matrices of a draw as one event (switch gxmtxev, TEMPORARY) ----
+ * The game computes position matrix 0 = view x model and normal matrix 0 = inverse transpose of it (MTXConcat,
+ * MTXInvXpose), then loads both (TTYD's pose shape draws: 215 per frame in a field scene). One call event carries the two
+ * inputs (24 words); gxback computes both with the same functions and writes them into its copy of the state, with what two
+ * matrix loads do on the words side (the xf version, the clip class, the state version). The game side never reads
+ * its copy of these words (the setters only compare against it), so it is not computed: with gxsplit=1 it is set to a
+ * pattern that no later load equals (the later load then marks and sends its words), and its versions follow the words
+ * side's. gxsplit=3 computes the real values (no marks), so the state compare checks gxback's result. Difference from the
+ * old way: a view x model whose normal matrix is singular leaves normal matrix 0 as it was (the old way loaded the
+ * uninitialised stack matrix; the picture of a singular draw is empty). */
+#define MTX_ARGS 24u
+#define MTX_POISON 0x7FA5C3E1u
+static int s_mtxev_on = -1;
+
+static int gx_mtxev_enabled(void) {
+    if (s_mtxev_on < 0) {
+        s_mtxev_on = 0;
+        if (gx_split_mode != 0 && plat_switch_int("gxmtxev", 0) > 0) {
+            s_mtxev_on = 1;
+            PLOG_I("gxmtxev=1: the model-view and normal matrices as one event");
+        }
+    }
+    return s_mtxev_on > 0;
+}
+
+extern void PSMTXConcat(const f32 a[3][4], const f32 b[3][4], f32 ab[3][4]);
+extern u32 PSMTXInvXpose(const f32 src[3][4], f32 invX[3][4]);
+
+/* pos_mtx[0] and nrm_mtx[0] of `st` from the view and the model; 0 when the normal matrix was singular (not written) */
+static int mtx_cat(GxState* st, const f32 view[3][4], const f32 model[3][4]) {
+    f32 cat[3][4], inv[3][4];
+    PSMTXConcat(view, model, cat);
+    memcpy(st->pos_mtx[0], cat, sizeof(st->pos_mtx[0]));
+    if (!PSMTXInvXpose(cat, inv)) {
+        return 0;
+    }
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+            st->nrm_mtx[0][r][c] = inv[r][c];
+        }
+    }
+    return 1;
+}
+
+static u32 w_mtxcat(const u32* a) {
+    mtx_cat(&gx_split_w, (const f32(*)[4])(const void*)a, (const f32(*)[4])(const void*)(a + 12));
+    s_wdirty |= GXD_CLIP;
+    gx_split_w_xfv++;
+    if (!gx_opt_statever) {
+        gx_split_w.version++;
+    }
+    return 0;
+}
+
+int gx_macro_mtxcat(const f32 view[3][4], const f32 model[3][4]) {
+    if (!gx_mtxev_enabled() || !gx_split_game()) {
+        return 0;
+    }
+    if (gx_prim_is_open()) {
+        gx_end_open_primitive(__builtin_return_address(0)); /* as the first matrix load would */
+    }
+    if (gx_set_mode.w != 0 || gx_dl_recording() || gx_bbox_active) {
+        return 0;
+    }
+    u32* a = gx_split_call_open(w_mtxcat, MTX_ARGS, 0);
+    if (a == NULL) {
+        return 0;
+    }
+    memcpy(a, view, 48);
+    memcpy(a + 12, model, 48);
+    gx_split_call_close(MTX_ARGS);
+    if (gx_split_mode == 3) {
+        mtx_cat(&gx, view, model); /* the real values, unmarked: the state compare checks the words side's */
+    } else {
+        for (u32 i = 0; i < 12u; i++) {
+            ((u32*)(void*)gx.pos_mtx[0])[i] = MTX_POISON;
+        }
+        for (u32 i = 0; i < 9u; i++) {
+            ((u32*)(void*)gx.nrm_mtx[0])[i] = MTX_POISON;
+        }
+    }
+    gx_xf_version++;
+    if (!gx_opt_statever) {
+        gx.version++;
+    }
+    s_m_xfv = gx_xf_version;
+    s_m_ver = gx.version;
+    if (gx_split_mode == 3) {
+        dec_check(0);
+    }
+    return 1;
+}
+
 void gx_split_copy_tex(void* dest, GXBool clear) {
     state_event(1);
     u32* e = ring_reserve(4);
@@ -1726,6 +1845,11 @@ void gx_split_log(u32 frames) {
                (unsigned long)(s_sc.evcls[0] / f), (unsigned long)(s_sc.evcls[1] / f), (unsigned long)(s_sc.evcls[2] / f),
                (unsigned long)(s_sc.evcls[3] / f));
         memset(&s_sc, 0, sizeof(s_sc));
+        PLOG_I("gxsplitstat game-thread time per frame: state events %lu us / %lu, immediate events %lu us / %lu (state events inside not counted)",
+               (unsigned long)us_of(s_tm_state, f), (unsigned long)(s_tn_state / f), (unsigned long)us_of(s_tm_imm, f),
+               (unsigned long)(s_tn_imm / f));
+        s_tm_state = s_tm_imm = 0;
+        s_tn_state = s_tn_imm = 0;
     }
     const u32 chk = s_st.chk, bad = s_st.chk_bad, big = s_st.big, wr = s_st.wraps, cl = s_st.clslate, fo = s_st.foreign;
     memset(&s_st, 0, sizeof(s_st));

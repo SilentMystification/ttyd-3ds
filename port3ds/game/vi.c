@@ -70,7 +70,9 @@ static void retrace(void) {
     if (s_pre != NULL && callbacks) {
         s_pre(s_retrace_count);
     }
-    if (callbacks) {
+    /* determ still waits for this count in wait_retrace (its frame count is virtual); only vsync=0 counts in
+     * VIWaitForRetrace instead */
+    if (!s_vsync0) {
         s_retrace_count++;
     }
     if (s_post != NULL && callbacks) {

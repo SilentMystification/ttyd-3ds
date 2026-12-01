@@ -1370,3 +1370,29 @@ Not measured (budget): mapDisp all (`cb_map`; the native `nmap` share is about 3
 
 **Console.** `tools/port3ds/console_session/next_after_1202.json`, step `ABL` (11 configs, SP + tex16 + vramtable + `vsync=0`, gor_01, 2 windows each, about 17 min): `ABL0` (none), `ABLsh` (`cb_shadow`), `ABLnpc`, `ABLmapfb` (`nmapgx`), `ABLmap` (`cb_map`), `ABLmp` (`cb_mario,cb_party`), `ABLmobj`, `ABLui` (`cb_win,cb_icon`), `ABLeff` (`eff`), `ABLsort` (`dispSort`), `ABLall` (`cball`).
 Decide the next feature only from the console deltas, and read them with the ring in mind: each delta is core-0 busy including ring waits.
+
+## Ring by reference (2026-12-02)
+
+Branch `ringref`. Switch `gxsplitref=1` (default 0; with `gxsplit=1`). Question: the ring carried 437 of 453 KB per frame as vertex arrays copied by value; can the arrays go by reference?
+
+**Where the bytes come from** (`gxsplitstat=1`, SP + tex16 + vramtable, gor_01, Azahar LTO; new census lines `gxsplitstat verts caller ... list ...`): the vertex events are four display lists of the shadow volumes (`cylinder_dl_*`, 54 calls per frame each, 92 to 173 KB per frame per list, one `shadowDisp` call site). These lists are not in the display-list cache (they hold port opcodes or raw primitives, `nocache` 187 per frame), so every call decoded the primitives into `GxVertex` again (the lists index the game's static cylinder arrays) and the ring got a copy of each decoded array. Cache hits already go by reference (`w_hit`); they were not the source.
+
+**What goes by reference.** A "vertex memo" in `gx_pipe.c` (`vmemo_draw`, `vmemo_raw`): the decoded `GxVertex` array of a list primitive, up to 1024 vertices, is kept in game-side heap memory (256 slots, 1.5 MB budget) and the ring event (`EV_VERTS` with flag `VREF_FLAG`) carries its pointer. A display-list cache entry's own full-record vertices replayed on the game side (`replay`) go the same way. Nothing else changes: spans of indexed immediate draws, skinned NPC vertices and every other per-frame scratch array are still copied. Core 0 also stops decoding the primitive on a hit.
+
+**Safety, per source.**
+- The kept array belongs to us, not to the game. It is written once, when it is made, and never after. The game's list bytes and arrays are never read by core 2.
+- Validity on core 0, at each use: the primitive's place in the list, the vertex description, the vertex-format table entry, the current matrix indices (state words, with the `gx_vtx_version` shortcut the display-list cache uses), the array base and stride of each indexed attribute, a hash of the list bytes the decode consumed, and a hash of the array elements the vertices read (span from the lowest to the highest index read, up to 4 arrays, stride up to 32 bytes). Any difference decodes again and replaces the entry. Same inputs give the same vertices.
+- Lifetime against core 2: replacing or freeing an entry calls `gx_split_fence(GXF_RELEASE)` first, so every event that points at the old array is decoded before it is freed (the display-list cache's `free_blob` does the same for its entries). The ring holds one frame, so a pointer never outlives the entry that is replaced.
+- Not used while a GX macro is recorded (`gxmacro`: a template holds copies, not pointers) and not for a compact (`dlcblob`) entry (its vertices are in a scratch buffer).
+- Debug `gxsplitref=2`: the event also carries a hash of the kept array that gxback compares when it reads it, and each hit is decoded again and compared field by field with the kept array. Mismatches show in the `gxsplit ref per frame` line (expected 0).
+
+**Counters.** `gxthread   split` line, appended at the end: `fullus` (us per frame the game thread waited for ring room, spin and sleep) and `refkb` (KB per frame not copied). New line `gxsplit ref per frame: ring-full waits N (us), vertex events by reference N (KB not copied, mode), check mismatches`. (The tail of the long `gxsplit S6` line is cut by the log line limit, so the new fields are on their own line.) `tools/port3ds/gx_perf_ab.py` prints them as `ringKB full fullms refKB`.
+
+**Numbers (Azahar LTO, gor_01, SP + tex16 + vramtable + seed=1).**
+
+| Run | core 0 busy ms | core 2 dec ms | ring KB per frame | vertex events (KB) | ring-full waits |
+|---|---|---|---|---|---|
+| A (`gxsplitref` off) | 25.5 | 22.5 | 618 | 162-171 (437-462) | 0 |
+| `gxsplitref=2` + `gxsplitstat=1` (Debug check mode) | 36.0 (hashing and decode checks) | 28.5 | 187 | 109 (4); 265-276 KB not copied | 0 |
+
+The ring-full wait count is 0 per frame in A as well (the 512 KB ring did not fill in the measured windows; Azahar is not the console, so the earlier reading that core 0 waits for ring room is not confirmed here: the counter and the wait time are now in the log for the console run). The ring traffic falls from 618 to 187 KB per frame (shadow volumes 437 KB to 4 KB). The clean `gxsplitref=1` timing and the pixel identity run (`determ_ab.py`, gor_01, 6 shots) were NOT made: the Azahar run budget was used up (see the report). Console: step SPX, config `SPTQR` (`SPTQ` + `gxsplitref=1`) next to `SPTQ`.

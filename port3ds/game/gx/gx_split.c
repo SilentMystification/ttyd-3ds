@@ -39,7 +39,10 @@
  *   EV_COPYDISP: clear, caller.
  *   EV_CALL:     fn, the pipe context (caller, in list, list, bytes), its words (a state event before it); EV_CALLNS: the
  *                same without a state event.
- *   EV_VERTS:    prim, count, the pipe context, the GxVertex array.
+ *   EV_VERTS:    prim, count, the pipe context, the GxVertex array. Switch gxsplitref (threaded): prim | VREF_FLAG << 8, then in
+ *                place of the array a pointer to vertices the game side keeps (a cache entry's, or the pipe's list memo,
+ *                gx_pipe.c) and, with gxsplitref=2, a hash the words side checks. The kept array is not written while it
+ *                lives; replacing or freeing it waits for the words side (gx_split_fence).
  * The state event's words are the 32-bit words of GxState the setters marked since the last one (no comparison).
  * Full ring: inline, drained (decoded); threaded, the game waits for room. Never dropped. An event over the size limit
  * takes the direct route (inline) or a sync event by reference (threaded). */
@@ -57,6 +60,8 @@
 #include "port3ds/gx_macro.h"
 
 int gx_split_mode;
+int gx_verts_stable;
+int gx_split_ref;
 int gx_split_thr;
 __thread int gx_split_dec;
 GxState gx_split_w;
@@ -67,6 +72,8 @@ int gx_split_w_inlist;
 const void* gx_split_w_list;
 u32 gx_split_w_nbytes;
 
+#define VREF_FLAG 0x100u  /* EV_VERTS word 1: the vertices are at the pointer in the event, not in it */
+#define VREF_CHECK 0x200u /* ... and the event carries a hash of them (gxsplitref=2) */
 enum { EV_STATE = 1, EV_IMM, EV_COPYTEX, EV_COPYDISP, EV_CALL, EV_CALLNS, EV_VERTS, EV_KINDS, EV_WRAP = 0x7F };
 #define HDR(k, n) ((u32)(k) << 24 | (u32)(n))
 #define RING_BYTES_INLINE (256u * 1024u)
@@ -101,9 +108,12 @@ static struct {
     u32 syncs;    /* threaded: sync events (the game waited for their answer) */
     u32 fences;   /* threaded: fences that found events pending */
     u32 fullw;    /* threaded: waits for room in the ring */
+    u64 t_full;   /* threaded: ticks of those waits (spin and sleep) */
     u32 sleeps;   /* threaded: game-side waits that slept (the spin was not enough) */
     u64 t_wait;   /* threaded: ticks the game thread slept in those waits */
     u32 refs;     /* threaded: oversize draws sent by reference (sync) */
+    u32 vref, vrefbad; /* threaded: vertex events by reference (gxsplitref), and verify mismatches (gxsplitref=2) */
+    u64 refbytes; /* the vertex bytes those events did not copy */
     u32 foreign;  /* threaded: words-side draw boundaries on the game thread (a bug: expected 0) */
 } s_st;
 /* words side, threaded: busy ticks (wake to sleep, spins included), sleeps; atomics (read by the game side's log) */
@@ -301,6 +311,7 @@ static u32 s_want_pos;
 static PlatEvent* s_ev_work;    /* game -> decode thread: events published */
 static PlatEvent* s_ev_done;    /* decode thread -> game: s_want_pos reached */
 static u32 s_spin = 4096;       /* polls before a wait sleeps (switch gxsplitspin) */
+#define s_ref_mode gx_split_ref /* switch gxsplitref (TEMPORARY): 0 off, 1 stable vertex arrays by reference, 2 as 1 + hash check */
 static u32 s_pub = 1;           /* events between read-index stores (switch gxsplitpub, TEMPORARY) */
 
 /* Live change of gxsplitpub (port3ds/game/test_live.c, game thread): the decode thread reads s_pub once per event, a plain
@@ -398,6 +409,16 @@ static inline void dec_ctx(const u32* c) {
     gx_split_w_nbytes = c[3];
 }
 
+/* A cheap content hash of n vertices (Debug check of gxsplitref=2: record time against decode time). */
+static u32 vert_hash(const GxVertex* v, u32 n) {
+    const u32* p = (const u32*)v;
+    u32 h = 2166136261u;
+    for (u32 i = 0; i < n * (u32)(sizeof(GxVertex) / 4u); i++) {
+        h = (h ^ p[i]) * 16777619u;
+    }
+    return h;
+}
+
 static void dec_one_body(const u32* e, u32 kind);
 static int s_mac_in_w; /* words side: inside a macro event: the replayed draws run without a state compare each (S11) */
 static void dec_one(const u32* e) {
@@ -491,7 +512,19 @@ static void dec_one_body(const u32* e, u32 kind) {
         break;
     case EV_VERTS:
         dec_ctx(e + 3);
-        gx_draw_vertices((u8)e[1], (const GxVertex*)(e + 3 + CTX_W), e[2]);
+        if (e[1] & VREF_FLAG) {
+            /* by reference: the entry's own vertices (stable until its free, which waits for this event) */
+            const GxVertex* rv = (const GxVertex*)e[3 + CTX_W];
+            if (__builtin_expect(e[1] & VREF_CHECK, 0) && vert_hash(rv, e[2]) != e[4 + CTX_W]) {
+                if (s_st.vrefbad++ < 8) {
+                    PLOG_E("gxsplitref: vertices %p x%lu changed before the words side read them (frame %lu)", (void*)rv,
+                           (unsigned long)e[2], (unsigned long)gx_perf_frame_no());
+                }
+            }
+            gx_draw_vertices((u8)e[1], rv, e[2]);
+        } else {
+            gx_draw_vertices((u8)e[1], (const GxVertex*)(e + 3 + CTX_W), e[2]);
+        }
         break;
     case EV_COPYTEX: gx_copy_tex_w((void*)e[1], (GXBool)e[2]); break;
     case EV_COPYDISP: gx_copy_disp_w((GXBool)e[1], (const void*)e[2]); break;
@@ -644,7 +677,9 @@ static u32* ring_reserve(u32 nw) {
     } else if (!reached(s_rd_pub + s_cap, s_wr + pad + nw)) {
         s_st.fullw++;
         publish();
+        const u64 tf = plat_ticks();
         wait_pos(s_wr + pad + nw - s_cap);
+        s_st.t_full += plat_ticks() - tf;
     }
     if (pad != 0) {
         s_ring[off] = HDR(EV_WRAP, 0);
@@ -1060,10 +1095,60 @@ void gx_split_call_abort(void) {
     }
 }
 
+int gx_split_ref_check(void) { return gx_split_ref == 2; }
+void gx_split_ref_bad(void) {
+    if (s_st.vrefbad++ < 8) {
+        PLOG_E("gxsplitref: a kept vertex array differs from a fresh decode (frame %lu)", (unsigned long)gx_perf_frame_no());
+    }
+}
+
+/* Debug gxsplitstat=1: the vertex events by game caller and display list (where the ring bytes come from) */
+static struct {
+    const void* caller;
+    const void* list;
+    u32 ev, bytes;
+} s_vc[12];
+static void verts_census(u32 bytes) {
+    const void* c = gx_begin_caller;
+    const void* l = NULL;
+    u32 nb;
+    if (gx_pipe_in_list()) {
+        gx_pipe_cur_list(&l, &nb);
+    }
+    for (u32 i = 0; i < 12u; i++) {
+        if (s_vc[i].caller == NULL || (s_vc[i].caller == c && s_vc[i].list == l)) {
+            s_vc[i].caller = c;
+            s_vc[i].list = l;
+            s_vc[i].ev++;
+            s_vc[i].bytes += bytes;
+            return;
+        }
+    }
+}
+
+static GxMacro* s_rec; /* (the macro being recorded: see the S11 section) */
 int gx_split_verts(u8 prim, const GxVertex* v, u32 n) {
     const u32 vw = (u32)(sizeof(GxVertex) / 4u) * n;
     _Static_assert(sizeof(GxVertex) % 4u == 0, "GxVertex in words");
     gx_batch_flush(); /* gx_draw_vertices' own first step: an open batch draws before this */
+    if (__builtin_expect(s_stat, 0)) {
+        verts_census(vw * 4u);
+    }
+    if (gx_verts_stable && s_ref_mode != 0 && s_rec == NULL) { /* (a macro template holds copies, not pointers) */
+        /* stable vertices (kept by the game side: a cache entry's, or the pipe's list memo): the pointer goes, not the vertices. The entry is not
+         * written while it lives, and freeing it waits for the words side (gx_split_fence in free_blob). */
+        state_event(0);
+        u32* r = ring_reserve(5u + CTX_W + 1u);
+        r[1] = prim | VREF_FLAG | (s_ref_mode == 2 ? VREF_CHECK : 0u);
+        r[2] = n;
+        put_ctx(r + 3);
+        r[3 + CTX_W] = (u32)v;
+        r[4 + CTX_W] = s_ref_mode == 2 ? vert_hash(v, n) : 0u;
+        s_st.vref++;
+        s_st.refbytes += vw * 4u;
+        ring_commit(r, EV_VERTS, 5u + CTX_W);
+        return 1;
+    }
     if (vw + 4u + CTX_W + 1u > s_evmax) {
         s_st.big++;
         if (gx_split_thr) {
@@ -1620,6 +1705,11 @@ void gx_split_ring_init(void) {
         }
         const int sp = plat_switch_int("gxsplitspin", 4096);
         s_spin = sp < 0 ? 0 : (u32)sp;
+        const int rf = plat_switch_int("gxsplitref", 0);
+        s_ref_mode = rf == 1 ? 1 : rf == 2 && plat_debug() ? 2 : 0;
+        if (s_ref_mode != 0) {
+            PLOG_I("gxsplitref=%d: stable vertex arrays go by reference%s", s_ref_mode, s_ref_mode == 2 ? " (hash checked)" : "");
+        }
         const int pb = plat_switch_int("gxsplitpub", 0);
         s_pub = pb <= 1 ? 1u : (u32)pb;
         const int bp = plat_debug() ? plat_switch_int("gxbprof", 0) : 0;
@@ -1682,10 +1772,11 @@ void gx_split_frame_stats(u32 frames, char* out, u32 cap) {
         by += s_st.bytes[k];
     }
     const u64 busy = __atomic_exchange_n(&s_d_busy, 0, __ATOMIC_RELAXED);
-    snprintf(out, cap, " busy %lu wait %lu syncs %lu fences %lu full %lu sleeps %lu events %lu kb %lu",
+    snprintf(out, cap, " busy %lu wait %lu syncs %lu fences %lu full %lu sleeps %lu events %lu kb %lu fullus %lu refkb %lu",
              (unsigned long)us_of(busy, f), (unsigned long)us_of(s_st.t_wait, f), (unsigned long)(s_st.syncs / f),
              (unsigned long)(s_st.fences / f), (unsigned long)(s_st.fullw / f), (unsigned long)(s_st.sleeps / f),
-             (unsigned long)(ev / f), (unsigned long)(by / f / 1024u));
+             (unsigned long)(ev / f), (unsigned long)(by / f / 1024u), (unsigned long)us_of(s_st.t_full, f),
+             (unsigned long)(s_st.refbytes / f / 1024u));
 }
 
 void gx_split_log(u32 frames) {
@@ -1734,6 +1825,10 @@ void gx_split_log(u32 frames) {
                (unsigned long)(__atomic_exchange_n(&s_d_events, 0, __ATOMIC_RELAXED) / f),
                (unsigned long)(__atomic_exchange_n(&s_d_sleeps, 0, __ATOMIC_RELAXED) / f), (unsigned long)s_st.foreign);
         memset(s_fwhy_n, 0, sizeof(s_fwhy_n));
+        PLOG_I("gxsplit ref per frame: ring-full waits %lu (%lu us), vertex events by reference %lu (%lu KB not copied, mode %d), "
+               "check mismatches %lu (total)",
+               (unsigned long)(s_st.fullw / f), (unsigned long)us_of(s_st.t_full, f), (unsigned long)(s_st.vref / f),
+               (unsigned long)(s_st.refbytes / f / 1024u), s_ref_mode, (unsigned long)s_st.vrefbad);
     }
     if (s_stat) {
         static const char* const nm[SC_N] = {"vdesc", "pos", "nrm", "tex", "pttex", "xfrest", "texgen", "chan", "tev", "ind",
@@ -1752,12 +1847,18 @@ void gx_split_log(u32 frames) {
                (unsigned long)(s_sc.evcls[0] / f), (unsigned long)(s_sc.evcls[1] / f), (unsigned long)(s_sc.evcls[2] / f),
                (unsigned long)(s_sc.evcls[3] / f));
         memset(&s_sc, 0, sizeof(s_sc));
+        for (u32 i = 0; i < 12u && s_vc[i].caller != NULL; i++) {
+            PLOG_I("gxsplitstat verts caller %p list %p: %lu events, %lu KB per frame", s_vc[i].caller, s_vc[i].list,
+                   (unsigned long)(s_vc[i].ev / f), (unsigned long)(s_vc[i].bytes / f / 1024u));
+        }
+        memset(s_vc, 0, sizeof(s_vc));
         PLOG_I("gxsplitstat game-thread time per frame: state events %lu us / %lu, immediate events %lu us / %lu (state events inside not counted)",
                (unsigned long)us_of(s_tm_state, f), (unsigned long)(s_tn_state / f), (unsigned long)us_of(s_tm_imm, f),
                (unsigned long)(s_tn_imm / f));
         s_tm_state = s_tm_imm = 0;
         s_tn_state = s_tn_imm = 0;
     }
+    const u32 vbad = s_st.vrefbad;
     const u32 chk = s_st.chk, bad = s_st.chk_bad, big = s_st.big, wr = s_st.wraps, cl = s_st.clslate, fo = s_st.foreign;
     memset(&s_st, 0, sizeof(s_st));
     s_st.chk = chk;
@@ -1766,4 +1867,5 @@ void gx_split_log(u32 frames) {
     s_st.wraps = wr;
     s_st.clslate = cl;
     s_st.foreign = fo;
+    s_st.vrefbad = vbad;
 }

@@ -636,9 +636,13 @@ static void replay(DlcEntry* e) {
         gx_perf.dl_verts += e->nverts;
     }
     const int bp = gx_bp_push(GBP_REPLAY);
+    /* gxsplitref: an entry's own full-record vertices are not written while it lives, and free_blob waits for the words
+     * side, so the ring may carry a pointer. A compact entry's vertices are in a scratch buffer: copied as before. */
+    gx_verts_stable = e->cstride == 0 && gx_split_game();
     for (u32 i = 0; i < e->ndraws; i++) {
         gx_draw_vertices(d[i].prim, v + d[i].first, d[i].count);
     }
+    gx_verts_stable = 0;
     gx_bp_pop(bp);
 }
 

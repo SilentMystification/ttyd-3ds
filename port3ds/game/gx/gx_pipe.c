@@ -1170,6 +1170,282 @@ static int s_in_list; /* a GXCallDisplayList is running (for the counters) */
 int gx_pipe_in_list(void) { return __builtin_expect(gx_split_dec, 0) ? gx_split_w_inlist : s_in_list; }
 static u32 s_list_kind; /* what the running list held: 1 primitives, 2 port opcodes, 4 raw primitives */
 
+/* ---- gxsplitref: decoded vertices of a display list's primitives kept for the ring (gx_split.c) ----
+ * A list of port opcodes or raw primitives (the shadow volume lists, for one) is not in the display-list cache, so every
+ * call decoded its primitives into GxVertex again and the ring carried a copy of each array. Here the decoded array of a
+ * primitive is kept, keyed by the place of its bytes in the list. What the decode reads is the list's bytes it consumed,
+ * the vertex description, the formats of its vertex format, the current matrix indices, and the elements of the arrays
+ * its indexed attributes name (read_vertex_g). A hit needs all of them equal to when the array was made: the state words
+ * are compared, the list's bytes and the array elements the vertices read (the span from the lowest to the highest index
+ * read, per array) by a hash (the game may rewrite a list or an array). The ring then carries a pointer. The kept array is
+ * never written while it lives; replacing it waits for the words side first (gx_split_fence), so a pending event can
+ * still read it. Game thread only. */
+#define VM_N 256u
+#define VM_MAX_VERTS 1024u
+#define VM_RANGES 4u
+#define VM_BUDGET (1536u * 1024u)
+#define VM_REPL_MAX 4096u /* replacements before the memo stops (a list set too big for the table) */
+typedef struct {
+    const u8* base; /* the array and the span of elements the vertices read */
+    u16 imin, imax;
+    u8 attr, stride;
+} VMRange;
+typedef struct {
+    const u8* key; /* the primitive's first byte in the list */
+    GxVertex* v;
+    u32 nb, hash, ahash, vs_ok;
+    u16 n;
+    u8 prim, fmt, cur_pnmtx, nr;
+    VMRange rg[VM_RANGES];
+    u8 vtx_desc[GX_VA_MAX_ATTR];
+    u8 cur_texmtx[8];
+    GxAttrFmt vat[GX_VA_MAX_ATTR];
+} VMemo;
+static VMemo s_vm[VM_N];
+static u32 s_vm_bytes, s_vm_repl;
+static u64 s_vm_dver = ~0ull;
+static u32 s_vm_indexed;
+
+static u32 vm_indexed(void) {
+    if (s_vm_dver != gx_vdesc_ver) {
+        const u8* d = gx.vtx_desc;
+        u32 any = 0;
+        for (int a = GX_VA_POS; a <= GX_VA_TEX7; a++) {
+            any |= d[a] >= GX_INDEX8;
+        }
+        s_vm_indexed = any;
+        s_vm_dver = gx_vdesc_ver;
+    }
+    return s_vm_indexed;
+}
+
+static inline VMemo* vm_slot(const u8* key, u8 fmt) {
+    return &s_vm[((u32)key >> 2 ^ (u32)key >> 10 ^ (u32)fmt * 7u) & (VM_N - 1u)];
+}
+
+/* the hash of the array elements the entry's vertices read */
+static u32 vm_array_hash(const VMemo* m) {
+    u32 h = 0x41525Au;
+    for (u32 i = 0; i < m->nr; i++) {
+        const VMRange* g = &m->rg[i];
+        h = gx_hash32(g->base + (u32)g->imin * g->stride, (u32)(g->imax - g->imin) * g->stride + g->stride, h);
+    }
+    return h;
+}
+
+static int vm_state_same(VMemo* m) {
+    if (m->vs_ok == gx_vtx_version) {
+        return 1;
+    }
+    if (memcmp(m->vtx_desc, gx.vtx_desc, sizeof(m->vtx_desc)) != 0 || m->cur_pnmtx != (u8)gx.cur_pnmtx ||
+        memcmp(m->cur_texmtx, gx.cur_texmtx, sizeof(m->cur_texmtx)) != 0 ||
+        memcmp(m->vat, gx.vat[m->fmt], sizeof(m->vat)) != 0) {
+        return 0;
+    }
+    for (u32 i = 0; i < m->nr; i++) {
+        if (gx.array_base[m->rg[i].attr] != m->rg[i].base || gx.array_stride[m->rg[i].attr] != m->rg[i].stride) {
+            return 0;
+        }
+    }
+    m->vs_ok = gx_vtx_version;
+    return 1;
+}
+
+static int vm_vert_same(const GxVertex* a, const GxVertex* b, u32 n) {
+    for (u32 i = 0; i < n; i++) {
+        if (memcmp(a[i].pos, b[i].pos, sizeof(a[i].pos)) != 0 || memcmp(a[i].nrm, b[i].nrm, sizeof(a[i].nrm)) != 0 ||
+            a[i].has_nrm != b[i].has_nrm || a[i].pnmtx != b[i].pnmtx || memcmp(a[i].texmtx, b[i].texmtx, 8) != 0 ||
+            memcmp(a[i].clr, b[i].clr, sizeof(a[i].clr)) != 0 || memcmp(a[i].tex, b[i].tex, sizeof(a[i].tex)) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* The kept array for the primitive whose bytes are at key (nb of them), or NULL (a miss, or the memo is off). */
+static const GxVertex* vm_find(const u8* key, u32 nb, u8 prim, u8 fmt, u32 n) {
+    if (s_vm_repl >= VM_REPL_MAX || n > VM_MAX_VERTS) {
+        return NULL;
+    }
+    VMemo* m = vm_slot(key, fmt);
+    if (m->v != NULL && m->key == key && m->prim == prim && m->fmt == fmt && m->n == n && m->nb == nb && vm_state_same(m) &&
+        gx_hash32(key, nb, 0x564Du) == m->hash && (m->nr == 0 || vm_array_hash(m) == m->ahash)) {
+        return m->v;
+    }
+    return NULL;
+}
+
+/* Decodes n vertices from r into s_verts. 1: the decode can be kept (the indices read are tracked, `rg` holds the array
+ * spans, *nr of them); 0: not (too many arrays, or no index buffer). */
+static int vm_decode(Reader* r, u8 fmt, u32 n, VMRange* rg, u8* nr_out) {
+    const u32 idx = vm_indexed();
+    if (idx && gx_dlc_idx != NULL) {
+        gx_dlc_nidx = 0;
+        gx_dlc_capturing = 1; /* read_vertex_g then reports every index it reads */
+    }
+    for (u32 i = 0; i < n; i++) {
+        read_vertex(r, fmt, &s_verts[i]);
+    }
+    *nr_out = 0;
+    if (!idx) {
+        return 1;
+    }
+    const int tracked = gx_dlc_capturing;
+    gx_dlc_capturing = 0;
+    if (!tracked) {
+        return 0;
+    }
+    u8 attr[VM_RANGES];
+    u32 nr = 0;
+    for (int a = GX_VA_POS; a <= GX_VA_TEX7; a++) {
+        u8 d = gx.vtx_desc[a];
+        if (a == GX_VA_NRM && d == GX_NONE) {
+            d = gx.vtx_desc[GX_VA_NBT];
+        }
+        if (d != GX_INDEX8 && d != GX_INDEX16) {
+            continue;
+        }
+        if (nr == VM_RANGES || gx.array_stride[a] == 0 || gx.array_stride[a] > 32u) {
+            return 0;
+        }
+        attr[nr++] = (u8)a;
+    }
+    if (gx_dlc_nidx > GX_DLC_IDX_CAP || gx_dlc_nidx != n * nr) {
+        return 0; /* (an index per vertex and indexed attribute, in attribute order) */
+    }
+    for (u32 a = 0; a < nr; a++) {
+        rg[a] = (VMRange){gx.array_base[attr[a]], 0xFFFFu, 0, attr[a], (u8)gx.array_stride[attr[a]]};
+    }
+    for (u32 v = 0; v < n; v++) {
+        for (u32 a = 0; a < nr; a++) {
+            const u16 i = gx_dlc_idx[v * nr + a];
+            rg[a].imin = i < rg[a].imin ? i : rg[a].imin;
+            rg[a].imax = i > rg[a].imax ? i : rg[a].imax;
+        }
+    }
+    *nr_out = (u8)nr;
+    return 1;
+}
+
+/* Keeps the n vertices just decoded (from the nb bytes at key); the kept copy, or NULL when there is no room. */
+static const GxVertex* vm_keep(const u8* key, u32 nb, u8 prim, u8 fmt, u32 n, const VMRange* rg, u32 nr) {
+    if (s_vm_repl >= VM_REPL_MAX || n > VM_MAX_VERTS || nb == 0) {
+        return NULL;
+    }
+    VMemo* m = vm_slot(key, fmt);
+    const u32 bytes = n * (u32)sizeof(GxVertex);
+    gx_split_fence(GXF_RELEASE); /* events pending may read the array this one replaces */
+    if (m->v != NULL) {
+        free(m->v);
+        s_vm_bytes -= m->n * (u32)sizeof(GxVertex);
+        m->v = NULL;
+        s_vm_repl++;
+    }
+    if (s_vm_bytes + bytes > VM_BUDGET) {
+        return NULL;
+    }
+    GxVertex* nv = (GxVertex*)malloc(bytes);
+    if (nv == NULL) {
+        return NULL;
+    }
+    memcpy(nv, s_verts, bytes);
+    s_vm_bytes += bytes;
+    m->key = key;
+    m->v = nv;
+    m->nb = nb;
+    m->hash = gx_hash32(key, nb, 0x564Du);
+    m->n = (u16)n;
+    m->prim = prim;
+    m->fmt = fmt;
+    m->nr = (u8)nr;
+    for (u32 i = 0; i < nr; i++) {
+        m->rg[i] = rg[i];
+    }
+    m->ahash = nr != 0 ? vm_array_hash(m) : 0u;
+    m->cur_pnmtx = (u8)gx.cur_pnmtx;
+    memcpy(m->vtx_desc, gx.vtx_desc, sizeof(m->vtx_desc));
+    memcpy(m->cur_texmtx, gx.cur_texmtx, sizeof(m->cur_texmtx));
+    memcpy(m->vat, gx.vat[fmt], sizeof(m->vat));
+    m->vs_ok = gx_vtx_version;
+    return nv;
+}
+
+static void vm_draw(u8 prim, const GxVertex* v, u32 n) {
+    gx_verts_stable = 1;
+    gx_draw_vertices(prim, v, n);
+    gx_verts_stable = 0;
+}
+
+/* gxsplitref=2: a fresh decode of the same bytes must equal the kept array (s_verts is the scratch). */
+static void vm_verify(Reader c, u8 fmt, const GxVertex* kept, u32 n) {
+    VMRange rg[VM_RANGES];
+    u8 nr;
+    vm_decode(&c, fmt, n, rg, &nr);
+    if (!vm_vert_same(kept, s_verts, n)) {
+        gx_split_ref_bad();
+    }
+}
+
+/* A list primitive in byte mode: n vertices at r->p. Always drawn (r advanced). */
+static void vmemo_draw(Reader* r, u8 prim, u8 fmt, u32 n) {
+    const u8* key = r->p;
+    const VMemo* m = vm_slot(key, fmt);
+    if (m->v != NULL && m->key == key && (u32)(r->end - key) >= m->nb) {
+        const GxVertex* kv = vm_find(key, m->nb, prim, fmt, n);
+        if (kv != NULL) {
+            if (gx_split_ref_check()) {
+                vm_verify(*r, fmt, kv, n);
+            }
+            r->p += m->nb;
+            vm_draw(prim, kv, n);
+            return;
+        }
+    }
+    VMRange rg[VM_RANGES];
+    u8 nr;
+    const int keep = vm_decode(r, fmt, n, rg, &nr) && r->p <= r->end;
+    const GxVertex* kv = keep ? vm_keep(key, (u32)(r->p - key), prim, fmt, n, rg, nr) : NULL;
+    if (kv != NULL) {
+        vm_draw(prim, kv, n);
+    } else {
+        gx_draw_vertices(prim, s_verts, n);
+    }
+}
+
+static PPCWGPipe* s_tr_slots; /* (defined with the raw primitive's slots, below) */
+
+/* A raw primitive (the list holds its pipe slots: count words at r->p): as vmemo_draw, the slots in the list's bytes.
+ * r ends past the slots. The caller has checked count and the list's end. */
+static void vmemo_raw(Reader* r, u8 pf, u32 n, u32 count) {
+    const u8 prim = (u8)(pf & 0xF8), fmt = (u8)(pf & 7);
+    const u8* key = r->p;
+    const u32 nb = count * 4u;
+    const GxVertex* kv = vm_find(key, nb, prim, fmt, n);
+    PPCWGPipe* slots = s_tr_slots;
+    if (kv == NULL || gx_split_ref_check()) {
+        for (u32 i = 0; i < count; i++) {
+            slots[i].u32 = rd_u32(r);
+        }
+        Reader sr = {slots, NULL, NULL};
+        if (kv != NULL) {
+            vm_verify(sr, fmt, kv, n);
+        } else {
+            VMRange rg[VM_RANGES];
+            u8 nr;
+            if (vm_decode(&sr, fmt, n, rg, &nr)) {
+                kv = vm_keep(key, nb, prim, fmt, n, rg, nr);
+            }
+        }
+    } else {
+        r->p += nb;
+    }
+    if (kv != NULL) {
+        vm_draw(prim, kv, n);
+    } else {
+        gx_draw_vertices(prim, s_verts, n);
+    }
+}
+
 static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
     u32 done = 0;
     if (__builtin_expect(gx_own_on, 0) && s_in_list) {
@@ -1181,6 +1457,11 @@ static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
         } else {
             gx_perf.imm_verts += n;
         }
+    }
+    if (__builtin_expect(gx_split_ref != 0, 0) && s_in_list && r->slot == NULL && !gx_dlc_capturing && gx_split_game() &&
+        n <= VM_MAX_VERTS) {
+        vmemo_draw(r, prim, fmt, n);
+        return;
     }
     if (!s_in_list && r->slot != NULL && n <= VERTS_MAX && !gx_dlc_capturing &&
         imm_direct(r->slot, prim, fmt, n)) {
@@ -1476,6 +1757,18 @@ static void run_commands(Reader* r, int from_list) {
             if (count > PIPE_SLOTS || (u32)(r->end - r->p) < count * 4) {
                 PLOG_W("GX: raw primitive of %lu writes runs past its display list", (unsigned long)count);
                 return;
+            }
+            if (__builtin_expect(gx_split_ref != 0, 0) && s_in_list && !gx_dlc_capturing && gx_split_game() &&
+                n <= VM_MAX_VERTS && s_tr_slots != NULL) {
+                s_list_kind |= 4;
+                if (gx_perf_on > 0) {
+                    gx_perf.dl_verts += n; /* as draw_from_reader counts */
+                }
+                if (__builtin_expect(gx_own_on, 0)) {
+                    gx_own_lprim(n);
+                }
+                vmemo_raw(r, (u8)pf, n, count); /* (count and the list's end are checked above) */
+                continue;
             }
             PPCWGPipe* slots = s_tr_slots; /* never in use here: raw primitives are in lists, not pipe commands */
             for (u32 i = 0; i < count; i++) {

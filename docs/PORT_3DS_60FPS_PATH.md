@@ -1396,3 +1396,14 @@ Branch `ringref`. Switch `gxsplitref=1` (default 0; with `gxsplit=1`). Question:
 | `gxsplitref=2` + `gxsplitstat=1` (Debug check mode) | 36.0 (hashing and decode checks) | 28.5 | 187 | 109 (4); 265-276 KB not copied | 0 |
 
 The ring-full wait count is 0 per frame in A as well (the 512 KB ring did not fill in the measured windows; Azahar is not the console, so the earlier reading that core 0 waits for ring room is not confirmed here: the counter and the wait time are now in the log for the console run). The ring traffic falls from 618 to 187 KB per frame (shadow volumes 437 KB to 4 KB). The clean `gxsplitref=1` timing and the pixel identity run (`determ_ab.py`, gor_01, 6 shots) were NOT made: the Azahar run budget was used up (see the report). Console: step SPX, config `SPTQR` (`SPTQ` + `gxsplitref=1`) next to `SPTQ`.
+
+### Ring by reference: clean A/B (2026-12-02, planner run)
+
+Azahar LTO build 9c573671, gor_01, SP + `tex16=1 vramtable=1 seed=1`, windows ending 121..241 frames after the warp (`gx_perf_ab.py`):
+
+| cfg | busy (core 0) | dec (core 2) | ring KB/frame | by reference KB |
+|---|---|---|---|---|
+| A | 25.1 | 22.0 | 539 | 0 |
+| B `gxsplitref=1` | 20.5 | 20.1 | 187 | 182 |
+
+Core 0 -4.6 ms (-18 %), core 2 -1.9 ms. `determ_ab.py` gor_01 shots 185-190: 6 of 6 identical. Console A/B: config `SPTQR` in `tools/port3ds/console_session/next_after_1202.json`.

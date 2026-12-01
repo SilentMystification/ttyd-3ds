@@ -829,3 +829,85 @@ file gx_rec.c is gx_frame.c now: the setters' mode word `gx_set_mode` (0, or 2 |
 recorded, a primitive is open or gxown is on), the `gxstatededup` table, the memory hooks and the frame stats. The
 `gxthread 0 frame N:` line lost the `translator` and `rec` fields (`gx_perf_ab.py`, `hw_baseline.py` and the console
 session fake were changed with it); the `gxthread   split frame N:` line is as before.
+
+## S8 result (2026-12-01): the gxback profile, and the first core-2 cut (branch `cs_s8`)
+
+Branch `cs_s8` from `cs_s6` (gxsplit=1). Scope done: the measurement (step 1 of S8) and one hand-off cut. The large cuts
+(prebuilt words per nmap part, class records for all draws) are not built: the profile below ranks them; they are the next
+steps.
+
+**New Debug tool `gxbprof=N`** (Debug mode only, with gxsplit=1; no lifecycle; `gx_split.c`, push/pop sites in `gx_draw.c`,
+`gx_dlcache.c`, `gx_split.c`; `plat_gpu_words_now` in `gpu.c`). On gxback, a stage stack: every site pushes a stage and pops it;
+time and frame-list words are exclusive (an inner stage stops its outer's clock). gxback logs `gxbprof` lines every N frames
+(us / calls / words per frame per stage, and a `sum` line). The cost of one charge (one tick read, about 430 ticks = 1.6 us in
+Azahar) is calibrated at start and taken off ("net"). The profile doubles gxback's busy in Azahar (about 13 K charges per
+frame); the net sum is within 6 % of the clean busy (gor_01 LTO: net 16.5 ms, clean dec 17.5 ms), so the net numbers rank
+the stages. Off: one load and branch per site. Outer stages: the event kinds, call events by function (log line
+`gxbprof functions` gives the addresses; resolve with `nm` on the elf). Inner stages: `ens` (ensure_state with a dirty class;
+`ens0` without), `vsh` (vsh_state with a part rebuilt; `vsh0` without), `route`, `rows` (light and uniform blocks), `emit`
+(draw packets: plat_gpu_vsh_draw(l), imm_begin/end, per-draw batch draws; includes the back end's class blocks and the
+pending uniform rows, which are written at the packet), `chunk` (plat_gpu_chunk_draw), `chunkb`, `replay`, `conv`
+(gx_imm_convert_plan), `cpu`, `bend`; nmap steps `nctx`, `ncls`, `nafter`; `state` (EV_STATE decode); `idle` (the decode
+loop between events and its spins).
+
+**Profile, LTO non-retail build, B + gxsplit=1 + gxbprof=60, window ending 481 (battle: 601), net us per frame / calls:**
+
+| Stage | gor_01 | pik_00 | walk | battle |
+|---|---|---|---|---|
+| emit (packets, class blocks, row flush) | 3421 / 734 | 1938 / 609 | 3784 / 767 | 1458 / 300 |
+| ens (state build, dirty) | 1901 / 283 | 1066 / 173 | 2080 / 315 | 2290 / 113 |
+| rows (light + uniform blocks) | 1724 / 479 | 1854 / 452 | 1714 / 479 | 627 / 178 |
+| vsh (uniform block rebuild) | 1553 / 548 | 1750 / 507 | 1619 / 575 | 635 / 242 |
+| chunk (chunk draw) | 1231 / 242 | 1966 / 357 | 1220 / 238 | 588 / 122 |
+| route | 1095 / 734 | 938 / 609 | 1149 / 767 | 488 / 311 |
+| idle (loop, spins) | 858 | 998 | 942 | 579 |
+| disp (GXCopyDisp: frame end) | 762 / 1 | 753 / 1 | 791 / 1 | 548 / 1 |
+| conv | 725 / 255 | 1649 / 157 | 1131 / 288 | 386 / 122 |
+| ncls / nctx / nafter | 599 / 407 / 23 | 877 / 400 / 32 | 588 / 399 / 23 | 314 / 83 / 13 |
+| state (EV_STATE decode) | 569 / 758 | 530 / 805 | 596 / 778 | 245 / 358 |
+| imm (EV_IMM rest) | 562 / 209 | 247 / 87 | 609 / 231 | 200 / 63 |
+| w_hit / w_begin / w_close / w_nanim (own part) | 343 / 287 / 116 / 168 | 138 / 415 / 169 / 509 | 353 / 280 / 113 / 278 | 71 / 165 / 61 / 215 |
+| ens0 + vsh0 + bend | 119 | 118 | 119 | 63 |
+| **net sum** | **16472** | **16355** | **17798** | **9527** |
+
+Words written per frame (gor_01): 32.3 K by `emit` (44 per packet: class blocks, layout, rows, packet), 42.4 K by `chunk`
+(175 per chunk: the copied chunk); pik_00 14.5 K and 66.0 K.
+
+**Reading.**
+- No single stage holds the core-2 time: the per-draw chain (ens + vsh + route + rows + emit) is 9.7 ms in gor_01 for 734
+  draws, about 13 us per draw; the chunk draw 5 us per batch. Every stage is already memoized (class interning, `s_urow` row
+  dedup, group and record hints, nmapfast row masks); a cut of one stage gives at most 1-3 ms.
+- The cost is in state changes, not in draws: `ens0` and `vsh0` (no change) cost under 0.1 us each. A build (`ens`) costs
+  6.7 us (gor_01), 6.2 (pik_00), 20 us (battle); a uniform rebuild 2.8-3.5 us.
+- So the largest cut is the one that skips the state-change chain for a repeated transition: **prebuilt words per nmap
+  part** (CORESPLIT S8 plan item 1): for a native part, the words of w_begin (ens + vsh + route + rows) plus the chunk are
+  the same every frame while the part's inputs (class record ids, uniform block id parts, matrix, cull, chunk id) are the
+  same. Bound from this profile: the native parts' share of ens + vsh + rows + route + chunk + ncls/nctx (gor_01 229 parts,
+  pik_00 313): est. 3-5 ms of 16.5. Not built (the words depend on the back end's "what the GPU holds" state `s_om`,
+  `s_vg`; the cache key must include it, or the block must start from a known state).
+- Second: **class records for every draw** (the nmap GxClsRec install for list hits and immediate draws): `ens` 1.1-2.3 ms.
+- `gxcall` (built, PENDING-CONSOLE probe) would cut most of `chunk` (the copy of 42-66 K words per frame).
+
+**Cut 1: `gxsplitpub=N` (TEMPORARY, default 0).** gxback stores its read index every N events, at the end of each run of
+events, and at once while the game waits for a position (before: a sequentially consistent store after every event). Word
+output is unchanged by construction (only the hand-off moves).
+
+| Scene | dec B+gxsplit=1 | dec + gxsplitpub=64 | core-0 busy before / after |
+|---|---|---|---|
+| gor_01 | 17.5 | 17.3 | 20.3 / 20.2 |
+| pik_00 | 16.5 | 16.5 | 21.7 / 21.7 |
+| walk | 18.9 | 18.9 | 21.2 / 21.2 |
+| battle (windows 121-241: battle intro) | 15.2 | 15.6 | 17.6 / 18.0 |
+
+(LTO non-retail, `gx_perf_ab --repeat 2`, direct boot defaults, `gxthreadstats=60` only.) No gain in Azahar (within noise
+0.3 ms): Azahar does not model the barrier pair of a store. The console decides (step `SP` with gxsplitpub=0 / 64).
+
+**Gates (dev build of the final code, Azahar):**
+- determ B+gxsplit=1 against B+gxsplit=1+gxsplitpub=64: gor_01 6/6, pik_00 6/6, battle 6/6 (shots 185-190), walk 6/6
+  (shots 300-305) identical.
+- determ B+gxsplit=1 against B+gxsplit=1+gxbprof=60: gor_01 6/6 identical (the profile changes no word).
+- `gxsplit=3` mismatches 0: gor_01 (125346 checks), pik_00 (109806), battle (68391), to frame 700.
+- GameCube build: no `src/` change.
+
+**Not done:** the prebuilt per-part words, class records for all draws, row dedup beyond `s_urow`, batching of equal-state
+parts. Core 2 stays at 16.5-19 ms in the field (Azahar); the target of under 16.7 ms is not reached by this branch.

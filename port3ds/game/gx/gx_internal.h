@@ -841,6 +841,49 @@ void gx_split_span_apply(const u32* sp, u32 nw);
 void gx_split_span_restore(void);
 #define GX_SPLIT_SPAN_MAX_W 8192u /* span words of one event; more: the direct route */
 static inline int gx_split_game(void) { return __builtin_expect(gx_split_mode != 0, 0) && !gx_split_dec; }
+/* Debug tool gxbprof=N (core split S8; Debug mode only, with gxsplit=1; no lifecycle): a profile of the gxback thread.
+ * Every stage below is a push/pop pair; time is exclusive (an inner stage stops its outer's clock), and so are the
+ * frame-list words (plat_gpu_words_now) written while a stage is on top. One `gxbprof` line set every N frames, logged
+ * by gxback itself. The cost of one charge (one tick read, calibrated at start) is taken off ("net"). Off: one load and
+ * branch per site. The outer stages are the event kinds (calls by their function); the inner ones the words side's
+ * steps. */
+enum {
+    GBP_IDLE,   /* gxback between events: the decode loop, its spins (busy, not decoding) */
+    GBP_STATE,  /* EV_STATE: the state words into gx_split_w */
+    GBP_NCTX,   /* nmap context (gx_ret_w_ctx) */
+    GBP_NAFTER, /* nmap after step (gx_ret_w_after) */
+    GBP_NCLS,   /* nmap classes (gx_ret_w_cls, after a state event) */
+    GBP_IMM,    /* EV_IMM: slots back, spans, gx_draw_imm_fl's rest */
+    GBP_VERTS,  /* EV_VERTS: gx_draw_vertices */
+    GBP_COPY,   /* EV_COPYTEX */
+    GBP_DISP,   /* EV_COPYDISP: frame end, texture frame end, frame begin */
+    GBP_ENS,    /* ensure_state: the dirty classes to PICA state (build_dirty) */
+    GBP_VSH,    /* vsh_state: the uniform block and reasons (vsh_prepare) */
+    GBP_ROUTE,  /* gx_vsh_route / gx_vsh_batch_route */
+    GBP_ROWS,   /* plat_gpu_vsh_light, plat_gpu_vsh_const(_d): the uniform rows into the frame list */
+    GBP_EMIT,   /* the draw packet: plat_gpu_vsh_draw(l), plat_gpu_imm_begin/end, the chunk draw, per-draw batch draws */
+    GBP_CHUNKB, /* the chunk build after a batch's full use */
+    GBP_REPLAY, /* a list hit or a refused batch member replayed on the CPU path */
+    GBP_CONV,   /* gx_imm_convert_plan (immediate and nanim conversion) */
+    GBP_CPU,    /* gx_imm_cpu_w / gx_imm_cpu_indexed_w: the CPU path of immediate and nanim draws */
+    GBP_CHUNK,  /* plat_gpu_chunk_draw (a batch's prebuilt chunk; inside GBP_EMIT) */
+    GBP_BEND,   /* gx_draw_batch_end (route counts, fog counts) */
+    GBP_ENS0,   /* ensure_state with no dirty class (GBP_ENS: with one) */
+    GBP_VSH0,   /* vsh_state with nothing to rebuild (GBP_VSH: with a part rebuilt) */
+    GBP_FN0,    /* EV_CALL / EV_CALLNS: one bucket per function (the first GBP_NFN seen), the rest in the last */
+    GBP_NFN = 12,
+    GBP_CAL = GBP_FN0 + GBP_NFN, /* calibration */
+    GBP_N
+};
+extern int gx_bp_on;
+int gx_bp_push_slow(int st);
+void gx_bp_pop_slow(void);
+static inline int gx_bp_push(int st) { return __builtin_expect(gx_bp_on, 0) && gx_split_dec ? gx_bp_push_slow(st) : 0; }
+static inline void gx_bp_pop(int p) {
+    if (__builtin_expect(p, 0)) {
+        gx_bp_pop_slow();
+    }
+}
 void gx_split_direct_slow(const void* site);
 /* a words-side draw boundary outside an event (counted, first sites logged) */
 static inline void gx_split_direct(const void* site) {

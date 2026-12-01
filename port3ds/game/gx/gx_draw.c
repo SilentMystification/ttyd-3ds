@@ -2173,7 +2173,9 @@ static void ensure_state(void) {
             return;
         }
     }
+    const int bp = gx_bp_push((GXWD & GXD_STATE) != 0 ? GBP_ENS : GBP_ENS0);
     ensure_state_body();
+    gx_bp_pop(bp);
 }
 
 static inline __attribute__((always_inline)) void ensure_state_body(void) {
@@ -2949,7 +2951,11 @@ static void vsh_state(void) {
             return;
         }
     }
+    const int bp = gx_bp_push(s_vsh_dirty != 0 || (GXWD & (GXD_CLIP | GXD_TEXROW)) != 0 || s_vsh_pn != GXW.cur_pnmtx
+                                  ? GBP_VSH
+                                  : GBP_VSH0);
     vsh_state_dirty();
+    gx_bp_pop(bp);
     if (gx_opt_dirty == 2 && (s_vsh_ver != GXW.version || s_vsh_xfv != GXW_XFV)) {
         s_vsh_ver = GXW.version;
         s_vsh_xfv = GXW_XFV;
@@ -3531,7 +3537,10 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     if (why == 0 && !gx_vsh_imm_room(n)) {
         why = GXV_R_POOL;
     }
-    if (!gx_vsh_route(GXW.cur_pnmtx, why, gx_begin_caller, 0xFFFFFFFFu, n, 1)) {
+    int bp = gx_bp_push(GBP_ROUTE);
+    const int routed = gx_vsh_route(GXW.cur_pnmtx, why, gx_begin_caller, 0xFFFFFFFFu, n, 1);
+    gx_bp_pop(bp);
+    if (!routed) {
         return GXI_CPU;
     }
     if (GXW.cull == GX_CULL_ALL) {
@@ -3539,7 +3548,10 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     }
     u8 attr_slot[8];
     u8* dst = gx_vsh_imm_dst();
+    bp = gx_bp_push(GBP_CONV);
     gx_imm_convert_plan(plan, sl, n, dst, attr_slot);
+    gx_bp_pop(bp);
+    bp = gx_bp_push(GBP_EMIT);
     u32 first, layout;
     const void* base = gx_vsh_imm_commit(n, &first, &layout);
     u32 scales = 0;
@@ -3570,6 +3582,7 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
         }
         plat_gpu_imm_end(base, layout, scales, vsh_cull(), nidx);
     }
+    gx_bp_pop(bp);
     gx_vsh_count_shader(n, nidx);
     gx_stat_draws++;
     fog_count(1);
@@ -3608,7 +3621,10 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
     if (why == 0 && !gx_vsh_imm_room(n)) {
         why = GXV_R_POOL;
     }
-    if (!gx_vsh_route(GXW.cur_pnmtx, why, ident, 0xFFFFFFFFu, n, 1)) {
+    const int bpr = gx_bp_push(GBP_ROUTE);
+    const int routed = gx_vsh_route(GXW.cur_pnmtx, why, ident, 0xFFFFFFFFu, n, 1);
+    gx_bp_pop(bpr);
+    if (!routed) {
         *why_out = why ? why : GXV_R_IMM; /* 0 bits: the group's path is the CPU this frame */
         return GXI_CPU;
     }
@@ -3621,8 +3637,11 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
     u8 attr_slot[8];
     u8* dst = gx_vsh_imm_dst();
     const uint64_t pc_tc = PC_T();
+    int bp = gx_bp_push(GBP_CONV);
     gx_imm_convert_plan(plan, sl, n, dst, attr_slot);
+    gx_bp_pop(bp);
     PC_ADD(PC_CONV, pc_tc);
+    bp = gx_bp_push(GBP_EMIT);
     u32 first, layout;
     const void* base = gx_vsh_imm_commit(n, &first, &layout);
     u32 scales = 0;
@@ -3640,6 +3659,7 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
         }
         plat_gpu_imm_end(base, layout, scales, vsh_cull(), nidx);
     }
+    gx_bp_pop(bp);
     gx_vsh_count_shader(n, nidx);
     gx_stat_draws++;
     fog_count(1);
@@ -3660,7 +3680,9 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
         unit_attr[0] != s_vsh_unit_attr[0] || unit_attr[1] != s_vsh_unit_attr[1] || unit_attr[2] != s_vsh_unit_attr[2]) {
         return 0;
     }
+    int bp = gx_bp_push(GBP_ROUTE);
     void* g = gx_vsh_batch_route(GXW.cur_pnmtx, bat, list0, nbytes0, hint0);
+    gx_bp_pop(bp);
     mc_lap_rl(MC_BB_ROUTE);
     if (g == NULL) {
         return 0;
@@ -3675,6 +3697,7 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
             return 1;
         }
     }
+    bp = gx_bp_push(GBP_ROWS);
     if (s_vsh_lit) {
         plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
         mc_lap_rl(MC_BB_LIGHT);
@@ -3691,6 +3714,7 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
     } else {
         plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
     }
+    gx_bp_pop(bp);
     mc_lap_rl(MC_BB_CONST);
     *group = g;
     *cull = vsh_cull();
@@ -3717,7 +3741,10 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
     if (gx_bbox_active && gx_opt_vshbbox == 0) {
         why |= GXV_R_BBOX; /* GXReadBoundingBox needs the window positions on the CPU */
     }
-    if (!gx_vsh_route(GXW.cur_pnmtx, why, list, nbytes, nverts, 0)) {
+    int bp = gx_bp_push(GBP_ROUTE);
+    const int routed = gx_vsh_route(GXW.cur_pnmtx, why, list, nbytes, nverts, 0);
+    gx_bp_pop(bp);
+    if (!routed) {
         gx_bbx_hint = NULL;
         return 0;
     }
@@ -3756,15 +3783,19 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
         u32 slot = a < 8 ? s->attr_slot[a] : 0xFF;
         scales |= (slot < 3 ? PLAT_VSH_UNIT(slot, s->slot_k[slot]) : PLAT_VSH_UNIT(3, 0)) << (8 + 8 * u);
     }
+    bp = gx_bp_push(GBP_ROWS);
     if (s_vsh_lit) {
         plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
     }
     plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    gx_bp_pop(bp);
+    bp = gx_bp_push(GBP_EMIT);
     if (s->lidx != NULL) {
         plat_gpu_vsh_drawl(gx_vsh_stream_base(s), s->layout, scales, vsh_cull(), s->lidx, s->nidx); /* drawn in place */
     } else {
         plat_gpu_vsh_draw(gx_vsh_stream_base(s), s->layout, scales, vsh_cull(), s->idx, s->nidx);
     }
+    gx_bp_pop(bp);
     if (s_vsh_emu && v != NULL) {
         int fresh = vsh_emu_fresh();
         for (u32 i = 0; i < nd; i++) {

@@ -635,9 +635,11 @@ static void replay(DlcEntry* e) {
     if (gx_perf_on > 0) {
         gx_perf.dl_verts += e->nverts;
     }
+    const int bp = gx_bp_push(GBP_REPLAY);
     for (u32 i = 0; i < e->ndraws; i++) {
         gx_draw_vertices(d[i].prim, v + d[i].first, d[i].count);
     }
+    gx_bp_pop(bp);
 }
 
 /* ---- Lookup (GXCallDisplayList) ---- */
@@ -1541,6 +1543,7 @@ static void bat_close_w(Batch* b, u32 p) {
     const BatDraw* d = b_draws(b);
     u32 idx_end = m[p - 1].idx_end;
     int drawn = gx_split_dbg & 1; /* ablate=gxwords: the batch's draws are not recorded */
+    int bp = gx_bp_push(GBP_EMIT);
     if (!drawn && s_chunk_on && b->chunk != 0 && b->chunk != PLAT_GPU_CHUNK_NEVER) {
         /* gxchunk: the prebuilt chunk, its first k draws (the last of them cut at the members called) */
         u32 k = 1;
@@ -1548,7 +1551,9 @@ static void bat_close_w(Batch* b, u32 p) {
             k++;
         }
         u32 mend = d[k - 1].m_end < p ? d[k - 1].m_end : p;
+        const int bpc = gx_bp_push(GBP_CHUNK);
         drawn = plat_gpu_chunk_draw(b->chunk, s_act_cull, k, m[mend - 1].idx_end - d[k - 1].idx_first, p);
+        gx_bp_pop(bpc);
         if (!drawn) {
             b->chunk = 0; /* the store started again or the cull mode differs: built again below */
         }
@@ -1565,11 +1570,16 @@ static void bat_close_w(Batch* b, u32 p) {
         plat_gpu_vsh_drawp(d[i].stream, d[i].layout, d[i].scales, s_act_cull, src + (first - d[i].idx_first), end - first,
                            mend - m0);
     }
+    gx_bp_pop(bp);
     if (s_chunk_on && !drawn && b->chunk == 0 && p == b->n) {
+        bp = gx_bp_push(GBP_CHUNKB);
         bat_chunk_build(b);
+        gx_bp_pop(bp);
     }
     MCRL(MC_B_CHUNK);
+    bp = gx_bp_push(GBP_BEND);
     gx_draw_batch_end(s_act_group, p, m[p - 1].verts_end, idx_end);
+    gx_bp_pop(bp);
     MCRL(MC_B_END);
 }
 

@@ -107,6 +107,134 @@ static struct {
 /* words side, threaded: busy ticks (wake to sleep, spins included), sleeps; atomics (read by the game side's log) */
 static u64 s_d_busy;
 static u32 s_d_sleeps, s_d_events;
+
+/* ---- Debug tool gxbprof=N (gx_internal.h): the gxback profile. All of it runs on gxback only. ---- */
+int gx_bp_on;
+static u32 s_bp_win;                /* N: frames per log window */
+static u64 s_bp_t;                  /* the last charge's tick */
+static u32 s_bp_w;                  /* the last charge's words (plat_gpu_words_now) */
+static u8 s_bp_stk[16];             /* stage stack; [0] is GBP_IDLE */
+static u32 s_bp_sp = 1;
+static u64 s_bp_tk[GBP_N];          /* ticks charged */
+static u32 s_bp_laps[GBP_N];        /* charges (for the calibration) */
+static u32 s_bp_cnt[GBP_N];         /* pushes */
+static u32 s_bp_wd[GBP_N];          /* words written while on top */
+static u32 s_bp_frames;
+static u64 s_bp_cal;                /* ticks of one charge, x 1000 */
+static GxSplitFn s_bp_fn[GBP_NFN];  /* the call buckets' functions */
+static void bp_charge(void) {
+    const u64 t = plat_ticks();
+    const u32 w = plat_gpu_words_now();
+    const u32 b = s_bp_stk[s_bp_sp - 1u];
+    s_bp_tk[b] += t - s_bp_t;
+    s_bp_laps[b]++;
+    if (w >= s_bp_w) {
+        s_bp_wd[b] += w - s_bp_w; /* (a new record starts at 0: that charge counts none) */
+    }
+    s_bp_t = t;
+    s_bp_w = w;
+}
+int gx_bp_push_slow(int st) {
+    bp_charge();
+    if (s_bp_sp >= sizeof(s_bp_stk)) {
+        plat_fatal("gxbprof: stage stack full");
+    }
+    s_bp_stk[s_bp_sp++] = (u8)st;
+    s_bp_cnt[st]++;
+    return 1;
+}
+void gx_bp_pop_slow(void) {
+    bp_charge();
+    if (s_bp_sp > 1u) {
+        s_bp_sp--;
+    }
+}
+static int bp_fn_bucket(GxSplitFn fn) {
+    for (int i = 0; i < GBP_NFN; i++) {
+        if (s_bp_fn[i] == fn) {
+            return GBP_FN0 + i;
+        }
+        if (s_bp_fn[i] == NULL) {
+            s_bp_fn[i] = fn;
+            return GBP_FN0 + i;
+        }
+    }
+    return GBP_FN0 + GBP_NFN - 1;
+}
+static void bp_calibrate(void) {
+    const int save = gx_split_dec;
+    gx_split_dec = 1;
+    s_bp_t = plat_ticks();
+    const u64 t0 = s_bp_t;
+    for (int i = 0; i < 2000; i++) {
+        gx_bp_pop(gx_bp_push(GBP_CAL));
+    }
+    bp_charge();
+    s_bp_cal = (s_bp_t - t0) * 1000u / 4001u;
+    memset(s_bp_tk, 0, sizeof(s_bp_tk));
+    memset(s_bp_laps, 0, sizeof(s_bp_laps));
+    memset(s_bp_cnt, 0, sizeof(s_bp_cnt));
+    memset(s_bp_wd, 0, sizeof(s_bp_wd));
+    gx_split_dec = save;
+}
+static void bp_log(void) {
+    static const char* const nm[GBP_FN0] = {"idle", "state", "nctx", "nafter", "ncls", "imm", "verts", "copy", "disp",
+                                            "ens", "vsh", "route", "rows", "emit", "chunkb", "replay", "conv", "cpu",
+                                            "chunk", "bend", "ens0", "vsh0"};
+    const u32 f = s_bp_frames;
+    u64 tot = 0;
+    for (int b = 0; b < GBP_CAL; b++) {
+        tot += s_bp_tk[b];
+    }
+    u64 net_tot = 0;
+    char line[480];
+    u32 o = 0;
+    for (int b = 0; b < GBP_CAL; b++) {
+        if (s_bp_laps[b] == 0) {
+            continue;
+        }
+        const u64 cal = (u64)s_bp_laps[b] * s_bp_cal / 1000u;
+        const u64 net = s_bp_tk[b] > cal ? s_bp_tk[b] - cal : 0;
+        net_tot += net;
+        char nmb[16];
+        if (b < GBP_FN0) {
+            snprintf(nmb, sizeof(nmb), "%s", nm[b]);
+        } else {
+            snprintf(nmb, sizeof(nmb), "fn%d", b - GBP_FN0);
+        }
+        /* name: net us, calls, words per frame */
+        const int k = snprintf(line + o, sizeof(line) - o, " %s %lu/%lu/%lu", nmb,
+                               (unsigned long)(net / (PLAT_TICKS_PER_SEC / 1000000u) / f), (unsigned long)(s_bp_cnt[b] / f),
+                               (unsigned long)(s_bp_wd[b] / f));
+        if (k < 0 || o + (u32)k >= sizeof(line) - 1u) {
+            break;
+        }
+        o += (u32)k;
+        if (o > 200u) {
+            PLOG_I("gxbprof frame %lu:%s", (unsigned long)gx_perf_frame_no(), line);
+            o = 0;
+            line[0] = 0;
+        }
+    }
+    if (o != 0) {
+        PLOG_I("gxbprof frame %lu:%s", (unsigned long)gx_perf_frame_no(), line);
+    }
+    PLOG_I("gxbprof frame %lu sum: raw %lu us, net %lu us per frame (us/calls/words; charge %lu.%03lu ticks)",
+           (unsigned long)gx_perf_frame_no(), (unsigned long)(tot / (PLAT_TICKS_PER_SEC / 1000000u) / f),
+           (unsigned long)(net_tot / (PLAT_TICKS_PER_SEC / 1000000u) / f), (unsigned long)(s_bp_cal / 1000u),
+           (unsigned long)(s_bp_cal % 1000u));
+    o = 0;
+    line[0] = 0;
+    for (int i = 0; i < GBP_NFN && s_bp_fn[i] != NULL; i++) {
+        o += (u32)snprintf(line + o, sizeof(line) - o, " fn%d=%p", i, (void*)s_bp_fn[i]);
+    }
+    PLOG_I("gxbprof functions:%s", line);
+    memset(s_bp_tk, 0, sizeof(s_bp_tk));
+    memset(s_bp_laps, 0, sizeof(s_bp_laps));
+    memset(s_bp_cnt, 0, sizeof(s_bp_cnt));
+    memset(s_bp_wd, 0, sizeof(s_bp_wd));
+    s_bp_frames = 0;
+}
 /* Debug tool gxsplitstat=1 (Debug mode only; measurement, TEMPORARY): state words copied per region, and how many of them
  * differ from what the words side holds (gx_split_w, still the previous state when the event is built: inline decode). */
 enum { SC_VDESC, SC_POS, SC_NRM, SC_TEX, SC_PTTEX, SC_XFREST, SC_TEXGEN, SC_CHAN, SC_TEV, SC_IND, SC_TEXMAP, SC_TLUT, SC_PIX, SC_COPY, SC_N };
@@ -171,6 +299,7 @@ static u32 s_want_pos;
 static PlatEvent* s_ev_work;    /* game -> decode thread: events published */
 static PlatEvent* s_ev_done;    /* decode thread -> game: s_want_pos reached */
 static u32 s_spin = 4096;       /* polls before a wait sleeps (switch gxsplitspin) */
+static u32 s_pub = 1;           /* events between read-index stores (switch gxsplitpub, TEMPORARY) */
 static inline u32 load_sc(const u32* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 static inline void store_sc(u32* p, u32 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
 static inline int load_sci(const int* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
@@ -236,7 +365,9 @@ static void dec_state(const u32* e, u32 n) {
         }
     }
     if (cls != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
+        const int p = gx_bp_push(GBP_NCLS);
         gx_ret_w_cls((void*)cls); /* an nmap item's classes, from the state this event completed */
+        gx_bp_pop(p);
     }
 }
 
@@ -248,25 +379,52 @@ static inline void dec_ctx(const u32* c) {
     gx_split_w_nbytes = c[3];
 }
 
+static void dec_one_body(const u32* e, u32 kind);
 static void dec_one(const u32* e) {
     const u32 kind = e[0] >> 24, n = e[0] & 0xFFFFu, fl = e[0] >> 16 & 0xFFu;
     if (fl != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
         /* nmap steps that came before this entry (program order): the last item's after step, then the next item's
          * context (the state it reads is the words side's state now) */
         if (fl & (F_AFTER0 | F_AFTER1)) {
+            const int p = gx_bp_push(GBP_NAFTER);
             gx_ret_w_after((fl & F_AFTER1) != 0);
+            gx_bp_pop(p);
         }
         if (fl & F_CTX) {
+            const int p = gx_bp_push(GBP_NCTX);
             gx_ret_w_ctx();
+            gx_bp_pop(p);
         }
     }
     if (kind == EV_STATE) {
         if (__builtin_expect(s_abl & 32, 0) && gx_perf_frame_no() >= 800u) {
             return; /* gxsplitabl=32 (with 16; Debug, timing only): the state events are not decoded either */
         }
+        const int p = gx_bp_push(GBP_STATE);
         dec_state(e, n);
+        gx_bp_pop(p);
         return;
     }
+    if (__builtin_expect(gx_bp_on, 0)) {
+        const int b = kind == EV_IMM     ? GBP_IMM
+                      : kind == EV_VERTS ? GBP_VERTS
+                      : kind == EV_COPYTEX ? GBP_COPY
+                      : kind == EV_COPYDISP ? GBP_DISP
+                                            : bp_fn_bucket((GxSplitFn)e[1]);
+        const int p = gx_bp_push(b);
+        dec_one_body(e, kind);
+        gx_bp_pop(p);
+        if (kind == EV_COPYDISP && gx_split_dec && ++s_bp_frames >= s_bp_win) {
+            bp_log();
+            s_bp_t = plat_ticks(); /* the log's own time is charged to nothing */
+            s_bp_w = plat_gpu_words_now();
+        }
+        return;
+    }
+    dec_one_body(e, kind);
+}
+
+static void dec_one_body(const u32* e, u32 kind) {
     if (__builtin_expect(s_abl & 16, 0) && kind != EV_COPYTEX && kind != EV_COPYDISP && gx_perf_frame_no() >= 800u) {
         s_k = 1; /* gxsplitabl=16 (Debug, timing only): from frame 800 the draws are not decoded; every answer is "drawn" */
         return;
@@ -292,7 +450,9 @@ static void dec_one(const u32* e) {
             s_k = gx_draw_imm_fl(prim, fmt, s_slots, e[2]);
             if (s_k == GXI_CPU || s_k == GXI_OLD) {
                 /* the CPU path: decided and drawn here, the game side only learns that it is drawn */
+                const int p = gx_bp_push(GBP_CPU);
                 gx_imm_cpu_w(prim, fmt, s_slots, e[2], s_k == GXI_OLD);
+                gx_bp_pop(p);
                 s_k = GXI_DONE;
             }
             if (spw != 0) {
@@ -353,16 +513,28 @@ static void dec_main(void* arg) {
         if (w != s_rd) {
             u64 t0 = plat_ticks();
             u32 nev = 0;
+            if (__builtin_expect(gx_bp_on, 0)) {
+                s_bp_t = t0; /* the sleep is charged to nothing */
+                s_bp_w = plat_gpu_words_now();
+            }
             for (;;) {
+                u32 pk = 0;
                 while (s_rd != w) {
                     dec_next();
                     nev++;
-                    store_sc(&s_rd_pub, s_rd); /* after the decode: the game may write over the entry now */
-                    if (load_sci(&s_want_on) && reached(s_rd, load_sc(&s_want_pos)) &&
-                        __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
-                        plat_event_signal(s_ev_done);
+                    if (load_sci(&s_want_on)) {
+                        store_sc(&s_rd_pub, s_rd); /* after the decode: the game may write over the entry now */
+                        if (reached(s_rd, load_sc(&s_want_pos)) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
+                            plat_event_signal(s_ev_done);
+                        }
+                    } else if (++pk >= s_pub) {
+                        /* switch gxsplitpub (S8): the read index every N events (and below at the end of a run, and
+                         * at once while the game waits); 0/1: after every event */
+                        pk = 0;
+                        store_sc(&s_rd_pub, s_rd);
                     }
                 }
+                store_sc(&s_rd_pub, s_rd);
                 /* a short spin before the sleep: the game thread writes the next events soon */
                 u32 k = 0;
                 while ((w = load_sc(&s_wr_pub)) == s_rd && ++k < s_spin) {
@@ -370,6 +542,9 @@ static void dec_main(void* arg) {
                 if (w == s_rd) {
                     break;
                 }
+            }
+            if (__builtin_expect(gx_bp_on, 0)) {
+                bp_charge(); /* the loop and its spins: GBP_IDLE */
             }
             __atomic_fetch_add(&s_d_busy, plat_ticks() - t0, __ATOMIC_RELAXED);
             __atomic_fetch_add(&s_d_events, nev, __ATOMIC_RELAXED);
@@ -998,6 +1173,16 @@ void gx_split_ring_init(void) {
         }
         const int sp = plat_switch_int("gxsplitspin", 4096);
         s_spin = sp < 0 ? 0 : (u32)sp;
+        const int pb = plat_switch_int("gxsplitpub", 0);
+        s_pub = pb <= 1 ? 1u : (u32)pb;
+        const int bp = plat_debug() ? plat_switch_int("gxbprof", 0) : 0;
+        if (bp > 0) {
+            s_bp_win = (u32)bp;
+            gx_bp_on = 1;
+            bp_calibrate();
+            PLOG_I("gxbprof=%d: gxback stage profile, one charge %lu.%03lu ticks", bp, (unsigned long)(s_bp_cal / 1000u),
+                   (unsigned long)(s_bp_cal % 1000u));
+        }
         s_ev_work = plat_event_create();
         s_ev_done = plat_event_create();
         /* every words-side read goes to the decode thread's copy from here on */

@@ -6388,6 +6388,16 @@ static void materialProc(s32 shapeId, s32 xluStage) {
 
 // I'm so sorry, whoever gets tasked with matching this function
 // note: I detect at least 8 inlined functions here, good luck finding the separation
+#ifdef TARGET_PORT
+// S12 Debug ablations (ablate=pc_light, pc_tex, pc_blend, pc_tev, pc_ptype, pc_layout, pc_fan): measurement only
+#define PORT_ABL(bit) if (!PC_ABL(bit))
+#define PORT_PTYPE && !PC_ABL(PCA_PTYPE)
+#define PORT_FAN && !PC_ABL(PCA_FAN)
+#else
+#define PORT_ABL(bit)
+#define PORT_PTYPE
+#define PORT_FAN
+#endif
 // FAKE: renderProc's per-draw pose-data read as an inline (the source notes "inlined function here"); its call-site temp gives the target wp/data register order
 static inline AnimationPoseData* rpCurData(void) {
     return wp->curPoseData;
@@ -6757,26 +6767,32 @@ static void renderProc(s32 shapeId, s32 unused) {
                     PC_N(PCN_DRAWSMAT, 1);
 #endif
                     lightPos = (Vec){0.0f, 0.0f, 0.0f};
+                    PORT_ABL(PCA_LIGHT) {
                     MTXMultVec(*g_modeling_mtx, &lightPos, &lightPos);
                     lightPos2 = lightPos;
                     mapSetMaterialLight(wp->curPose->materialLightFlag, lightPos2);
+                    }
+                    PORT_ABL(PCA_TEX)
                     animSetMaterial_Texture(draw->texCount, draw->texDataIds, wp->curPoseData->texData,
                                             wp->curPose->texAnimEntries, wp->curPoseData->texBindCount,
                                             wp->curPoseData->texBinds,
                                             &wp->textures[wp->files[wp->curPose->fileId].textureId]);
+                    PORT_ABL(PCA_BLEND) {
                     mapSetMaterialLastStageBlend(wp->curPose->materialFlag, wp->curPose->materialColor,
                                                  wp->curPose->materialColor2);
                     camera = camGetPtr(CAMERA_3D);
                     if (camGetCurPtr() == camera) {
                         mapSetMaterialFog();
                     }
+                    }
+                    PORT_ABL(PCA_TEV)
                     mapSetMaterialTev(texCount, draw->drawMode, wp->curPose->materialFlag, *g_modeling_mtx);
                 }
 #ifdef TARGET_PORT
                 PC_ADD(PC_RPMAT, pc_tmat);
 #endif
                 pose = wp->curPose;
-                if ((u32)pose->typeFlags != 0) {
+                if ((u32)pose->typeFlags != 0 PORT_PTYPE) {
                     GXTexObj* currTexObj;
                     cd = wp->curPoseData;
                     texChange1 = animSetMaterial_ChangeTexture(cd, draw, pose, wp->texObjs[0], wp->texDatas[0], *wp->paperMtxPtr[0], 1);
@@ -6868,7 +6884,7 @@ static void renderProc(s32 shapeId, s32 unused) {
                         }
                     }
                     const int lm = (tc2 >= 0 && tc2 <= 8) ? gx_memo_enter(GXMEMO_LAYOUT, lkey, ln) : GXMEMO_OFF;
-                    if (lm != GXMEMO_SKIP) {
+                    if (lm != GXMEMO_SKIP && !PC_ABL(PCA_LAYOUT)) {
                         GXClearVtxDesc();
                         GXSetVtxDesc(GX_VA_POS, GX_INDEX16);
                         GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
@@ -6916,7 +6932,7 @@ static void renderProc(s32 shapeId, s32 unused) {
 #ifdef TARGET_PORT
                     const u64 pc_tg = PC_T();
 #endif
-                    for (j = 0; j < drawCallCount; j++, drawCall++) {
+                    for (j = 0; j < drawCallCount PORT_FAN; j++, drawCall++) {
                         u16 *posIndexPtr, *nrmIndexPtr, *clr0IndexPtr, *texIndexPtr;
                         firstDrawId = drawCall->first;
                         data = wp->curPoseData;
@@ -6956,7 +6972,7 @@ static void renderProc(s32 shapeId, s32 unused) {
 #ifdef TARGET_PORT
                     const u64 pc_tg2 = PC_T();
 #endif
-                    for (jj = 0; jj < drawCallCount; jj++, drawCall++) {
+                    for (jj = 0; jj < drawCallCount PORT_FAN; jj++, drawCall++) {
                         s32 fd2;
                         u16 cnt2;
                         u16 *posIndexPtr, *nrmIndexPtr, *clr0IndexPtr;

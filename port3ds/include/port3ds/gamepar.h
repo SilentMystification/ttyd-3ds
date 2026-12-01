@@ -107,6 +107,7 @@ enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_
  * Off: one load and branch per site. */
 extern int port_abl_gxw;
 extern int port_abl_pose;
+extern int port_abl_nmapgx; /* ablate=nmapfmt|nmapdyn|nmapgx: nmap fallback parts (format 1, dyn 2) are not drawn */
 #include "port3ds/posecost.h"
 extern int port_abl_on; /* -1 unread, 0 off, 1 on */
 int port_abl_probe(void);

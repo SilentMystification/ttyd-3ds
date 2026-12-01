@@ -4,6 +4,9 @@
 #include "port_formats.h"
 #endif
 #include "driver/icondrv.h"
+#ifdef TARGET_PORT
+#include "port3ds/gamepar.h"
+#endif
 #include "driver/camdrv.h"
 #include <dolphin/gx.h>
 #include <dolphin/mtx.h>
@@ -427,6 +430,11 @@ void iconChange(const char* name, u16 iconId) {
  * turned to face the camera (billboarded on the y axis), and draws it.
  */
 static void iconDisp(CameraId camId, void* param) {
+#ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_ICON) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
     IconEntry* entry = param; // cast to correct type
     CameraEntry* camera;
     Mtx trans, scale, rot, mtx;

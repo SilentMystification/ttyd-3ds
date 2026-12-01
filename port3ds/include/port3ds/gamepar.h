@@ -109,6 +109,10 @@ extern int port_abl_gxw;
 extern int port_abl_nmapw; /* ablate=nmapw|nmapwc (S9 bound for prebuilt words per nmap part) */
 extern int port_abl_pose;
 extern int port_abl_shvol; /* ablate=shvol (1) / shvols (2): S11 bound of the cylinder-shadow volume passes */
+/* ablate=cb_shadow|cb_npc|cb_map|cb_mario|cb_party|cb_mobj|cb_win|cb_icon: the named dispDraw callback returns at once
+ * (same as cb:<hex>, but by name, so the key is the same in every build; docs/PORT_3DS_60FPS_PATH.md, ablation check of the census) */
+enum { ABLCB_SHADOW = 1, ABLCB_NPC = 2, ABLCB_MAP = 4, ABLCB_MARIO = 8, ABLCB_PARTY = 16, ABLCB_MOBJ = 32, ABLCB_WIN = 64, ABLCB_ICON = 128 };
+extern unsigned port_abl_cbm;
 extern int port_abl_nmapgx; /* ablate=nmapfmt|nmapdyn|nmapgx: nmap fallback parts (format 1, dyn 2) are not drawn */
 #include "port3ds/posecost.h"
 extern int port_abl_on; /* -1 unread, 0 off, 1 on */

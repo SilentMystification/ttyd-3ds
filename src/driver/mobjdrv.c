@@ -3,6 +3,7 @@
 #ifdef TARGET_PORT
 #include "port_disc_data.h"
 #include "port3ds/widescreen.h"
+#include "port3ds/gamepar.h"
 #endif
 #include "driver/mobjdrv.h"
 #include "driver/mapdrv.h"
@@ -400,6 +401,11 @@ static void mobjDispXLU(CameraId camId, void* param) {
  * draws its pose with its paper texture if it has one.
  */
 static void mobjDisp(CameraId camId, void* param) {
+#ifdef TARGET_PORT
+    if (port_abl_cbm & ABLCB_MOBJ) {
+        return; // ablate=cb_*: callback left out (Debug mode, measurement)
+    }
+#endif
     MapObjectEntry* entry = param; // cast to correct type
     DispEntry* disp;
 

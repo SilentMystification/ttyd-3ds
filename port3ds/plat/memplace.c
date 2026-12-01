@@ -554,7 +554,7 @@ int plat_place_retry(int handle) {
 #define VT_ROWS 16
 #define VT_CLASSES 10 /* slot sizes 4 KB .. 2 MB */
 #define VT_SLOTS_MAX 64
-#define VT_CT_DEFAULT "1024:1,256:1,128:2,64:2,32:2,16:2"
+#define VT_CT_DEFAULT "1024:2,64:1"
 
 typedef struct {
     const char* name;

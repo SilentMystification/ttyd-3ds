@@ -433,6 +433,10 @@ def main():
     if "nodevupdate" not in sw and not any(w.startswith("devupdateport=") for w in sw):
         sw.append(f"devupdateport={devupdate_port(_slot_index)}")
         print(f"run_azahar: devupdate port {devupdate_port(_slot_index)} (slot {_slot_index})", flush=True)
+    # The game logs to RAM and the live socket by default; this tool reads latest.log from the emulated card, so
+    # Azahar runs write the SD log (its cost does not matter here).
+    if not any(w.startswith("logsd=") for w in sw):
+        sw.append("logsd=1")
     if "nofastboot" in sw:
         sw.remove("nofastboot")
     elif "fastboot" not in sw:

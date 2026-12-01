@@ -213,8 +213,7 @@ void tst_scenes_frame(u32 frame, int warped) {
         }
         s_k++;
         sc = &s_scene[s_k];
-        /* seed hook: the rngseed branch's `seed=` re-seeds the game's random generator here, the same call as at the first
-         * warp, so every scene starts from the same generator state */
+        tst_seed_apply(); /* seed= (test_mode.c): every scene starts from the same generator state, as the first warp does */
         PLOG_I("scene %d/%d: %s at game frame %lu", s_k + 1, s_n, sc->text, (unsigned long)frame);
         seqSetSeq(SEQ_MAP_CHANGE, sc->map, sc->bero[0] != '\0' ? sc->bero : NULL);
         begin_wait(frame);

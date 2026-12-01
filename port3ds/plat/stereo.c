@@ -498,10 +498,12 @@ static void shot_target(C3D_RenderTarget* t, const char* path) {
         }
     }
     GSPGPU_InvalidateDataCache(buf, bytes);
-    C3D_SyncDisplayTransfer((u32*)t->frameBuf.colorBuf, GX_BUFFER_DIM(240, 400), (u32*)buf, GX_BUFFER_DIM(240, 400),
+    if (!plat_gpu_xfer_sync(0, (u32*)t->frameBuf.colorBuf, GX_BUFFER_DIM(240, 400), (u32*)buf, GX_BUFFER_DIM(240, 400), 0,
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB8) |
-                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))) {
+        return; /* a GPU reset came first */
+    }
     GSPGPU_InvalidateDataCache(buf, bytes);
     u8* out = malloc(16 + 400 * 240 * 3); /* queued to the SD service (core 1); no SD call here */
     if (out == NULL) {

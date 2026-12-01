@@ -33,6 +33,30 @@ One command runs every pending console test, ordered by value and safety, each s
    A part: `--only B0,PC` (step ids, groups such as `HS`, or phases S X A P H G N Z; the new steps GS GP NF HF BE can run alone: `--only H0,GS`). A stopped session continues with
    `run --resume --out build/console-session/<folder> ...`.
 
+### Without the supervisor (`--no-supervisor`)
+
+The supervisor is not installed (port 5051 does not answer). Start TTYD from the HOME Menu once (dev server on, port
+5050). Then:
+
+```
+python3 tools/port3ds/console_session/session.py plan --manifest tools/port3ds/console_session/next.json --no-supervisor
+python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/next.json \
+  --ip 192.168.8.221 --owner-go --no-supervisor
+```
+
+- Installs use `devupdate push` (H0); every other run uses `devupdate restart "<switches>"`, then `devupdate log` until the
+  `until` pattern (FTP takes over by itself when 5050 is gone). Files (crash.txt, gpuhang/*, collect paths) come over
+  `devupdate files get`.
+- Steps that call the supervisor are skipped with status `SKIPPED(no supervisor)` and listed at the end: X1, X2, X3, X4,
+  X4p, X5 (supervisor status, terminate, relaunch, crash-screen check, ping, reboot). `plan --no-supervisor` shows them.
+- Hang: when `latest.log` does not grow for `--stall-s` (90 s) or the dev server stops answering, the run ends as `hang`.
+  The session waits up to `--hang-wait` (60 s) for the game's own recovery (recovery mode keeps the dev server up), pulls
+  logs and dumps, and goes on with the next attempt or step. Without a terminate, the next `restart` relaunches the game.
+- If neither the dev server nor FTP answers for `--unreach-s` (180 s), the session stops with "the console needs a power
+  cycle" and a resume state. After the power cycle, start TTYD and run the same command with
+  `--resume --out build/console-session/<folder>` (keep `--no-supervisor`).
+- Time: about 3 h 5 min (185 min; the six supervisor steps are not in it).
+
 Safety rules in the manifest: every step after H0 is gated on H0 (the dev CIA installed; no H0, no run on an old build);
 the hang and never-run steps (HS GS GP PRO VTB NM NP NF HF BE) have `retries` 0; no step carries `gxthread=2` (C3 hangs the GPU; `gxsubmit=1` is allowed: it needs K, every config that has it also has `gxone=1 gxchunk=1`); a failed step ends
 with `supervisor terminate --gpureset 2`; if the supervisor goes silent the session waits, asks for one reboot, then

@@ -279,7 +279,7 @@ def grep_lines(records, kinds, rx, limit=40):
 def retail_section(records, out):
     cells = {}
     for r in records:
-        if r.get("kind") != "retail" or r["status"] == "SKIP":
+        if r.get("kind") != "retail" or r["status"].startswith("SKIP"):
             continue
         txt = read(r)
         hits = re.findall(r"bench (\d+)-(\d+): frame (\d+) busy (\d+) render (\d+) frames (\d+) vblanks (\d+)", txt)
@@ -392,7 +392,7 @@ def collect(session, results, doc, root):
     data = {"steps": {r["id"]: r["status"] for r in records}}
     md = [f"# Console session report ({time.strftime('%Y-%m-%d %H:%M')})", "", f"Session folder: `{session}`", "",
           "## Steps", "", steps_table(records), ""]
-    manual = [(r["id"], r["manual"]) for r in records if r.get("manual") and r["status"] != "SKIP"]
+    manual = [(r["id"], r["manual"]) for r in records if r.get("manual") and not r["status"].startswith("SKIP")]
     patches = {}
 
     # probe

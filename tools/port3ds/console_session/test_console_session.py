@@ -10,6 +10,7 @@ import argparse
 import io
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -356,6 +357,219 @@ class VerdictAndRecoveryTests(unittest.TestCase):
                             "--out", self.tmp.name], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)
         self.assertIn("without --owner-go", r.stdout)
+
+
+class NoSvConsole(S.Session):
+    """A Session on a made-up console without the supervisor: devupdate calls (ping, push, restart, log, files) are
+    answered from a small state machine on a virtual clock. mode(tag) -> "ok", "hang" (log stops, dev server stays up in
+    recovery mode), "gone" (dev server dies for good) or "gone_back" (dies, returns 40 s after the launch)."""
+
+    def __init__(self, args, mode, ftp=False):
+        super().__init__(args)
+        self.t, self.mode, self.ftp = 0.0, mode, ftp
+        self.now, self.sleep = (lambda: self.t), self._adv
+        self.cmds, self.launched, self.cur = [], 0.0, ("", "ok")
+        self.up = True
+
+    def _adv(self, x):
+        self.t += x
+
+    def _state(self):
+        dt = self.t - self.launched
+        tag, m = self.cur
+        up = self.up
+        if m == "gone" and dt >= 5:
+            up = False
+        if m == "gone_back" and 5 <= dt < 40:
+            up = False
+        return dt, tag, m, up
+
+    def _log(self):
+        dt, tag, m, _ = self._state()
+        if not tag:
+            return ""
+        text = boot(tag, "x")
+        if m in ("ok", "gone_back") and dt >= 20:
+            text += "[I] RUN DONE\n"
+        elif m == "hang" and dt >= 2:
+            text += "[W] gpu: fence wait for seq 9 (hung)\n"
+        elif m in ("gone", "gone_back") and dt >= 2:
+            text += "[I] some line\n"
+        return text
+
+    def sv_alive(self, tries=3):
+        raise AssertionError("the supervisor must not be contacted with --no-supervisor")
+
+    def devupdate(self, argv, timeout=120):
+        self.cmds.append(argv)
+        assert argv[0] != "supervisor", argv
+        dt, tag, m, up = self._state()
+        c = argv[0]
+        files_ok = up or self.ftp
+        if c == "ping":
+            return (0, f"pong recovery={1 if m == 'hang' else 0}") if up else (1, "no answer")
+        if c in ("push", "restart"):
+            if not up:
+                return 1, "connection refused"
+            sw = argv[argv.index("--switches") + 1] if c == "push" else " ".join(argv[1:])
+            mt = re.search(r"hwb=(\S+)", sw)
+            self.launched, self.cur = self.t, (mt.group(1) if mt else "", self.mode(mt.group(1) if mt else ""))
+            return 0, "done"
+        if c == "log":
+            if not files_ok:
+                return 1, "no answer"
+            Path(argv[2]).parent.mkdir(parents=True, exist_ok=True)
+            Path(argv[2]).write_text(self._log())
+            return 0, "ok"
+        if c == "files" and argv[1] == "ls":
+            if not files_ok:
+                return 1, "no answer"
+            return (0, "-        10 hang_f1.bin\n") if argv[2] == "@/gpuhang" and m == "hang" else (0, "") if argv[2] == "@/gpuhang" else (0, "d 0 x")
+        if c == "files" and argv[1] == "get":
+            if not files_ok or "crash" in argv[2] and m != "hang":
+                return 1, "no such file"
+            Path(argv[-1]).parent.mkdir(parents=True, exist_ok=True)
+            Path(argv[-1]).write_text("data")
+            return 0, "ok"
+        return 1, "unknown"
+
+
+def nosv_manifest(tmp, steps):
+    p = Path(tmp) / "m.json"
+    p.write_text(json.dumps({"format": 1, "defaults": {"timeout_s": 60, "poll_s": 1, "log_poll_s": 5, "retries": 0,
+                                                       "tag": True, "fail_on": ["\\[CRASH\\]"], "start_timeout_s": 30,
+                                                       "push_timeout_s": 120, "reboot_wait_s": 90, "fallback_settle_s": 0},
+                             "cias": {"dev": "x.cia", "release": "x.cia"}, "steps": steps}))
+    return str(p)
+
+
+class NoSupervisorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        (Path(self.tmp.name) / "game.cia").write_bytes(b"cia")
+        self.steps = [
+            {"id": "H0", "phase": "S", "cia": "dev", "switches": "devupdate", "until": "RUN DONE", "est_s": 60},
+            {"id": "X1", "phase": "X", "type": "cmd", "kind": "supervisor", "argv": ["supervisor", "status"], "est_s": 20},
+            {"id": "X3", "phase": "X", "kind": "supervisor", "switches": "fastboot", "until": "RUN DONE"},
+            {"id": "R1", "phase": "A", "switches": "map=a", "until": "RUN DONE", "expect": ["RUN DONE"], "est_s": 90,
+             "gate": {"step_ok": "H0"}},
+            {"id": "R2", "phase": "A", "switches": "map=b", "until": "RUN DONE", "est_s": 90},
+            {"id": "R3", "phase": "A", "switches": "map=c", "until": "RUN DONE", "est_s": 90},
+            {"id": "X5", "phase": "Z", "type": "cmd", "kind": "supervisor", "argv": ["supervisor", "reboot"], "destructive": True},
+        ]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def sess(self, mode, resume=False, ftp=False, **kw):
+        a = make_args(Path(self.tmp.name) / "out", manifest=nosv_manifest(self.tmp.name, self.steps), no_supervisor=True,
+                      with_destructive=True, unreach_s=100, hang_wait=20, stall_s=30, restart_wait=20, resume=resume,
+                      cia=[f"dev={Path(self.tmp.name) / 'game.cia'}", f"release={Path(self.tmp.name) / 'game.cia'}"], **kw)
+        return NoSvConsole(a, mode, ftp)
+
+    def test_full_flow_uses_push_restart_log_and_skips_supervisor_steps(self):
+        s = self.sess(lambda tag: "ok")
+        self.assertEqual(s.run(), 0)
+        st = {r["id"]: r["status"] for r in s.records}
+        self.assertEqual(st, {"H0": "PASS", "X1": S.NOSV_SKIP, "X3": S.NOSV_SKIP, "R1": "PASS", "R2": "PASS", "R3": "PASS",
+                              "X5": S.NOSV_SKIP})
+        verbs = [c[0] for c in s.cmds]
+        self.assertEqual(verbs.count("push"), 1)
+        self.assertEqual(verbs.count("restart"), 3)
+        self.assertNotIn("supervisor", verbs)
+        self.assertTrue(any("hwb=R2-1" in " ".join(c) for c in s.cmds if c[0] == "restart"))
+        self.assertTrue((Path(self.tmp.name) / "out/results/report.md").exists())
+
+    def test_hang_waits_for_recovery_pulls_logs_and_goes_on(self):
+        s = self.sess(lambda tag: "hang" if tag == "R2-1" else "ok")
+        self.assertEqual(s.run(), 1)
+        st = {r["id"]: r for r in s.records}
+        self.assertEqual(st["R2"]["status"], "FAIL")
+        self.assertEqual(st["R2"]["result"], "hang")
+        self.assertEqual(st["R3"]["status"], "PASS")
+        self.assertTrue((Path(st["R2"]["dir"]) / "direct/gpuhang/hang_f1.bin").exists(), "the dump came over devupdate")
+        self.assertIsNone(s.abort)
+
+    def test_hang_with_dev_server_gone_pulls_logs_over_ftp(self):
+        s = self.sess(lambda tag: "gone" if tag == "R1-1" else "ok", ftp=True)
+        rec = s.do_run({**self.steps[3], "timeout_s": 60})
+        self.assertEqual((rec["status"], rec["result"]), ("FAIL", "hang"))
+        self.assertIn("some line", (Path(rec["dir"]) / "latest.log").read_text())
+        self.assertIsNone(s.abort)
+
+    def test_dev_server_back_after_the_game_restarts_itself(self):
+        # the dev server is gone for 35 s (watchdog relaunch): a hang, but the console comes back: no abort, logs pulled
+        s = self.sess(lambda tag: "gone_back")
+        rec = s.do_run({**self.steps[3], "timeout_s": 120, "expect": []})
+        self.assertEqual((rec["status"], rec["result"]), ("FAIL", "hang"))
+        self.assertIsNone(s.abort)
+        self.assertTrue((Path(rec["dir"]) / "latest.log").exists())
+
+    def test_unreachable_stops_cleanly_and_resume_continues(self):
+        s = self.sess(lambda tag: "gone" if tag == "R2-1" else "ok")
+        self.assertEqual(s.run(), 2)
+        self.assertIn("console unreachable", s.abort)
+        done = {r["id"]: r["status"] for r in s.records}
+        self.assertEqual(done["R1"], "PASS")
+        self.assertNotIn("R3", done)
+        self.assertGreaterEqual(s.t, 100, "waited the bounded time before giving up")
+        log = (Path(self.tmp.name) / "out/session.log").read_text()
+        self.assertIn("needs a power cycle", log)
+        self.assertIn("--resume", log)
+        self.assertIn("--no-supervisor", log)
+        # power cycle, resume: finished steps are not run again
+        s2 = self.sess(lambda tag: "ok", resume=True)
+        self.assertEqual(s2.run(), 1)  # R2 stays FAIL from the hang record
+        again = [c for c in s2.cmds if c[0] in ("push", "restart")]
+        self.assertFalse(any("R1" in " ".join(c) for c in again))
+        self.assertEqual({r["id"]: r["status"] for r in s2.records}["R3"], "PASS")
+
+    def test_console_down_at_start_stops(self):
+        s = self.sess(lambda tag: "ok")
+        s.up = False
+        self.assertEqual(s.run(), 2)
+        self.assertEqual(s.records, [])
+
+    def test_plan_lists_skipped_steps_and_estimate(self):
+        r = subprocess.run([sys.executable, "-I", str(HERE / "session.py"), "plan", "--manifest", str(HERE / "next.json"),
+                            "--no-supervisor", "--with-destructive", "--out", self.tmp.name], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for sid in ("X1", "X2", "X3", "X4", "X4p", "X5"):
+            self.assertRegex(r.stdout, rf"(?m)^{sid}\s.*SKIPPED\(no supervisor\)")
+        self.assertRegex(r.stdout, r"(?m)^H0\s+S\s+run\s+2\.0m")
+        self.assertIn("skipped (SKIPPED(no supervisor)): X1, X2, X3, X4, X4p, X5", r.stdout)
+        self.assertIn("estimated console time", r.stdout)
+
+    def test_dry_fake_without_supervisor(self):
+        """fakegame.py alone (no azsv.py): push, restart, log and files over its dev server."""
+        import socket
+        import subprocess as sp
+        import time
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        sys.path.insert(0, str(HERE))
+        import dryrun
+        dryrun.fake_cia(Path(self.tmp.name) / "fake.cia")
+        g = sp.Popen([sys.executable, str(HERE / "fakegame.py"), "--port", str(port)], stdout=sp.DEVNULL, stderr=sp.STDOUT)
+        try:
+            self.assertTrue(dryrun.wait_port(port, 15))
+            steps = [{"id": "H0", "phase": "S", "cia": "dev", "switches": "devupdate", "until": "updated from", "timeout_s": 30},
+                     {"id": "X1", "phase": "X", "type": "cmd", "kind": "supervisor", "argv": ["supervisor", "status"]},
+                     {"id": "G1", "phase": "A", "switches": "map=gor_01 gxthreadstats=60", "until": "gxthread \\d frame 61:",
+                      "expect": ["gxthread \\d frame 61:"], "timeout_s": 30, "gate": {"step_ok": "H0"}}]
+            a = make_args(Path(self.tmp.name) / "fout", manifest=nosv_manifest(self.tmp.name, steps), no_supervisor=True,
+                          port=port, sv_port=1, unreach_s=20, hang_wait=2, stall_s=20, restart_wait=10,
+                          cia=[f"dev={Path(self.tmp.name) / 'fake.cia'}", f"release={Path(self.tmp.name) / 'fake.cia'}"])
+            s = S.Session(a)
+            t0 = time.monotonic()
+            self.assertEqual(s.run(), 0)
+            st = {r["id"]: r["status"] for r in s.records}
+            self.assertEqual(st, {"H0": "PASS", "X1": S.NOSV_SKIP, "G1": "PASS"})
+            self.assertLess(time.monotonic() - t0, 120)
+        finally:
+            g.terminate()
 
 
 class BisectTests(unittest.TestCase):

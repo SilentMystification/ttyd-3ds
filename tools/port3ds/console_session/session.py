@@ -55,6 +55,7 @@ _spec.loader.exec_module(du)
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 DONE_STATES = ("PASS", "FAIL", "SKIP")
+NOSV_SKIP = "SKIPPED(no supervisor)"
 INFRA = ("push failed", "launch failed", "no start")
 
 
@@ -75,6 +76,12 @@ def expand(text, vars_):
 def cfg_switches(name, doc):
     table = {**hw_baseline.CONFIGS, **doc.get("extra_configs", {})}
     return table[name]
+
+
+def needs_supervisor(s):
+    """A step that calls a supervisor API (status, terminate, launch, reboot ...) or tests the supervisor itself."""
+    argv = s.get("argv") or [""]
+    return s.get("kind") == "supervisor" or s.get("side") == "sv" or argv[0] == "supervisor"
 
 
 HAZARD_WORDS = ("gxthread=2",)  # switch words that hang the console GPU (docs/PORT_3DS_SWITCHES.md)
@@ -136,6 +143,13 @@ class Session:
         self.net = ["--ip", args.ip, "--port", str(args.port), "--timeout", "30"]
         self.sv_net = [*self.net, "--sv-port", str(args.sv_port)]
         self.abort = None
+        self.nosv = bool(getattr(args, "no_supervisor", False))
+        self.unreach_s = getattr(args, "unreach_s", 180)
+        self.hang_wait = getattr(args, "hang_wait", 60)
+        self.stall_s = getattr(args, "stall_s", 90)
+        self.restart_wait = getattr(args, "restart_wait", 120)
+        self.now = time.monotonic
+        self.sleep = time.sleep
 
     # ---- plumbing ----
     def log(self, text):
@@ -160,6 +174,12 @@ class Session:
             return r.returncode, r.stdout + r.stderr
         except subprocess.TimeoutExpired:
             return 124, "timeout"
+
+    def split_nosv(self, steps):
+        """(steps that run, steps skipped) for --no-supervisor; without it nothing is skipped."""
+        if not self.nosv:
+            return steps, []
+        return [s for s in steps if not needs_supervisor(s)], [s for s in steps if needs_supervisor(s)]
 
     def sv_alive(self, tries=3):
         return du.sv_ping(self.namespace(sv=True), tries=tries, timeout=10) is not None
@@ -240,6 +260,8 @@ class Session:
 
     def run_loop(self, s, attempt, extra_switches=""):
         """One attempt as `devupdate.py loop`. Returns a dict: result, detail, rc, text, dir, tag."""
+        if self.nosv:
+            return self.run_direct(s, attempt, extra_switches)
         e, tag, name = self.entry_for(s, attempt, extra_switches)
         adir = self.out / "steps" / re.sub(r"[^A-Za-z0-9._-]", "_", s["id"]) / f"attempt{attempt}"
         adir.mkdir(parents=True, exist_ok=True)
@@ -282,8 +304,173 @@ class Session:
         return {"result": res, "detail": detail or "", "rc": rc, "text": text, "crash": crash, "dir": str(adir),
                 "tag": tag, "entry": e}
 
+    # ---- no supervisor: everything over the game's own dev server (5050), FTP when 5050 is gone ----
+    def reachable(self):
+        """The dev server answers a ping, or (devupdate falls back by itself) FTP lists the game folder."""
+        rc, _ = self.devupdate(["ping"], timeout=40)
+        if rc == 0:
+            return True
+        rc, _ = self.devupdate(["files", "ls", "@/"], timeout=150)
+        return rc == 0
+
+    def wait_reach(self, limit):
+        end = self.now() + limit
+        while True:
+            if self.reachable():
+                return True
+            if self.now() >= end:
+                return False
+            self.sleep(10)
+
+    def fetch_log(self, dest):
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        rc, _ = self.devupdate(["log", "-o", str(dest)], timeout=150)
+        if rc == 0 and Path(dest).exists():
+            return Path(dest).read_text(errors="replace")
+        return None
+
+    def collect_direct(self, e, edir, s):
+        """latest.log (already there), crash.txt, the entry's collect paths and gpuhang/* over devupdate."""
+        got = []
+        for remote in ["crash.txt", *e.get("collect", [])]:
+            rc, _ = self.devupdate(["files", "get", f"@/{remote}", "-o", str(edir / remote)], timeout=150)
+            if rc == 0:
+                got.append(remote)
+        rc, out = self.devupdate(["files", "ls", "@/gpuhang"], timeout=150)
+        if rc == 0:
+            for line in out.splitlines():
+                p = line.split(None, 2)
+                if len(p) == 3 and p[0] == "-":
+                    rc, _ = self.devupdate(["files", "get", f"@/gpuhang/{p[2]}", "-o", str(edir / "gpuhang" / p[2])], timeout=150)
+                    if rc == 0:
+                        got.append(f"gpuhang/{p[2]}")
+        return got
+
+    def run_direct(self, s, attempt, extra_switches=""):
+        """One attempt without the supervisor: `push` (H0-like steps with a CIA) or `restart <switches>`, then the
+        game's latest.log until the pattern. Same result dict as run_loop. rc 2 = the console is unreachable."""
+        e, tag, name = self.entry_for(s, attempt, extra_switches)
+        adir = self.out / "steps" / re.sub(r"[^A-Za-z0-9._-]", "_", s["id"]) / f"attempt{attempt}"
+        edir = adir / "direct"
+        edir.mkdir(parents=True, exist_ok=True)
+        tagged = bool(s.get("tag", self.defaults.get("tag", True)))
+        logf = edir / "latest.log"
+        self.log(f"[{s['id']}] attempt {attempt} (no supervisor): {e['switches']}" +
+                 (f"  (push {Path(e['cia']).name})" if e["cia"] else ""))
+        if e["frames"]:
+            self.log("  note: no heartbeat without the supervisor; the 'frames' end is ignored, 'until' and the timeout end the run")
+
+        def result(res, detail, rc=0, text="", crash=""):
+            self.log(f"  direct run ends: {res}: {detail}")
+            (adir / "loop.stdout").write_text(f"{res}: {detail}\n")
+            return {"result": res, "detail": detail, "rc": rc, "text": text, "crash": crash, "dir": str(adir),
+                    "tag": tag, "entry": e}
+
+        # 1. install or relaunch
+        if e["cia"]:
+            rc, out = self.devupdate(["push", e["cia"], "--switches", e["switches"]],
+                                     timeout=e["push_timeout_s"] * 2 + 120)
+            if rc != 0:
+                self.log(f"  push failed rc {rc}: {' '.join(out.split())[-160:]}")
+                return result("push failed", f"rc {rc}")
+        else:
+            end = self.now() + self.restart_wait
+            while True:
+                rc, out = self.devupdate(["restart", *e["switches"].split()], timeout=90)
+                if rc == 0:
+                    break
+                if self.now() >= end:
+                    self.log(f"  restart failed rc {rc}: {' '.join(out.split())[-160:]}")
+                    if not self.reachable():
+                        return result("unreachable", "restart: neither the dev server nor FTP answers", rc=2)
+                    return result("launch failed", f"rc {rc}")
+                self.sleep(10)  # the title may still be relaunching
+        # 2. the new boot: the tagged boot line in latest.log, else a ping after a settle time
+        end = self.now() + e["start_timeout_s"] + (e["push_timeout_s"] if e["cia"] else 0)
+        if not tagged:
+            self.sleep(e["fallback_settle_s"])
+        started = False
+        while self.now() < end:
+            text = self.fetch_log(logf)
+            if text is not None and (not tagged or f"hwb={tag}" in text):
+                started = True
+                break
+            self.sleep(min(e["poll_s"], 5))
+        if not started:
+            if not self.reachable():
+                return result("unreachable", "no start and no answer", rc=2)
+            return result("no start", "no new boot line")
+        # 3. run until the pattern, a crash line, a stall (hang) or the timeout
+        pat = re.compile(e["until"]) if e["until"] else None
+        end = self.now() + e["timeout_s"]
+        last_len, last_change, misses = len(text), self.now(), 0
+        res, detail = "timeout", f"{e['timeout_s']} s"
+        while True:
+            scope = text[text.rfind(f"hwb={tag}"):] if tagged and f"hwb={tag}" in text else text
+            if pat is not None and pat.search(text):
+                res, detail = "until", pat.search(text).group(0)[:120]
+                break
+            if "[CRASH]" in scope:
+                res, detail = "crash", "[CRASH] in latest.log"
+                break
+            if self.now() >= end:
+                break
+            if misses >= 3:
+                res, detail = "hang", "the dev server stopped answering"
+                break
+            if self.now() - last_change >= self.stall_s:
+                res, detail = "hang", f"latest.log did not grow for {self.stall_s} s"
+                break
+            self.sleep(e["log_poll_s"])
+            new = self.fetch_log(logf)
+            if new is None:
+                misses += 1
+                continue
+            misses, text = 0, new
+            if len(text) != last_len:
+                last_len, last_change = len(text), self.now()
+        # 4. a hang: give the game's own recovery (gpuhangrecover, watchdog, recovery mode) a bounded time
+        rc = 0
+        if res == "hang":
+            end = self.now() + self.hang_wait
+            while self.now() < end:
+                rc_p, out = self.devupdate(["ping"], timeout=40)
+                if rc_p == 0 and "recovery=1" in out:
+                    self.log("  the game is in recovery mode (dev server up)")
+                    break
+                self.sleep(10)
+            if not self.wait_reach(self.unreach_s):
+                self.log(f"  console unreachable for more than {self.unreach_s} s")
+                rc = 2
+                res = "unreachable"
+                detail += f"; no answer from the dev server or FTP for {self.unreach_s} s"
+            else:
+                new = self.fetch_log(logf)
+                text = new if new is not None else text
+        # 5. collect (supervisor-free)
+        crash = ""
+        if rc != 2:
+            got = self.collect_direct(e, edir, s)
+            if (edir / "crash.txt").exists():
+                crash = (edir / "crash.txt").read_text(errors="replace")
+            self.log(f"  collected {len(got)} files: {' '.join(got) or 'none'}")
+        if text:
+            (adir / "latest.log").write_text(text)
+        for d in s.get("collect_dirs", []):
+            if rc != 2:
+                self.fetch_dir(d, adir / d)
+        for f in s.get("collect", []):
+            if (edir / f).exists():
+                dst = self.out / "fetched" / f
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(edir / f, dst)
+        for d in s.get("collect_dirs", []):
+            if (adir / d).is_dir():
+                shutil.copytree(adir / d, self.out / "fetched" / d, dirs_exist_ok=True)
+        return result(res, detail, rc=rc, text=text, crash=crash)
+
     def fetch_dir(self, remote, dest):
-        for a in (self.namespace(sv=True, timeout=30), self.namespace()):
+        for a in ((self.namespace(),) if self.nosv else (self.namespace(sv=True, timeout=30), self.namespace())):
             try:
                 items = du.files_ls(a, f"@/{remote}")
             except (RuntimeError, OSError):
@@ -304,7 +491,7 @@ class Session:
         """(ok, why) for one attempt."""
         res, text = r["result"], r["text"]
         if r["rc"] == 2:
-            return False, "supervisor gone"
+            return False, "console unreachable" if self.nosv else "supervisor gone"
         crash_ok = s.get("expect_crash")
         accept = s.get("accept_results") or ["until", "frames"] + (["crash", "ended"] if crash_ok else [])
         if res not in accept:
@@ -330,13 +517,23 @@ class Session:
         return True, ""
 
     def recover(self, why):
-        """After a failed attempt: terminate the game with the GPU reset; the next attempt launches it again."""
+        """After a failed attempt: terminate the game with the GPU reset; the next attempt launches it again.
+        Without the supervisor: nothing to terminate (the next attempt's restart relaunches the game); only check the
+        console still answers."""
+        if self.nosv:
+            self.log(f"  recovery after: {why}: no supervisor; the next restart relaunches the game")
+            if not self.wait_reach(self.unreach_s):
+                self.abort = f"console unreachable for more than {self.unreach_s} s after: {why}"
+                return False
+            return True
         self.log(f"  recovery after: {why}: supervisor terminate --gpureset 2")
         rc, out = self.devupdate(["supervisor", "terminate", "--gpureset", "2"], timeout=60)
         self.log(f"  terminate rc {rc}: {' '.join(out.split())[:160]}")
         return rc == 0
 
     def wait_supervisor(self):
+        if self.nosv:
+            return False  # run_direct has already waited --unreach-s
         end = time.monotonic() + self.args.sv_wait
         asked = False
         while time.monotonic() < end:
@@ -390,11 +587,13 @@ class Session:
             rec["status"], rec["why"] = "FAIL", why
             if r["rc"] == 2:
                 if not self.wait_supervisor():
-                    self.abort = f"supervisor gone during {s['id']}"
+                    self.abort = f"{'console unreachable' if self.nosv else 'supervisor gone'} during {s['id']}"
                     return rec
                 continue
             if n < attempts:
                 self.recover(why)
+                if self.abort:
+                    return rec
         if rec["status"] == "FAIL" and s.get("kind") != "probe":
             self.recover("last attempt of " + s["id"])  # leave the console in a known state for the next step
         return rec
@@ -446,13 +645,13 @@ class Session:
                 if r["result"] in INFRA or r["rc"] == 2 or not r["text"]:
                     self.log(f"  bisect run {label}: no usable run ({r['result']}), attempt {attempt}")
                     if r["rc"] == 2 and not self.wait_supervisor():
-                        self.abort = "supervisor gone during the bisect"
+                        self.abort = f"{'console unreachable' if self.nosv else 'supervisor gone'} during the bisect"
                         return None
                     self.recover("bisect run")
                     continue
                 scope = r["text"][r["text"].rfind(f"hwb={r['tag']}"):] if f"hwb={r['tag']}" in r["text"] else r["text"]
                 hang = bool(re.search(s["hang_regex"], scope) or "no more resets" in scope or "[CRASH]" in scope
-                            or r["result"] == "crash")
+                            or r["result"] in ("crash", "hang"))
                 n = len(re.findall(s["hang_regex"], scope))
                 table.append({"label": label, "extra": extra, "k": k, "hang": hang, "hang_lines": n, "result": r["result"],
                               "log": str(Path(r["dir"]) / "latest.log")})
@@ -514,15 +713,28 @@ class Session:
 
     def run(self):
         steps = self.plan()
-        done = {r["id"] for r in self.records if r["status"] in DONE_STATES} if self.args.resume else set()
+        done = ({r["id"] for r in self.records if r["status"] in DONE_STATES or r["status"].startswith("SKIPPED")}
+                if self.args.resume else set())
         if not self.args.resume:
             self.records = []
         self.log(f"{len(steps)} steps, session dir {self.out}")
-        if not self.sv_alive():
+        if self.nosv:
+            self.log("no supervisor: every run uses the game's dev server (push / restart / log); supervisor steps are skipped")
+            if not self.wait_reach(0):
+                self.log("STOP: neither the dev server nor FTP answers: start TTYD (or ftpd) on the console, or check the address")
+                return 2
+        elif not self.sv_alive():
             self.log("STOP: the supervisor does not answer (one-time setup not done, or the address is wrong)")
             return 2
         for s in steps:
             if s["id"] in done:
+                continue
+            if self.nosv and needs_supervisor(s):
+                rec = {"id": s["id"], "type": s.get("type", "run"), "kind": s.get("kind", ""), "phase": s.get("phase", ""),
+                       "title": s.get("title", ""), "status": NOSV_SKIP, "why": "needs the supervisor", "attempts": []}
+                self.log(f"[{s['id']}] {NOSV_SKIP}")
+                self.records.append(rec)
+                self.save()
                 continue
             ok, why = self.gate_ok(s.get("gate"))
             need = [self.vars.get(s["cia"])] if s.get("cia") else []
@@ -538,12 +750,18 @@ class Session:
             self.records.append(rec)
             self.save()
             if self.abort:
-                self.log(f"STOP: {self.abort}; state in {self.state}; continue with: session.py run --resume --out {self.out}")
+                if self.nosv:
+                    self.log(f"STOP: {self.abort}. The console needs a power cycle (hold POWER, start TTYD from the HOME Menu).")
+                self.log(f"STOP: {self.abort}; state in {self.state}; continue with: session.py run --resume --out {self.out}"
+                         + (" --no-supervisor" if self.nosv else ""))
                 return 2
         counts = {k: sum(1 for r in self.records if r["status"] == k) for k in DONE_STATES}
         self.log(f"done: {counts}")
         for r in self.records:
             print(f"  {r['status']:<5} {r['id']:<22} {r.get('why', '')[:90]}")
+        skipped = [r["id"] for r in self.records if r["status"].startswith("SKIPPED")]
+        if skipped:
+            self.log(f"{NOSV_SKIP}: {', '.join(skipped)}")
         collect_mod.collect(self.out, self.out / "results", self.doc, ROOT)
         self.log(f"results: {self.out / 'results'}")
         return 1 if counts["FAIL"] else 0
@@ -554,9 +772,22 @@ def print_commands(s, out=print):
     Retry attempts (switch words dropped by retry_drop), the recovery call and the bisect's first run are listed too."""
     steps = s.plan()
     out(f"# {len(steps)} steps; address {s.args.ip}; nothing is sent by this command")
-    out(f"devupdate.py {' '.join(s.net)} supervisor --sv-port {s.args.sv_port} ping    # precheck (exit 2 if silent)")
+    if s.nosv:
+        out(f"devupdate.py {' '.join(s.net)} ping    # precheck (no supervisor; FTP when 5050 is gone)")
+    else:
+        out(f"devupdate.py {' '.join(s.net)} supervisor --sv-port {s.args.sv_port} ping    # precheck (exit 2 if silent)")
     for st in steps:
         out(f"\n## {st['id']}  [{st.get('phase', '')}] {st.get('title', '')}")
+        if s.nosv and needs_supervisor(st):
+            out(f"# {NOSV_SKIP}")
+            continue
+        if s.nosv and st.get("type", "run") == "run":
+            for n in range(1, int(st.get("retries", s.defaults.get("retries", 1))) + 2):
+                e, _, _ = s.entry_for(st, n)
+                out(f"devupdate.py {' '.join(s.net)} " + (f"push {Path(e['cia']).name} --switches '{e['switches']}'" if e["cia"]
+                                                          else f"restart {e['switches']}"))
+                out(f"devupdate.py {' '.join(s.net)} log -o <dir>/latest.log    # polled until /{e['until']}/ or {e['timeout_s']} s")
+            continue
         g = st.get("gate")
         if g:
             out(f"# gate (checked from earlier results): {json.dumps(g)}")
@@ -642,6 +873,15 @@ def main():
     ap.add_argument("--settle", type=int, default=hw_baseline.DEFAULT_SETTLE)
     ap.add_argument("--windows", type=int, default=3)
     ap.add_argument("--sv-wait", type=int, default=240, help="seconds to wait for a silent supervisor before the session stops")
+    ap.add_argument("--no-supervisor", action="store_true", help="the supervisor is not installed (port 5051 silent): every "
+                    "run uses the game's dev server (push / restart / log; FTP when 5050 is gone); steps that need the "
+                    "supervisor are skipped (listed at the end)")
+    ap.add_argument("--unreach-s", type=int, default=180, help="no-supervisor: stop the session when neither the dev "
+                    "server nor FTP answers for this long (the console needs a power cycle; continue with --resume)")
+    ap.add_argument("--hang-wait", type=int, default=60, help="no-supervisor: seconds to wait for the game's own hang "
+                    "recovery (recovery mode keeps the dev server up) before the logs are pulled")
+    ap.add_argument("--stall-s", type=int, default=90, help="no-supervisor: latest.log not growing for this long = hang")
+    ap.add_argument("--restart-wait", type=int, default=120, help="no-supervisor: seconds to retry a refused restart")
     ap.add_argument("--build", action="store_true", help="prep: run the builds")
     args = ap.parse_args()
     if args.cmd == "prep":
@@ -659,13 +899,19 @@ def main():
         return print_commands(s)
     if args.cmd == "plan":
         total = 0
+        run_steps, skipped = s.split_nosv(s.plan())
         for st in s.plan():
             est = st.get("est_s")  # optional: the manifest's console-time estimate for this step, in seconds
+            if st in skipped:
+                print(f"{st['id']:<24} {st.get('phase', ''):<2} {st.get('type', 'run'):<7} {NOSV_SKIP}")
+                continue
             total += est or 0
             print(f"{st['id']:<24} {st.get('phase', ''):<2} {st.get('type', 'run'):<7} "
                   f"{(str(round(est / 60, 1)) + 'm') if est else '':<6} "
                   f"{('push ' + st['cia'] + '; ') if st.get('cia') else ''}"
                   f"{expand(st.get('switches', ' '.join(st.get('argv', []))), s.vars)[:110]}")
+        if s.nosv:
+            print(f"{len(run_steps)} steps run, {len(skipped)} skipped ({NOSV_SKIP}): {', '.join(x['id'] for x in skipped)}")
         if total:
             print(f"estimated console time: {total / 60:.0f} min ({total / 3600:.1f} h)")
         return 0

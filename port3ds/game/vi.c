@@ -230,6 +230,25 @@ void plat_linstat_log(uint32_t frame);
 #endif
 #define DETERM_WARP_FRAME 400u
 static int s_warp_switch_done;
+
+/* Direct boot: the logo sequence waits (state 17) for the sound groups, which the DVD manager thread loads, one group
+ * per pass, from the callback psndPushGroup. That thread only runs while the game thread sleeps, so every blocking
+ * read of the 11 MB pmario.samp (86 chunks of 128 KB, and the per-sample ARAM copies) cost a frame or more: the wait
+ * lasted 172 frames in Azahar and 490-880 on the console (the warp at game frame 530-920). While the sound groups
+ * are loading, the game thread here gives the DVD thread the time instead (up to SOUND_SETTLE_MAX_MS a frame, as
+ * dvd_settle does for map loads). The same groups load in the same order by the same thread; only the frame count
+ * changes. Not in determ (its warp frame is fixed). */
+#define SOUND_SETTLE_MAX_MS 150
+static void logo_sound_settle(void) {
+    u64 limit = plat_ticks() + (u64)SOUND_SETTLE_MAX_MS * (PLAT_TICKS_PER_SEC / 1000u);
+    while (plat_ticks() < limit) {
+        if (port_psndReady()) { /* the last group is in: the state's own psndPushGroup call ends the wait */
+            return;
+        }
+        OSYieldThread(); /* the DVD manager thread runs; returns at once while it waits for the file thread */
+        plat_thread_sleep_ns(200000);
+    }
+}
 static void warp_switch(void) {
     static int state = -1; /* -1 unread, 0 off, 1 waiting, 2 done */
     static char map[16], bero[16];
@@ -259,7 +278,17 @@ static void warp_switch(void) {
     /* direct boot: no story screen or logos on the way to the title (warpingame waits for a real file, so it keeps them) */
     if (seqGetSeq() == SEQ_LOGO && !plat_switch_has("warpingame")) {
         extern SequenceWork seqWork;
-        port_logoSkip(&seqWork);
+        if (port_logoSkip(&seqWork) && !tst_determ()) {
+            logo_sound_settle();
+        }
+        /* the wait for the title is the logo sequence's state machine: log each state with its frame and time, so a
+         * console log shows where the boot spends its frames (the fade, the sound-group load of state 17) */
+        static int last_state = -1;
+        if (seqWork.state != last_state) {
+            last_state = seqWork.state;
+            PLOG_I("boot: logo state %d at game frame %u, %u ms", (int)seqWork.state, (unsigned)s_frames,
+                   (unsigned)(plat_ticks() / (PLAT_TICKS_PER_SEC / 1000u)));
+        }
     }
     /* warpingame (tests, systems_test.py): wait for a game started from the file select, so the save slot
      * and the player name are that file's */

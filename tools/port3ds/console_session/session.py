@@ -234,7 +234,9 @@ class Session:
             words.append("resmode=0")  # GC Native unless the step names a resolution mode (options.txt never decides)
         tag = f"{s['id']}-{attempt}"
         if s.get("tag", self.defaults.get("tag", True)):
-            words.append(f"hwb={tag}")
+            # first: the game's boot log line cuts the switch text at about 194 characters, so a tag at the end of a
+            # long line (padscript, the B/SP configs) was lost and the loop saw "no new boot line"
+            words.insert(0, f"hwb={tag}")
         until = d.get("until", "")
         if until and s.get("tag", self.defaults.get("tag", True)):
             # from the start of the boot line that carries this run's tag (the line itself may hold the pattern)

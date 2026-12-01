@@ -993,6 +993,7 @@ typedef struct {
     /* gxsplit: the words side's fields (written by the words side only, never read by the game side): last_frame as
      * the words side sees it in program order (gx_batch_recent), and dec_epoch above */
     u32 wlast;
+    u8 abl_warm; /* ablate=nmapw: this batch's open ran in full once for a native part */
 } Batch;
 
 int gx_batch_pending;
@@ -1359,8 +1360,19 @@ static u32 w_begin(const u32* a) {
         b->dec_epoch = gx_vsh_dec_epoch;
     }
     const BatMember* m = b_members(b);
-    const int ok = gx_draw_batch_begin(b->unit_attr, BIDX(b), m[0].list, m[0].nbytes, &s_e[m[0].eidx].vsh_rec,
-                                       &s_act_group, &s_act_cull);
+    int ok;
+    if (__builtin_expect(port_abl_nmapw != 0, 0)) {
+        const int nat = gx_abl_native;
+        gx_abl_native = 0;
+        gx_abl_warm = nat && b->abl_warm;
+        ok = gx_draw_batch_begin(b->unit_attr, BIDX(b), m[0].list, m[0].nbytes, &s_e[m[0].eidx].vsh_rec, &s_act_group,
+                                 &s_act_cull);
+        gx_abl_warm = 0;
+        b->abl_warm = (u8)(nat && ok);
+    } else {
+        ok = gx_draw_batch_begin(b->unit_attr, BIDX(b), m[0].list, m[0].nbytes, &s_e[m[0].eidx].vsh_rec, &s_act_group,
+                                 &s_act_cull);
+    }
     s_wb_fail = !ok;
     s_wb_fails += !ok;
     return (u32)ok;

@@ -364,6 +364,12 @@ static void dec_state(const u32* e, u32 n) {
             w[at + k] = src[k];
         }
     }
+    if (cls != 0 && __builtin_expect(port_abl_nmapw != 0, 0)) {
+        gx_abl_native = 1; /* ablate=nmapw: the next batch open is this native part's */
+        if ((port_abl_nmapw & 2) && gx_perf_frame_no() >= 700u) {
+            return; /* nmapwc: the class mark is skipped too */
+        }
+    }
     if (cls != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
         const int p = gx_bp_push(GBP_NCLS);
         gx_ret_w_cls((void*)cls); /* an nmap item's classes, from the state this event completed */
@@ -382,7 +388,11 @@ static inline void dec_ctx(const u32* c) {
 static void dec_one_body(const u32* e, u32 kind);
 static void dec_one(const u32* e) {
     const u32 kind = e[0] >> 24, n = e[0] & 0xFFFFu, fl = e[0] >> 16 & 0xFFu;
-    if (fl != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
+    u32 flx = fl;
+    if (flx != 0 && __builtin_expect(port_abl_nmapw & 2, 0) && gx_perf_frame_no() >= 700u) {
+        flx = 0; /* nmapwc: the context and after marks are skipped */
+    }
+    if (fl != 0 && flx != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
         /* nmap steps that came before this entry (program order): the last item's after step, then the next item's
          * context (the state it reads is the words side's state now) */
         if (fl & (F_AFTER0 | F_AFTER1)) {

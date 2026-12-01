@@ -47,6 +47,7 @@ typedef struct {
     uint32_t w[17];
 } GxRetCls;
 
+extern int gx_ret_cov; /* nmapcov=1 */
 extern int gx_ret_mode; /* -1 until the first gx_ret_on, then the switch's value in force */
 int gx_ret_init(void);
 static inline int gx_ret_on(void) { return gx_ret_mode >= 0 ? gx_ret_mode : gx_ret_init(); }

@@ -169,7 +169,7 @@ def busy_ms(lines, first=0):
 
 def report(fields, frames, win_ticks, rows, checks, names, gx_ms=None, top=40):
     if frames == 0:
-        return "no [GXOWN] windows (switch gxown=N, gxthread=0)\n"
+        return "no [GXOWN] windows (switch gxown=N)\n"
     per = 1.0 / frames
     ms_per_tick = 1000.0 / TICKS_PER_SEC
     cb_ms_total = sum(r["ticks"] for (k, _, _), r in rows.items() if k == "c") * ms_per_tick * per

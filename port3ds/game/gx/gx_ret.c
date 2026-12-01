@@ -26,6 +26,7 @@
 #include "port3ds/gx_ret.h"
 
 int gx_ret_mode = -1;
+int gx_ret_cov; /* switch nmapcov=1: meshes of 65..1024 lists are native parts too */
 int gx_nmapfast;
 
 #define GXS_BYTES ((u32)sizeof(GxState))
@@ -135,8 +136,6 @@ int gx_ret_init(void) {
             why = "needs gxone=1";
         } else if (plat_gpu_chunk_active() == 0) {
             why = "needs gxchunk";
-        } else if (gx_rec_mode != 0) {
-            why = "needs gxthread=0";
         } else if (gx_opt_statededup) {
             why = "not with gxstatededup";
         } else if (!gx_dlcache_batches_on()) {
@@ -165,14 +164,15 @@ int gx_ret_init(void) {
             m = 0;
         } else {
             s_budget = (u32)plat_switch_int("nmapkb", 1024) * 1024u;
+            gx_ret_cov = plat_switch_int("nmapcov", 0) != 0;
             gx_nmapfast = plat_switch_int("nmapfast", 0);
             if (gx_nmapfast < 0 || gx_nmapfast > 2) {
                 gx_nmapfast = 0;
             }
             plat_gpu_set_fast(gx_nmapfast != 0);
             s_cls_ok = gx_cls_on();
-            PLOG_I("nmap=%d: retained map parts%s, arena budget %lu KB, class records %s", m, m == 2 ? " (verify)" : "",
-                   (unsigned long)(s_budget >> 10), s_cls_ok ? "on" : "off (needs gxdirty=1 and gxfogcache)");
+            PLOG_I("nmap=%d: retained map parts%s, arena budget %lu KB, class records %s%s", m, m == 2 ? " (verify)" : "",
+                   (unsigned long)(s_budget >> 10), s_cls_ok ? "on" : "off (needs gxdirty=1 and gxfogcache)", gx_ret_cov ? ", nmapcov" : "");
         }
     }
     gx_ret_mode = m;
@@ -187,6 +187,7 @@ void gx_ret_arena_free(GxRetArena* a) {
     if (a == NULL) {
         return;
     }
+    gx_split_fence(GXF_RELEASE); /* gxsplit=1: pending events may still read class records in the arena */
     for (ArenaBlock* b = a->head; b != NULL;) {
         ArenaBlock* n = b->next;
         s_in_use -= b->cap;
@@ -232,12 +233,12 @@ void gx_ret_state_list(const void* list, u32 nbytes) {
 /* fn on the state filled with pat; the side effects into *dirty, *fx */
 static void bake_run(u8 pat, void (*fn)(void*), void* arg, u32* dirty, u32* fx) {
     u32 vv = gx_vtx_version, xv = gx_xf_version;
-    u64 dv = gx_vdesc_ver[0];
+    u64 dv = gx_vdesc_ver;
     memset(&gx, pat, GXS_BYTES);
     gx_dirty = 0;
     fn(arg);
     *dirty |= gx_dirty;
-    *fx |= (gx_vtx_version != vv ? FX_VTX : 0) | (gx_xf_version != xv ? FX_XF : 0) | (gx_vdesc_ver[0] != dv ? FX_VDESC : 0);
+    *fx |= (gx_vtx_version != vv ? FX_VTX : 0) | (gx_xf_version != xv ? FX_XF : 0) | (gx_vdesc_ver != dv ? FX_VDESC : 0);
 }
 
 __attribute__((noinline, cold)) GxRetState* gx_ret_bake_state(GxRetArena* a, void (*fn)(void*), void* arg,
@@ -322,7 +323,7 @@ void gx_ret_apply(const GxRetState* s) {
             gx_xf_version++;
         }
         if (s->fx & FX_VDESC) {
-            gx_vdesc_ver[0]++;
+            gx_vdesc_ver++;
         }
         s_st.applied++;
     } else {

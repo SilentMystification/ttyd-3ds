@@ -79,7 +79,7 @@ The game pauses while the menu is open and receives no input. The top screen sho
 While the menu is open it covers the whole bottom screen (the status lines and the log are hidden). The log keeps collecting in the
 background; when you close the menu the status lines and the last 28 log lines are painted back exactly as they would have been.
 
-The top row is the tab bar: **Settings | Ctrl (Controls) | Display | Sound | Perf (Performance) | Debug**, the current tab between
+The top row is the tab bar: **Settings | Ctrl (Controls) | Display | Sound | Perf (Performance) | Cheats | Debug**, the current tab between
 **[ ]** brackets. The Debug tab is there only while Debug mode is on. The second row shows the full name of the tab and **[ Close ]**.
 The three rows above the bottom show help for the selected row (Settings and Debug tabs), the next row the result of the last action or
 a note such as **Debug mode applies after Reboot Game**.
@@ -108,17 +108,64 @@ a note such as **Debug mode applies after Reboot Game**.
 | Sound | Master volume | 0 to 100 percent in steps of 10 (default 100) |
 | Performance | Quality mode | the same setting as Display / Quality |
 | Performance | FPS / perf HUD | the same setting as Display / Bottom screen HUD |
+| Cheats | (see below) | switches and one-shot actions, all off by default; see "Cheats" |
 | Debug | Log level | error, warn, info or debug: what the log keeps |
 | Debug | HUD full stats | on: the HUD's full view (frame times, heap, VRAM, QTM); off: FPS only. The same setting as Bottom screen HUD |
 | Debug | Dev server | on or off: the update server for unattended access from a PC (`libs/ctr-devkit/devupdate/devupdate.py`, TCP port 5050). Kept in `options.txt` at once, so a HOME Menu start of the CIA has it too. While it runs the status row shows the console's IP address and port; a change applies after **Reboot Game** |
 | Debug | Luma module | the ctr-devkit supervisor: not installed, installed or running. **A** installs it from `sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia` (put there with `devupdate.py files put`), or removes it; the status row shows the result. The boot switch `svinstall` does the same install without anyone at the console |
-| Debug | Warp to / Warp now | choose a map, then go there. Warping can break the story. Do not use it in a save you care about |
+| Debug | Warp to / Warp now | choose a map (every map of the game's world table except the test and stage-set areas), then go there. Warping can break the story. Do not use it in a save you care about |
 | Debug | Relaunch now | restarts the game at once with the current switches (as `devupdate.py restart`), so a changed option or the update server takes effect |
 
-- The options are kept in **`sdmc:/3ds/ttyd/options.txt`**, a small text file, not in your save. Delete it to go back to the defaults.
+- The options are kept in **`sdmc:/3ds/ttyd/options.txt`**, a small text file, not in your save. The cheats are kept in **`sdmc:/3ds/ttyd/cheats.txt`**. Delete it to go back to the defaults.
   If it is damaged the port ignores it, writes a line to the log and uses the defaults. Files from earlier builds read unchanged.
 - The developer Select menu of earlier builds (ZL + SELECT) is now the Debug tab; its Return to title is **Reboot Game**, its Exit is
   **Exit to Home Screen**, its Update server is **Dev server**.
+
+### Cheats
+
+The **Cheats** tab of the Options menu. Every cheat is **off** and every action waits for you: a new install, or a deleted `cheats.txt`, plays the unchanged game.
+
+**The save stays clean.** The on/off switches are kept in **`sdmc:/3ds/ttyd/cheats.txt`**, a text file of their own (not in `options.txt`, and never in the memory card file that holds your save).
+Delete the file, or use **Reset cheats (all off)**, and every switch is off again. The switches only act while the game runs, and the game does not know about them.
+The actions are different: they change the running game's data (HP, coins, items and so on) once, as playing would, and the game keeps that data if you save afterwards.
+So use an action in a save you do not mind changing (see the notes). Nothing is ever written to your save by the cheat code itself.
+
+Switches (Left / Right or A):
+
+| Row | What it does |
+| --- | --- |
+| Infinite HP | Mario's and every partner's HP stay full, in the field and in battle (full again after each frame, so a single blow larger than your whole HP can still end a fight) |
+| Infinite FP | Mario's FP stays full |
+| Infinite star power | Star power stays full |
+| No battles | Touching an enemy starts no battle (the game's own `dbg_battleskip`) |
+| Speed x2 | Mario walks and runs at twice the speed |
+| Perfect action cmds | Every action command and guard succeeds, as with the Auto Command badge, which it uses |
+| Moon jump | Hold **A** in a jump and Mario keeps rising; let go and he falls as usual |
+| Item (fill/spawn) | Not a cheat: picks the item (Mushroom, Super Shroom, Ultra Shroom, Life Shroom, Thunder Rage, Shooting Star, Fire Flower, Courage Meal) for the two rows below |
+
+Actions (**A** runs one; the larger ones need **A** twice, the row shows `A again`). All but **End battle** need the field (not a battle):
+
+| Row | What it does |
+| --- | --- |
+| Coins to 999 | Sets the coins to 999 |
+| Max HP +5, Max FP +5, Max BP +3 | Raises the maximum by one level-up step (HP and FP up to 99, BP up to 99); HP and FP are refilled |
+| Star points +10 | Adds 10 star points (up to 99) |
+| Star piece +1 | Adds one star piece |
+| All star powers | Gives every crystal star's power (maximum star power 700) and fills the star power |
+| Ultra Boots, Ultra Hammer | Gives the item (boots and hammer level 3) |
+| All partners | Every partner joins |
+| All badges | Gives each badge you do not have (except two unused ones) |
+| All key items | Gives each key item you do not have. This can upset story events (doors, scenes that check for an item). **A** twice |
+| Fill items | Fills every item slot with the chosen item. **A** twice |
+| Spawn item | Drops the chosen item over Mario |
+| Save position, Load position | Remembers Mario's spot; loads it on the same map only |
+| End battle | Ends the fight at once through the game's normal exit, with no rewards (no star points or coins). Battle only. **A** twice |
+
+Notes:
+
+- Max HP and the like change what the save would hold. If you want a save without them, do not save after using them, or keep a backup: **`sdmc:/3ds/ttyd/card/`** (see Saves).
+- Cheats from the Paper Mario 64 port that the Thousand-Year Door has no counterpart for: Merlee's spell type and casts (Merlee's curse here is a different mechanic), fortress keys, star spirits' separate levels and frame advance.
+- Warp is on the Debug tab (Debug mode only), not here; see the Debug tab row above.
 
 ## Saves
 

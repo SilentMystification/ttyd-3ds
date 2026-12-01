@@ -165,7 +165,7 @@ static inline DlcEntry* E(u16 i) { return i ? &s_e[i - 1] : NULL; }
 static inline u16 IDX(const DlcEntry* e) { return (u16)(e - s_e + 1); }
 
 /* gxbatch (below) */
-static int s_bat_on;        /* 0 off (no cache, gxscribble, gxthread=3, no memory), 1 on, 2 verify (gxbatch=2) */
+static int s_bat_on;        /* 0 off (no cache, gxscribble, no memory), 1 on, 2 verify (gxbatch=2) */
 static u32 s_dlc_epoch = 1; /* bumped whenever any entry's gen is */
 static void bat_kill_chain(DlcEntry* e);
 static void bat_init(void);
@@ -183,6 +183,7 @@ static u32 s_bat_log_every, s_bat_log_frames; /* the gxbatch line every gxthread
 /* Frees an entry's decoded vertices and its stream (whose vertices the GPU
  * may still read: gx_vsh_stream_free holds them for the frames in flight). */
 static void free_blob(DlcEntry* e) {
+    gx_split_fence(GXF_RELEASE); /* gxsplit=1: events pending may still read the entry (its blob, stream, batches) */
     PLAT_OWNER("dlcache free_blob");
     if (e->jrec) {
         dlcj_forget(e); /* its job is done (joined) or will skip it: the blob can go */
@@ -628,36 +629,17 @@ static u32 trust(DlcEntry* e, u32 epoch) {
     return g;
 }
 
-/* gxthread=3: the array spans of the entry this frame used for `list` (the memory its decode reads). */
-u32 gx_dlcache_spans(const void* list, u32 nbytes, PlatMemSpan* sp, u32 max) {
-    if (s_enabled <= 0) {
-        return 0;
-    }
-    u32 frame = gx_perf_frame_no();
-    for (DlcEntry* e = E(chain_first(list, nbytes)); e; e = E(e->next)) {
-        if (e->list != list || e->nbytes != nbytes || e->state != E_BUILT || e->last_frame != frame) {
-            continue;
-        }
-        const DlcRange* r = e_ranges(e);
-        u32 n = 0;
-        for (u32 i = 0; i < e->nranges && n < max; i++) {
-            sp[n++] = (PlatMemSpan){r[i].base + (u32)r[i].imin * r[i].stride,
-                                    (u32)(r[i].imax - r[i].imin) * r[i].stride + r[i].elem};
-        }
-        return n;
-    }
-    return 0;
-}
-
 static void replay(DlcEntry* e) {
     const DlcDraw* d = e_draws(e);
     const GxVertex* v = e_verts(e);
     if (gx_perf_on > 0) {
         gx_perf.dl_verts += e->nverts;
     }
+    const int bp = gx_bp_push(GBP_REPLAY);
     for (u32 i = 0; i < e->ndraws; i++) {
         gx_draw_vertices(d[i].prim, v + d[i].first, d[i].count);
     }
+    gx_bp_pop(bp);
 }
 
 /* ---- Lookup (GXCallDisplayList) ---- */
@@ -668,26 +650,69 @@ enum { CALL_MISS = 0, CALL_HIT, CALL_HIT_FORMABLE, CALL_BATCH };
 static DlcEntry* s_form_e;
 u16* gx_sdl_hint;
 
+/* gxsplit: the words side's record hint (gx_vsh_rec_hint) set in program order (an event: the words side owns it) */
+static u32 w_hint(const u32* a) {
+    gx_vsh_rec_hint = (u32*)a[0];
+    return 0;
+}
+
+static void set_rec_hint(u32* h) {
+    u32* sa = gx_split_game() ? gx_split_call_open(w_hint, 1, GXS_NOSTATE) : NULL;
+    if (sa == NULL) {
+        gx_vsh_rec_hint = h;
+        return;
+    }
+    sa[0] = (u32)h;
+    gx_split_call_close(1);
+}
+
 /* gxsplit (S5): a cached hit's draw as an event. The words side draws the entry's stream through the shader, or
  * replays its vertices on the CPU path when the group's route says so; the game side learns drawn (1) and whether the
  * shader drew it for a batch (2). */
+/* gxsplit (S6): what the words side's draw of a list hit gave batch forming (gx_vsh_last), per member of the frame's form
+ * log (s_flw[slot]); the game side reads it at the frame's end, after the frame end's wait (form_finalize). */
+typedef struct {
+    u8 ok, ua[3];
+    u32 cull;
+    const void* stream;
+    u32 layout, scales;
+} FormW;
+static FormW* s_flw;
+#define FL_MEMBERS 4096u
+#define FL_RUNS 1024u
+
 static u32 w_hit(const u32* a) {
     DlcEntry* e = (DlcEntry*)a[0];
+    const u32 slot = a[2];
+    gx_vsh_rec_hint = &e->vsh_rec; /* the words side's hints (S6: set here, not on the game side) */
+    gx_bbx_hint = &e->bbx;
     if (gx_draw_vsh(e->vsh, e->vsh_reason, e->list, e->nbytes, e->nverts, (const GxVertex*)a[1], e_draws(e), e->ndraws)) {
+        if (slot < FL_MEMBERS) {
+            FormW* w = &s_flw[slot];
+            w->ok = gx_vsh_last.ok;
+            memcpy(w->ua, gx_vsh_last.unit_attr, 3);
+            w->cull = gx_vsh_last.cull;
+            w->stream = gx_vsh_last.stream;
+            w->layout = gx_vsh_last.layout;
+            w->scales = gx_vsh_last.scales;
+        }
         return 1u | (gx_vsh_last.ok ? 2u : 0u);
+    }
+    if (slot < FL_MEMBERS) {
+        s_flw[slot].ok = 0; /* replayed on the CPU: not a member (the run ends before it) */
     }
     gx_vsh_noted = 1;
     replay(e);
     gx_vsh_noted = 0;
     return 0;
 }
+static u32 s_fl_nm;      /* members in the frame's form log */
+static int s_fl_on = -1; /* gxsplit: forming is deferred to the frame's end (form_add_d, form_finalize); -1 not known */
+static u32 s_form_frame; /* form_end_body's frame (0: this one); form_finalize: the frame the run was drawn in */
 
 static inline __attribute__((always_inline)) int call_slow_body(const GxState* st, const void* list, u32 nbytes);
 static int call_slow(const GxState* st, const void* list, u32 nbytes) {
-    int p_ = gx_ph_nested(GPH_T_SLOW);
-    int r_ = call_slow_body(st, list, nbytes);
-    gx_ph_leave(p_);
-    return r_;
+    return call_slow_body(st, list, nbytes);
 }
 
 static inline __attribute__((always_inline)) int call_slow_body(const GxState* st, const void* list, u32 nbytes) {
@@ -796,23 +821,29 @@ static inline __attribute__((always_inline)) int call_slow_body(const GxState* s
             }
             if (gx_vsh_on) {
                 /* the pass group decides: the shader draws the stream, or the CPU replays as before */
-                gx_vsh_rec_hint = &e->vsh_rec;
-                gx_bbx_hint = &e->bbx;
                 /* the vertices are read only for a bounding-box query; a compact entry expands them then */
                 const GxVertex* ev = e->cstride == 0 || gx_bbox_active || gx_opt_vshbbox == 2 ? e_verts(e) : NULL;
-                u32* sa = gx_split_game() ? gx_split_call_open(w_hit, 2, 0) : NULL;
+                /* gxsplit: an asynchronous event. What batch forming reads from the draw (drawn by the shader, its
+                 * stream, layout, scales, cull mode and units) goes to the form log's slot; the run is formed at the
+                 * frame's end (form_finalize). A compact entry's expanded vertices are in a scratch buffer: sync then. */
+                const int formable = s_fl_on == 1 && e->trust_gen != 0 && e->vsh != NULL;
+                u32* sa = gx_split_game() ? gx_split_call_open(w_hit, 3, ev != NULL && e->cstride != 0 ? GXS_SYNC : 0)
+                                          : NULL;
+                if (sa == NULL) {
+                    gx_vsh_rec_hint = &e->vsh_rec;
+                    gx_bbx_hint = &e->bbx;
+                }
                 if (sa != NULL) {
                     sa[0] = (u32)e;
                     sa[1] = (u32)ev;
-                    const u32 k = gx_split_call_close(2);
-                    if (k & 1u) {
-                        if (gx_perf_on > 0) {
-                            gx_perf.dl_verts += e->nverts;
-                        }
-                        if ((k & 2u) && e->trust_gen != 0 && e->vsh != NULL) {
-                            s_form_e = e;
-                            return CALL_HIT_FORMABLE;
-                        }
+                    sa[2] = formable ? s_fl_nm : ~0u; /* the slot the member takes if form_add_d adds it */
+                    gx_split_call_close(3);
+                    if (gx_perf_on > 0) {
+                        gx_perf.dl_verts += e->nverts;
+                    }
+                    if (formable) {
+                        s_form_e = e;
+                        return CALL_HIT_FORMABLE;
                     }
                     return CALL_HIT;
                 }
@@ -883,7 +914,7 @@ decode_plain:
     if (s_lobj && first != 0) {
         /* the decode's draws route the list: its record hint is in the key's first entry (cleared after the list,
          * gx_dlc_cap_finish) */
-        gx_vsh_rec_hint = &E(first)->vsh_rec;
+        set_rec_hint(&E(first)->vsh_rec);
     }
     if (gx_perf_on > 0) {
         gx_perf.t_cache += plat_ticks() - t0;
@@ -910,7 +941,7 @@ decode_plain:
  *   - the pass-group route: every member's record decided "shader" (gx_vsh_dec_epoch), and the group's path this
  *     frame is the shader (gx_vsh_batch_route); otherwise the members are routed one by one as before;
  *   - the texture-coordinate mapping the scale words were made for (unit_attr).
- * Not used: gxcache=2, gxthread=3 (their per-list checks), gxscribble, an armed bounding box, gxdump frames. */
+ * Not used: gxcache=2 (its per-list checks), gxscribble, an armed bounding box, gxdump frames. */
 #define BAT_SLOTS 2048
 #define BAT_MAX_MEMBERS 1024
 #define BAT_MAX_DRAWS 64
@@ -959,6 +990,9 @@ typedef struct {
     u32 ix_first, ix_count; /* its range of the index pool (the copied draws' indices only) */
     u32 chunk;      /* gxchunk: the batch's chunk id (0: none yet, PLAT_GPU_CHUNK_NEVER: per draw for good) */
     u32 chunk_tg;   /* the memory-trust generation the chunk was built in */
+    /* gxsplit: the words side's fields (written by the words side only, never read by the game side): last_frame as
+     * the words side sees it in program order (gx_batch_recent), and dec_epoch above */
+    u32 wlast;
 } Batch;
 
 int gx_batch_pending;
@@ -1016,7 +1050,7 @@ static inline GxAttrFmt* b_vat(const Batch* b) { return (GxAttrFmt*)(b_draws(b) 
 #define BAT_INDEX_KB 512u /* the index pool in linear memory */
 
 static void bat_init(void) {
-    if (s_enabled != 1 || s_scribble_at != 0 || plat_switch_int("gxthread", 0) == 3) {
+    if (s_enabled != 1 || s_scribble_at != 0) {
         s_bat_on = 0;
         return;
     }
@@ -1053,7 +1087,27 @@ int gx_batch_recent(u32 bat) {
         return 0;
     }
     const Batch* b = &s_bat[bat - 1];
+    if (gx_split_mode != 0) {
+        /* the words side (rec_for) reads its own copy, set in program order (w_formed, bat_close_w); 0: not since the
+         * slot was killed (a kill waits for the decode) */
+        return b->wlast != 0 && gx_perf_frame_no() - b->wlast <= 2;
+    }
     return b->live && gx_perf_frame_no() - b->last_frame <= 2;
+}
+
+/* gxsplit: a batch formed or refreshed (form_end): the words side's copy of last_frame, in program order. */
+static u32 w_formed(const u32* a) {
+    s_bat[a[0] - 1].wlast = a[1];
+    return 0;
+}
+
+static void split_formed(const Batch* b) {
+    u32* sa = gx_split_game() ? gx_split_call_open(w_formed, 2, GXS_NOSTATE) : NULL;
+    if (sa != NULL) {
+        sa[0] = (u32)(b - s_bat) + 1u;
+        sa[1] = b->last_frame;
+        gx_split_call_close(2);
+    }
 }
 
 int gx_batch_member(u32 bat, u32 k, const void** list, u32* nbytes, u32** hint) {
@@ -1162,6 +1216,7 @@ static u32 ix_alloc(u32 n) {
 /* ---- batch slots ---- */
 
 static void bat_kill(Batch* b) {
+    gx_split_fence(GXF_RELEASE); /* gxsplit=1: a pending close (or the words side's fields) may still read the batch */
     /* out of its first entry's chain (the chain is intact while the batch lives: free_blob kills it first) */
     DlcEntry* e0 = &s_e[b_members(b)[0].eidx];
     u16 me = (u16)BIDX(b);
@@ -1280,18 +1335,41 @@ static int bat_same_state(Batch* b) {
 
 /* gxsplit: the words-side part of a batch's open (gx_draw_batch_begin: state, uniforms, the group's route); the
  * group and cull mode stay for the close, which the words side also runs. */
+static int s_wb_fail;    /* words side: the open batch's open was refused (its close draws the members one by one) */
+static u32 s_wb_fails;   /* words side: those refusals (counted in the gxbatch line's "open failed (words side)") */
+
 static u32 w_begin(const u32* a) {
-    const u8 ua[3] = {(u8)a[0], (u8)(a[0] >> 8), (u8)(a[0] >> 16)};
-    return (u32)gx_draw_batch_begin(ua, a[1], (const void*)a[2], a[3], (u32*)a[4], &s_act_group, &s_act_cull);
+    /* S6: the open's checks that read words-side data run here: the chunk's trust generation (a[1]) and every
+     * member's pass-group record decided "shader" (gx_vsh_dec_epoch; the batch's dec_epoch is the words side's) */
+    Batch* b = (Batch*)a[0];
+    const u32 tg = a[1];
+    s_wb_fail = 1;
+    if (b->chunk != 0 && b->chunk_tg != tg && b->chunk != PLAT_GPU_CHUNK_NEVER) {
+        b->chunk = 0; /* gxchunk: built under an older memory-trust generation: built again at a full use */
+    }
+    if (b->dec_epoch != gx_vsh_dec_epoch) {
+        const BatMember* m = b_members(b);
+        for (u32 i = 0; i < b->n; i++) {
+            DlcEntry* e = &s_e[m[i].eidx];
+            if (!gx_vsh_rec_decided(&e->vsh_rec, m[i].list, m[i].nbytes, BIDX(b))) {
+                s_wb_fails++;
+                return 0;
+            }
+        }
+        b->dec_epoch = gx_vsh_dec_epoch;
+    }
+    const BatMember* m = b_members(b);
+    const int ok = gx_draw_batch_begin(b->unit_attr, BIDX(b), m[0].list, m[0].nbytes, &s_e[m[0].eidx].vsh_rec,
+                                       &s_act_group, &s_act_cull);
+    s_wb_fail = !ok;
+    s_wb_fails += !ok;
+    return (u32)ok;
 }
 
 /* Opens batch b for a call of its first list: 1 when every check passed (the call is consumed). */
 static inline __attribute__((always_inline)) int bat_open_body(Batch* b);
 static int bat_open(Batch* b) {
-    int p_ = gx_ph_nested(GPH_T_BOPEN);
-    int r_ = bat_open_body(b);
-    gx_ph_leave(p_);
-    return r_;
+    return bat_open_body(b);
 }
 
 static inline __attribute__((always_inline)) int bat_open_body(Batch* b) {
@@ -1318,6 +1396,28 @@ static inline __attribute__((always_inline)) int bat_open_body(Batch* b) {
         }
         b->trust_gen = tg;
     }
+    int began;
+    if (gx_split_game()) {
+        /* gxsplit: the chunk and decision checks read words-side data: they run in the open's event (w_begin) */
+        if (!bat_same_state(b)) {
+            fail = OF_STATE;
+            goto no;
+        }
+        MCRL(MC_B_CHK);
+        /* S6: asynchronous. The game side takes the open as made; when the words side's checks refuse it (a member's
+         * record not decided "shader", the group's route, the units), the words side draws the members called so far
+         * one by one at the close, as the per-list path would have (bat_close_w) */
+        u32* sa = gx_split_call_open(w_begin, 2, 0);
+        if (sa == NULL) {
+            fail = OF_BEGIN;
+            goto no;
+        }
+        sa[0] = (u32)b;
+        sa[1] = tg;
+        gx_split_call_close(2);
+        began = 1;
+        goto opened;
+    }
     if (b->chunk != 0 && b->chunk_tg != tg && b->chunk != PLAT_GPU_CHUNK_NEVER) {
         b->chunk = 0; /* gxchunk: built under an older memory-trust generation: built again at a full use */
     }
@@ -1336,19 +1436,9 @@ static inline __attribute__((always_inline)) int bat_open_body(Batch* b) {
         b->dec_epoch = gx_vsh_dec_epoch;
     }
     MCRL(MC_B_CHK);
-    int began;
-    u32* sa = gx_split_game() ? gx_split_call_open(w_begin, 5, 0) : NULL;
-    if (sa != NULL) {
-        sa[0] = (u32)b->unit_attr[0] | (u32)b->unit_attr[1] << 8 | (u32)b->unit_attr[2] << 16;
-        sa[1] = BIDX(b);
-        sa[2] = (u32)m[0].list;
-        sa[3] = m[0].nbytes;
-        sa[4] = (u32)&s_e[m[0].eidx].vsh_rec;
-        began = (int)gx_split_call_close(5);
-    } else {
-        began = gx_draw_batch_begin(b->unit_attr, BIDX(b), m[0].list, m[0].nbytes, &s_e[m[0].eidx].vsh_rec, &s_act_group,
-                                    &s_act_cull);
-    }
+    began = gx_draw_batch_begin(b->unit_attr, BIDX(b), m[0].list, m[0].nbytes, &s_e[m[0].eidx].vsh_rec, &s_act_group,
+                                &s_act_cull);
+opened:
     if (!began) {
         fail = OF_BEGIN;
         goto no;
@@ -1420,19 +1510,40 @@ static __attribute__((noinline)) void bat_chunk_build(Batch* b) {
 /* Records the draws of the open batch's members called so far. */
 static inline __attribute__((always_inline)) void bat_close_body(void);
 static void bat_close(void) {
-    int p_ = gx_ph_nested(GPH_T_BCLOSE);
     bat_close_body();
-    gx_ph_leave(p_);
 }
 
 /* The words-side part of a batch's close: the draws of its first p members (the prebuilt chunk or per draw), the
  * chunk built after a full use, the group's counts. */
 static void bat_close_w(Batch* b, u32 p) {
     gx_split_direct(__builtin_return_address(0));
+    b->wlast = gx_perf_frame_no(); /* gxsplit: last_frame as the words side sees it (gx_batch_recent) */
     const BatMember* m = b_members(b);
+    if (__builtin_expect(s_wb_fail, 0) && gx_split_dec) {
+        /* gxsplit S6: the words side refused the open (w_begin): the members called so far, one by one, as the
+         * per-list path draws a hit (w_hit) inside its list call. Their entries outlive this event (free_blob waits
+         * for the decode). */
+        s_wb_fail = 0;
+        for (u32 k = 0; k < p; k++) {
+            DlcEntry* e = &s_e[m[k].eidx];
+            gx_split_w_inlist = 1;
+            gx_split_w_list = m[k].list;
+            gx_split_w_nbytes = m[k].nbytes;
+            gx_vsh_rec_hint = &e->vsh_rec;
+            gx_bbx_hint = &e->bbx;
+            const GxVertex* ev = e->cstride == 0 ? (const GxVertex*)e_vbase(e) : NULL;
+            if (!gx_draw_vsh(e->vsh, e->vsh_reason, e->list, e->nbytes, e->nverts, ev, e_draws(e), e->ndraws)) {
+                gx_vsh_noted = 1;
+                replay(e);
+                gx_vsh_noted = 0;
+            }
+        }
+        return;
+    }
     const BatDraw* d = b_draws(b);
     u32 idx_end = m[p - 1].idx_end;
     int drawn = gx_split_dbg & 1; /* ablate=gxwords: the batch's draws are not recorded */
+    int bp = gx_bp_push(GBP_EMIT);
     if (!drawn && s_chunk_on && b->chunk != 0 && b->chunk != PLAT_GPU_CHUNK_NEVER) {
         /* gxchunk: the prebuilt chunk, its first k draws (the last of them cut at the members called) */
         u32 k = 1;
@@ -1440,7 +1551,9 @@ static void bat_close_w(Batch* b, u32 p) {
             k++;
         }
         u32 mend = d[k - 1].m_end < p ? d[k - 1].m_end : p;
+        const int bpc = gx_bp_push(GBP_CHUNK);
         drawn = plat_gpu_chunk_draw(b->chunk, s_act_cull, k, m[mend - 1].idx_end - d[k - 1].idx_first, p);
+        gx_bp_pop(bpc);
         if (!drawn) {
             b->chunk = 0; /* the store started again or the cull mode differs: built again below */
         }
@@ -1457,11 +1570,16 @@ static void bat_close_w(Batch* b, u32 p) {
         plat_gpu_vsh_drawp(d[i].stream, d[i].layout, d[i].scales, s_act_cull, src + (first - d[i].idx_first), end - first,
                            mend - m0);
     }
+    gx_bp_pop(bp);
     if (s_chunk_on && !drawn && b->chunk == 0 && p == b->n) {
+        bp = gx_bp_push(GBP_CHUNKB);
         bat_chunk_build(b);
+        gx_bp_pop(bp);
     }
     MCRL(MC_B_CHUNK);
+    bp = gx_bp_push(GBP_BEND);
     gx_draw_batch_end(s_act_group, p, m[p - 1].verts_end, idx_end);
+    gx_bp_pop(bp);
     MCRL(MC_B_END);
 }
 
@@ -1478,7 +1596,8 @@ static inline __attribute__((always_inline)) void bat_close_body(void) {
     u32 p = s_act_pos;
     s_act = NULL;
     const BatMember* m = b_members(b);
-    u32* sa = gx_split_game() ? gx_split_call_open(w_close, 2, 1) : NULL; /* reads no GX state: no state event */
+    /* reads no GX state: no state event; no answer: asynchronous (gxsplit=1) */
+    u32* sa = gx_split_game() ? gx_split_call_open(w_close, 2, GXS_NOSTATE) : NULL;
     if (sa != NULL) {
         sa[0] = (u32)b;
         sa[1] = p;
@@ -1504,10 +1623,13 @@ static inline __attribute__((always_inline)) void bat_close_body(void) {
 
 /* Makes the collected run a batch. */
 static inline __attribute__((always_inline)) void form_end_body(void);
+static int s_fl_open; /* gxsplit: a run of the form log is open (the last of s_flr) */
 static void form_end(void) {
-    int p_ = gx_ph_nested(GPH_T_FORM);
+    if (s_fl_on > 0) {
+        s_fl_open = 0; /* gxsplit: the run ends here; it is formed at the frame's end (form_finalize) */
+        return;
+    }
     form_end_body();
-    gx_ph_leave(p_);
 }
 
 static inline __attribute__((always_inline)) void form_end_body(void) {
@@ -1566,7 +1688,8 @@ static inline __attribute__((always_inline)) void form_end_body(void) {
         if (same) {
             b->trust_gen = s_form.trust_gen;
             b->dlc_epoch = s_dlc_epoch;
-            b->last_frame = gx_perf_frame_no();
+            b->last_frame = s_form_frame != 0 ? s_form_frame : gx_perf_frame_no();
+            split_formed(b);
             if (s_bat_prev != NULL && s_bat_prev != b) {
                 s_bat_prev->succ = (u16)BIDX(b);
             }
@@ -1638,7 +1761,7 @@ static inline __attribute__((always_inline)) void form_end_body(void) {
     b->ix_count = ncopy;
     b->dlc_epoch = s_dlc_epoch;
     b->trust_gen = s_form.trust_gen;
-    b->last_frame = gx_perf_frame_no();
+    b->last_frame = s_form_frame != 0 ? s_form_frame : gx_perf_frame_no();
     memcpy(b->unit_attr, s_form.unit_attr, 3);
     b->fmt_mask = s_form.fmt_mask;
     b->cur_pnmtx = s_form.cur_pnmtx;
@@ -1704,14 +1827,18 @@ static inline __attribute__((always_inline)) void form_end_body(void) {
     }
     s_bat_prev = b;
     s_bst.formed++;
+    split_formed(b);
 }
 
 /* A trusted list the shader just drew (s_form_e, gx_vsh_last): the next member of the run, or the first of a new one. */
 static inline __attribute__((always_inline)) void form_add_body(const void* list, u32 nbytes);
+static void form_add_d(const void* list, u32 nbytes);
 static void form_add(const void* list, u32 nbytes) {
-    int p_ = gx_ph_nested(GPH_T_FORM);
+    if (s_fl_on > 0) {
+        form_add_d(list, nbytes); /* gxsplit: into the frame's form log */
+        return;
+    }
     form_add_body(list, nbytes);
-    gx_ph_leave(p_);
 }
 
 static inline __attribute__((always_inline)) void form_add_body(const void* list, u32 nbytes) {
@@ -1750,6 +1877,155 @@ static inline __attribute__((always_inline)) void form_add_body(const void* list
     gx_batch_pending = 1;
 }
 
+/* ---- gxsplit (S6): batch forming at the frame's end ----
+ * With gxsplit the game side does not learn at once whether the words side drew a list hit through the shader (its
+ * stream, layout, scales, cull mode and units: gx_vsh_last), which a run needs. So the runs are collected as before
+ * (form_add_d: the same run boundaries, on game-side data only) into a log of the frame's members, every hit of a
+ * trusted entry with a stream taken as a candidate; the words side writes each member's draw result into s_flw (w_hit).
+ * At the frame's end (gx_split_copy_disp, after the frame end's wait: every result is written) form_finalize makes the
+ * batches: each run is cut at the members the shader did not draw (where the per-list path ends a run) and every part
+ * goes through form_end_body as s_form, with the vertex state from the members' entries (equal to the GX state of the
+ * run: same_state matched it at each hit) and the arrays taken at the run's start. A batch formed this way is used from
+ * the next frame on (without gxsplit a run formed early in a frame can open later in the same frame). */
+typedef struct {
+    u32 m0, n;      /* members s_flm[m0 .. m0 + n) */
+    u32 frame, trust_gen;
+    u32 ver, xfv, vtxv; /* the run's GX state versions (its boundaries, as s_form's) */
+    u8 narr;
+    u8 arr_attr[BAT_ARRAYS];
+    u8 arr_stride[BAT_ARRAYS];
+    const u8* arr_base[BAT_ARRAYS];
+} FlRun;
+static BatMember* s_flm; /* FL_MEMBERS */
+static FlRun* s_flr;     /* FL_RUNS */
+static u32 s_fl_nr;
+static u32 s_fl_drop;    /* members not logged (log full), counted */
+
+static void fl_init(void) {
+    s_fl_on = 0;
+    if (gx_split_mode == 0 || !s_bat_on) {
+        return;
+    }
+    s_flm = gx_big_alloc("gxbatch form log", sizeof(BatMember) * FL_MEMBERS);
+    s_flw = gx_big_alloc("gxbatch form log (words side)", sizeof(FormW) * FL_MEMBERS);
+    s_flr = gx_big_alloc("gxbatch form runs", sizeof(FlRun) * FL_RUNS);
+    if (s_flm == NULL || s_flw == NULL || s_flr == NULL) {
+        PLOG_W("gxsplit: no memory for the batch form log: batches are not formed");
+        s_fl_on = 2; /* runs are not collected at all */
+        return;
+    }
+    s_fl_on = 1;
+}
+
+static void form_add_d(const void* list, u32 nbytes) {
+    DlcEntry* e = s_form_e;
+    const u32 tg = plat_memstable_gen();
+    FlRun* r = s_fl_open ? &s_flr[s_fl_nr - 1] : NULL;
+    if (r != NULL && (r->ver != gx.version || r->xfv != gx_xf_version || r->vtxv != gx_vtx_version || r->trust_gen != tg ||
+                      r->n == BAT_MAX_MEMBERS)) {
+        s_fl_open = 0;
+        r = NULL;
+    }
+    if (e->trust_gen != tg || s_fl_on != 1 || s_fl_nm == FL_MEMBERS || (r == NULL && s_fl_nr == FL_RUNS)) {
+        s_fl_open = 0;
+        gx_batch_pending = 0;
+        s_fl_drop += s_fl_on == 1 && e->trust_gen == tg;
+        return;
+    }
+    if (r == NULL) {
+        r = &s_flr[s_fl_nr++];
+        s_fl_open = 1;
+        r->m0 = s_fl_nm;
+        r->n = 0;
+        r->frame = gx_perf_frame_no();
+        r->trust_gen = tg;
+        r->ver = gx.version;
+        r->xfv = gx_xf_version;
+        r->vtxv = gx_vtx_version;
+        r->narr = 0;
+        /* the arrays the batch will name (every indexed attribute of the description), as form_end_body takes them */
+        for (int a = GX_VA_POS; a <= GX_VA_TEX7 && r->narr < BAT_ARRAYS; a++) {
+            u8 dsc = gx.vtx_desc[a];
+            if (a == GX_VA_NRM && dsc == GX_NONE) {
+                dsc = gx.vtx_desc[GX_VA_NBT];
+            }
+            if (dsc == GX_INDEX8 || dsc == GX_INDEX16) {
+                r->arr_attr[r->narr] = (u8)a;
+                r->arr_base[r->narr] = gx.array_base[a];
+                r->arr_stride[r->narr] = gx.array_stride[a];
+                r->narr++;
+            }
+        }
+    }
+    s_flm[s_fl_nm++] = (BatMember){list, nbytes, (u16)(e - s_e), 0, e->gen, 0, 0};
+    r->n++;
+    gx_batch_pending = 1;
+}
+
+/* One part of a logged run (s_form filled): formed as form_end would, in the frame it was drawn in. */
+static void fl_form(u32 frame) {
+    if (s_form.n == 0) {
+        return;
+    }
+    s_form_frame = frame;
+    form_end_body();
+    s_form_frame = 0;
+}
+
+/* gxsplit: the frame's logged runs become batches (game thread, the words side idle: after the frame end's wait). */
+void gx_dlcache_form_finalize(void) {
+    if (s_fl_on != 1) {
+        return;
+    }
+    s_fl_open = 0;
+    for (u32 ri = 0; ri < s_fl_nr; ri++) {
+        const FlRun* r = &s_flr[ri];
+        s_form.n = 0;
+        for (u32 k = 0; k < r->n; k++) {
+            const u32 i = r->m0 + k;
+            const FormW* w = &s_flw[i];
+            const BatMember* bm = &s_flm[i];
+            const DlcEntry* e = &s_e[bm->eidx];
+            if (!w->ok || e->gen != bm->egen || e->state != E_BUILT || e->vsh == NULL) {
+                fl_form(r->frame); /* the per-list path ends the run before a hit the shader did not draw */
+                continue;
+            }
+            if (s_form.n == 0) {
+                s_form.trust_gen = r->trust_gen;
+                s_form.cull = w->cull;
+                memcpy(s_form.unit_attr, w->ua, 3);
+                s_form.fmt_mask = 0;
+                s_form.cur_pnmtx = e->cur_pnmtx;
+                memcpy(s_form.vtx_desc, e->vtx_desc, sizeof(s_form.vtx_desc));
+                memcpy(s_form.cur_texmtx, e->cur_texmtx, sizeof(s_form.cur_texmtx));
+                for (u32 j = 0; j < r->narr; j++) {
+                    s_form.array_base[r->arr_attr[j]] = r->arr_base[j];
+                    s_form.array_stride[r->arr_attr[j]] = r->arr_stride[j];
+                }
+            }
+            /* the formats' attribute formats from the entry (same_state matched them to the GX state at the hit) */
+            const GxAttrFmt* v = e_vat(e);
+            for (u32 f = 0; f < GX_MAX_VTXFMT; f++) {
+                if (e->fmt_mask & (1u << f)) {
+                    if (!(s_form.fmt_mask & (1u << f))) {
+                        memcpy(s_form.vat[f], v, sizeof(s_form.vat[f]));
+                    }
+                    v += GX_VA_MAX_ATTR;
+                }
+            }
+            const u32 n = s_form.n++;
+            s_form.m[n] = *bm;
+            s_form.x[n] = (FormX){w->stream, w->layout, w->scales, e->vsh->lidx != NULL ? e->vsh->lidx : e->vsh->idx,
+                                  e->vsh->nidx, e->nverts, e->vsh->lidx != NULL};
+            s_form.fmt_mask |= e->fmt_mask;
+        }
+        fl_form(r->frame);
+    }
+    s_fl_nm = 0;
+    s_fl_nr = 0;
+    s_bat_prev = NULL; /* the frame's successor links end here */
+}
+
 void gx_batch_close_open(void) {
     if (s_act != NULL) {
         bat_close();
@@ -1782,6 +2058,9 @@ static void bat_verify_member(const GxState* st, const Batch* b, u32 k, const vo
 int gx_dlcache_call(const GxState* st, const void* list, u32 nbytes) {
     if (__builtin_expect(gx_split_dbg & 2, 0)) {
         gx_sc.list_calls++;
+    }
+    if (__builtin_expect(s_fl_on < 0, 0)) {
+        fl_init(); /* gxsplit is known by the first list call (GXInit) */
     }
     if (!s_bat_on) {
         return call_slow(st, list, nbytes) != CALL_MISS;
@@ -2060,7 +2339,7 @@ static u32 elem_bytes(int a, const GxAttrFmt* f) {
 /* After the list ran: `kind` is what it held (1 primitives, 2 port opcodes, 4 raw primitives). */
 void gx_dlc_cap_finish(const GxState* st, u32 kind) {
     if (s_lobj) {
-        gx_vsh_rec_hint = NULL; /* a hint call_slow left that no draw of the list took */
+        set_rec_hint(NULL); /* a hint call_slow left that no draw of the list took */
     }
     if (!gx_dlc_capturing) {
         return;

@@ -1379,6 +1379,10 @@ void envSetWater(MapTevCallbackInfo* info) {
     map = info->texCoord;
     coord = info->texMap;
     ind = info->indStage;
+#ifdef TARGET_PORT
+    // port-only: the original reads x0..y1 unset when no parent is a group; start with the empty box (returns below)
+    x0 = y0 = x1 = y1 = 0x3FF;
+#endif
     if (obj->flags & MAPOBJ_FLAG_IN_GROUP) {
         while ((obj = envWaterParent(obj)) != NULL) {
             if (obj->flags & MAPOBJ_FLAG_GROUP) {

@@ -76,6 +76,7 @@ static void line_sink(const char* line, int len, void* user) {
 const char* plat_gpu_phase_line(void); /* gpu.c: render thread phase and last game-thread gpu call */
 
 unsigned plat_linstat_largest(void); /* port_linstat.c: largest free linear block, 0 in a retail build */
+void plat_uptime_text(char* out, int n);   /* menu.c: "uptime 1:23:45" (system tick only: safe on the crash path) */
 
 static void app_info(CrashAppInfo* out, void* user) {
     (void)user;
@@ -85,6 +86,7 @@ static void app_info(CrashAppInfo* out, void* user) {
     out->scene_label = "map";
     out->scene = s_map;
     out->linear_largest = plat_linstat_largest;
+    out->uptime_text = plat_uptime_text;
     out->memory_note = plat_qtm_available() ? "QTM on" : "QTM off";
 }
 
@@ -113,6 +115,10 @@ static void hook_audio(void* u) {
     if (s_audio_abort != NULL) {
         s_audio_abort();
     }
+}
+static void hook_gpu_release(void* u) {
+    (void)u;
+    plat_gpu_exit_release("crash exit"); /* the GPU back to the system before aptExit (bounded, gpu.c) */
 }
 static void hook_cpu(void* u) {
     (void)u;
@@ -171,6 +177,7 @@ void plat_crash_setup(void) {
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_gpu, NULL, 10);
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_log_sync, NULL, 20);
     crash_add_shutdown_hook(CRASH_STAGE_REPORT_END, hook_audio, NULL, 0);
+    crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_gpu_release, NULL, -10); /* first: it still logs */
     crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_cpu, NULL, 0);
     crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_log, NULL, 10);
 }

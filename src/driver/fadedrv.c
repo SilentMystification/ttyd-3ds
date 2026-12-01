@@ -113,8 +113,13 @@ void fadeTexSetup(void) {
  * and the story-book frames (Mario, Peach, Bowser), each with the animation file it plays.
  */
 void fadeEntry(s32 type, s32 duration, GXColor color) {
+#ifdef TARGET_PORT
+    FadeEntry* entry = NULL; // port-only: the original writes through an unset pointer for a type without a case
+    s32 id = 0;
+#else
     FadeEntry* entry;
     s32 id;
+#endif
 
     if (!type) {
         return;
@@ -256,6 +261,11 @@ void fadeEntry(s32 type, s32 duration, GXColor color) {
             entry = &wp->entries[4];
             break;
     }
+#ifdef TARGET_PORT
+    if (entry == NULL) {
+        return;
+    }
+#endif
     entry->flags = 0;
     entry->flags |= FADE_ENTRY_ACTIVE;
     entry->type = type;

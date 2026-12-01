@@ -30,6 +30,7 @@ struct Discfmt {
     uint64_t comp_size;
     uint64_t data_off;
     uint64_t ptr_page[GCZ_PAGE + 1]; /* block pointers [page_base, page_base + page_cnt) */
+    uint8_t ptr_raw[(GCZ_PAGE + 1) * 8]; /* the page as read (here, not on the stack: 4 KiB on the 16 KiB file thread) */
     uint32_t page_base, page_cnt;
     uint8_t* cbuf;
     uint8_t* dbuf;
@@ -387,7 +388,7 @@ static int gcz_page(Discfmt* d, uint32_t i) {
         return 0;
     }
     uint32_t cnt = d->nblocks - base < GCZ_PAGE + 1 ? d->nblocks - base : GCZ_PAGE + 1;
-    uint8_t raw[(GCZ_PAGE + 1) * 8];
+    uint8_t* raw = d->ptr_raw;
     if (d->rd(d->ctx, GCZ_HEADER + (uint64_t)base * 8, raw, cnt * 8) != (int32_t)(cnt * 8)) {
         d->page_cnt = 0;
         return -1;

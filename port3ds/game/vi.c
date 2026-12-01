@@ -22,6 +22,7 @@
 #include "battle/battle.h"
 #include "data/mapdata.h"
 #include "driver/seqdrv.h"
+#include "seq/seq_logo.h"
 #include "driver/swdrv.h"
 #include "event.h"
 #include "pmario_sound.h"
@@ -227,6 +228,7 @@ static void warp_to(const char* map, const char* bero) {
 #ifndef TTYD_RETAIL
 void plat_linstat_log(uint32_t frame);
 #endif
+#define DETERM_WARP_FRAME 400u
 static int s_warp_switch_done;
 static void warp_switch(void) {
     static int state = -1; /* -1 unread, 0 off, 1 waiting, 2 done */
@@ -254,15 +256,27 @@ static void warp_switch(void) {
     if (state != 1 || gp == NULL) {
         return;
     }
+    /* direct boot: no story screen or logos on the way to the title (warpingame waits for a real file, so it keeps them) */
+    if (seqGetSeq() == SEQ_LOGO && !plat_switch_has("warpingame")) {
+        extern SequenceWork seqWork;
+        port_logoSkip(&seqWork);
+    }
     /* warpingame (tests, systems_test.py): wait for a game started from the file select, so the save slot
      * and the player name are that file's */
     static int in_game = -1;
     if (in_game < 0) {
         in_game = plat_switch_has("warpingame");
     }
+    /* determ: a fixed warp frame, whatever the boot's loads took (the sound-group load of the logo sequence varies by a few
+     * frames between runs of different switches), so A/B shots after the warp show the same game state */
+    if (seqGetSeq() == SEQ_TITLE && tst_determ() && s_frames < DETERM_WARP_FRAME) {
+        return;
+    }
     if ((seqGetSeq() == SEQ_TITLE && !in_game) || (seqGetSeq() == SEQ_GAME && strcmp(gp->currentMapName, map) != 0)) {
         warp_new_game(plat_switch_int("story", 0), plat_switch_int("party", 1));
         PLOG_I("warp: %s %s (switch) at game frame %u", map, bero, (unsigned)s_frames);
+        plat_input_script_start(); /* warprel: padscript and shot numbers count from here */
+        plat_gpu_shot_warp();
         seqSetSeq(SEQ_MAP_CHANGE, map, bero[0] ? bero : NULL);
         state = 2;
         s_warp_switch_done = 1;
@@ -520,6 +534,8 @@ static void map_log_frame(void) {
     memcpy(from, to, sizeof(from));
 }
 
+void port_cheats_frame(void); /* cheats_ttyd.c */
+
 static void frame_hooks(void) {
     if (port_gt_on > 0) { /* game-time census: busy = frame start to here */
         port_gt_frame(s_frame_start ? plat_ticks() - s_frame_start - (plat_paused_ticks() - s_pause_base) : 0);
@@ -542,6 +558,7 @@ static void frame_hooks(void) {
         warp_to(map, bero);
     }
     warp_switch();
+    port_cheats_frame(); /* cheats_ttyd.c: does nothing while every cheat is off */
     sweep_frame();
     map_log_frame();
     if (port_lp_active()) {

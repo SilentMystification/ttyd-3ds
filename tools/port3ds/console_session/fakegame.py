@@ -104,8 +104,7 @@ class Game:
             return "\n".join(L + self.probe(sw)) + "\n"
         if "calib" in sw:
             return "\n".join(L + self.calib(sw)) + "\n"
-        gx = int(f("gxthread", "0") or 0)
-        cfg_fast = gx == 2
+        cfg_fast = f("gxone", "0") == "1"
         frame_us = 16700 if cfg_fast else 33300
         busy = 9000 if cfg_fast else 22000
         if "old" in args or "gxdirect=0" in sw:
@@ -157,8 +156,8 @@ class Game:
                      f"frames 120 vblanks {frame_us // 16700 * 120}")
         if "gxthreadstats" in sw:
             for fr in range(61, 902, 60):
-                L.append(f"[I] gxthread {gx} frame {fr}: game us: frame {frame_us} busy {busy} fences 500 idle 3000 | "
-                         f"translator 4000 (copydisp 100) render 9000")
+                L.append(f"[I] gxthread 0 frame {fr}: game us: frame {frame_us} busy {busy} fences 500 idle 3000 | "
+                         f"render 9000")
                 L.append("[I] gxthread   render (last frame): 9500 us, 700 of them")
         if "devupdate" in sw and "updated from" not in "\n".join(L):
             L.append("[I] devupdate: updated from #1 abcdef0")

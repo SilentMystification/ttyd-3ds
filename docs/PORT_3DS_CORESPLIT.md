@@ -725,3 +725,189 @@ event cost (game side alone - gxwords, clean) 2.0 -> 1.7 ms = 1.0 us per entry; 
 in Azahar). A state event merged into the draw entry that follows (one header, one reserve, one commit, one decode dispatch; 714 of 769 events are followed at once by their draw) is the next cut; it changes
 every draw kind's event layout. Immediate events (1.3 ms for 219 entries: `gx_imm_spans`, slot copies, plan checks) and call events (0.9 ms) are as large as the state events together.
 Debug tools added (Debug mode only): `gxsplitstat=1`; `gxsplitabl` bits 1 and 4 now start at frame 800, 128 (no immediate event) and 256 (call events written without entry or state event).
+
+## S6 result (2026-12-01): the gxback thread (`gxsplit=1`, branch `cs_s6`)
+
+**What runs where.** `gxsplit=1` starts `gxback` (core 2, priority 0x2F; New 3DS only, else inline 2) and a 512 KB ring
+(placement `gx split ring`, heap). The game thread writes the events as in S5; gxback decodes them through the unchanged
+words side. On gxback `gx_split_dec` is 1 for good (`__thread`), `gx_wp` points at `gx_split_w` for good, `GXWD` is the
+words side's word (on the game thread `GXWD` is `gx_dirty`, carried by the next state event). Hand-off as `gx_rec.c`:
+published write and read indices (sequentially consistent), a sleeping flag, the event signalled only for a sleeping thread.
+Every wait polls `gxsplitspin` times (default 4096), then sleeps 50 ms at a time on an event; 3 s without progress is
+`plat_fatal` (no unbounded wait). Ring full: the game waits for room (bounded the same way; 0 waits seen).
+
+**The S5 "still synchronous" list, item by item.**
+
+| Item | Resolution |
+|---|---|
+| list hit's "shader drew it" bit (batch forming) | data-only on the game side: a hit of a trusted entry with a stream is a candidate (`form_add_d`, same run boundaries); the words side writes its draw result (ok, stream, layout, scales, cull, units) into the frame's form log (`w_hit`, slot in the event). `gx_dlcache_form_finalize` (game thread, after the frame end's wait) cuts each run at the members the shader did not draw and forms the batches through `form_end_body`, vertex state from the members' entries, arrays taken at the run start, `last_frame` = the run's frame. Used also inline (2/3), so the inline gates test it. A batch is usable from the next frame (without gxsplit a run formed early in a frame can open later in it) |
+| batch open result, `gx_vsh_rec_decided`, `gx_vsh_dec_epoch`, `b->chunk` | moved word-side: `w_begin(b, tg)` does the chunk trust check, the decision check (`dec_epoch` is now a words-side field) and `gx_draw_batch_begin`; asynchronous. A refused open sets `s_wb_fail`: the close (`bat_close_w`) then draws the members called so far one by one as the per-list path does (`gx_draw_vsh`, else CPU replay, with each member's list as pipe context) |
+| nanim GXI_* (GX-path fallback) | `GXI_OLD` is decided on the game side from game data (`gx_draw_indexed_old_g`: the caller draws through GX at once, no event); every other answer is the words side's: when the route says CPU, the words side draws the mesh on the CPU path itself (`gx_imm_cpu_indexed_w`: the unique vertices read once, the triangle list in chunks); asynchronous |
+| `gx_vsh_rec_hint`, `gx_bbx_hint` | set word-side (`w_hit`, the refused-open close); the miss path's hint (gxlobj) is an event (`w_hint`) |
+| `gx_vsh_noted` | words side only (set in `w_hit`); the game side's tests ignore it with gxsplit=1 |
+| list identity (`gx_pipe_in_list`/`cur_list`), `gx_begin_caller` | snapshot: call and vertex events carry the pipe context (caller, in list, list, bytes); `gx_begin_caller` is `__thread`; on the words side `gx_pipe_in_list`/`gx_pipe_cur_list` answer the event's |
+| `gx_bbox_active` (and the box) | fences: GXClearBoundingBox flushes the open batch and waits for the decode before it arms; GXReadBoundingBox waits before it reads |
+| dlcache entries / blobs | lifetime: `free_blob` and `bat_kill` wait for the decode first (`gx_split_fence(GXF_RELEASE)`), so no pending event can name a freed entry, blob, stream or batch; `gx_batch_recent` reads the words side's own `wlast` (set in program order by `bat_close_w` and a `w_formed` event) |
+| batches (`w_close`) | asynchronous; lifetime as above |
+| nmap class records and arenas | `gx_ret_arena_free` waits for the decode |
+| `s_verts` (CPU path), nobj `s_exp` | the words side has its own (`s_verts_w`, `s_exp_w`, `s_tri_w`) |
+| colour-1 indexed reads of the CPU path | an immediate draw with an indexed colour 1 goes as a sync event by reference (the game waits; the words side reads the arrays in place) |
+| `gx_batch_flush` from the words side | a no-op on the decoding thread (the game side flushes before it writes an event; on gxback it would race with forming) |
+
+Other cross-thread state found on the way: `plat_gpu_stream_commit` (game: dlcache streams and batch index copies;
+gxback: immediate chunks) is now under `s_dirty_lock` (with `stream_take_dirty`); **libctru 2.7.0's linear heap takes no
+lock** (`linear.o` references no lock): every `linearAlloc`/`linearMemAlign`/`linearFree` now goes through one LightLock
+in `plat/port_linstat.c` (`--wrap` in every build, retail too); `plat_gpu_stream_alloc` is an "any thread" function and
+lost its `gxowner` site. `gx_dlcache_frame` runs on the game thread after the frame end's wait (`gx_perf_frame` skips it
+with gxsplit=1). GXInit's words-side frame start, GXDrawDone's `plat_gpu_sync` and GXPeekARGB run on gxback as sync
+calls. The copy registry's memory reports from the game thread wait for the decode and are queued (gxback drains them
+before its next lookups); gxback applies its own. A memory release reported on the game thread waits for the decode.
+
+**Fences and waits per frame** (steady windows): the frame end's wait (GXCopyDisp: gxback runs `gx_perf_frame` and the
+frame end while the game waits) and the draw sync read; sync events 1 per frame (the copy disp); fences 0 in gor_01,
+pik_00, battle (release 1 per window in battle), "words side on the game thread" 0, ring-full waits 0, by-reference 0 in
+steady frames (battle intro: oversize events by reference). The `gxthread   split frame N:` line (just after the
+gxthread line: that line is already at the log's 256-byte slot limit, so the fields are not appended to it) gives gxback's
+busy us (wake to sleep, its short spins included), the game's sleep us in waits, syncs, fences, ring-full waits, sleeps,
+events, KB per frame. `gx_perf_ab.py` prints them as `dec` and `wait`; `hw_baseline.py` parses them (column "split core-2 ms
+(game wait)") and has configs `B` and `SP` = B + gxsplit=1; `console_session/next.json` step `SP` (best vs SP, gor_01,
+pik_00, battle, gor_01w; retries 0; not run).
+
+**Gates (Azahar, dev build, B = gxone gxchunk gximmfl nmap nanim nspr gxfifo nmapfast npcmemo hitfast gxsubmit):**
+- determ B vs B+gxsplit=1: gor_01 6/6, pik_00 6/6, battle 6/6 (shots 780-785), walk 6/6 (shots 900-905) identical.
+- `gxsplit=3` (inline, state compare at every draw event; the new forming, open and nanim paths included): mismatches 0,
+  gor_01 190381 checks, pik_00 348192, battle 121298.
+- `gxowner=1` with gxsplit=1, to frame 1021: 0 violations in gor_01, pik_00, battle (owner gxback: frame begin/end, vsh
+  frame, tex frame end, clear, one block, chunk build, batch end, stream free now; owner game: seg_alloc, free_blob,
+  stream free).
+- stereo `stereo_ab.py` gor_01 (stereoforce=1), 780-781: 6/6 identical (EFB, left, right).
+- pause (`start` at 700, a GXCopyTex event seen), to frame 1021: runs, 0 violations. `gpuhangtest=800 gpuhangrecover=1`:
+  reset #1 done, runs on to 1081 at the same rates. Exit to HOME recipe: "menu: exit to the HOME Menu", no crash.
+- nanim's words-side CPU fallback ran in all scenes (gor_01 12 meshes, pik_00 168, battle 1515 in total), and the battle
+  and pik_00 shots stayed identical.
+- GameCube build: no `src/` change.
+
+**PERF** (one LTO non-retail build, `gx_perf_ab --repeat 2 --from 841 --to 960`, `gxthreadstats=60` only; ms per frame,
+Azahar; busy = core-0 busy (frame - idle - fences); dec = gxback on core 2; walk and battle re-run once after a host-load
+stall of the first pass):
+
+| Scene | B frame | B busy | SP frame | SP core-0 busy | SP fences | SP core-2 dec | SP game sleeps |
+|---|---|---|---|---|---|---|---|
+| gor_01 | 34.3 | 31.6 | 33.4 | **20.9** | 1.2 | 17.8 | 1.0 |
+| pik_00 | 37.8 | 32.6 | 33.4 | **21.8** | 1.2 | 16.3 | 1.0 |
+| walk | 42.0 | 33.6 | 33.9 | **22.1** | 1.6 | 19.5 | 1.3 |
+| battle | 17.6 | 13.4 | 17.1 | **8.5** | 1.0 | 8.3 | 0.8 |
+
+Core 0 -10.7 / -10.8 / -11.5 / -4.9 ms against B. That is within 1-2 ms of the S1 gxwords bound (11.9 / 12.1 / 13.4 / 5.5)
+and below the S5b estimate (21-23 ms core 0). gxback holds 16-20 ms in the field (more than the S1-moved 12-13 ms: decode,
+the S5 per-event cost on the words side, and Azahar's polls). Both cores stay above 16.7 ms in the field scenes, so the
+frame is still two vblanks (33.4); battle is one vblank plus (17.1). Azahar runs the cores interleaved and does not model
+their speeds: only the console (step `SP`) can say whether core 2 has room beside the render thread (0.6 ms here without
+its vblank wait) and job worker 0.
+
+**Not done / left:**
+- The spin count (`gxsplitspin`) is not tuned; the console decides spin against sleep (section 5 item 3).
+- The gxback thread is not joined at exit (it sleeps on its event; exit to HOME is clean in Azahar).
+- A batch formed in a frame is used from the next frame on (picture identical by the gates; batch counts per frame within
+  2 % of B).
+- Copy read-back on eviction (`copy_readback`) now writes game memory from gxback; the game does not read those bytes on
+  the CPU, but it is not fenced.
+- `gx_wp`/`GXWD` indirection and the inline modes (2, 3) remain until the console decides (S4b note).
+
+## S2 result (2026-12-01): R2 deleted (branch `delr2`)
+
+Owner decision 2026-12-01: delete the record path now, and no extra frame of latency (`gxpipeline` goes too).
+Deleted: `gxthread` (modes 1, 2 and 3 were all the one record: ring, replay at fences, translator thread, verify),
+`gxpipeline`, `gxthreadsplit`, `gxthreadsplitat`, `gxthreaddedup`, `gxthreadrel`, `gxthreadkb`, `gxrecfuse`,
+`gxrecfuseparts`, `gxreclgroup`, `gxnull`, `gxphase` (12 switches); the translator thread, the `gx ring` placement (4 MB of
+heap back), `gx_game` and its getters, the REC record branches of the setters, `gx_rec_*`, `gx_dlcache_spans`,
+`gx_vsh_gimm_*`, `gx_draw_prim_ring`, and the tools' C3 config, HAZARD set, session `hazard` flag and the `G9a`/`G9b` steps.
+Kept for gxsplit: the fence points are the `gx_split_fence(why)` calls (they were already there; the R2 fence call sites in
+gx_misc.c were all under `gx_rec_on()` and are gone, so there is no separate no-op `gx_fence`), `GXF_*`, `gx_quiesce`
+(was `gx_rec_quiesce`, the copy registry rule for gxback), the fence counters (`gx_frame_fence_add`), the event ring. The
+file gx_rec.c is gx_frame.c now: the setters' mode word `gx_set_mode` (0, or 2 | `GX_SET_MODE_OWN` while a display list is
+recorded, a primitive is open or gxown is on), the `gxstatededup` table, the memory hooks and the frame stats. The
+`gxthread 0 frame N:` line lost the `translator` and `rec` fields (`gx_perf_ab.py`, `hw_baseline.py` and the console
+session fake were changed with it); the `gxthread   split frame N:` line is as before.
+
+## S8 result (2026-12-01): the gxback profile, and the first core-2 cut (branch `cs_s8`)
+
+Branch `cs_s8` from `cs_s6` (gxsplit=1). Scope done: the measurement (step 1 of S8) and one hand-off cut. The large cuts
+(prebuilt words per nmap part, class records for all draws) are not built: the profile below ranks them; they are the next
+steps.
+
+**New Debug tool `gxbprof=N`** (Debug mode only, with gxsplit=1; no lifecycle; `gx_split.c`, push/pop sites in `gx_draw.c`,
+`gx_dlcache.c`, `gx_split.c`; `plat_gpu_words_now` in `gpu.c`). On gxback, a stage stack: every site pushes a stage and pops it;
+time and frame-list words are exclusive (an inner stage stops its outer's clock). gxback logs `gxbprof` lines every N frames
+(us / calls / words per frame per stage, and a `sum` line). The cost of one charge (one tick read, about 430 ticks = 1.6 us in
+Azahar) is calibrated at start and taken off ("net"). The profile doubles gxback's busy in Azahar (about 13 K charges per
+frame); the net sum is within 6 % of the clean busy (gor_01 LTO: net 16.5 ms, clean dec 17.5 ms), so the net numbers rank
+the stages. Off: one load and branch per site. Outer stages: the event kinds, call events by function (log line
+`gxbprof functions` gives the addresses; resolve with `nm` on the elf). Inner stages: `ens` (ensure_state with a dirty class;
+`ens0` without), `vsh` (vsh_state with a part rebuilt; `vsh0` without), `route`, `rows` (light and uniform blocks), `emit`
+(draw packets: plat_gpu_vsh_draw(l), imm_begin/end, per-draw batch draws; includes the back end's class blocks and the
+pending uniform rows, which are written at the packet), `chunk` (plat_gpu_chunk_draw), `chunkb`, `replay`, `conv`
+(gx_imm_convert_plan), `cpu`, `bend`; nmap steps `nctx`, `ncls`, `nafter`; `state` (EV_STATE decode); `idle` (the decode
+loop between events and its spins).
+
+**Profile, LTO non-retail build, B + gxsplit=1 + gxbprof=60, window ending 481 (battle: 601), net us per frame / calls:**
+
+| Stage | gor_01 | pik_00 | walk | battle |
+|---|---|---|---|---|
+| emit (packets, class blocks, row flush) | 3421 / 734 | 1938 / 609 | 3784 / 767 | 1458 / 300 |
+| ens (state build, dirty) | 1901 / 283 | 1066 / 173 | 2080 / 315 | 2290 / 113 |
+| rows (light + uniform blocks) | 1724 / 479 | 1854 / 452 | 1714 / 479 | 627 / 178 |
+| vsh (uniform block rebuild) | 1553 / 548 | 1750 / 507 | 1619 / 575 | 635 / 242 |
+| chunk (chunk draw) | 1231 / 242 | 1966 / 357 | 1220 / 238 | 588 / 122 |
+| route | 1095 / 734 | 938 / 609 | 1149 / 767 | 488 / 311 |
+| idle (loop, spins) | 858 | 998 | 942 | 579 |
+| disp (GXCopyDisp: frame end) | 762 / 1 | 753 / 1 | 791 / 1 | 548 / 1 |
+| conv | 725 / 255 | 1649 / 157 | 1131 / 288 | 386 / 122 |
+| ncls / nctx / nafter | 599 / 407 / 23 | 877 / 400 / 32 | 588 / 399 / 23 | 314 / 83 / 13 |
+| state (EV_STATE decode) | 569 / 758 | 530 / 805 | 596 / 778 | 245 / 358 |
+| imm (EV_IMM rest) | 562 / 209 | 247 / 87 | 609 / 231 | 200 / 63 |
+| w_hit / w_begin / w_close / w_nanim (own part) | 343 / 287 / 116 / 168 | 138 / 415 / 169 / 509 | 353 / 280 / 113 / 278 | 71 / 165 / 61 / 215 |
+| ens0 + vsh0 + bend | 119 | 118 | 119 | 63 |
+| **net sum** | **16472** | **16355** | **17798** | **9527** |
+
+Words written per frame (gor_01): 32.3 K by `emit` (44 per packet: class blocks, layout, rows, packet), 42.4 K by `chunk`
+(175 per chunk: the copied chunk); pik_00 14.5 K and 66.0 K.
+
+**Reading.**
+- No single stage holds the core-2 time: the per-draw chain (ens + vsh + route + rows + emit) is 9.7 ms in gor_01 for 734
+  draws, about 13 us per draw; the chunk draw 5 us per batch. Every stage is already memoized (class interning, `s_urow` row
+  dedup, group and record hints, nmapfast row masks); a cut of one stage gives at most 1-3 ms.
+- The cost is in state changes, not in draws: `ens0` and `vsh0` (no change) cost under 0.1 us each. A build (`ens`) costs
+  6.7 us (gor_01), 6.2 (pik_00), 20 us (battle); a uniform rebuild 2.8-3.5 us.
+- So the largest cut is the one that skips the state-change chain for a repeated transition: **prebuilt words per nmap
+  part** (CORESPLIT S8 plan item 1): for a native part, the words of w_begin (ens + vsh + route + rows) plus the chunk are
+  the same every frame while the part's inputs (class record ids, uniform block id parts, matrix, cull, chunk id) are the
+  same. Bound from this profile: the native parts' share of ens + vsh + rows + route + chunk + ncls/nctx (gor_01 229 parts,
+  pik_00 313): est. 3-5 ms of 16.5. Not built (the words depend on the back end's "what the GPU holds" state `s_om`,
+  `s_vg`; the cache key must include it, or the block must start from a known state).
+- Second: **class records for every draw** (the nmap GxClsRec install for list hits and immediate draws): `ens` 1.1-2.3 ms.
+- `gxcall` (built, PENDING-CONSOLE probe) would cut most of `chunk` (the copy of 42-66 K words per frame).
+
+**Cut 1: `gxsplitpub=N` (TEMPORARY, default 0).** gxback stores its read index every N events, at the end of each run of
+events, and at once while the game waits for a position (before: a sequentially consistent store after every event). Word
+output is unchanged by construction (only the hand-off moves).
+
+| Scene | dec B+gxsplit=1 | dec + gxsplitpub=64 | core-0 busy before / after |
+|---|---|---|---|
+| gor_01 | 17.5 | 17.3 | 20.3 / 20.2 |
+| pik_00 | 16.5 | 16.5 | 21.7 / 21.7 |
+| walk | 18.9 | 18.9 | 21.2 / 21.2 |
+| battle (windows 121-241: battle intro) | 15.2 | 15.6 | 17.6 / 18.0 |
+
+(LTO non-retail, `gx_perf_ab --repeat 2`, direct boot defaults, `gxthreadstats=60` only.) No gain in Azahar (within noise
+0.3 ms): Azahar does not model the barrier pair of a store. The console decides (step `SP` with gxsplitpub=0 / 64).
+
+**Gates (dev build of the final code, Azahar):**
+- determ B+gxsplit=1 against B+gxsplit=1+gxsplitpub=64: gor_01 6/6, pik_00 6/6, battle 6/6 (shots 185-190), walk 6/6
+  (shots 300-305) identical.
+- determ B+gxsplit=1 against B+gxsplit=1+gxbprof=60: gor_01 6/6 identical (the profile changes no word).
+- `gxsplit=3` mismatches 0: gor_01 (125346 checks), pik_00 (109806), battle (68391), to frame 700.
+- GameCube build: no `src/` change.
+
+**Not done:** the prebuilt per-part words, class records for all draws, row dedup beyond `s_urow`, batching of equal-state
+parts. Core 2 stays at 16.5-19 ms in the field (Azahar); the target of under 16.7 ms is not reached by this branch.

@@ -38,14 +38,13 @@ python3 tools/port3ds/console_session/session.py run --resume --out build/consol
 python3 tools/port3ds/console_session/collect.py build/console-session/<folder>       # redo the report from a folder
 ```
 
-**Hazard steps.** `gxthread=2 gxpipeline=1` (config C3) hangs the console GPU (gor_01 frame 856, pik_00 frame 835;
-docs/PORT_3DS_SWITCHES.md). No default step uses it. The steps that need the GX ring (`G9a`, `G9b`) carry
-`"hazard": true` and run only with `--with-hazard`; `session.py` refuses a manifest step with `gxthread=2` that has no
-such flag.
+**No hazard steps.** `gxthread=2 gxpipeline=1` (config C3) hung the console GPU (gor_01 frame 856, pik_00 frame 835).
+The record path was deleted on 2026-12-01 (batch R2, docs/PORT_3DS_SWITCHES.md): no config, step or session flag for it
+remains (`G9a`, `G9b` and `--with-hazard` went too).
 
 ### Smoke list (short unattended run)
 
-`tools/port3ds/console_session/smoke.json`, about 25-30 min: `S0` pushes the release CIA; `SM` runs D, P (`pacing=1`),
+`tools/port3ds/console_session/smoke.json`, about 25-30 min: `S0` pushes the release CIA; `SM` runs D, K,
 gpuplace (`gpuplace=1`) and efb608 in gor_01 and battle, each to game frame 1201 (windows end at 1081, 1141, 1201) with
 `vramstats=60`; `HR` is the GPU-hang repro: pik_00 with config D five times to frame 1201, no retry. A hang line
 (`GPU hang`, `fence wait for seq`) or a crash fails the run; the `gpuhang/` files are fetched. The report
@@ -77,7 +76,7 @@ The session folder is `build/console-session/<time>/`: `session.log`, `steps.jso
 | D3 texdt | `D3v1..4` `D3e0` `D3e1` | verify in four scenes, load-cost pair | no `BAD n>0`, no `verify MISMATCH` |
 | D4 heap | `D4a` `D4b` | pik_00 with `heaplog` | no crash; the `heap` lines are quoted in the report |
 | D5 retail | `R1..R3d` | cells 1-3 for four scenes, then the release CIA is pushed back (`Z1`) | `bench 721-841:` line |
-| G QTM | `G0` `G4` `G8` `G9a` `G9b` `G10` | baseline pairs; `G8` runs only when `ib_qtm` is OK in the fetched probe table, `G10` only when `cb_qtm` is OK; `G9a` `G9b` (the GX ring, `gxthread=2`) only with `--with-hazard` | gates read `fetched/gpuprobe.txt` |
+| G QTM | `G0` `G4` `G8` `G10` | baseline pairs; `G8` runs only when `ib_qtm` is OK in the fetched probe table, `G10` only when `cb_qtm` is OK | gates read `fetched/gpuprobe.txt` |
 | E1 updater | `E1a` `E1b` | bad-CRC refusal, normal push | refusal text, `updated from` in the log |
 | E2 deterministic CIA | `E2` `E2b` `E2c` | three pushes, only if `build/ttyd_det_a.cia` exists | boots each time |
 | E3 supervisor H1-H4c | `H1` `H2` `H2p` `H4` `H4l` `H3` `H3p` `H4b` `H4bl` `H4c` | status, ping on a hang and on the crash screen, terminate, launch, the watchdog relaunch, supervisor push | `heartbeat=N`, `pm=0`, frame 61 of the next game |
@@ -135,8 +134,8 @@ tools/port3ds/build.sh libs/ctr-devkit/supervisor   # build/3ds/supervisor/ctrdk
 ```
 
 - Dev builds have LTO and `-O3` off: they are for the probe, calib, the hang tests and the updater/supervisor checks. **All timing (baseline, A/B, heap, retail) is taken with the release CIA.**
-- The A/B configs are built into `tools/port3ds/hw_baseline.py` (`--configs list` prints the switches of each; names are case-insensitive; no edit needed): `D`, `K`, `I`, `g1`, `kg1`, `parD`, `allD`, `old`, `noqtm`, `recheap`, `vramtex`, `gpustore`, `gpuclean`, `gpuplace`, `gpuplacek`, `gpuall`, `efb608`, `P`, `KP`, the group configs `front0`, `vsh0`, `gxvsh0`, `trust0`, `copy0`, `gxcache0`, `fence0`, `lean1`, `sync1` (docs/PORT_3DS_SWITCHES.md), and the hazard `C3`. The old names `default`, `gxdirty`, `gxdirect` are aliases of `D`; `gpucore1`, `par`, `all` are aliases of `g1`, `parD`, `allD` (a note is printed).
-- Config meaning: every config is D plus its switches. **D** = the defaults (`gxdirty gxdirect gximmdirect gxsdl gxrecfuse gxreclgroup texasync texfast` on, `dlspread=0`, `tex16=0` exact textures; `gxthread=0`). **K** = D + `gxone=1 gxchunk=1`. **I** = K + `gximmfl=1`. **g1** = D + `gpucore=1`; **kg1** = K + `gpucore=1`; **parD** = D + `jobw1=1 mapnameidx=1 mapdispjob=1`; **allD** = g1 + parD; **old** = the explicit switch set from before the default flip (D2). **C3** = D + `gxthread=2 gxpipeline=1`: **HAZARD, it hangs the console GPU** (gor_01 frame 856, pik_00 frame 835; owner-questions 15: do not flip `gxthread=2`). C3 is in no default list, `hw_baseline.py` prints a warning when it is named, and it is only for a hang repro.
+- The A/B configs are built into `tools/port3ds/hw_baseline.py` (`--configs list` prints the switches of each; names are case-insensitive; no edit needed): `D`, `K`, `I`, `g1`, `kg1`, `parD`, `allD`, `old`, `noqtm`, `recheap`, `vramtex`, `gpustore`, `gpuclean`, `gpuplace`, `gpuplacek`, `gpuall`, `efb608`, `P`, `KP`, the group configs `front0`, `vsh0`, `gxvsh0`, `trust0`, `copy0`, `gxcache0`, `fence0`, `lean1`, `sync1` (docs/PORT_3DS_SWITCHES.md). The old names `default`, `gxdirty`, `gxdirect` are aliases of `D`; `gpucore1`, `par`, `all` are aliases of `g1`, `parD`, `allD` (a note is printed).
+- Config meaning: every config is D plus its switches. **D** = the defaults (`gxdirty gxdirect gximmdirect gxsdl texasync texfast` on, `dlspread=0`, `tex16=0` exact textures). **K** = D + `gxone=1 gxchunk=1`. **I** = K + `gximmfl=1`. **g1** = D + `gpucore=1`; **kg1** = K + `gpucore=1`; **parD** = D + `jobw1=1 mapnameidx=1 mapdispjob=1`; **allD** = g1 + parD; **old** = the explicit switch set from before the default flip (D2). (C3, D + `gxthread=2 gxpipeline=1`, hung the console GPU; deleted with the record path, 2026-12-01.)
 - Also on the PC before the session: `tools/port3ds/hw_baseline.py --dry-run` to see the exact commands, and `$D --help` for flags.
 - Check on the console once: `sdmc:/3ds/ttyd/game.iso`, `sdmc:/3ds/dspfirm.cdc`.
 
@@ -426,7 +425,7 @@ Skip every row whose probe failed. The method and test numbers are PORT_3DS_QTM.
 | 5, 6 textures in VRAM | `vramtex=1 vramstats=60`; then `vramtexreserve=256`, `vramtexmax=512` | - | render, the `vramstats` line (bound KB from VRAM against linear, pressure 0), picture |
 | 7 copy targets under the tier | `vramtex=1 fx=indirect` and the START menu in gor_01 | - | no `gpu: no VRAM` line after the first; `target pressure` count |
 | 8 index arenas in QTM | `qtmgpu place=log:heap,gx_state:heap,audio_state:heap,gx_index:qtm` | `ib_qtm` OK | the picture first (`shots=300 shotmax=2`), then busy and render |
-| 9 the GX ring in QTM (**HAZARD**: `gxthread=2` hangs the console GPU; manifest `G9a` `G9b` run only with `--with-hazard`) | `gxthread=2 gxpipeline=1 gxthreadkb=256`, against the same with `place=gx_ring:qtm` | - (CPU only) | busy, translator |
+| 9 the GX ring in QTM | (deleted with the record path, batch R2, 2026-12-01) | - | - |
 | native frame list | `gxone=1 gxchunk=1 qtmgpu place=gx_frame_list:qtm` against `K` | `cb_qtm` OK (GSP's address check of a QTM list) | picture, hang lines, busy |
 | native chunks/immediate ring | placements of PORT_3DS_GX_NATIVE.md section 4b rows 1-3 (frame list, immediate ring, class blocks) | `cb_qtm`, `vb_qtm` | as above; priority rows 1-2 |
 

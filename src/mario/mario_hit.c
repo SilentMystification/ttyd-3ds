@@ -341,6 +341,10 @@ HitEntry* marioHitCheck(f32* ox, f32* oy, f32* oz, f32* dist, f32* nx, f32* ny, 
     f32 d;
     HitEntry* hit;
     d = *dist;
+#ifdef TARGET_PORT
+    outPos = zv0; // port-only: on a miss the original copies these unset out (callers do not use them then)
+    outNrm = zv0;
+#endif
     pos.x = x;
     pos.y = y;
     pos.z = z;

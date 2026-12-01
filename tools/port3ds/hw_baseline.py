@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Hardware baseline for the 60 fps work (docs/PORT_3DS_60FPS.md, Step 2): the ten scenes of
 PORT_3DS_GX_PERF.md under today's defaults (config D) or the A/B configs of the console runbook, in one owner session.
-Config C3 (gxthread=2 gxpipeline=1) hangs the console GPU: it is never a default and prints a warning.
 
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py --dry-run          # print the commands only
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py                    # the full run (30 runs)
@@ -20,7 +19,7 @@ devupdate switch (docs/PORT_3DS_60FPS.md Step 2 has the exact order). For each s
      busy ms, render ms (render minus its vblank wait) per window, then the mean of the windows.
 
 Windows end at frames 61, 121, ... (every 60). A scene with a `map=` switch warps at a game frame that is NOT
-fixed: about 595 in Azahar, 770-802 on the console (builds #745, #790). The windows that count are therefore
+fixed: about 140-250 in Azahar since the direct boot (595 before it), 770-802 on the console before it (builds #745, #790). The windows that count are therefore
 the first three that START at least --after-warp frames (default 180) after the frame in the log line
 `warp: <map> (switch) at game frame N`. (Until 2026-11-30 the windows were the fixed frames 781/841/901: on
 the console those were the boot screens before the warp, about 31 draws a frame, and every console number
@@ -43,28 +42,27 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-from gx_perf_ab import LINE, RENDER, SCENES, TEN  # noqa: E402  (the scene switches and the log formats, one copy)
+from gx_perf_ab import LINE, RENDER, SCENES, SPLIT, TEN  # noqa: E402  (the scene switches and the log formats, one copy)
 
 DEVUPDATE = ROOT / "libs/ctr-devkit/devupdate/devupdate.py"
 RUN_HW = HERE / "run_hw.py"
 HW_LAST = ROOT / "build/hw-last/log.txt"  # run_hw.py always writes here
 OUT = ROOT / "build/hw-baseline"
-C3 = "gxthread=2 gxpipeline=1"
 PAR = "jobw1=1 mapnameidx=1 mapdispjob=1"
 # The A/B configurations of docs/PORT_3DS_CONSOLE_RUNBOOK.md (step D) and docs/PORT_3DS_SWITCHES.md. D is today's
-# defaults: the switches that were once explicit (gxdirty, gxdirect, gximmdirect, gxsdl, gxrecfuse, gxreclgroup, texasync,
-# texfast) are default on; "old" turns those still read off again (gxdirty, gximmdirect and gxsdl have no off
-# path since batch R1; dlspread is 0 by default, so "old" leaves it alone). Every
+# defaults: the switches that were once explicit (gxdirty, gxdirect, gximmdirect, gxsdl, texasync, texfast) are default
+# on; "old" turns those still read off again (gxdirty, gximmdirect and gxsdl have no off path since batch R1;
+# gxrecfuse and gxreclgroup went with the record path, batch R2; dlspread is 0 by default, so "old" leaves it alone). Every
 # config is D plus its switches. Names are case-insensitive on the command line.
 CONFIGS = {
-    "D": "",                                   # the defaults (gxthread=0)
+    "D": "",                                   # the defaults
     "K": "gxone=1 gxchunk=1",                  # D + one GX_ProcessCommandList per run
     "I": "gxone=1 gxchunk=1 gximmfl=1",        # K + index arena physical base once per record
     "g1": "gpucore=1",                         # D + render thread on core 1
     "kg1": "gxone=1 gxchunk=1 gpucore=1",      # K + render thread on core 1
     "parD": PAR,                               # D + job worker 1, map name index, mapDisp job
     "allD": f"gpucore=1 {PAR}",                # g1 + parD
-    "old": "gxdirect=0 gxrecfuse=0 gxreclgroup=0 texasync=0 texfast=0 tex16=1",
+    "old": "gxdirect=0 texasync=0 texfast=0 tex16=1",
     "noqtm": "noqtm",                          # QTM question 2 (PORT_3DS_QTM.md section 9)
     "recheap": "place=gx_record:heap",         # QTM question 3
     "vramtex": "vramtex=1 vramstats=60",       # QTM tests 5-7
@@ -74,9 +72,6 @@ CONFIGS = {
     "gpuplacek": "gxone=1 gxchunk=1 gpuplace=1",  # gpuplace on K: the frame list in QTM too
     "gpuall": "gpuclean=1 gpuplace=1 vramtex=1 vramstats=60",  # gpuplace merge: everything
     "efb608": "efb608",                        # 608-row EFB target (VRAM free, render; a few pixels differ)
-    # pacing A/B (docs/PORT_3DS_SWITCHES.md, switch pacing): P against D, KP against K
-    "P": "pacing=1",
-    "KP": "gxone=1 gxchunk=1 pacing=1",
     # gxsubmit A/B (docs/PORT_3DS_SWITCHES.md, switch gxsubmit): KS against K, IS against I
     "KS": "gxone=1 gxchunk=1 gxsubmit=1",
     "IS": "gxone=1 gxchunk=1 gximmfl=1 gxsubmit=1",
@@ -90,9 +85,6 @@ CONFIGS = {
     "fence0": "gpufence=0",
     "lean1": "gxstatever=1 gxstatededup=1",
     "sync1": "gpusyncall=1",
-    # HAZARD: gxthread=2 gxpipeline=1 hangs the GPU on the console (gor_01 frame 856, pik_00 frame 835; owner: do not
-    # flip gxthread=2). Kept only to reproduce that hang: never in a default list or in a manifest step without "hazard".
-    "C3": C3,
 }
 # efbpack A/B (docs/PORT_3DS_SWITCHES.md, switch efbpack): E1/E2 against D; EV2 (the freed VRAM used) against
 # gpuall-like VT (the same textures tier on the unpacked EFB)
@@ -101,24 +93,27 @@ CONFIGS["E2"] = "efbpack=2"
 CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
 CONFIGS["vshk120"] = "gxvshk=120"  # item 1.3: the stream hysteresis 90 frames later
 CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
+# core split S6 (docs/PORT_3DS_CORESPLIT.md, switch gxsplit): SP against B. B is the best native config (the "best" of
+# console_session/next.json); SP moves the GX words side to the gxback thread on core 2 (the split line: core-2 ms)
+CONFIGS["B"] = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
+CONFIGS["SP"] = CONFIGS["B"] + " gxsplit=1"
 # Resolution modes (Options "Resolution", switch resmode; docs/PORT_3DS_SWITCHES.md): R0 GC Native 608x480 (= D),
 # R1 GC Wide 800x480, R2 3DS Native 304x240, R3 3DS Wide 400x240; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit;
 # docs/PORT_3DS_60FPS_PATH.md, "B"). Every other config runs resmode=0 (run_switches).
 for _r in range(4):
     CONFIGS[f"R{_r}"] = f"resmode={_r}"
-_B = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
+_B = CONFIGS["B"]
 for _r in range(4):
     CONFIGS[f"BR{_r}"] = _B + f" resmode={_r}"
-HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
-# The old C3-based names. They now mean the D-based configs; the old meaning (on C3) hangs the console.
+# The old C3-based names (C3 was gxthread=2 gxpipeline=1, deleted with batch R2). They now mean the D-based configs.
 RENAMED = {"gpucore1": "g1", "par": "parD", "all": "allD"}
 ALIASES.update(RENAMED)
 
 
 def resolve(names):
     """Config names (any case, aliases, renamed) -> (canonical names, unknown names). Prints a note for a renamed
-    name and a warning for a hazardous config on stderr."""
+    name on stderr."""
     by_lower = {k.lower(): k for k in CONFIGS}
     by_lower.update({k.lower(): v for k, v in ALIASES.items()})
     out, bad = [], []
@@ -128,11 +123,8 @@ def resolve(names):
             bad.append(raw)
             continue
         if raw.lower() in RENAMED:
-            print(f"hw_baseline: note: '{raw}' is now '{c}' ({CONFIGS[c]}): the C3-based form hung the console",
+            print(f"hw_baseline: note: '{raw}' is now '{c}' ({CONFIGS[c]}): the C3-based form was deleted",
                   file=sys.stderr)
-        if c in HAZARD:
-            print(f"hw_baseline: WARNING: config {c} ({CONFIGS[c]}) is HAZARDOUS: it hangs the GPU on the console "
-                  "(docs/PORT_3DS_SWITCHES.md). Use it only to reproduce that hang.", file=sys.stderr)
         out.append(c)
     return out, bad
 
@@ -183,7 +175,7 @@ def commands(args, scene, cfg, run_id, last_frame):
 PACE = re.compile(r"pace \d+: 60 vblanks: shown (\d+) repeats (\d+) dropped (\d+) \| game frames (\d+) \| "
                   r"frame end to screen avg (\d+) max (\d+) us(?:.*? \| gpu avg (\d+) us)?"
                   r"(?: \| wake g (\d+)/(\d+)/(\d+) r (\d+)/(\d+)/(\d+))?")
-# the end of the gxthread frame line (plat/gpu.c submit waits, gx_rec_frame): per frame averages in us
+# the end of the gxthread frame line (plat/gpu.c submit waits, gx_frame_copydisp): per frame averages in us
 WORK = re.compile(r"\| work (\d+) wait render (\d+) wait gpu (\d+) gpu (\d+)\s*$")
 
 
@@ -219,13 +211,19 @@ def parse(text, run_id, first, count, after_warp=None):
             pace = []
         if not m or int(m.group(2)) < first:
             continue
-        v = [int(x) for x in m.groups()[2:]]  # frame busy fences idle translator copydisp render
-        render = v[6]
+        v = [int(x) for x in m.groups()[2:]]  # frame busy fences idle render
+        render = v[4]
+        split = None
         for nxt in lines[i + 1:i + 3]:
             rm = RENDER.search(nxt)
             if rm:
                 render = int(rm.group(1)) - int(rm.group(2))  # minus the vblank wait
+            sm = SPLIT.search(nxt)
+            if sm:
+                split = sm  # gxsplit=1: the decode thread's busy time on core 2, the game thread's sleeps
         row = {"end": int(m.group(2)), "frame": v[0] / 1000.0, "busy": v[1] / 1000.0, "render": render / 1000.0}
+        if split is not None:
+            row.update(dec=int(split.group(2)) / 1000.0, swait=int(split.group(3)) / 1000.0)
         if warp is not None:
             row["warp"] = warp
         if pace:
@@ -296,12 +294,13 @@ def run_one(args, scene, cfg, last_frame, first):
 def table(results, configs, scenes):
     out = ["| scene | config | frame ms | core-0 busy ms | work ms | wait ms | gpu ms | render ms | frame min-max | windows | "
            "shown/60 vb | repeats | dropped | latency ms (max) | pace gpu ms | game wake ms (max) | game late >1 ms/60 | "
-           "render wake ms (max) | render late >1 ms/60 |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "render wake ms (max) | render late >1 ms/60 | split core-2 ms (game wait) |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for scene in scenes:
         for cfg in configs:
             res = results.get(f"{scene}/{cfg}")
             if not res or not res.get("rows"):
-                out.append(f"| {scene} | {cfg} | - | - | - | - | - | - | - | {res['note'] if res else 'not run'} | | | | | | | | |")
+                out.append(f"| {scene} | {cfg} | - | - | - | - | - | - | - | {res['note'] if res else 'not run'} | | | | | | | | | |")
                 continue
             rows = res["rows"]
             fr = [r["frame"] for r in rows]
@@ -316,8 +315,10 @@ def table(results, configs, scenes):
                      if wk else " | - | - | - | -")
             wr = [r for r in rows if "work" in r]
             new = " | ".join(f"{mean(wr, k):.1f}" for k in ("work", "wait", "gpu")) if wr else "- | - | -"
+            sp = [r for r in rows if "dec" in r]
+            spl = f"{mean(sp, 'dec'):.1f} ({mean(sp, 'swait'):.1f})" if sp else "-"
             out.append(f"| {scene} | {cfg} | {mean(rows, 'frame'):.1f} | {mean(rows, 'busy'):.1f} | {new} | "
-                       f"{mean(rows, 'render'):.1f} | {min(fr):.1f}-{max(fr):.1f} | {len(rows)} | {pace} |")
+                       f"{mean(rows, 'render'):.1f} | {min(fr):.1f}-{max(fr):.1f} | {len(rows)} | {pace} | {spl} |")
     return "\n".join(out)
 
 
@@ -342,7 +343,7 @@ def main():
     args = ap.parse_args()
     if args.configs == "list":
         for name, sw in CONFIGS.items():
-            print(f"{name:9} {sw or '(defaults)'}" + ("   [HAZARD: hangs the console GPU]" if name in HAZARD else ""))
+            print(f"{name:9} {sw or '(defaults)'}")
         print("aliases:  " + ", ".join(f"{k}={v}" for k, v in ALIASES.items()))
         return 0
     scenes = args.scenes.split(",")

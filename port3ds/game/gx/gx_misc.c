@@ -66,22 +66,39 @@ _Static_assert(sizeof(PortFifo) <= sizeof(GXFifoObj), "PortFifo must fit GXFifoO
 static GXFifoObj s_fifo;
 static int s_ready;
 
+/* gxsplit: words-side steps the game side asks for (sync calls, gx_split.c) */
+static u32 w_frame_begin(const u32* a) {
+    (void)a;
+    plat_gpu_frame_begin();
+    gx_draw_frame_begin();
+    return 0;
+}
+
+static u32 w_gpu_sync(const u32* a) {
+    (void)a;
+    plat_gpu_sync();
+    return 0;
+}
+
+static u32 w_peek(const u32* a) { return plat_gpu_peek_argb((u16)a[0], (u16)a[1]); }
+
 GXFifoObj* GXInit(void* base, u32 size) {
     GXInitFifoBase(&s_fifo, base, size);
     if (!s_ready) {
         s_ready = 1;
         gx_tex_init();
         plat_gpu_init();
-        gx_rec_init();
+        gx_frame_init();
     }
-    /* the state is set up directly, with any translator idle; the shadow starts from it */
-    gx_rec_excl_begin(GXF_READBACK);
+    gx_split_fence(GXF_READBACK); /* gxsplit=1: the words side idle (a GXInit after the first) */
     gx_state_init(PLAT_GPU_EFB_MAX_W, PLAT_GPU_EFB_MAX_H); /* the GameCube EFB's physical size */
-    plat_gpu_frame_begin();
-    gx_draw_frame_begin();
-    memcpy(&gx_game, &gx, sizeof(gx));
-    gx_vdesc_ver[1]++;
-    gx_rec_excl_end();
+    if (gx_split_mode != 0) {
+        /* gxsplit: the words side's frame start runs where every other words-side step runs (its thread) */
+        gx_split_sync(w_frame_begin, NULL, 0, 0);
+    } else {
+        plat_gpu_frame_begin();
+        gx_draw_frame_begin();
+    }
     PLOG_I("GXInit: FIFO %p (%lu bytes)", base, (unsigned long)size);
     return &s_fifo;
 }
@@ -140,25 +157,17 @@ void GXSetDrawSync(u16 token) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
     gx_pipe_reset();
-    if (gx_rec_on()) {
-        const u32 w = token;
-        gx_rec_call(REC_SetDrawSync, &w, 1);
-        return;
-    }
     gx.draw_sync_token = token;
 }
 
 /* The token is reached once the front end has taken the commands before it;
- * the GPU work behind it is finished by GXDrawDone. With a translator, that
- * is once it has translated them: the read is a fence (the game waits on the
- * token before it reuses memory the GPU may read, as smartGarbage does). */
+ * the GPU work behind it is finished by GXDrawDone. With gxsplit=1, that is
+ * once the words side has decoded them: the read is a fence (the game waits on
+ * the token before it reuses memory the GPU may read, as smartGarbage does). */
 u16 GXReadDrawSync(void) {
     GX_OWN_EV(GOE_FENCE); /* switch gxown */
-    if (gx_rec_on()) {
-        gx_rec_fence(GXF_SYNC);
-        return gx_game.draw_sync_token;
-    }
-    gx_rec_sync_mark();
+    gx_split_fence(GXF_SYNC); /* gxsplit=1: the token is reached once the words side took everything before it */
+    gx_frame_sync_mark();
     return gx.draw_sync_token;
 }
 
@@ -168,14 +177,14 @@ void GXDrawDone(void) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
     gx_pipe_reset();
-    if (gx_rec_on()) {
-        gx_rec_call(REC_DrawDone, NULL, 0); /* the translator waits for the GPU */
-        gx_rec_fence(GXF_DRAWDONE);
-        return;
-    }
     u64 t0 = GX_PERF_T();
     gx_batch_flush();
-    plat_gpu_sync();
+    if (gx_split_mode != 0) {
+        gx_split_fence(GXF_DRAWDONE); /* gxsplit=1: the words side catches up (counted as a fence) */
+        gx_split_sync(w_gpu_sync, NULL, 0, GXS_NOSTATE); /* the GPU wait on the words side; the game waits for it */
+    } else {
+        plat_gpu_sync();
+    }
     if (gx_perf_on > 0) {
         gx_perf.t_sync += plat_ticks() - t0;
     }
@@ -194,9 +203,9 @@ void GXPixModeSync(void) {
 void GXClearBoundingBox(void) {
     GX_OWN_EV(GOE_BBOX); /* switch gxown */
     GX_CLOSE_PRIMITIVE();
-    if (gx_rec_on()) {
-        gx_rec_call(REC_ClearBoundingBox, NULL, 0);
-        return;
+    if (gx_split_thr_game()) {
+        gx_batch_flush();            /* the draws before the clear do not count for the box */
+        gx_split_fence(GXF_READBACK); /* the box and its flags are the words side's while events are pending */
     }
     gx_bbox_clear();
 }
@@ -204,11 +213,11 @@ void GXClearBoundingBox(void) {
 void GXReadBoundingBox(u16* left, u16* top, u16* right, u16* bottom) {
     GX_OWN_EV(GOE_BBOX); /* switch gxown */
     GX_CLOSE_PRIMITIVE();
-    if (gx_rec_on()) {
-        gx_rec_fence(GXF_READBACK); /* the box is the translator's, complete once it caught up */
+    if (gx_split_thr_game()) {
+        gx_split_fence(GXF_READBACK); /* the box is complete once the words side caught up */
     }
     u16 b[4];
-    gx_bbox_read(b); /* the translator is idle here (fenced, or this thread translates) */
+    gx_bbox_read(b);
     *left = b[0];
     *top = b[1];
     *right = b[2];
@@ -221,14 +230,12 @@ void GXPeekARGB(u16 x, u16 y, u32* color) {
     GX_OWN_EV(GOE_FENCE); /* switch gxown */
     GX_CLOSE_PRIMITIVE();
     gx_pipe_reset();
-    if (gx_rec_on()) {
-        gx_rec_excl_begin(GXF_READBACK); /* the back end's record is the translator's */
-        gx_batch_flush();
-        *color = plat_gpu_peek_argb(x, y);
-        gx_rec_excl_end();
+    gx_batch_flush();
+    if (gx_split_mode != 0) {
+        const u32 a[2] = {x, y};
+        *color = gx_split_sync(w_peek, a, 2, GXS_NOSTATE); /* the back end's record is the words side's */
         return;
     }
-    gx_batch_flush();
     *color = plat_gpu_peek_argb(x, y);
 }
 
@@ -258,14 +265,9 @@ void GXProject(f32 x, f32 y, f32 z, const f32 mtx[3][4], const f32* pm, const f3
 /* ---- Copies ---- */
 
 #define F2U(x) (((union { f32 f; u32 u; }){.f = (x)}).u)
-/* Recorded for a translator (gx_rec.c): the call by value, then return. */
+/* gxstatededup: a call whose words `gx` holds already returns. */
 #define RECM(id, ...)                                              \
     do {                                                           \
-        if (gx_rec_on()) {                                         \
-            const u32 w_[] = {__VA_ARGS__};                        \
-            gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0])); \
-            return;                                                \
-        }                                                          \
         if (gx_opt_statededup) {                                   \
             const u32 dw_[] = {__VA_ARGS__};                       \
             if (gx_dd_apply_same(REC_##id, dw_, sizeof(dw_) / sizeof(dw_[0]))) { \
@@ -307,12 +309,6 @@ void GXSetDispCopyDst(u16 wd, u16 ht) {
 }
 
 u32 GXSetDispCopyYScale(f32 vscale) {
-    if (gx_rec_on()) {
-        const u32 w = F2U(vscale);
-        gx_rec_call(REC_SetDispCopyYScale, &w, 1);
-        gx_rec_getter(GXG_COPYSRC);
-        return (u32)(gx_game.copy_src[3] * vscale);
-    }
     gx.disp_yscale = vscale;
     return (u32)(gx.copy_src[3] * vscale);
 }
@@ -427,17 +423,7 @@ void GXCopyDisp(void* dest, GXBool clear) {
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
-    if (gx_rec_on()) {
-        gx_pipe_reset();
-        gx_rec_frame();
-        const u32 w[3] = {(u32)dest, clear, (u32)__builtin_return_address(0)};
-        gx_rec_call(REC_CopyDisp, w, 3);
-        if (__builtin_expect(gx_own_on, 0)) {
-            gx_own_frame();
-        }
-        return;
-    }
-    gx_rec_frame();
+    gx_frame_copydisp();
     gx_copy_disp(dest, clear, __builtin_return_address(0));
     if (__builtin_expect(gx_own_on, 0)) {
         gx_own_frame(); /* switch gxown: the frame's counts */
@@ -445,7 +431,7 @@ void GXCopyDisp(void* dest, GXBool clear) {
 }
 
 void gx_copy_disp(void* dest, GXBool clear, const void* caller) {
-    if (gx_stat_draws == 0) {
+    if (gx_stat_draws == 0 && !gx_split_thr) { /* (gxsplit=1: the words side's counter, not read here) */
         /* a frame shown with nothing drawn since the last one: logged once per caller */
         static void* seen[8];
         void* ra = (void*)caller;
@@ -486,7 +472,7 @@ void gx_copy_disp_w(GXBool clear, const void* caller) {
         plat_gpu_clear(0, 0, GXW.efb_w, GXW.efb_h, GXW.pixel_fmt == GX_PF_RGB8_Z24 ? (rgba | 0xFF000000u) : rgba,
                        GXW.copy_clear_z, 1, 1);
     }
-    if (gx_perf_on > 0 && !gx_rec_mode) {
+    if (gx_perf_on > 0) {
         gx_perf_drawdone_end = plat_ticks(); /* the frame's end: the gap to the next frame's start is the retrace wait */
     }
 }

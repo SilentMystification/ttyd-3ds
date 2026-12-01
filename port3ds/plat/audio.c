@@ -34,6 +34,7 @@ static int16_t* s_samples;
 static int16_t* s_scratch; /* null output: where the samples go */
 static LightEvent s_frame_event;
 static Thread s_thread;
+static volatile int s_audio_stop; /* ndsp_shutdown: the NDSP thread returns at its next wake */
 static volatile int s_output;
 static volatile uint32_t s_frames, s_underruns;
 
@@ -207,6 +208,7 @@ typedef struct CacheEntry {
     uint16_t loop_ps;
     int16_t loop_yn1, loop_yn2;
     uint16_t users;        /* channels playing it, and start events queued */
+    uint32_t free_wake;    /* last user left: the copy may be freed at this wake (the DSP may still read it) */
     uint32_t last_use;     /* LRU */
     uint32_t want_end, want_loop; /* the request's end and loop start (part of the identity) */
     uint32_t vgen;         /* aramgen: the write sequence when the copy was last known equal to ARAM */
@@ -275,6 +277,7 @@ static VoiceEvent s_ev[VOICE_EVENTS];
 static uint32_t s_ev_head, s_ev_tail; /* produced and consumed on the audio thread */
 static VoiceChannel s_vch[VOICE_CHANNELS + 1];
 static CacheEntry s_cache[CACHE_ENTRIES];
+static uint32_t s_wake; /* DSP frames seen by the audio thread */
 static uint32_t s_cache_bytes, s_cache_budget, s_cache_clock;
 static uint32_t s_wbuf_pos[WAVEBUFS]; /* output frame of each channel-0 buffer's first sample */
 static uint32_t s_play_pos;
@@ -516,6 +519,11 @@ static int realign_loop(CacheEntry* e, const uint16_t* coefs) {
     return 1;
 }
 
+/* No user, and 4 wakes since the last one left (as the streams: the DSP reads the copy for a frame or two). */
+static int cache_idle(const CacheEntry* e) {
+    return e->users == 0 && (int32_t)(__atomic_load_n(&s_wake, __ATOMIC_RELAXED) - e->free_wake) >= 0;
+}
+
 static void cache_free(CacheEntry* e) {
     if (e->lin != NULL) {
         linearFree(e->lin);
@@ -563,7 +571,7 @@ static int cache_get(const PlatVoiceSample* smp) {
                 e->last_use = s_cache_clock;
                 return i;
             }
-            if (e->users == 0) {
+            if (cache_idle(e)) {
                 cache_free(e); /* stale: the game loaded something else there */
                 if (free_slot < 0) {
                     free_slot = i;
@@ -577,7 +585,7 @@ static int cache_get(const PlatVoiceSample* smp) {
     while (free_slot < 0 || s_cache_bytes + bytes > s_cache_budget) {
         int victim = -1;
         for (int i = 0; i < CACHE_ENTRIES; i++) {
-            if (s_cache[i].key != 0 && s_cache[i].users == 0 &&
+            if (s_cache[i].key != 0 && cache_idle(&s_cache[i]) &&
                 (victim < 0 || (int32_t)(s_cache[i].last_use - s_cache[victim].last_use) < 0)) {
                 victim = i;
             }
@@ -720,7 +728,6 @@ static StreamSlot s_str[STREAM_SLOTS];
 static StreamEvent s_sev[STREAM_EVENTS];
 static uint32_t s_sev_head, s_sev_tail;
 static uint16_t s_str_gen;
-static uint32_t s_wake; /* DSP frames seen by the audio thread */
 static Thread s_audio_thread_id;
 static struct {
     uint32_t starts, refills, refill_bytes, underruns, waits, dropped;
@@ -928,7 +935,9 @@ static void apply_mix(int ch, const PlatVoiceMix* m) {
 static void channel_release(int ch) {
     VoiceChannel* vc = &s_vch[ch];
     if (vc->cache >= 0) {
-        s_cache[vc->cache].users--;
+        CacheEntry* ce = &s_cache[vc->cache];
+        ce->users--;
+        ce->free_wake = s_wake + 4;
         vc->cache = -1;
     }
     stream_release(ch);
@@ -1142,6 +1151,9 @@ static void ndsp_thread(void* arg) {
     uint64_t prev_wake = svcGetSystemTick();
     for (;;) {
         LightEvent_Wait(&s_frame_event);
+        if (__atomic_load_n(&s_audio_stop, __ATOMIC_ACQUIRE)) {
+            return; /* ndsp_shutdown waits for this: no NDSP or DSP call from this thread after ndspExit */
+        }
         uint64_t t0 = svcGetSystemTick();
         if (t0 - prev_wake > (uint64_t)SYSCLOCK_ARM11 / 2) {
             PLOG_W("audio: ndsp thread woke after %lu ms (suspended? the DSP ran dry)",
@@ -1236,8 +1248,15 @@ static void null_thread(void* arg) {
     }
 }
 
-/* exit(): silence the channel and release the DSP for the HOME Menu. */
+/* exit(): silence the channel and release the DSP for the HOME Menu. Also the crash path's audio hook.
+ * The audio thread leaves first (at most 0.2 s; it is not joined from itself, when it is the thread that crashed):
+ * a thread that still filled and queued buffers made NDSP and DSP calls after ndspExit closed the service. */
 static void ndsp_shutdown(void) {
+    __atomic_store_n(&s_audio_stop, 1, __ATOMIC_RELEASE);
+    if (s_thread != NULL && threadGetCurrent() != s_thread) {
+        LightEvent_Signal(&s_frame_event);
+        threadJoin(s_thread, 200000000ULL);
+    }
     ndspSetCallback(NULL, NULL);
     for (int ch = 0; ch <= VOICE_CHANNELS; ch++) {
         ndspChnReset(ch);

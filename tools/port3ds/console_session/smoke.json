@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "The console smoke list for unattended runs (docs/PORT_3DS_CONSOLE_RUNBOOK.md, 'Smoke list'). Same format and driver as manifest.json: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/smoke.json. S0 installs the release CIA. SM: configs D, P (pacing=1), gpuplace and efb608 in gor_01 and battle, each to game frame 1201 (windows end at 1081, 1141, 1201), with vramstats=60; the logs keep the pace and VRAM lines. HR: the GPU-hang repro, pik_00 with config D five times to frame 1201, no retry (a hang is the result, not a reason to try again). No config with gxthread=2 (it hangs the console GPU). collect.py writes the 'Runs: hang lines, pace, VRAM' table of every run.",
+  "note": "The console smoke list for unattended runs (docs/PORT_3DS_CONSOLE_RUNBOOK.md, 'Smoke list'). Same format and driver as manifest.json: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/smoke.json. S0 installs the release CIA. SM: configs D, K, gpuplace and efb608 in gor_01 and battle, each to game frame 1201 (windows end at 1081, 1141, 1201), with vramstats=60; the logs keep the pace and VRAM lines. HR: the GPU-hang repro, pik_00 with config D five times to frame 1201, no retry (a hang is the result, not a reason to try again). collect.py writes the 'Runs: hang lines, pace, VRAM' table of every run.",
   "defaults": {"timeout_s": 300, "poll_s": 5, "log_poll_s": 10, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
                "fallback_settle_s": 15, "retries": 1, "tag": true, "fail_on": ["\\[CRASH\\]"]},
   "cias": {"dev": "build/3ds/game-dev/ttyd.cia", "release": "build/3ds/game/ttyd.cia"},
@@ -11,7 +11,7 @@
      "until": "switches", "timeout_s": 240, "expect": ["hwb=S0"], "retries": 2},
 
     {"id": "SM", "phase": "S", "title": "smoke: D, P, gpuplace, efb608 in gor_01 and battle to frame 1201",
-     "type": "baseline", "scenes": "gor_01,battle", "configs": ["D", "P", "gpuplace", "efb608"],
+     "type": "baseline", "scenes": "gor_01,battle", "configs": ["D", "K", "gpuplace", "efb608"],
      "settle": 1081, "windows": 3, "extra": "vramstats=60", "timeout_s": 300,
      "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq"], "collect_dirs": ["gpuhang"]},
 

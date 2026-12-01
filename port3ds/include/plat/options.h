@@ -62,6 +62,10 @@ typedef struct {
     /* Short page titles for the tab bar (40 columns with "Settings" and "Debug"), NULL-terminated like pages;
      * NULL: the page titles. */
     const char* const* tabs;
+    /* A second store for a group of keys (TTYD: the cheats): a key that starts with aux_prefix lives in the file
+     * aux_file (same format as options.txt), not in options.txt. Both NULL: one store. */
+    const char* aux_prefix;
+    const char* aux_file;
 } PlatOptMenu;
 
 /* The game registers its list once, early (before the first pad read).

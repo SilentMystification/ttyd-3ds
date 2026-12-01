@@ -19,8 +19,7 @@ GxState gx;
 /* bumped by every write to what the display-list cache's same_state compares (vertex description and formats,
  * arrays, current matrices): an entry that matched at this version still matches */
 u32 gx_vtx_version = 1;
-u64 gx_vdesc_ver[2] = {1, 1};
-#define VDESC_TOUCH(st) (gx_vdesc_ver[(st) == &gx_game]++)
+u64 gx_vdesc_ver = 1;
 
 /* ---- Recording ---- */
 
@@ -28,11 +27,8 @@ u64 gx_vdesc_ver[2] = {1, 1};
  * arguments are small enums and indices, so a recorded call is about as
  * long as the GameCube's register writes for it, and display lists the
  * game builds into fixed heaps (makeDisplayList's map lists) fit as there. */
-int gx_dl_has_ops; /* the display list being recorded holds a state call (gx_pipe.c, gxthread's dedup) */
-
 static void rec(u32 id, const u32* words, u32 n) {
     u8 head[3] = {GXDL_OP_PORT, (u8)id, (u8)n};
-    gx_dl_has_ops = 1;
     gx_dl_put(head, 3);
     for (u32 i = 0; i < n; i++) {
         u8 b[5];
@@ -49,12 +45,9 @@ static void rec(u32 id, const u32* words, u32 n) {
 #define U2F(x) (((union { u32 u; f32 f; }){.u = (x)}).f)
 /* Every setter starts with REC/REC0: a primitive still open (no GXEnd) is
  * drawn first, with the state it was given (see gx_end_open_primitive).
- * Inside a display list being recorded the call goes into the list; while
- * the game thread records for a translator (gx_rec.c) it goes into that
- * record. RECT: a call display lists do not hold (it applies at once while a
- * list is being recorded, as before), recorded only for the translator. gx_rec_fast.w (gx_internal.h) decides the
- * common cases in one load: nothing records, or the game thread records with nothing open; the translator thread
- * always applies. */
+ * Inside a display list being recorded the call goes into the list. RECT: a call display lists do not hold (it
+ * applies at once while a list is being recorded). gx_set_mode.w (gx_internal.h) decides the common case in one load:
+ * 0, nothing is recorded or open, the call applies. */
 /* gxstatededup: the call is being applied here; when `gx` holds these words already there is nothing to do */
 #define DD_APPLY(id, ...)                                                            \
     do {                                                                             \
@@ -67,15 +60,10 @@ static void rec(u32 id, const u32* words, u32 n) {
     } while (0)
 #define REC(id, ...)                                                   \
     do {                                                               \
-        const uintptr_t rw_ = gx_rec_fast.w;                           \
-        if (rw_ != 0 && !gx_on_translator()) {                         \
-            if (__builtin_expect(rw_ == 1, 1)) {                       \
-                const u32 w_[] = {__VA_ARGS__};                        \
-                gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0])); \
-                return;                                                \
-            }                                                          \
-            if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {          \
-                GX_OWN_SET_W(id, __VA_ARGS__);   \
+        const uintptr_t rw_ = gx_set_mode.w;                           \
+        if (rw_ != 0) {                                                \
+            if (__builtin_expect(rw_ & GX_SET_MODE_OWN, 0)) {          \
+                GX_OWN_SET_W(id, __VA_ARGS__);                         \
             }                                                          \
             GX_CLOSE_PRIMITIVE();                                      \
             if (gx_dl_recording()) {                                   \
@@ -83,32 +71,19 @@ static void rec(u32 id, const u32* words, u32 n) {
                 rec(REC_##id, w_, sizeof(w_) / sizeof(w_[0]));         \
                 return;                                                \
             }                                                          \
-            if (gx_rec_on()) {                                         \
-                const u32 w_[] = {__VA_ARGS__};                        \
-                gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0])); \
-                return;                                                \
-            }                                                          \
         }                                                              \
         DD_APPLY(id, __VA_ARGS__);                                     \
     } while (0)
 #define REC0(id)                                    \
     do {                                            \
-        const uintptr_t rw_ = gx_rec_fast.w;        \
-        if (rw_ != 0 && !gx_on_translator()) {      \
-            if (__builtin_expect(rw_ == 1, 1)) {    \
-                gx_rec_call(REC_##id, NULL, 0);     \
-                return;                             \
-            }                                       \
-            if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {\
-                GX_OWN_SET_0(id);   \
+        const uintptr_t rw_ = gx_set_mode.w;        \
+        if (rw_ != 0) {                             \
+            if (__builtin_expect(rw_ & GX_SET_MODE_OWN, 0)) {\
+                GX_OWN_SET_0(id);                   \
             }                                       \
             GX_CLOSE_PRIMITIVE();                   \
             if (gx_dl_recording()) {                \
                 rec(REC_##id, NULL, 0);             \
-                return;                             \
-            }                                       \
-            if (gx_rec_on()) {                      \
-                gx_rec_call(REC_##id, NULL, 0);     \
                 return;                             \
             }                                       \
         }                                           \
@@ -118,22 +93,12 @@ static void rec(u32 id, const u32* words, u32 n) {
     } while (0)
 #define RECT(id, ...)                                                  \
     do {                                                               \
-        const uintptr_t rw_ = gx_rec_fast.w;                           \
-        if (rw_ != 0 && !gx_on_translator()) {                         \
-            if (__builtin_expect(rw_ == 1, 1)) {                       \
-                const u32 w_[] = {__VA_ARGS__};                        \
-                gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0])); \
-                return;                                                \
-            }                                                          \
-            if (__builtin_expect(rw_ & GX_REC_FAST_OWN, 0)) {          \
-                GX_OWN_SET_W(id, __VA_ARGS__);   \
+        const uintptr_t rw_ = gx_set_mode.w;                           \
+        if (rw_ != 0) {                                                \
+            if (__builtin_expect(rw_ & GX_SET_MODE_OWN, 0)) {          \
+                GX_OWN_SET_W(id, __VA_ARGS__);                         \
             }                                                          \
             GX_CLOSE_PRIMITIVE();                                      \
-            if (gx_rec_on()) {                                         \
-                const u32 w_[] = {__VA_ARGS__};                        \
-                gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0])); \
-                return;                                                \
-            }                                                          \
         }                                                              \
         DD_APPLY(id, __VA_ARGS__);                                     \
     } while (0)
@@ -178,15 +143,13 @@ static GXColor u2c(u32 v) { return (GXColor){(u8)(v >> 24), (u8)(v >> 16), (u8)(
 static u32 c2u(GXColor c) { return (u32)c.r << 24 | (u32)c.g << 16 | (u32)c.b << 8 | c.a; }
 
 /* ---- gxfifo: FIFO-cheap setters (docs/PORT_3DS_GX_NATIVE.md, revised plan step 2) ----
- * A hot setter (FIFO_PUB) loads gx_rec_fast.fifo once. The word is `w` when `w` is not 0 (gx_internal.h):
- *   > 0 (1, 2: gxthread records, a display list, an open primitive; 3: gxfifo=2): the old setter body (X_body,
- *        inlined, so LTO keeps its constant-argument clones), whose record test (RECF/REC0F) reads the same word in
- *        place of `w`. The record path (gxthread, C3) is the code it was before gxfifo: one load, `ble` in place of
- *        `beq`, the translator test, `== 1`, gx_rec_call inlined (docs/PORT_3DS_GX_PERF.md, "gxfifo: the cold-path
- *        cost", has the instruction counts). 3 is tested after `== 1`, so the record path does not see it: X_ver.
+ * A hot setter (FIFO_PUB) loads gx_set_mode.fifo once. The word is `w` when `w` is not 0 (gx_internal.h):
+ *   > 0 (2: a display list or an open primitive, or gxown; 3: gxfifo=2): the old setter body (X_body, inlined, so LTO
+ *        keeps its constant-argument clones), whose test (RECF/REC0F) reads the same word in place of `w`. 3 is
+ *        tested first: X_ver.
  *   < 0 (gxfifo=1, `w` 0, no gxstatededup): a tail call of X_fast.
  *   0:   (gxfifo=0, or gxstatededup, with `w` 0): a tail call of X_apply, the old body with only its
- *        apply part (`w` 0: nothing records, no primitive open, no display list; X_body(2)).
+ *        apply part (`w` 0: no primitive open, no display list; X_body(2)).
  *   X_fast:  the GameCube's "a few FIFO stores": the arguments packed as the bytes GxState holds them, one or two
  *            word compares with GxState itself (ARMv6 loads unaligned words), return when equal; else the stores,
  *            the version and the class dirty bit. GxState is the packed shadow: no second copy, so the readers
@@ -197,12 +160,8 @@ static u32 c2u(GXColor c) { return (u32)c.r << 24 | (u32)c.g << 16 | (u32)c.b <<
  * gxfifo=2 (X_ver): runs X_fast, keeps its result, puts the state back, runs X_old, and compares the bytes of the
  * setter's state and, when the fast body found a change, the versions and dirty bits (`gxfifo verify` lines). The
  * state left is X_old's, so the run is the gxfifo=0 run.
- * Why not a dispatch in front of an out-of-line old body (the first build, 56f59f76): the dispatch is 4-7 more
- * instructions (two taken branches) on every call of the record path and of gxfifo=0, and `noclone` on the old
- * bodies dropped LTO's constant-argument clones (GXSetVtxDesc 6 to 1, GXSetTevOrder 4, GXSetArray 5, ...): C3
- * +0.7..1.0 ms, gxfifo=0 +1.0..1.2 ms. Why the fast and apply bodies are out of line: GCC shrink-wraps only the
- * one-byte setters (their test runs before the push); in the others the push comes first, and an inlined fast body
- * moved the record path's registers (GXSetChanAmbColor 20 to 26 instructions). */
+ * Why the fast and apply bodies are out of line: GCC shrink-wraps only the one-byte setters (their test runs before
+ * the push); in the others the push comes first, and an inlined fast body moved the registers of the old body. */
 int gx_opt_fifo;
 #define FIFO_COLD __attribute__((noinline, noclone, section(".text.unlikely.gxfifo")))
 #define FIFO_BODY inline __attribute__((always_inline))
@@ -232,9 +191,9 @@ static inline void fifo_touch_xf(u32 cls) {
         gx.version++;
     }
 }
-#define FIFO_W() ((intptr_t)gx_rec_fast.fifo)
-/* the hot setter: one load; <= 0 tail-calls X_fast (< 0) or X_apply (0), > 0 runs the old body with its record
- * test on the same word (the record path first, as before gxfifo) */
+#define FIFO_W() ((intptr_t)gx_set_mode.fifo)
+/* the hot setter: one load; <= 0 tail-calls X_fast (< 0) or X_apply (0), > 0 runs the old body with its test on the
+ * same word */
 #define FIFO_PUB(name, A)               \
     do {                                \
         const intptr_t fp_ = FIFO_W();  \
@@ -271,28 +230,18 @@ static inline void fifo_touch_xf(u32 cls) {
             break;                                                             \
         }                                                                      \
         const intptr_t rf_ = FIFO_W();                                         \
-        if (rf_ > 0 && __builtin_expect(!gx_on_translator(), 1)) {             \
-            if (__builtin_expect(rf_ == 1, 1)) {                               \
-                const u32 w_[] = {__VA_ARGS__};                                \
-                gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0]));         \
-                return;                                                        \
-            }                                                                  \
+        if (rf_ > 0) {                                                         \
             if (rf_ == 3) {                                                    \
                 name##_ver A;                                                  \
                 return;                                                        \
             }                                                                  \
-            if (__builtin_expect(rf_ & GX_REC_FAST_OWN, 0)) {                  \
-                GX_OWN_SET_W(id, __VA_ARGS__);   \
+            if (__builtin_expect(rf_ & GX_SET_MODE_OWN, 0)) {                  \
+                GX_OWN_SET_W(id, __VA_ARGS__);                                 \
             }                                                                  \
             GX_CLOSE_PRIMITIVE();                                              \
             if (gx_dl_recording()) {                                           \
                 const u32 w_[] = {__VA_ARGS__};                                \
                 rec(REC_##id, w_, sizeof(w_) / sizeof(w_[0]));                 \
-                return;                                                        \
-            }                                                                  \
-            if (gx_rec_on()) {                                                 \
-                const u32 w_[] = {__VA_ARGS__};                                \
-                gx_rec_call(REC_##id, w_, sizeof(w_) / sizeof(w_[0]));         \
                 return;                                                        \
             }                                                                  \
         }                                                                      \
@@ -311,31 +260,23 @@ static inline void fifo_touch_xf(u32 cls) {
             break;                                   \
         }                                            \
         const intptr_t rf_ = FIFO_W();               \
-        if (rf_ > 0 && __builtin_expect(!gx_on_translator(), 1)) { \
-            if (__builtin_expect(rf_ == 1, 1)) {                   \
-                gx_rec_call(REC_##id, NULL, 0);                    \
-                return;                                            \
-            }                                                      \
-            if (rf_ == 3) {                                        \
-                name##_ver A;                                      \
-                return;                                            \
-            }                                                      \
-            if (__builtin_expect(rf_ & GX_REC_FAST_OWN, 0)) {      \
-                GX_OWN_SET_0(id);   \
-            }                                                      \
-            GX_CLOSE_PRIMITIVE();                                  \
-            if (gx_dl_recording()) {                               \
-                rec(REC_##id, NULL, 0);                            \
-                return;                                            \
-            }                                                      \
-            if (gx_rec_on()) {                                     \
-                gx_rec_call(REC_##id, NULL, 0);                    \
-                return;                                            \
-            }                                                      \
-        }                                                          \
-        if (gx_opt_statededup) {                                   \
-            gx_dd_apply_same(REC_##id, NULL, 0);                   \
-        }                                                          \
+        if (rf_ > 0) {                               \
+            if (rf_ == 3) {                          \
+                name##_ver A;                        \
+                return;                              \
+            }                                        \
+            if (__builtin_expect(rf_ & GX_SET_MODE_OWN, 0)) { \
+                GX_OWN_SET_0(id);                    \
+            }                                        \
+            GX_CLOSE_PRIMITIVE();                    \
+            if (gx_dl_recording()) {                 \
+                rec(REC_##id, NULL, 0);              \
+                return;                              \
+            }                                        \
+        }                                            \
+        if (gx_opt_statededup) {                     \
+            gx_dd_apply_same(REC_##id, NULL, 0);     \
+        }                                            \
     } while (0)
 
 /* gxfifo=2 */
@@ -351,15 +292,15 @@ static void fv_counters(u32* c) {
     c[0] = gx.version;
     c[1] = gx_xf_version;
     c[2] = gx_vtx_version;
-    c[3] = (u32)gx_vdesc_ver[0];
-    c[4] = (u32)(gx_vdesc_ver[0] >> 32);
+    c[3] = (u32)gx_vdesc_ver;
+    c[4] = (u32)(gx_vdesc_ver >> 32);
     c[5] = gx_dirty;
 }
 static void fv_set_counters(const u32* c) {
     gx.version = c[0];
     gx_xf_version = c[1];
     gx_vtx_version = c[2];
-    gx_vdesc_ver[0] = (u64)c[4] << 32 | c[3];
+    gx_vdesc_ver = (u64)c[4] << 32 | c[3];
     gx_dirty = c[5];
 }
 static FIFO_COLD void fv_begin(void* p0, u32 n0, void* p1, u32 n1) {
@@ -428,27 +369,26 @@ void gx_fifo_log(u32 frames) {
 
 /* ---- Vertex description ---- */
 
-/* The field writes of the calls the game thread's shadow keeps (gx_shadow_call). */
-static void vtx_desc_set(GxState* st, u32 attr, u32 type) {
-    VDESC_TOUCH(st);
+static void vtx_desc_set(u32 attr, u32 type) {
+    gx_vdesc_ver++;
     if (attr == GX_VA_NBT) {
-        st->vtx_desc[GX_VA_NBT] = (u8)type;
-        st->vtx_desc[GX_VA_NRM] = GX_NONE;
+        gx.vtx_desc[GX_VA_NBT] = (u8)type;
+        gx.vtx_desc[GX_VA_NRM] = GX_NONE;
     } else if (attr < GX_VA_MAX_ATTR) {
-        st->vtx_desc[attr] = (u8)type;
+        gx.vtx_desc[attr] = (u8)type;
         if (attr == GX_VA_NRM) {
-            st->vtx_desc[GX_VA_NBT] = GX_NONE;
+            gx.vtx_desc[GX_VA_NBT] = GX_NONE;
         }
     }
 }
 
-static void vtx_desc_clear(GxState* st) {
-    VDESC_TOUCH(st);
-    memset(st->vtx_desc, GX_NONE, sizeof(st->vtx_desc));
-    st->vtx_desc[GX_VA_POS] = GX_DIRECT;
+static void vtx_desc_clear(void) {
+    gx_vdesc_ver++;
+    memset(gx.vtx_desc, GX_NONE, sizeof(gx.vtx_desc));
+    gx.vtx_desc[GX_VA_POS] = GX_DIRECT;
 }
 
-static void vat_set(GxState* st, u32 vtxfmt, u32 attr, u32 cnt, u32 type, u8 frac) {
+static void vat_set(u32 vtxfmt, u32 attr, u32 cnt, u32 type, u8 frac) {
     if (vtxfmt >= GX_MAX_VTXFMT) {
         return;
     }
@@ -459,8 +399,8 @@ static void vat_set(GxState* st, u32 vtxfmt, u32 attr, u32 cnt, u32 type, u8 fra
     if (attr >= GX_VA_MAX_ATTR) {
         return;
     }
-    st->vat[vtxfmt][attr] = (GxAttrFmt){(u8)cnt, (u8)type, frac};
-    VDESC_TOUCH(st);
+    gx.vat[vtxfmt][attr] = (GxAttrFmt){(u8)cnt, (u8)type, frac};
+    gx_vdesc_ver++;
 }
 
 static FIFO_FAST void vtx_desc_fast(GXAttr attr, GXAttrType type);
@@ -468,7 +408,7 @@ static void vtx_desc_ver(GXAttr attr, GXAttrType type);
 static FIFO_BODY void vtx_desc_body(const int hot, GXAttr attr, GXAttrType type) {
     GX_CLOSE_PRIMITIVE_F(hot);
     RECF(hot, vtx_desc, (attr, type), SetVtxDesc, attr, type);
-    vtx_desc_set(&gx, (u32)attr, (u32)type);
+    vtx_desc_set((u32)attr, (u32)type);
     gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
     gx_vtx_version++;
 }
@@ -491,7 +431,7 @@ static FIFO_FAST void vtx_desc_fast(GXAttr attr, GXAttrType type) {
     }
     d[a] = (u8)t;
     gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
-    gx_vdesc_ver[0]++;
+    gx_vdesc_ver++;
     gx_vtx_version++;
 }
 FIFO_VER(vtx_desc, (GXAttr attr, GXAttrType type), (attr, type), gx.vtx_desc, sizeof(gx.vtx_desc), NULL, 0)
@@ -507,13 +447,11 @@ void GXSetVtxDescv(const GXVtxDescList* list) {
 }
 
 void GXGetVtxDesc(GXAttr attr, GXAttrType* type) {
-    gx_rec_getter(GXG_VTXDESC);
-    *type = (u32)attr < GX_VA_MAX_ATTR ? (GXAttrType)gx_g()->vtx_desc[attr] : GX_NONE;
+    *type = (u32)attr < GX_VA_MAX_ATTR ? (GXAttrType)gx.vtx_desc[attr] : GX_NONE;
 }
 
 void GXGetVtxDescv(GXVtxDescList* list) {
-    gx_rec_getter(GXG_VTXDESC);
-    const GxState* g = gx_g();
+    const GxState* g = &gx;
     int n = 0;
     for (int a = GX_VA_PNMTXIDX; a <= GX_VA_TEX7; a++) {
         list[n].attr = (GXAttr)a;
@@ -525,8 +463,7 @@ void GXGetVtxDescv(GXVtxDescList* list) {
 }
 
 void GXGetVtxAttrFmtv(GXVtxFmt fmt, GXVtxAttrFmtList* list) {
-    gx_rec_getter(GXG_VAT);
-    const GxState* g = gx_g();
+    const GxState* g = &gx;
     int n = 0;
     for (int a = GX_VA_POS; a <= GX_VA_TEX7; a++) {
         list[n].attr = (GXAttr)a;
@@ -543,7 +480,7 @@ static void clear_vtx_desc_ver(void);
 static FIFO_BODY void clear_vtx_desc_body(const int hot) {
     GX_CLOSE_PRIMITIVE_F(hot);
     REC0F(hot, clear_vtx_desc, (), ClearVtxDesc);
-    vtx_desc_clear(&gx);
+    vtx_desc_clear();
     gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
     gx_vtx_version++;
 }
@@ -558,7 +495,7 @@ static FIFO_FAST void clear_vtx_desc_fast(void) {
     if ((w[0] | w[1] | (w[2] ^ 0x100u) | w[3] | w[4] | w[5] | ld16(gx.vtx_desc + 24)) == 0) {
         return;
     }
-    vtx_desc_clear(&gx);
+    vtx_desc_clear();
     gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
     gx_vtx_version++;
 }
@@ -573,7 +510,7 @@ static FIFO_BODY void vtx_attr_fmt_body(const int hot, GXVtxFmt vtxfmt, GXAttr a
                                         u8 frac) {
     GX_CLOSE_PRIMITIVE_F(hot);
     RECF(hot, vtx_attr_fmt, (vtxfmt, attr, cnt, type, frac), SetVtxAttrFmt, vtxfmt, attr, cnt, type, frac);
-    vat_set(&gx, (u32)vtxfmt, (u32)attr, (u32)cnt, (u32)type, frac);
+    vat_set((u32)vtxfmt, (u32)attr, (u32)cnt, (u32)type, frac);
     if ((u32)vtxfmt < GX_MAX_VTXFMT) {
         gx_cmark(gx.vat[vtxfmt], sizeof(gx.vat[0]));
     }
@@ -606,7 +543,7 @@ static FIFO_FAST void vtx_attr_fmt_fast(GXVtxFmt vtxfmt, GXAttr attr, GXCompCnt 
     p[1] = (u8)type;
     p[2] = frac;
     gx_cmark(p, 3);
-    gx_vdesc_ver[0]++;
+    gx_vdesc_ver++;
     gx_vtx_version++;
 }
 FIFO_VER(vtx_attr_fmt, (GXVtxFmt vtxfmt, GXAttr attr, GXCompCnt cnt, GXCompType type, u8 frac),
@@ -666,7 +603,7 @@ void GXSetArray(GXAttr attr, void* base_ptr, u8 stride) {
 
 void GXInvalidateVtxCache(void) {
     GX_CLOSE_PRIMITIVE();
-    gx_rec_frame_start(); /* DEMOBeforeRender: the game frame's start (gxthread counters) */
+    gx_frame_start(); /* DEMOBeforeRender: the game frame's start (the frame counters) */
     if (gx_perf_drawdone_end != 0) {
         gx_perf.t_idle += plat_ticks() - gx_perf_drawdone_end;
         gx_perf_drawdone_end = 0;
@@ -949,8 +886,7 @@ void GXSetProjectionv(const f32* ptr) {
 }
 
 void GXGetProjectionv(f32* ptr) {
-    gx_rec_getter(GXG_PROJ);
-    memcpy(ptr, gx_g()->proj_g, sizeof(gx.proj_g));
+    memcpy(ptr, gx.proj_g, sizeof(gx.proj_g));
 }
 
 void GXSetViewport(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {
@@ -976,8 +912,7 @@ void GXSetViewportJitter(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz,
 }
 
 void GXGetViewportv(f32* vp) {
-    gx_rec_getter(GXG_VIEWPORT);
-    memcpy(vp, gx_g()->vp_g, sizeof(gx.vp_g));
+    memcpy(vp, gx.vp_g, sizeof(gx.vp_g));
 }
 
 void GXSetZScaleOffset(f32 scale, f32 offset) {
@@ -1002,8 +937,7 @@ void GXSetScissor(u32 left, u32 top, u32 wd, u32 ht) {
 }
 
 void GXGetScissor(u32* left, u32* top, u32* wd, u32* ht) {
-    gx_rec_getter(GXG_SCISSOR);
-    const GxState* g = gx_g();
+    const GxState* g = &gx;
     *left = g->scissor[0];
     *top = g->scissor[1];
     *wd = g->scissor[2];
@@ -1405,16 +1339,12 @@ void GXLoadLightObjImm(const GXLightObj* lt_obj, GXLightID light) {
     GX_CLOSE_PRIMITIVE();
     const GxLightObj* l = (const GxLightObj*)lt_obj;
     int idx = 31 - __builtin_clz((u32)light & 0xFF);
-    if (gx_dl_recording() || gx_rec_on()) {
+    if (gx_dl_recording()) {
         const u32* w = (const u32*)l;
         u32 words[1 + sizeof(GxLightObj) / 4];
         words[0] = (u32)light;
         memcpy(words + 1, w, sizeof(GxLightObj));
-        if (gx_dl_recording()) {
-            rec(REC_LoadLightObj, words, sizeof(words) / 4);
-        } else {
-            gx_rec_call(REC_LoadLightObj, words, sizeof(words) / 4);
-        }
+        rec(REC_LoadLightObj, words, sizeof(words) / 4);
         return;
     }
     if (idx >= 0 && idx < GX_MAX_LIGHT) {
@@ -2069,8 +1999,7 @@ void GXSetDstAlpha(GXBool enable, u8 alpha) {
 FIFO_BYTE_SETTER(GXSetCullMode, cull_mode, SetCullMode, GXCullMode, cull, GXD_PIX)
 
 void GXGetCullMode(GXCullMode* mode) {
-    gx_rec_getter(GXG_CULL);
-    *mode = (GXCullMode)gx_g()->cull;
+    *mode = (GXCullMode)gx.cull;
 }
 
 void GXSetPixelFmt(GXPixelFmt pix_fmt, GXZFmt16 z_fmt) {
@@ -2140,7 +2069,7 @@ static inline int tex_obj_ok(const GxTexObj* t) {
 static FIFO_FAST void load_tex_obj_fast(GXTexObj* obj, GXTexMapID id, void* ra);
 static void load_tex_obj_ver(GXTexObj* obj, GXTexMapID id, void* ra);
 static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID id, void* ra) {
-    /* gxown (no REC macro here). gxown on puts GX_REC_FAST_OWN in `w`, so the word is > 0 and GXLoadTexObj takes
+    /* gxown (no REC macro here). gxown on puts GX_SET_MODE_OWN in `w`, so the word is > 0 and GXLoadTexObj takes
      * this body with hot 1 (never X_fast or X_apply) */
     if (hot != 2 && __builtin_expect(gx_own_on, 0)) {
         u32 ow_[1 + sizeof(GxTexObj) / 4];
@@ -2174,16 +2103,8 @@ static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID
     }
     if ((u32)id < GX_MAX_TEXMAP) {
         const GxTexObj* t = (const GxTexObj*)obj;
-        /* checked where the game calls it (a translator replays an object already checked) */
-        if (!gx_tls_translator && !tex_obj_ok(t)) {
+        if (!tex_obj_ok(t)) {
             tex_obj_warn(obj, ra);
-        }
-        if (hot != 2 && gx_rec_on()) {
-            u32 words[1 + sizeof(GxTexObj) / 4];
-            words[0] = (u32)id;
-            memcpy(words + 1, obj, sizeof(GxTexObj));
-            gx_rec_call(REC_LoadTexObj, words, sizeof(words) / 4);
-            return;
         }
         if (gx_opt_statededup) {
             u32 words[1 + sizeof(GxTexObj) / 4];
@@ -2243,15 +2164,11 @@ void GXLoadTlut(GXTlutObj* tlut_obj, u32 tlut_name) {
         gx_own_set(REC_LoadTlut, __builtin_return_address(0), ow_, sizeof(ow_) / 4); /* gxown (no REC macro here) */
     }
     GX_CLOSE_PRIMITIVE();
-    if (gx_dl_recording() || gx_rec_on()) {
+    if (gx_dl_recording()) {
         u32 words[1 + sizeof(GxTlutObj) / 4];
         words[0] = tlut_name;
         memcpy(words + 1, tlut_obj, sizeof(GxTlutObj));
-        if (gx_dl_recording()) {
-            rec(REC_LoadTlut, words, sizeof(words) / 4);
-        } else {
-            gx_rec_call(REC_LoadTlut, words, sizeof(words) / 4);
-        }
+        rec(REC_LoadTlut, words, sizeof(words) / 4);
         return;
     }
     if (tlut_name < 20) {
@@ -2671,53 +2588,12 @@ void gx_apply_call(u32 id, const u32* w) {
     }
 }
 
-/* The game thread's shadow: what its getters and its display-list recording
- * read back (vertex description and formats, projection, viewport, scissor,
- * cull mode, the copy source and the draw-sync token), and the arrays, for
- * the snapshots of GXBegin primitives (gx_rec.c). */
-void gx_shadow_call(u32 id, const u32* w) {
-    GxState* g = &gx_game;
-    switch (id) {
-    case REC_SetVtxDesc: vtx_desc_set(g, w[0], w[1]); break;
-    case REC_ClearVtxDesc: vtx_desc_clear(g); break;
-    case REC_SetVtxAttrFmt: vat_set(g, w[0], w[1], w[2], w[3], (u8)w[4]); break;
-    case REC_SetArray: {
-        u32 a = w[0] == GX_VA_NBT ? GX_VA_NRM : w[0];
-        if (a < GX_VA_MAX_ATTR) {
-            g->array_base[a] = (const u8*)w[1];
-            g->array_stride[a] = (u8)w[2];
-        }
-        break;
-    }
-    case REC_SetProjection:
-        for (int i = 0; i < 7; i++) {
-            g->proj[i] = g->proj_g[i] = U2F(w[i]);
-        }
-        break;
-    case REC_SetViewport:
-        for (int i = 0; i < 6; i++) {
-            g->vp[i] = g->vp_g[i] = U2F(w[i]);
-        }
-        break;
-    case REC_SetScissor: memcpy(g->scissor, w, sizeof(g->scissor)); break;
-    case REC_SetCullMode: g->cull = (u8)w[0]; break;
-    case REC_SetDispCopySrc:
-    case REC_SetTexCopySrc:
-        for (int i = 0; i < 4; i++) {
-            g->copy_src[i] = (u16)w[i];
-        }
-        break;
-    case REC_SetDrawSync: g->draw_sync_token = (u16)w[0]; break;
-    default: break;
-    }
-}
-
 /* ---- Defaults (the SDK's GXInit state) ---- */
 
 void gx_state_init(u16 efb_w, u16 efb_h) {
     gx_opts_init();
     memset(&gx, 0, sizeof(gx));
-    gx_vdesc_ver[0]++;
+    gx_vdesc_ver++;
     gx_dd_apply_forget(); /* the setters' table described the state before this */
     gx_dirty = GXD_ALL;    /* everything is built again */
     gx.efb_w = efb_w;

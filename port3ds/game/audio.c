@@ -91,7 +91,6 @@ bool salInitAi(SND_SOME_CALLBACK callback, u32 unk, u32* outFreq) {
     AIInitDMA(OSCachedToPhysical(salAIBufferBase) + s_buffer_index * DMA_BUFFER_LEN, DMA_BUFFER_LEN);
     synthInfo.numSamples = 0x20;
     *outFreq = 32000;
-    MUSY_DEBUG("MusyX AI interface initialized.\n");
     return TRUE;
 }
 

@@ -2559,7 +2559,11 @@ void party_motion_stay(PartyEntry* party) {
         !strcmp(gp->currentMapName, "aji_12")) {
         if (!marioKeyOffChk()) {
             {
+#ifdef TARGET_PORT
+                f32 sd = 0.0f; // port-only: unset in the original for another flying partner (value not proven)
+#else
                 f32 sd;
+#endif
                 if (party->moveKind == 0) {
                     sd = 18.0f;
                 } else if (party->currentMemberId == PARTY_MEMBER_FLURRIE) {
@@ -2582,7 +2586,11 @@ void party_motion_stay(PartyEntry* party) {
     }
     if ((party->trigFlags >> 17) & 1) {
         {
+#ifdef TARGET_PORT
+            f32 sd = 0.0f; // port-only: unset in the original for another flying partner (value not proven)
+#else
             f32 sd;
+#endif
             if (party->moveKind == 0) {
                 sd = 18.0f;
             } else if (party->currentMemberId == PARTY_MEMBER_FLURRIE) {
@@ -5312,7 +5320,11 @@ static BOOL party_roll(PartyEntry* party) {
  * Any other flying partner gets an unset value.
  */
 static f32 partyStayDist(PartyEntry* party) {
+#ifdef TARGET_PORT
+    f32 d = 0.0f; // port-only: the original returns an unset value for another flying partner (value not proven)
+#else
     f32 d;
+#endif
     if (party->moveKind == 0) {
         d = 18.0f;
     } else if (party->currentMemberId == PARTY_MEMBER_FLURRIE) {

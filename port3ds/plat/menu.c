@@ -77,6 +77,7 @@ static void present_bottom(void) {
 }
 
 static int s_menu_mode;
+static volatile int s_console_halted; /* plat_console_halt ran: nothing draws any more */
 static int s_upd, s_upd_draw, s_upd_prev_menu; /* the updater screen is up; it is drawing; a menu was open under it */
 
 /* What the screen should show, kept as text so a menu can cover it and the close can
@@ -114,6 +115,9 @@ static void ansi_col(int col) {
  * col: 0 = the default colour, else an ANSI foreground colour code (e.g. 36 = cyan; +100 = the bright one).
  * c0..c1 (0-based columns, end exclusive): only that part in the colour; c0 == c1 == 0: the whole row. */
 static void at_seg(int row, const char* text, int col, int c0, int c1) {
+    if (s_console_halted) {
+        return; /* plat_quit: GSP closes soon, no write to the frame buffer */
+    }
     if (s_upd && !s_upd_draw) {
         return; /* the updater screen owns the rows */
     }
@@ -235,7 +239,6 @@ void plat_console_init(void) {
  * printed line ends in gfxFlushBuffers, an IPC call on the closed GSP session; Azahar logged six "svc 0x32" errors
  * on Reboot Game, where no menu covered the screen). Log lines still go to the row buffer, the file and the socket.
  * Waits at most 0.2 s for a print in progress. */
-static volatile int s_console_halted;
 void plat_console_halt(void) {
     for (int i = 0; i < 40 && !plat_console_trylock(); i++) {
         svcSleepThread(5000000LL);
@@ -315,6 +318,9 @@ static void notice_row(void) {
 
 void plat_notice(const char* text) {
     PLOG_I("notice: %s", text);
+    if (s_console_halted) {
+        return;
+    }
     int locked = s_console_up;
     if (locked) {
         plat_console_lock();
@@ -349,7 +355,7 @@ static int s_upd_valid;
  * into the frame buffer (ctrdk fbtext: no stdio lock, no GSP call). Off repaints exactly what was there
  * before from the buffers. Called from the updater thread. */
 void plat_updater_screen(int on) {
-    if (!s_console_up) {
+    if (!s_console_up || s_console_halted) {
         return;
     }
     int locked = console_lock_bounded();
@@ -385,6 +391,9 @@ void plat_updater_screen(int on) {
 
 void plat_updater_lines(const char* lines, const uint8_t* kinds, int rows, int recovery) {
     static int s_was_recovery;
+    if (s_console_halted) {
+        return;
+    }
     if (recovery && !s_was_recovery) {
         s_was_recovery = 1;
         s_upd_valid = 0; /* the crash screen drew the bottom */
@@ -817,7 +826,7 @@ void plat_hud_frame(const PlatHudStats* stats) {
     if (mode == PLAT_OPT_HUD_FULL && plat_retail()) {
         mode = PLAT_OPT_HUD_FPS; /* retail mode: no heap walk (mallinfo), VRAM probe or timing rows */
     }
-    char l[HUD_ROWS][48] = {"", "", "", "", ""};
+    char l[HUD_ROWS][96] = {"", "", "", "", ""};
     if (mode != PLAT_OPT_HUD_OFF) {
         snprintf(l[0], sizeof(l[0]), "%4.1f fps  %4.1f ms", (double)s_fps, s_fps > 0.0f ? 1000.0 / (double)s_fps : 0.0);
         if (mode == PLAT_OPT_HUD_FULL) {

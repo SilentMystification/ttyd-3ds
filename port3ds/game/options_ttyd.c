@@ -3,7 +3,8 @@
  * The platform stores the values (sdmc:/3ds/ttyd/options.txt); this file is the
  * game data: the labels, the defaults, and the button mapping.
  *
- * Pages (the tabs between the platform's Settings and Debug tabs): Controls (GameCube button
+ * Pages (the tabs between the platform's Settings and Debug tabs): Cheats (cheats_ttyd.c, switches stored in
+ * cheats.txt), Controls (GameCube button
  * remap, C-stick source), Display (3D, bottom screen HUD, texture filter, quality), Sound
  * (master volume), Performance (quality: stored only, and the HUD again). The resolution mode goes on the platform's
  * Settings tab (the general tab) and on Display; it applies after Reboot Game. The PAL game language
@@ -22,6 +23,26 @@
 void port_pad_set_button_source(int gc_button, uint32_t keys);
 void port_pad_set_cstick_dpad(int on);
 void port_options_init(void);
+int port_cheat_option(const char* key, int32_t value); /* cheats_ttyd.c */
+void port_cheats_init_maps(void);
+extern const char* const port_cheat_item_names[];
+int port_cheat_act_coins(int confirm, char* note, int n);
+int port_cheat_act_hp(int confirm, char* note, int n);
+int port_cheat_act_fp(int confirm, char* note, int n);
+int port_cheat_act_bp(int confirm, char* note, int n);
+int port_cheat_act_starpoints(int confirm, char* note, int n);
+int port_cheat_act_starpiece(int confirm, char* note, int n);
+int port_cheat_act_starpower(int confirm, char* note, int n);
+int port_cheat_act_boots(int confirm, char* note, int n);
+int port_cheat_act_hammer(int confirm, char* note, int n);
+int port_cheat_act_partners(int confirm, char* note, int n);
+int port_cheat_act_badges(int confirm, char* note, int n);
+int port_cheat_act_keyitems(int confirm, char* note, int n);
+int port_cheat_act_fillitems(int confirm, char* note, int n);
+int port_cheat_act_spawnitem(int confirm, char* note, int n);
+int port_cheat_act_savepos(int confirm, char* note, int n);
+int port_cheat_act_loadpos(int confirm, char* note, int n);
+int port_cheat_act_endbattle(int confirm, char* note, int n);
 int port_card_import(int apply, char* msg, int n); /* card.c */
 
 /* Settings, "Import .gci save": the first A looks for a save to import and says what it found; the second restarts
@@ -56,15 +77,18 @@ static const char* const k_res_names[] = {"GC Native", "GC Wide", "3DS Native", 
 static const char* const k_lang_names[] = {"System", "English", "Deutsch", "Francais", "Espanol", "Italiano", NULL};
 #endif
 
-static const char* const k_pages[] = {"Controls", "Display", "Sound", "Performance", NULL};
-static const char* const k_tabs[] = {"Ctrl", "Display", "Sound", "Perf", NULL}; /* the tab bar's short titles */
-enum { PAGE_CONTROLS, PAGE_DISPLAY, PAGE_SOUND, PAGE_PERF };
+static const char* const k_pages[] = {"Controls", "Display", "Sound", "Performance", "Cheats", NULL};
+static const char* const k_tabs[] = {"Ctrl", "Display", "Sound", "Perf", "Cheats", NULL}; /* the tab bar's short titles */
+enum { PAGE_CONTROLS, PAGE_DISPLAY, PAGE_SOUND, PAGE_PERF, PAGE_CHEATS };
 
 /* Pad button keys, in the order of the pad layer's GC button enum (pad.c). */
 static const char* const k_pad_keys[8] = {"pad_a", "pad_b", "pad_x", "pad_y", "pad_z", "pad_l", "pad_r", "pad_start"};
 
 #define PAD_ITEM(k, label, def_src) \
     {k, label, PLAT_OPT_CHOICE, PAGE_CONTROLS, def_src, 0, 0, 0, k_src_names, NULL, NULL, NULL}
+
+#define CHEAT_SW(k, label, help) {k, label, PLAT_OPT_CHOICE, PAGE_CHEATS, 0, 0, 0, 0, k_onoff_names, NULL, help, NULL}
+#define CHEAT_ACT(label, help, fn) {NULL, label, PLAT_OPT_ACTION, PAGE_CHEATS, 0, 0, 0, 0, NULL, NULL, help, fn}
 
 static const PlatOptItem k_items[] = {
     PAD_ITEM("pad_a", "GC A button", SRC_A),
@@ -95,6 +119,34 @@ static const PlatOptItem k_items[] = {
      NULL, RES_HELP, NULL},
     {PLAT_OPT_KEY_RESMODE, "Resolution", PLAT_OPT_CHOICE, PAGE_DISPLAY, PLAT_OPT_RES_GC, 0, 0, 0, k_res_names, NULL,
      RES_HELP, NULL},
+    /* Cheats (cheats_ttyd.c): the switches live in cheats.txt (not options.txt, never in the save), all off. */
+    CHEAT_SW("cheat_hp", "Infinite HP", "Mario's and the partners' HP stay full, in the field and in battle."),
+    CHEAT_SW("cheat_fp", "Infinite FP", "Mario's FP stays full."),
+    CHEAT_SW("cheat_sp", "Infinite star power", "Star power stays full."),
+    CHEAT_SW("cheat_nobattle", "No battles", "Touching an enemy starts no battle."),
+    CHEAT_SW("cheat_speed", "Speed x2", "Mario walks and runs at twice the speed."),
+    CHEAT_SW("cheat_action", "Perfect action cmds", "Every action command and guard succeeds (the Auto Command badge's effect)."),
+    CHEAT_SW("cheat_moon", "Moon jump", "Hold A in a jump to keep rising. Let go to fall."),
+    {"cheat_item", "Item (fill/spawn)", PLAT_OPT_CHOICE, PAGE_CHEATS, 0, 0, 0, 0, port_cheat_item_names, NULL,
+     "The item for Fill items and Spawn item.", NULL},
+    CHEAT_ACT("Coins to 999", "Sets the coins to 999. Field only.", port_cheat_act_coins),
+    CHEAT_ACT("Max HP +5", "Raises max HP by 5 (up to 99) and refills. Saved if you save.", port_cheat_act_hp),
+    CHEAT_ACT("Max FP +5", "Raises max FP by 5 (up to 99) and refills. Saved if you save.", port_cheat_act_fp),
+    CHEAT_ACT("Max BP +3", "Raises the badge points by 3 (up to 99). Saved if you save.", port_cheat_act_bp),
+    CHEAT_ACT("Star points +10", "Adds 10 star points (up to 99).", port_cheat_act_starpoints),
+    CHEAT_ACT("Star piece +1", "Adds one star piece.", port_cheat_act_starpiece),
+    CHEAT_ACT("All star powers", "Gives every crystal star's power and fills the star power.", port_cheat_act_starpower),
+    CHEAT_ACT("Ultra Boots", "Gives the Ultra Boots.", port_cheat_act_boots),
+    CHEAT_ACT("Ultra Hammer", "Gives the Ultra Hammer.", port_cheat_act_hammer),
+    CHEAT_ACT("All partners", "Every partner joins.", port_cheat_act_partners),
+    CHEAT_ACT("All badges", "Gives every badge you lack.", port_cheat_act_badges),
+    CHEAT_ACT("All key items", "Gives every key item. Can upset story events.", port_cheat_act_keyitems),
+    CHEAT_ACT("Fill items", "Fills the item slots with the chosen item.", port_cheat_act_fillitems),
+    CHEAT_ACT("Spawn item", "Drops the chosen item over Mario.", port_cheat_act_spawnitem),
+    CHEAT_ACT("Save position", "Remembers Mario's spot on this map.", port_cheat_act_savepos),
+    CHEAT_ACT("Load position", "Puts Mario on the saved spot (same map).", port_cheat_act_loadpos),
+    CHEAT_ACT("End battle", "Ends the fight at once, no rewards. Battle only.", port_cheat_act_endbattle),
+    {NULL, "Reset cheats (all off)", PLAT_OPT_RESET, PAGE_CHEATS, 0, 0, 0, 0, NULL, NULL, NULL, NULL},
 #ifdef VERSION_G8MP01
     {PLAT_OPT_KEY_LANGUAGE, "Game language", PLAT_OPT_CHOICE, PLAT_OPT_PAGE_SETTINGS, 0, 0, 0, 0, k_lang_names, NULL,
      "The language of the game's text. System: the 3DS language (English if the game does not have it). Applies "
@@ -107,6 +159,9 @@ static const PlatOptItem k_items[] = {
 };
 
 static void on_change(const char* key, int32_t value) {
+    if (port_cheat_option(key, value)) {
+        return;
+    }
     static int32_t applied[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     for (int i = 0; i < 8; i++) {
         if (strcmp(key, k_pad_keys[i]) == 0) {
@@ -125,7 +180,11 @@ static void on_change(const char* key, int32_t value) {
      * language are read through their opt_get_* getters. */
 }
 
-static const PlatOptMenu k_menu = {k_pages, k_items, (int32_t)(sizeof(k_items) / sizeof(k_items[0])), on_change, k_tabs};
+static const PlatOptMenu k_menu = {k_pages, k_items, (int32_t)(sizeof(k_items) / sizeof(k_items[0])), on_change, k_tabs,
+                                   "cheat_", "cheats.txt"};
 
 /* PADInit calls this: registers the list, which also applies the stored values. */
-void port_options_init(void) { plat_options_register(&k_menu); }
+void port_options_init(void) {
+    plat_options_register(&k_menu);
+    port_cheats_init_maps();
+}

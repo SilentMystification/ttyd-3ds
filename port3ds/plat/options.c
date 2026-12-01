@@ -35,6 +35,7 @@ static Entry s_ent[MAX_ENTRIES];
 static int s_n;
 static volatile int s_loaded;
 static volatile int s_dirty;
+static volatile int s_dirty_aux;
 static LightLock s_lock;
 static int s_lock_init;
 static const PlatOptMenu* s_menu;
@@ -92,6 +93,12 @@ static int valid(const PlatOptItem* it, int v) {
         return v >= 0 && v < name_count(it);
     }
     return v >= it->min && v <= it->max;
+}
+
+/* 1 when key belongs to the game's second store (PlatOptMenu aux_prefix). */
+static int is_aux(const char* key) {
+    return s_menu != NULL && s_menu->aux_prefix != NULL && s_menu->aux_file != NULL &&
+           strncmp(key, s_menu->aux_prefix, strlen(s_menu->aux_prefix)) == 0;
 }
 
 static Entry* find_entry(const char* key) {
@@ -165,7 +172,9 @@ static int read_file(const char* path, int* exists) {
             bad++;
             continue;
         }
-        snprintf(tmp[n].key, sizeof(tmp[n].key), "%s", line);
+        size_t klen = (size_t)(eq - line); /* below KEY_LEN: checked above */
+        memcpy(tmp[n].key, line, klen);
+        tmp[n].key[klen] = '\0';
         tmp[n].value = (int)v;
         n++;
     }
@@ -227,7 +236,11 @@ void plat_opt_set(const char* key, int value) {
     int changed = find_entry(key) == NULL || find_entry(key)->value != value;
     put_entry(key, value);
     if (changed) {
-        s_dirty = 1;
+        if (is_aux(key)) {
+            s_dirty_aux = 1;
+        } else {
+            s_dirty = 1;
+        }
     }
     unlock();
     if (changed && strcmp(key, PLAT_OPT_KEY_DEBUGMODE) == 0) {
@@ -241,6 +254,17 @@ void plat_opt_set(const char* key, int value) {
 void plat_options_register(const PlatOptMenu* menu) {
     ensure_loaded();
     s_menu = menu;
+    if (menu->aux_prefix != NULL && menu->aux_file != NULL) {
+        /* the second store: a missing file is the defaults; an unfinished write is read from its temp file */
+        int exists = 0;
+        char tmp[48];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", menu->aux_file);
+        lock();
+        if (!read_file(menu->aux_file, &exists) && !exists) {
+            read_file(tmp, NULL);
+        }
+        unlock();
+    }
     for (int i = 0; i < menu->item_count; i++) {
         const PlatOptItem* it = &menu->items[i];
         if (it->key != NULL && menu->on_change != NULL) {
@@ -251,19 +275,13 @@ void plat_options_register(const PlatOptMenu* menu) {
 
 const PlatOptMenu* plat_options_menu(void) { return s_menu; }
 
-void plat_options_save(void) {
-    if (!s_dirty) {
-        return;
-    }
-    lock();
-    /* The text is built here and handed to the SD service (core 1) as an atomic write: the caller
-     * never waits on the card. A failure is logged by the worker. */
+/* Builds one store's text: the options file (aux 0: every key but the second store's) or the second store (aux 1).
+ * Returns the heap buffer (the caller hands it to the SD service) or NULL. */
+static char* build_store(int aux, size_t* out_len) {
     size_t cap = 4096, len = 0;
     char* buf = malloc(cap);
     if (buf == NULL) {
-        PLOG_E("options: no memory to write %s", OPT_FILE);
-        unlock();
-        return;
+        return NULL;
     }
 #define APP(...) \
     do { \
@@ -272,19 +290,17 @@ void plat_options_save(void) {
             char* nb = realloc(buf, cap); \
             if (nb == NULL) { \
                 free(buf); \
-                PLOG_E("options: no memory to write %s", OPT_FILE); \
-                unlock(); \
-                return; \
+                return NULL; \
             } \
             buf = nb; \
         } \
         len += (size_t)snprintf(buf + len, cap - len, __VA_ARGS__); \
     } while (0)
-    APP("# ttyd3ds options v1\n");
+    APP("# ttyd3ds %s v1\n", aux ? "cheats" : "options");
     int total = PLAT_ITEM_COUNT + (s_menu != NULL ? s_menu->item_count : 0);
     for (int i = 0; i < total; i++) {
         const PlatOptItem* it = i < PLAT_ITEM_COUNT ? &k_plat_items[i] : &s_menu->items[i - PLAT_ITEM_COUNT];
-        if (it->key == NULL || find_def(it->key) != it) {
+        if (it->key == NULL || find_def(it->key) != it || is_aux(it->key) != aux) {
             continue; /* an action, or a key listed again on another tab: one comment line per key */
         }
         if (it->kind == PLAT_OPT_CHOICE) {
@@ -298,15 +314,44 @@ void plat_options_save(void) {
         }
     }
     for (int i = 0; i < s_n; i++) {
-        APP("%s=%d\n", s_ent[i].key, s_ent[i].value);
+        if (is_aux(s_ent[i].key) == aux) {
+            APP("%s=%d\n", s_ent[i].key, s_ent[i].value);
+        }
     }
     APP("#end\n");
 #undef APP
-    if (plat_sd_write_file_own(OPT_FILE, buf, len, PLAT_SD_ATOMIC) == 0) {
-        s_dirty = 0;
-        PLOG_I("options: saving %d values to %s", s_n, OPT_FILE);
-    } else {
-        PLOG_E("options: cannot queue the write of %s", OPT_FILE);
+    *out_len = len;
+    return buf;
+}
+
+void plat_options_save(void) {
+    if (!s_dirty && !s_dirty_aux) {
+        return;
+    }
+    lock();
+    /* The text is built here and handed to the SD service (core 1) as an atomic write: the caller
+     * never waits on the card. A failure is logged by the worker. */
+    for (int aux = 0; aux < 2; aux++) {
+        if (!(aux ? s_dirty_aux : s_dirty)) {
+            continue;
+        }
+        const char* path = aux ? s_menu->aux_file : OPT_FILE;
+        size_t len = 0;
+        char* buf = build_store(aux, &len);
+        if (buf == NULL) {
+            PLOG_E("options: no memory to write %s", path);
+            continue;
+        }
+        if (plat_sd_write_file_own(path, buf, len, PLAT_SD_ATOMIC) == 0) {
+            if (aux) {
+                s_dirty_aux = 0;
+            } else {
+                s_dirty = 0;
+            }
+            PLOG_I("options: saving to %s", path);
+        } else {
+            PLOG_E("options: cannot queue the write of %s", path);
+        }
     }
     unlock();
 }

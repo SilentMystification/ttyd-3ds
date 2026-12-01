@@ -34,7 +34,7 @@ u32 gx_perf_frame_no(void) { return s_frame_no; }
 /* ---- Content hash (also the display-list cache's check) ---- */
 
 /* The words are the data's little-endian 32-bit words from its first byte, so the hash does not depend on the
- * address (a copy of a list at another address mod 4 hashes the same: is_state_list in gx_rec.c). Aligned data,
+ * address (a copy of a list at another address mod 4 hashes the same). Aligned data,
  * the common case, loads whole words as before; unaligned data builds each word from bytes. */
 static inline __attribute__((always_inline)) u32 hash32_body(const u8* p, u32 n, u32 h, int aligned) {
 #define LD(i) (aligned ? ((const u32*)p)[i] : (u32)p[4 * (i)] | (u32)p[4 * (i) + 1] << 8 | (u32)p[4 * (i) + 2] << 16 | (u32)p[4 * (i) + 3] << 24)
@@ -130,7 +130,9 @@ void gx_perf_frame(void) {
         gx_perf_on = s_every > 0;
     }
     s_frame_no++;
-    gx_dlcache_frame();
+    if (!gx_split_thr) {
+        gx_dlcache_frame(); /* gxsplit=1: the game thread runs it after the frame end's wait (gx_split_copy_disp) */
+    }
     if (!gx_perf_on) {
         return;
     }
@@ -199,7 +201,7 @@ void gx_perf_frame(void) {
            (unsigned long)(a->v_tg_3x4 / f), (unsigned long)(a->v_tg_other / f), (unsigned long)(a->v_tg_pos / f),
            (unsigned long)(a->v_tg_nrm / f), (unsigned long)(a->v_tg_tex / f), (unsigned long)(a->v_tg_color / f),
            (unsigned long)(a->v_tg_post / f), (unsigned long)(a->v_tg_normalize / f));
-    if (!gx_rec_mode) { /* with a translator the game thread's counters are gx_rec.c's */
+    {
         u32 frame = us(a->t_frame, f), idle = us(a->t_idle, f), gxt = us(a->t_dl + a->t_imm, f);
         u32 waits = us(a->t_sync + a->t_present, f);
         u32 busy = frame > idle ? frame - idle : 0;

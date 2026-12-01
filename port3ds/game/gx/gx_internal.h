@@ -20,10 +20,10 @@
 
 /* ---- gx_own.c: switch gxown=N (the attribution census, docs/PORT_3DS_NATIVE_RENDER.md step 0; default 0) ----
  * Every hook is one load and a not-taken branch while off; on, a cold noinline call. The setters' hook rides on
- * their mode word: gxown sets bit GX_REC_FAST_OWN in gx_rec_fast.w, so the REC macros leave their w == 0 fast
+ * their mode word: gxown sets bit GX_SET_MODE_OWN in gx_set_mode.w, so the REC macros leave their w == 0 fast
  * case for the full test (the same result: nothing records, no list, no primitive) and call gx_own_set there. */
 enum { GOE_LIST, GOE_COPY, GOE_GET, GOE_BBOX, GOE_FENCE, GOE_COUNT };
-#define GX_REC_FAST_OWN 4u
+#define GX_SET_MODE_OWN 4u
 void gx_own_init(void);
 void gx_own_set(unsigned id, const void* ra, const u32* w, unsigned n); /* a setter (REC_* id) called by the game, with its words */
 void gx_own_ev(unsigned ev, const void* ra);   /* a GOE_* event */
@@ -218,12 +218,21 @@ typedef struct {
 extern GxState gx;
 /* Core split S4 (switch gxsplit, gx_split.c; docs/PORT_3DS_CORESPLIT.md): the GX state the words side reads (PICA
  * state build, uniform rows, route, immediate conversion, texture lookups). &gx, except while gx_split.c decodes an
- * event: then the words side's own copy gx_split_w, filled only from the event ring. */
+ * event: then the words side's own copy gx_split_w, filled only from the event ring. gxsplit=1 (the decode thread):
+ * gx_split_w for good (only the decode thread reads GXW). */
 extern GxState* gx_wp;
 #define GXW (*gx_wp)
 extern GxState gx_split_w;
-/* The versions the words side reads (from the events while one decodes; else the setters' own counters). */
-extern int gx_split_dec;
+/* The versions the words side reads (from the events while one decodes; else the setters' own counters).
+ * gx_split_dec: this thread decodes events (per thread: 1 on the gxback thread for good, on the game thread only during
+ * an inline decode). gx_split_thr: gxsplit=1 runs (the decode thread exists). */
+extern __thread int gx_split_dec;
+extern int gx_split_thr;
+/* gxsplit: the pipe context of the event being decoded (gx_pipe_in_list / gx_pipe_cur_list answer these on the words
+ * side) */
+extern int gx_split_w_inlist;
+extern const void* gx_split_w_list;
+extern u32 gx_split_w_nbytes;
 extern u32 gx_split_w_xfv;
 extern u64 gx_split_w_vdv;
 #define GXW_XFV (__builtin_expect(gx_split_dec, 0) ? gx_split_w_xfv : gx_xf_version)
@@ -280,10 +289,9 @@ static inline void gx_mark_word(u32 w) {
     gx_wsum_set(w >> 5);
 }
 extern u32 gx_vtx_version; /* gx_state.c: the vertex state same_state compares changed */
-/* Bumped by every write to a state's vertex description or attribute formats: [0] for `gx`, [1] for the game
- * thread's shadow `gx_game`. gx_rec.c keeps the hash of that state per format while its counter stands still.
- * 64 bits: never wraps. Each counter is written and read only by the thread that owns its state at the time. */
-extern u64 gx_vdesc_ver[2];
+/* Bumped by every write to the vertex description or attribute formats of `gx`. 64 bits: never wraps. Caches
+ * (the vertex plans, the nspr snapshot, nmap) compare it to see that the vertex state stood still. */
+extern u64 gx_vdesc_ver;
 
 /* Dirty classes (gxdirty, PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 2; no switch since R1, PORT_3DS_SWITCHES.md):
  * a setter compares its arguments with the state it holds and returns at once when they are equal (no version
@@ -306,7 +314,7 @@ static inline u32* gx_wdp(void) { return __builtin_expect(gx_split_mode == 0, 1)
 #define GXWD (*gx_wdp())
 /* Switch gxone (GX native step 2, docs/PORT_3DS_GX_NATIVE.md): 1 the dirty classes are interned by their GX bytes at
  * the draw boundary and the back end gets their ids (plat_gpu_set_state_one); 2 as 1 plus the back end's and
- * gx_opt_dirty 2's checks. Implies gxonehop=1 and gxthread=0. */
+ * gx_opt_dirty 2's checks. Implies gxonehop=1. */
 extern int gx_opt_one;
 enum {
     GXD_TEV = 1u << 0,    /* TEV stages, order, registers, konst colours, swap tables, indirect */
@@ -340,11 +348,9 @@ u32 gx_cls_verify(u32* ncmp, u32* where);
 
 /* ---- GX calls by value ----
  * One id per state call. Display lists the game records hold them as port
- * opcodes (gx_state.c, LEB128 words); the translator thread's record
- * (gx_rec.c) holds them as plain words. gx_apply_call runs one through the
- * public GX function, on the thread that translates. Ids up to
- * REC_SetTevIndirect are the ones display lists can hold; the rest are only
- * recorded for the translator. */
+ * opcodes (gx_state.c, LEB128 words). gx_apply_call runs one through the
+ * public GX function. Ids up to REC_SetTevIndirect are the ones display
+ * lists can hold; the rest only name a call for the dedup table and gxown. */
 enum {
     REC_SetVtxDesc = 1,
     REC_ClearVtxDesc,
@@ -391,7 +397,7 @@ enum {
     REC_SetLineWidth,
     REC_SetNumIndStages,
     REC_SetTevIndirect,
-    /* translator record only */
+    /* not held by display lists */
     REC_SetZScaleOffset,
     REC_SetScissorBoxOffset,
     REC_SetIndTexOrder,
@@ -415,66 +421,23 @@ enum {
 };
 /* Runs call `id` with its words through the public GX function (the caller translates). */
 void gx_apply_call(u32 id, const u32* w);
-/* The game thread's shadow of what it reads back (gx_rec.c's gx_game). */
-void gx_shadow_call(u32 id, const u32* w);
-
-/* ---- gx_rec.c: recording GX calls for a translator (switch gxthread) ----
- *   0 (default): every GX call is translated where it is made (the game thread);
- *   1: the game thread records the calls and translates the record itself at
- *      the fences (the frame's draw sync, GXDrawDone, read-backs): proves the
- *      record without threads;
- *   2: a translator thread on core 2 translates the record while the game
- *      thread goes on; the same fences wait for it;
- *   3: verify: as 1, plus checks (getters against the translated state, list
- *      bytes and memory reports between a call's recording and its translation).
- * `gx` is the translator's state. The game thread reads back from `gx_game`,
- * a shadow kept from the calls it records. */
-extern int gx_rec_mode;
-extern __thread int gx_tls_translator; /* this thread translates (the translator thread, or a fence's inline replay) */
-/* gxthread=2: the game thread is translating its calls itself (the start of a frame, gx_rec.c's split) */
-extern int gx_rec_direct;
-static inline int gx_rec_on(void) { return gx_rec_mode != 0 && !gx_tls_translator && !gx_rec_direct; }
-/* The setters' test (gx_state.c's REC macros) in one word, in place of three tests and a TLS read. `w`:
- *   0: nothing records (gxthread=0), no display list is being recorded and no primitive is open: every thread
- *      applies the call (DD_APPLY);
- *   1: the game thread records with no display list and no primitive open: gx_rec_call, on every thread but the
- *      translator;
- *   2: any other case: the full test.
- * The translator thread (gx_tls_translator set) always applies; it is told apart by its stack [tr_lo, tr_lo +
- * tr_len), set by that thread before it calls a setter (0, 0 without one). The game thread sets gx_tls_translator
- * only while it translates itself, and then `w` is 2. So each case takes the branch the full test would take.
- * No TLS read and no mrc (in Azahar about 0.1 us each). gx_rec_fast_update() sets `w` again after every change of
- * gx_rec_mode, gx_rec_direct, the display list being recorded, gx_prim_open and the game thread's
- * gx_tls_translator. */
-extern struct GxRecFast {
-    uintptr_t w, tr_lo, tr_len;
-    /* switch gxfifo (gx_state.c, RECF): the hot setters' word in place of `w`. `w` when `w` is not 0; else -1
-     * (as intptr_t): their fast body (gxfifo=1, gxdirty on, no gxstatededup); 3: gxfifo=2's check (same
-     * conditions); 0: the old body applies the call */
+/* ---- The setters' mode word (gx_state.c's REC macros, gx_frame.c) ----
+ * `w`: 0 when no display list is being recorded, no primitive is open and gxown is off: every setter applies its call
+ * at once (DD_APPLY). 2 (| GX_SET_MODE_OWN with gxown) otherwise: the full test (the gxown hook, the open primitive
+ * is drawn first, a display list being recorded takes the call as a port opcode). One load decides the common case.
+ * gx_set_mode_update() sets `w` again after every change of the display list being recorded, gx_prim_open, gxown and
+ * the switches the `fifo` word reads. `fifo` (switch gxfifo, gx_state.c's FIFO_PUB): `w` when `w` is not 0; else -1
+ * (as intptr_t): the fast body (gxfifo=1, no gxstatededup); 3: gxfifo=2's check (same conditions); 0: the old body
+ * applies the call. */
+extern struct GxSetMode {
+    uintptr_t w;
     uintptr_t fifo;
-} gx_rec_fast;
-void gx_rec_fast_update(void);
+} gx_set_mode;
+void gx_set_mode_update(void);
 /* Switch gxfifo (default 0; docs/PORT_3DS_GX_NATIVE.md, revised plan step 2): 1 FIFO-cheap setters, 2 verify. */
 extern int gx_opt_fifo;
 void gx_fifo_log(u32 frames);
-static inline int gx_on_translator(void) {
-    uintptr_t sp;
-#if defined(__arm__)
-    __asm__("mov %0, sp" : "=r"(sp));
-#else
-    sp = (uintptr_t)__builtin_frame_address(0);
-#endif
-    return sp - gx_rec_fast.tr_lo < gx_rec_fast.tr_len;
-}
-void gx_rec_direct_list(void); /* a list translated directly: counts towards the split */
-void gx_rec_switch(void);
-extern GxState gx_game;
-/* The state a getter reads: the shadow while recording, else the translated state. */
-static inline GxState* gx_g(void) { return gx_rec_on() ? &gx_game : &gx; }
-void gx_rec_init(void);
-void gx_rec_call(u32 id, const u32* w, u32 n);
-extern int gx_dl_has_ops;
-void gx_rec_state_list(const void* list, u32 nbytes); /* a list the game built holds state calls */
+void gx_frame_init(void); /* GXInit, game thread (the first call): the memory hooks, the switches of the stats */
 /* Compiled TEV setups are kept and reused (gxstatecache, PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 2; no switch
  * since R1). gx_opt_statecache: 1; 2 (gxstatecache=2, a verify kept for the gxlobj and nmap gates, Debug mode only)
  * compiles every reused TEV result again and compares.
@@ -489,60 +452,15 @@ int gx_dd_probe(u32 id, const u32* w, u32 n); /* gxown census: same / changed / 
 void gx_dd_apply_forget(void); /* `gx` was changed behind the setters (gx_state_init) */
 void gx_tev_memo_log(u32 frames);
 
-/* Fences: everything recorded so far is translated when they return. */
+/* Fence points (the places where the GameCube game waits for the GPU or needs its result). gx_split_fence(why)
+ * (gx_split.c) is the call: with gxsplit=1 the game thread waits there until the words side has decoded every event
+ * written before; otherwise it returns at once. */
 enum { GXF_SYNC, GXF_DRAWDONE, GXF_READBACK, GXF_RELEASE, GXF_FULL, GXF_VERIFY, GXF_COUNT };
-void gx_rec_fence(int why);
-/* A fence, then the caller translates directly until gx_rec_excl_end (GXInit, read-backs). */
-void gx_rec_excl_begin(int why);
-void gx_rec_excl_end(void);
-/* gx_pipe.c side */
-void gx_rec_list(const void* list, u32 nbytes, const void* caller);
-void gx_rec_prim(u8 primfmt, u16 nverts, const void* caller, const PPCWGPipe* slots, u32 nslots);
-void gx_rec_raw(const PPCWGPipe* slots, u32 nslots);
-int gx_rec_prim_direct(u8 primfmt, u16 nverts, const void* caller, const PPCWGPipe* slots); /* gximmdirect */
-/* Switch gxphase=N (measuring, default 0; logs with gxthreadstats; meant for gxthread=2 gxpipeline=1): time and
- * calls per phase of the translator (inside consume). One outer call in N is timed (a list call of a group, a state
- * call, a primitive, any other command) and, inside it, every nested phase (batch open and close, the per-list slow
- * path, batch forming, the state build); time is exclusive (a nested phase stops its outer's clock). The cost of a
- * segment (an empty nested phase at the start of each timed call) is taken off. Off: one load and branch per hook.
- * The game thread's record path has no timers: a hook in gx_rec_call cost 0.3 ms and the timed path is not the
- * setters' inlined one (PORT_3DS_GX_PERF.md, "Where the record path's time goes"). */
-enum {
-    GPH_CAL, GPH_T_LIST, GPH_T_SET, GPH_T_PRIM, GPH_T_PRIMD, GPH_T_RAW, GPH_T_OTHER, GPH_T_BOPEN, GPH_T_BCLOSE,
-    GPH_T_SLOW, GPH_T_FORM, GPH_T_STATE, GPH_COUNT
-};
-extern int gx_ph_on;
-#ifdef TTYD_RETAIL
-#define gx_ph_on 0 /* the TTYD_RETAIL build: the phase hooks compile out (gx_rec.c #undefs it to keep the switch's variable) */
-#endif
-int gx_ph_enter_slow(int ph, int outer);
-void gx_ph_pop(void);
-/* An outer phase: counted on every call, timed on one in N (or always inside a timed outer one). */
-static inline int gx_ph_enter(int ph) { return __builtin_expect(gx_ph_on, 0) ? gx_ph_enter_slow(ph, 1) : 0; }
-/* A nested phase: counted on every call, timed only inside a timed outer one. */
-static inline int gx_ph_nested(int ph) { return __builtin_expect(gx_ph_on, 0) ? gx_ph_enter_slow(ph, 0) : 0; }
-static inline void gx_ph_leave(int pushed) {
-    if (__builtin_expect(pushed, 0)) {
-        gx_ph_pop();
-    }
-}
-void gx_rec_frame(void); /* game thread, GXCopyDisp: per-frame counters */
-void gx_rec_log(u32 frames);
-void gx_rec_frame_start(void); /* game thread, GXInvalidateVtxCache: the retrace wait ended */
-void gx_rec_sync_mark(void);   /* game thread, gxthread=0: GXReadDrawSync */
-/* verify mode: the memory a translated call reads (what: GXV_READ_*) */
-enum { GXV_READ_LIST, GXV_READ_ARRAY, GXV_READ_TEX, GXV_READ_TLUT, GXV_READ_COUNT };
-void gx_rec_check_read(const void* p, u32 n, int what);
-/* Getters: in verify mode the shadow they read is checked against the translated state. */
-enum { GXG_VTXDESC, GXG_VAT, GXG_PROJ, GXG_VIEWPORT, GXG_SCISSOR, GXG_CULL, GXG_COPYSRC, GXG_COUNT };
-void gx_rec_getter_check(int which);
-static inline void gx_rec_getter(int which) {
-    if (gx_rec_mode == 3 && !gx_tls_translator) {
-        gx_rec_getter_check(which);
-    }
-    GX_OWN_EV(GOE_GET); /* inline into the getter: its return address is the getter's caller */
-}
-/* gx_misc.c: GXCopyDisp's body, on the translating thread */
+void gx_frame_fence_add(int why, u64 ticks); /* gxsplit=1: a fence wait, in the gxthread line's fences */
+void gx_frame_copydisp(void);                /* game thread, GXCopyDisp: per-frame counters */
+void gx_frame_start(void);     /* game thread, GXInvalidateVtxCache: the retrace wait ended */
+void gx_frame_sync_mark(void); /* game thread, GXReadDrawSync: the frame's draw sync */
+/* gx_misc.c: GXCopyDisp's body */
 void gx_copy_disp(void* dest, GXBool clear, const void* caller);
 
 /* ---- gx_pipe.c ---- */
@@ -554,10 +472,7 @@ void gx_pipe_reset(void);
 /* Display list recording (GXBeginDisplayList .. GXEndDisplayList). */
 int gx_dl_recording(void);
 void gx_dl_put(const void* bytes, u32 n);
-/* Translator side of the recorded pipe calls (gx_rec.c). */
 void gx_call_list(const void* list, u32 nbytes, const void* caller);
-void gx_draw_prim(u8 primfmt, u16 nverts, const void* caller, const u32* words, u32 nwords);
-void gx_run_raw(const u32* words, u32 nwords);
 /* Port opcodes for state calls inside a display list (0xC0..0xFF). */
 enum {
     GXDL_OP_PORT = 0xC0,
@@ -598,7 +513,7 @@ u32 gx_tex_copy_target(const void* addr, u16 w, u16 h, u8 fmt);
 /* A memory report (plat/memstable.h kinds, or GX_MEM_MOVE with `src`) for the copy registry; any thread. */
 enum { GX_MEM_MOVE = 4 };
 void gx_tex_mem_event(int kind, const void* p, u32 n, const void* src);
-int gx_rec_quiesce(void);
+int gx_quiesce(void);
 void gx_tex_init(void);
 void gx_state_init(u16 efb_w, u16 efb_h);
 extern int gx_bbox_active;
@@ -646,20 +561,19 @@ u32 gx_sdl_scan(const u8* list, u32 nbytes, u32* out, u32 cap, u32* nw);
  * NULL when the last call found no such entry. */
 extern u16* gx_sdl_hint;
 
-/* gx_pipe.c: a GXBegin not yet closed by GXEnd (see gx_end_open_primitive). The
- * primitive is the game thread's: a translating thread never closes it. */
+/* gx_pipe.c: a GXBegin not yet closed by GXEnd (see gx_end_open_primitive). */
 extern int gx_prim_open;
 void gx_end_open_primitive(const void* caller);
-static inline int gx_prim_is_open(void) { return gx_prim_open && !gx_tls_translator; }
-/* gx_rec_fast.w first: 0 and 1 hold only with no primitive open. */
+static inline int gx_prim_is_open(void) { return gx_prim_open; }
+/* gx_set_mode.w first: 0 holds only with no primitive open. */
 #define GX_CLOSE_PRIMITIVE()                                     \
     do {                                                         \
-        if (gx_rec_fast.w >= 2 && gx_prim_is_open()) {           \
+        if (gx_set_mode.w != 0 && gx_prim_is_open()) {           \
             gx_end_open_primitive(__builtin_return_address(0)); \
         }                                                        \
     } while (0)
 
-extern void* gx_begin_caller;
+extern __thread void* gx_begin_caller; /* per thread: gxsplit=1's decode thread sets its own from the events */
 int gx_draw_dumping(void); /* switch gxdump: this frame is logged */
 
 /* ---- gx_perf.c: per-frame counters (switch gxstats=N logs them every N frames) ---- */
@@ -743,9 +657,8 @@ static inline void gx_dlc_track(int attr, u32 idx) {
     gx_dlc_nidx++;
 }
 void gx_dlcache_frame(void);
+void gx_dlcache_form_finalize(void); /* gxsplit: the frame's batch runs formed (game thread, the words side idle) */
 void gx_dlcache_log(u32 frames);
-#include "plat/memstable.h"
-u32 gx_dlcache_spans(const void* list, u32 nbytes, PlatMemSpan* sp, u32 max);
 
 /* One draw of a cached list (a captured primitive): vertices [first, first + count). */
 typedef struct {
@@ -843,26 +756,19 @@ u32 gx_vsh_imm_layout(int32_t off[6]);
 void gx_vsh_imm_write(const GxVertex* v, u32 n, const u8* vtx_desc, u8* out, u8 attr_slot[8]);
 u8* gx_vsh_imm_dst(void); /* where the next draw's vertices go (gx_vsh_imm_room checked) */
 const GxVshImm* gx_vsh_imm_done(u8 prim, u32 n, const u8 attr_slot[8]);
-/* Immediate primitives while recording: the game thread's chunks (gx_vsh.c). */
-u8* gx_vsh_gimm_alloc(u32 n, const void** base, u32* first, u32* chunk); /* game thread; NULL: no room */
-void gx_vsh_gimm_translated(u32 chunk);                                   /* translator: one draw of it done */
-const GxVshImm* gx_vsh_imm_at(u8 prim, const void* base, u32 first, u32 n, const u8 attr_slot[8]);
 
 /* ---- Immediate primitives straight into the ring (gximmdirect, PORT_3DS_GX_PERF.md, "Core-2 round 2", stage 4;
  * no switch since R1) ----
  * GXEnd writes an immediate primitive's vertices straight from the pipe writes (indexed attributes read from their
- * arrays then) into the ring in its PICA layout, with no GxVertex, when the draw takes the shader path. While
- * recording (gxthread=1..3) the game thread does it at GXEnd into its own chunks: no array snapshot.
+ * arrays then) into the ring in its PICA layout, with no GxVertex, when the draw takes the shader path.
  * gx_draw_imm_route (gx_draw.c) routes the draw before it is decoded. */
 enum { GXI_OLD, GXI_SHADER, GXI_CPU, GXI_NONE, GXI_DONE /* gxsplit: drawn by the words side (any path) */ };
-int gx_draw_imm_route(u8 prim, u32 n, const void* caller, int ring_given);
+int gx_draw_imm_route(u8 prim, u32 n, const void* caller);
 void gx_draw_imm_shader(const GxVshImm* im, u32 n);
 void gx_draw_vertices_cpu(u8 prim, const GxVertex* v, u32 n); /* routed already: the CPU path */
-/* gx_pipe.c: the converter (vertex state g), the eligibility of a recorded primitive, the translator's side */
+/* gx_pipe.c: the converter (vertex state g) */
 int gx_imm_convert(const GxState* g, u8 fmt, const PPCWGPipe* sl, u32 n, u8* out, u8 attr_slot[8]);
-int gx_imm_rec_ok(const GxState* g, u8 prim, u32 n);
-void gx_imm_rec_count(int ok);
-/* ---- Switch gximmfl (GX native step 4, docs/PORT_3DS_GX_NATIVE.md; default 0; needs gxchunk, so gxthread=0) ----
+/* ---- Switch gximmfl (GX native step 4, docs/PORT_3DS_GX_NATIVE.md; default 0; needs gxchunk) ----
  *   1: GXEnd routes an immediate primitive with the eligibility bits its classes carry (the vertex class's plan, the
  *      uniform block's parts), converts it into the ring chunk and writes the draw into the frame list in one pass
  *      (plat_gpu_imm_begin/end: uniform rows, class blocks whose ids changed, the packet; the triangle indices
@@ -907,8 +813,29 @@ void gx_split_log(u32 frames);
  * pointer it gets, and closes it: inline, the event is decoded at once and fn's answer comes back. NULL from the
  * open: the event does not fit (the caller takes the direct route). fn runs on the words side with the words. */
 typedef u32 (*GxSplitFn)(const u32* a);
-u32* gx_split_call_open(GxSplitFn fn, u32 nw, int nostate);
+/* flags: GXS_NOSTATE (no state event first), GXS_SYNC (the caller reads the answer: gxsplit=1 waits for the decode;
+ * without it the call is asynchronous and close's value means nothing) */
+enum { GXS_NOSTATE = 1, GXS_SYNC = 2 };
+u32* gx_split_call_open(GxSplitFn fn, u32 nw, int flags);
 u32 gx_split_call_close(u32 nw); /* nw: the words written (at most the open's) */
+/* A sync call (open, copy the n words, close): its answer; gxsplit=1: the game thread waits for it, so fn may read game
+ * memory in place (the oversize draws). */
+u32 gx_split_sync(GxSplitFn fn, const u32* a, u32 n, int nostate);
+/* gxsplit=1: the game thread waits until the decode thread decoded everything written (GXF_* why, for the counters).
+ * Inline: the pending nmap steps decoded. No-op on the decode thread and with gxsplit off. */
+void gx_split_fence(int why);
+int gx_split_idle(void); /* no events pending (always 1 unless gxsplit=1) */
+void gx_split_frame_stats(u32 frames, char* out, u32 cap); /* the `gxthread   split frame` line's fields */
+/* game side, gxsplit=1: true on the game thread (the words side runs elsewhere) */
+static inline int gx_split_thr_game(void) { return __builtin_expect(gx_split_thr, 0) && !gx_split_dec; }
+/* gx_pipe.c, game side: in list, list, bytes of the display list being run (out[3]) */
+void gx_pipe_ctx_g(u32* out);
+void gx_imm_layout_init(void);
+u32 gx_imm_plan_slots_g(u8 fmt); /* pipe slots per vertex of format fmt under gx (game side) */
+int gx_draw_imm_old_g(void);      /* gx_draw_imm_old from the game side's state (gx) */
+int gx_draw_indexed_old_g(void);  /* gx_draw_indexed_fl's GXI_OLD test from the game side's state */
+/* gxsplit, words side: a nanim mesh (n unique vertices in pipe slots sl, triangle list idx) on the CPU path */
+void gx_imm_cpu_indexed_w(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx);
 void gx_split_call_abort(void); /* the open call event dropped (the caller goes direct, the ring drained) */
 /* nmap steps as marks (gx_split.c) and their words-side parts (gx_ret.c) */
 void gx_split_nmap_ctx(void);
@@ -922,6 +849,49 @@ void gx_split_span_apply(const u32* sp, u32 nw);
 void gx_split_span_restore(void);
 #define GX_SPLIT_SPAN_MAX_W 8192u /* span words of one event; more: the direct route */
 static inline int gx_split_game(void) { return __builtin_expect(gx_split_mode != 0, 0) && !gx_split_dec; }
+/* Debug tool gxbprof=N (core split S8; Debug mode only, with gxsplit=1; no lifecycle): a profile of the gxback thread.
+ * Every stage below is a push/pop pair; time is exclusive (an inner stage stops its outer's clock), and so are the
+ * frame-list words (plat_gpu_words_now) written while a stage is on top. One `gxbprof` line set every N frames, logged
+ * by gxback itself. The cost of one charge (one tick read, calibrated at start) is taken off ("net"). Off: one load and
+ * branch per site. The outer stages are the event kinds (calls by their function); the inner ones the words side's
+ * steps. */
+enum {
+    GBP_IDLE,   /* gxback between events: the decode loop, its spins (busy, not decoding) */
+    GBP_STATE,  /* EV_STATE: the state words into gx_split_w */
+    GBP_NCTX,   /* nmap context (gx_ret_w_ctx) */
+    GBP_NAFTER, /* nmap after step (gx_ret_w_after) */
+    GBP_NCLS,   /* nmap classes (gx_ret_w_cls, after a state event) */
+    GBP_IMM,    /* EV_IMM: slots back, spans, gx_draw_imm_fl's rest */
+    GBP_VERTS,  /* EV_VERTS: gx_draw_vertices */
+    GBP_COPY,   /* EV_COPYTEX */
+    GBP_DISP,   /* EV_COPYDISP: frame end, texture frame end, frame begin */
+    GBP_ENS,    /* ensure_state: the dirty classes to PICA state (build_dirty) */
+    GBP_VSH,    /* vsh_state: the uniform block and reasons (vsh_prepare) */
+    GBP_ROUTE,  /* gx_vsh_route / gx_vsh_batch_route */
+    GBP_ROWS,   /* plat_gpu_vsh_light, plat_gpu_vsh_const(_d): the uniform rows into the frame list */
+    GBP_EMIT,   /* the draw packet: plat_gpu_vsh_draw(l), plat_gpu_imm_begin/end, the chunk draw, per-draw batch draws */
+    GBP_CHUNKB, /* the chunk build after a batch's full use */
+    GBP_REPLAY, /* a list hit or a refused batch member replayed on the CPU path */
+    GBP_CONV,   /* gx_imm_convert_plan (immediate and nanim conversion) */
+    GBP_CPU,    /* gx_imm_cpu_w / gx_imm_cpu_indexed_w: the CPU path of immediate and nanim draws */
+    GBP_CHUNK,  /* plat_gpu_chunk_draw (a batch's prebuilt chunk; inside GBP_EMIT) */
+    GBP_BEND,   /* gx_draw_batch_end (route counts, fog counts) */
+    GBP_ENS0,   /* ensure_state with no dirty class (GBP_ENS: with one) */
+    GBP_VSH0,   /* vsh_state with nothing to rebuild (GBP_VSH: with a part rebuilt) */
+    GBP_FN0,    /* EV_CALL / EV_CALLNS: one bucket per function (the first GBP_NFN seen), the rest in the last */
+    GBP_NFN = 12,
+    GBP_CAL = GBP_FN0 + GBP_NFN, /* calibration */
+    GBP_N
+};
+extern int gx_bp_on;
+int gx_bp_push_slow(int st);
+void gx_bp_pop_slow(void);
+static inline int gx_bp_push(int st) { return __builtin_expect(gx_bp_on, 0) && gx_split_dec ? gx_bp_push_slow(st) : 0; }
+static inline void gx_bp_pop(int p) {
+    if (__builtin_expect(p, 0)) {
+        gx_bp_pop_slow();
+    }
+}
 void gx_split_direct_slow(const void* site);
 /* a words-side draw boundary outside an event (counted, first sites logged) */
 static inline void gx_split_direct(const void* site) {
@@ -960,8 +930,6 @@ u32 gx_vsh_imm_nidx(u8 prim, u32 n);            /* triangle indices of a primiti
  * the first vertex and the layout */
 const void* gx_vsh_imm_commit(u32 n, u32* first, u32* layout);
 u32 gx_vsh_imm_emit(u8 prim, u32 first, u32 n, u16* ix); /* the triangle indices gx_vsh_imm_done writes; count */
-void gx_draw_prim_ring(u8 primfmt, u16 n, const void* caller, const u8* base, u32 first, const u8 attr_slot[8],
-                       int has_nrm);
 void gx_immdirect_log(u32 frames);
 void gx_vsh_count_shader(u32 nverts, u32 nidx);
 void gx_vsh_frame(void); /* frame boundary: hysteresis, decal links, counters */
@@ -981,7 +949,9 @@ void gx_pipe_cur_list(const void** list, u32* nbytes); /* the display list being
 extern int gx_batch_pending; /* a batch is open or a run is being collected */
 void gx_batch_flush_slow(void);
 static inline void gx_batch_flush(void) {
-    if (gx_batch_pending) {
+    /* gxsplit: batches are the game side's; the game side flushes before it writes an event, so the words side never
+     * does (with gxsplit=1 it would race with the game thread's forming) */
+    if (gx_batch_pending && !gx_split_dec) {
         gx_batch_flush_slow();
     }
 }

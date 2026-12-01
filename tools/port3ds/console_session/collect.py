@@ -26,15 +26,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import hw_baseline  # noqa: E402
 
-PAIRS = [  # (A, B, question) of the runbook's D1 table (all on D: C3, gxthread=2, hangs the console GPU)
+PAIRS = [  # (A, B, question) of the runbook's D1 table (all on D)
     ("D", "K", "one GX_ProcessCommandList per run (gxone gxchunk)"),
     ("K", "I", "gximmfl=1"),
     ("D", "g1", "render thread on core 1"),
     ("K", "kg1", "K with the render thread on core 1"),
     ("D", "parD", "job worker 1, map name index, mapDisp job"),
     ("g1", "allD", "the three together"),
-    ("D", "P", "pacing=1"),
-    ("K", "KP", "pacing=1 on K"),
     ("D", "gpuplace", "gpuplace tier policy"),
     ("D", "gpuclean", "one linear-heap store per record"),
     ("D", "gpustore", "svc store instead of GSP flushes"),
@@ -56,7 +54,6 @@ PAIRS = [  # (A, B, question) of the runbook's D1 table (all on D: C3, gxthread=
     ("vramtex", "vramtex_res", "QTM test 6: vramtexreserve=256 vramtexmax=512"),
     ("vramtex", "vramfx", "QTM test 7: copy targets under the tier"),
     ("D", "qtm_idx", "QTM test 8: index arenas in QTM"),
-    ("ring_base", "ring_qtm", "QTM test 9: the GX ring in QTM"),
     ("K", "frame_qtm", "native frame list in QTM"),
 ]
 

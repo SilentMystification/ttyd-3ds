@@ -131,3 +131,54 @@ Dev 3dsx, Debug mode on. Recipes (no new switch needed), all with `map=gor_01 de
 - Crash exit: `nodevupdate crashtest=fatal crashframe=300 crashwait=5` (`segv` does not work: Azahar logs the unmapped write and continues; with devupdate on, a crash goes to recovery mode instead of the exit). Use `--until NEVERMATCH --timeout 50` so run_azahar does not stop the emulator at the match.
 
 Azahar does not close or relaunch the title after the app ends; it stays open on a black screen. Reboot Game ends the process (OSResetSystem, then plat_quit(1)) but Azahar does not start the title again.
+
+## Exit paths: order and tests (hangstall, 2026-12-01)
+
+Owner requirement: the game always ends on the HOME Menu without a system restart, on every exit path, also with a
+hung GPU. Console #964: after a GPU hang the crash-screen exit needed a system restart, and the next start hung at its
+first frame (`hang_f0_r1`, three resets did not help) although the start-up probe answered.
+
+Common last step of every path: `plat_gpu_exit_release` (port3ds/plat/gpu.c, once per process, bounded about 3 s):
+render thread parked at its next GPU step (`s_dead`), vblank thread stopped (500 ms join), GX queue waited for
+(600 ms); a queue that does not finish or an overdue fence counts as a hung GPU: `gpureset_core` (stop libctru's
+queue, `GSPGPU_ResetGpuCore`), probe list (`gpureset_probe`, 200 ms), a second reset and probe if it did not answer;
+then `gfxExit`, whose `gspExit` unregisters the interrupt queue and releases the GSP right. The GSP steps run on a
+helper thread waited for at most 2.5 s. Log lines: `gpu: exit (<path>): GX queue ..., no reset | GPU reset`,
+`gpu: exit reset: GSPGPU_ResetGpuCore ..., probe list answered|NOT answered`, `gpu: exit: GPU handed back in N ms`.
+
+| Path | Entry | Order |
+|---|---|---|
+| Options menu: Exit to Home Screen | menu.c `leave` (options saved, card write waited up to 10 s) -> `plat_quit(0)` | plat_quit (below) |
+| Options menu: Reboot Game | game `OSResetSystem` -> `plat_quit(1)` (chainloader to itself) | plat_quit |
+| HOME button, Close | `aptMainLoop` false: APT ONEXIT hook (render thread held, a parked record dropped, waited up to 4 s) -> vi.c / options menu `plat_shutdown` -> `plat_quit(0)` | plat_quit |
+| Sleep, then close; power button | sleep: ONSLEEP hold, ONWAKEUP release (no exit); the close or power-off then comes as the APT exit request above | plat_quit |
+| devupdate relaunch / restart | `on_relaunch` -> game thread at its next frame (`plat_devupdate_frame`) -> `plat_quit(1)`; the library's relaunch deadline -> `crash_recovery_exit` -> crash exit; guard 15 s | plat_quit, else crash exit |
+| gpuprobe / calib modes | START -> `plat_quit(0)` (no gpu_shutdown registered: the modes own gfx) | plat_quit; `plat_gpu_exit_release` still waits for the queue and resets a hung GPU |
+| User error screen (no disc, ...) | `plat_user_error` -> `message_screen` (gpu_shutdown, console, START) -> `gfxExit` -> `exit(0)` | gpu_shutdown (hung: release) |
+| Crash screen: fatal, data abort, svcBreak, watchdog / GPU hang | crash report -> SCREEN hooks (console lock, `gpu_abort`: GX queue unbound, render thread parks at its next GPU step; log sync) -> screen -> START or `crashwait` -> REPORT_END (audio) -> `crash_exit_process` | crash exit (below) |
+| Recovery mode exit key | START in the crash wait, the watchdog's START poll, or the PC's request -> `crash_recovery_exit` -> `crash_exit_process` | crash exit |
+
+plat_quit: `crash_wd_quiesce` -> console halt (the log writer stops drawing) -> gpu_shutdown [render thread idle (3 s);
+clean: gxsubmit queue (2 s), vblank stop, `C3D_Fini` on a helper (4 s), `gfxExit`; hung or `C3D_Fini` stuck:
+`gpu_abort` + `plat_gpu_exit_release`] -> vblank stop -> `plat_gpu_exit_release` (no-op after a clean shutdown) ->
+core-1 limit restored -> devupdate stopped -> card queue flushed -> log stopped and closed -> chainloader (relaunch)
+-> `exit(0)`: atexit (ndsp, soc), `aptExit` (APT closes the application; chainload) -> process end.
+
+Crash exit (`crash_exit_process`, libs/ctr-devkit): guard 12 s -> save hold (1 s) -> watchdog deadline 6 s -> EXIT
+hooks: `plat_gpu_exit_release` (first), core-1 limit, log close -> watchdog deadline 4.5 s -> `aptExit` ->
+`svcExitProcess`. A hook or `aptExit` that does not return: the watchdog (Debug mode) or the guard ends the process.
+
+Tests (Azahar, dev 3dsx builds #980 and #981 of branch hangstall; recipes as above, `map=gor_01 determ gxthreadstats=60`):
+
+| Path | Recipe | Azahar result | Console |
+|---|---|---|---|
+| Exit to Home Screen | padscript above | log: `menu: exit to the HOME Menu`, `gpu: exit (plat_quit): GX queue idle, no reset`, `handed back in 0 ms`, `cpu limit: ...`; Azahar stays on a black screen. One of two runs Azahar itself ended with status 139 after the process ended (the base build stayed open in its one run; the Reboot Game run of the base build also ends Azahar, status 134: an Azahar exit fault) | exitcheck X1 |
+| Reboot Game | padscript above | log: `OSResetSystem`, `gpu: exit (plat_quit): GX queue idle, no reset`, `handed back in 0 ms`; Azahar ended with status 134 (base build: the same) | X2 |
+| HOME Close, sleep, power | not scriptable in Azahar | - | X3, X4, X5 |
+| Crash screen (fatal) | `nodevupdate crashtest=fatal crashframe=300 crashwait=5`, `--expect-crash --until NEVERMATCH` | `[CRASH] exiting the process`, `gpu: exit (crash exit): GX queue idle, no reset`, `handed back in 50 ms` | X6 |
+| Crash screen after a GPU hang | `map=gor_01 story=30 gpuhangtest=800 gpuhangrecover=0 nodevupdate crashwait=5`, `--expect-crash --until NEVERMATCH --long 120` | 3 resets (fence wait), `the GPU hung again after 3 resets`, watchdog crash screen, then `gpu: exit (crash exit): GX queue idle, fence overdue, GPU reset`, `exit reset: GSPGPU_ResetGpuCore 0, probe list answered (88 us)` (#980), `handed back in 133 ms` | X7 |
+| Recovery exit key | needs START after the crash (padscript stops with the game thread) | not run | X8 |
+| devupdate relaunch | - | not run | X9 |
+| gpuprobe, calib | `gpuprobe` / `calib`, START | not run | X10, X11 |
+
+Console manifest of these checks (manual actions, owner-gated): `tools/port3ds/console_session/exitcheck.json`.

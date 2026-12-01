@@ -525,18 +525,33 @@ int plat_sd_rename(const char* from, const char* to) {
     return post(&r);
 }
 
+/* Waits for every queued write (also the atexit handler). The event is static: the worker signals it when the
+ * fence runs, which can be after a time-out, so a stack event would be written after its frame is gone. The wait
+ * ends after 10 s; after one time-out the flush returns at once (the worker is stuck: the exit must go on). */
+static LightEvent s_flush_done;
+static LightLock s_flush_lock;
+static int s_flush_init, s_flush_dead;
+
 void plat_sd_flush(void) {
-    if (!s_started) {
+    if (!s_started || __atomic_load_n(&s_flush_dead, __ATOMIC_ACQUIRE)) {
         return;
     }
-    LightEvent done;
-    LightEvent_Init(&done, RESET_ONESHOT);
+    if (!s_flush_init) { /* first use: the game thread, before any second caller (exit or atexit) */
+        LightLock_Init(&s_flush_lock);
+        LightEvent_Init(&s_flush_done, RESET_ONESHOT);
+        s_flush_init = 1;
+    }
+    LightLock_Lock(&s_flush_lock);
+    LightEvent_Clear(&s_flush_done);
     Req r;
     memset(&r, 0, sizeof(r));
     r.kind = K_FENCE;
-    r.done = &done;
+    r.done = &s_flush_done;
     post(&r);
-    LightEvent_Wait(&done);
+    if (LightEvent_WaitTimeout(&s_flush_done, 10000000000LL) != 0) {
+        __atomic_store_n(&s_flush_dead, 1, __ATOMIC_RELEASE);
+    }
+    LightLock_Unlock(&s_flush_lock);
 }
 
 void* plat_sd_read_file(const char* path, size_t* n) {

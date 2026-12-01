@@ -338,7 +338,7 @@ static void parse_place_switch(void) {
             PLOG_W("[MEM] place=%s:%s ignored: too many or too long", item, tname);
         } else {
             if (!known) {
-                /* a placement registered after boot (gx ring) takes it then; a misspelt name never matches */
+                /* a placement registered after boot takes it then; a misspelt name never matches */
                 PLOG_W("[MEM] place=%s:%s: no such placement yet, kept for a later registration", item, tname);
             }
             strcpy(s_force[s_force_count].name, item);
@@ -554,7 +554,7 @@ int plat_place_retry(int handle) {
 #define VT_ROWS 16
 #define VT_CLASSES 10 /* slot sizes 4 KB .. 2 MB */
 #define VT_SLOTS_MAX 64
-#define VT_CT_DEFAULT "1024:1,256:1,128:2,64:2,32:2,16:2"
+#define VT_CT_DEFAULT "1024:2,64:1"
 
 typedef struct {
     const char* name;

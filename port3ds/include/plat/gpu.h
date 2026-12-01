@@ -391,6 +391,8 @@ typedef struct {
 } PlatGpuChunkDraw;
 #define PLAT_GPU_CHUNK_NEVER 0xFFFFFFFFu
 int plat_gpu_chunk_active(void); /* 0 off, 1 on, 2 verify */
+/* Debug tool gxbprof (gx_split.c): the words written into the record being built so far (PICA words + command bytes / 4) */
+uint32_t plat_gpu_words_now(void);
 /* A chunk for n draws with cull mode `cull`: its id, 0 when it cannot be built yet (an attribute setup not known
  * yet: try again at a later use), PLAT_GPU_CHUNK_NEVER when it cannot be built at all. */
 uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cull);
@@ -444,10 +446,8 @@ void plat_gpu_pace(PlatGpuPace* out);
 /* The EFB of the next frame submitted for presentation after this call, on the recording thread, to `path` (a PPM
  * file, relative to sdmc:/3ds/ttyd/); ignored while one is pending. */
 void plat_gpu_shot(const char* path);
-/* A layer that records GPU calls for another thread to submit (a deferred GX translator) puts the request in its
- * record, so the shot follows the same frame as without it: the hook returns 1 when it took the request; the
- * submitting thread later calls plat_gpu_shot again (the hook returns 0 there). NULL removes it. */
-void plat_gpu_set_shot_hook(int (*hook)(const char* path));
+/* The map= warp has begun: with switch warprel, shot numbers (shots=, shotfrom=) count presented frames from here. */
+void plat_gpu_shot_warp(void);
 
 #ifdef __cplusplus
 }

@@ -12,6 +12,9 @@
 #include "peach.h"
 #include "mario/mario_pouch.h"
 #include "version.h"
+#ifdef TARGET_PORT
+f32 port_cheat_speed_scale(void); // port3ds/game/cheats_ttyd.c
+#endif
 
 /**
  * Footstep sounds for walking and running: every interval frames a full step and at half that a lighter one,
@@ -104,6 +107,9 @@ f32 marioGetWalkSpd(void) {
     }
 
     walkSpeed *= mario->playerGravity;
+#ifdef TARGET_PORT
+    walkSpeed *= port_cheat_speed_scale(); // port: the Speed x2 cheat (port3ds/game/cheats_ttyd.c), 1.0 when off
+#endif
     return walkSpeed;
 }
 
@@ -132,6 +138,9 @@ f32 marioGetDashSpd(void) {
     }
 
     dashSpeed *= mario->playerGravity;
+#ifdef TARGET_PORT
+    dashSpeed *= port_cheat_speed_scale(); // port: the Speed x2 cheat
+#endif
     return dashSpeed;
 }
 

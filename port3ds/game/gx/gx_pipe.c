@@ -47,7 +47,7 @@ static int s_dl_overflow;
 static GxVertex* s_verts; /* VERTS_MAX, heap */
 
 /* Lists are recorded by the game thread; a translating thread is never inside one. */
-int gx_dl_recording(void) { return s_dl_buf != NULL && !gx_tls_translator; }
+int gx_dl_recording(void) { return s_dl_buf != NULL; }
 
 void gx_dl_put(const void* bytes, u32 n) {
     if (s_dl_used + n > s_dl_size) {
@@ -602,9 +602,9 @@ static void imm_plan_build(const GxState* g, u8 fmt, ImmPlan* pl) {
 /* The plan of the vertex description and format `fmt` of g (thread set t_): kept, or built now. */
 static inline __attribute__((always_inline)) ImmPlan* imm_plan_get(const GxState* g, u8 fmt, int t_) {
     ImmPlan* pl = NULL;
-    /* every write to the vertex description or formats of gx or gx_game bumps its gx_vdesc_ver: a plan that matched
-     * the state at this version still does, without the compare of its 104 bytes (2 us a primitive in Azahar) */
-    const u64 ver = g == &gx_game ? gx_vdesc_ver[1] : g == &gx ? gx_vdesc_ver[0] : g == &gx_split_w ? gx_split_w_vdv : 0;
+    /* every write to the vertex description or formats of gx bumps its gx_vdesc_ver: a plan that matched the state
+     * at this version still does, without the compare of its 104 bytes (2 us a primitive in Azahar) */
+    const u64 ver = g == &gx ? gx_vdesc_ver : g == &gx_split_w ? gx_split_w_vdv : 0;
     for (u32 i = 0; ver != 0 && i < IMM_PLANS; i++) {
         ImmPlan* e = &s_plans[t_][i];
         if (e->ok_ver == ver && e->g == g && e->fmt == fmt) {
@@ -786,17 +786,16 @@ static inline __attribute__((always_inline)) int imm_run(ImmPlan* pl, const GxSt
 
 int gx_imm_convert(const GxState* g, u8 fmt, const PPCWGPipe* sl, u32 n, u8* out, u8 attr_slot[8]) {
     imm_layout_c();
-    return imm_run(imm_plan_get(g, fmt, gx_tls_translator != 0), g, sl, n, out, attr_slot);
+    return imm_run(imm_plan_get(g, fmt, 0), g, sl, n, out, attr_slot);
 }
 
-/* gximmfl (gx_draw_imm_fl, the game thread with gxthread=0): the plan of gx's vertex class for format fmt, and its
- * eligibility bits (GXV_R_* of the vertex description, computed once when the plan is built). The plan set of the
- * thread that does not translate: no TLS read. */
+/* gximmfl (gx_draw_imm_fl, the game thread): the plan of gx's vertex class for format fmt, and its eligibility
+ * bits (GXV_R_* of the vertex description, computed once when the plan is built). */
 u32 gx_imm_plan_slots(void* plan) { return ((ImmPlan*)plan)->vs; }
 
 void* gx_imm_plan(u8 fmt, u32* vwhy) {
     imm_layout_c();
-    /* gxsplit: an event's decode reads the words side's copy, with the other plan set (gxthread is 0) */
+    /* gxsplit: an event's decode reads the words side's copy, with the other plan set */
     ImmPlan* pl = gx_wp == &gx ? imm_plan_get(&gx, fmt, 0) : imm_plan_get(gx_wp, fmt, 1);
     *vwhy = pl->vwhy;
     return pl;
@@ -813,7 +812,7 @@ static u64 s_spx_ver = ~0ull;
 static u32 s_spx_any;
 
 u32 gx_imm_spans_any(void) {
-    if (s_spx_ver != gx_vdesc_ver[0]) {
+    if (s_spx_ver != gx_vdesc_ver) {
         const u8* d = gx.vtx_desc;
         u32 any = d[GX_VA_POS] >= GX_INDEX8 || d[GX_VA_NRM] >= GX_INDEX8 || d[GX_VA_NBT] >= GX_INDEX8 ||
                   d[GX_VA_CLR0] >= GX_INDEX8;
@@ -821,7 +820,7 @@ u32 gx_imm_spans_any(void) {
             any |= d[GX_VA_TEX0 + t] >= GX_INDEX8;
         }
         s_spx_any = any;
-        s_spx_ver = gx_vdesc_ver[0];
+        s_spx_ver = gx_vdesc_ver;
     }
     return s_spx_any;
 }
@@ -872,65 +871,79 @@ u32 gx_imm_spans(u8 fmt, const void* sl, u32 esz, u32 n, u32* out, u32 max) {
     return w;
 }
 
-/* Whether the game thread can write a recorded primitive to its chunks (gx_rec.c): what the ring holds must
- * rebuild the GxVertex read_vertex would make, for the draws the translator routes to the CPU. */
-static int imm_desc_ok(const u8* d) {
-    if (d[GX_VA_PNMTXIDX] != GX_NONE || d[GX_VA_CLR1] != GX_NONE || d[GX_VA_POS] == GX_NONE) {
-        return 0;
-    }
-    u32 slots = 0;
-    for (int t = 0; t < 8; t++) {
-        if (d[GX_VA_TEX0MTXIDX + t] != GX_NONE) {
-            return 0;
-        }
-        slots += d[GX_VA_TEX0 + t] != GX_NONE;
-    }
-    return slots <= 3;
-}
-
-int gx_imm_rec_ok(const GxState* g, u8 prim, u32 n) {
-    if (!gx_vsh_on || !gx_vsh_imm_on || n == 0 || n > VERTS_MAX) {
-        return 0;
-    }
-    if (prim != GX_QUADS && prim != GX_TRIANGLES && prim != GX_TRIANGLESTRIP && prim != GX_TRIANGLEFAN) {
-        return 0;
-    }
-    /* the description's answer, kept while the game thread's shadow description stands still (gx_vdesc_ver[1]) */
-    static u64 s_ok_ver;
-    static int s_ok;
-    if (g != &gx_game) {
-        return imm_desc_ok(g->vtx_desc);
-    }
-    if (s_ok_ver != gx_vdesc_ver[1]) {
-        s_ok = imm_desc_ok(g->vtx_desc);
-        s_ok_ver = gx_vdesc_ver[1];
-    }
-    return s_ok;
-}
-
 /* counters (the gxthreadstats gximmdirect line) */
 static struct {
-    u32 shader, cpu, old, none, rec, rec_fail;
+    u32 shader, cpu, old, none;
 } s_id;
 
 /* gxsplit: an immediate primitive the shader path refused, drawn by the words side from its slots (the arrays it
  * indexes are the event's span copies while it decodes). old: the GxVertex path (gx_draw_vertices). */
+static GxVertex* s_verts_w; /* gxsplit=1: the words side's own (s_verts is the game thread's list decode buffer) */
+
 void gx_imm_cpu_w(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, int old) {
     Reader r = {sl, NULL, NULL};
+    GxVertex* v = s_verts;
+    if (gx_split_thr) {
+        if (s_verts_w == NULL) {
+            s_verts_w = gx_big_alloc("gx pipe vertices (gxback)", sizeof(GxVertex) * VERTS_MAX);
+        }
+        v = s_verts_w;
+    }
     for (u32 i = 0; i < n; i++) {
-        read_vertex_g(&r, fmt, &s_verts[i], gx_wp);
+        read_vertex_g(&r, fmt, &v[i], gx_wp);
     }
     if (old) {
-        gx_draw_vertices(prim, s_verts, n);
+        gx_draw_vertices(prim, v, n);
         s_id.old++;
     } else {
-        gx_draw_vertices_cpu(prim, s_verts, n);
+        gx_draw_vertices_cpu(prim, v, n);
         s_id.cpu++;
     }
 }
 
-/* The immediate primitive in pipe slots `sl` (gxthread=0, the split's direct part, a recorded GXR_PRIM). 0: the
- * caller takes the GxVertex path. */
+/* gxsplit: a nanim mesh the route sent to the CPU path, drawn by the words side as the triangles of its list (the
+ * triangles the GX path's fans give, in their order): the n unique vertices read once, then the triangles in chunks. */
+static GxVertex* s_tri_w; /* IDX_CHUNK vertices, heap, on first use */
+#define IDX_CHUNK 1536u   /* 512 triangles */
+
+void gx_imm_cpu_indexed_w(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx) {
+    if (n == 0 || nidx < 3 || n > VERTS_MAX) {
+        return;
+    }
+    if (s_verts_w == NULL) {
+        s_verts_w = gx_big_alloc("gx pipe vertices (gxback)", sizeof(GxVertex) * VERTS_MAX);
+    }
+    if (s_tri_w == NULL) {
+        s_tri_w = gx_big_alloc("gx pipe triangles (gxback)", sizeof(GxVertex) * IDX_CHUNK);
+    }
+    Reader r = {sl, NULL, NULL};
+    for (u32 i = 0; i < n; i++) {
+        read_vertex_g(&r, fmt, &s_verts_w[i], gx_wp);
+    }
+    for (u32 done = 0; done + 3u <= nidx;) {
+        u32 c = nidx - done;
+        if (c > IDX_CHUNK) {
+            c = IDX_CHUNK;
+        }
+        c -= c % 3u;
+        for (u32 i = 0; i < c; i++) {
+            s_tri_w[i] = s_verts_w[idx[done + i] < n ? idx[done + i] : 0];
+        }
+        gx_draw_vertices_cpu(GX_TRIANGLES, s_tri_w, c);
+        done += c;
+    }
+    s_id.cpu++;
+}
+
+/* gxsplit: the game side's view, whatever gx_wp is (gxsplit=1 points it at the words side's state) */
+void gx_imm_layout_init(void) { imm_layout_c(); }
+
+u32 gx_imm_plan_slots_g(u8 fmt) {
+    imm_layout_c();
+    return imm_plan_get(&gx, fmt, 0)->vs;
+}
+
+/* The immediate primitive in pipe slots `sl`. 0: the caller takes the GxVertex path. */
 static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
     int k;
     if (gx_opt_immfl) {
@@ -944,7 +957,7 @@ static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
             return 1; /* gxsplit: the words side drew it (its CPU path counted there) */
         }
     } else {
-        k = gx_draw_imm_route(prim, n, gx_begin_caller, 0);
+        k = gx_draw_imm_route(prim, n, gx_begin_caller);
     }
     switch (k) {
     case GXI_SHADER: {
@@ -969,74 +982,13 @@ static int imm_direct(const PPCWGPipe* sl, u8 prim, u8 fmt, u32 n) {
     }
 }
 
-/* Translator: a primitive the game thread wrote to its chunks at GXEnd (gx_rec.c, GXR_PRIMD). */
-void gx_draw_prim_ring(u8 primfmt, u16 n, const void* caller, const u8* base, u32 first, const u8 attr_slot[8],
-                       int has_nrm) {
-    u8 prim = (u8)(primfmt & 0xF8);
-    gx_begin_caller = (void*)caller;
-    if (gx_perf_on > 0) {
-        gx_perf.imm_verts += n;
-        gx_perf.imm_prims++;
-    }
-    int k = gx_draw_imm_route(prim, n, caller, 1);
-    if (k == GXI_SHADER) {
-        gx_draw_imm_shader(gx_vsh_imm_at(prim, base, first, n, attr_slot), n);
-        s_id.shader++;
-        return;
-    }
-    if (k == GXI_NONE) {
-        s_id.none++;
-        return;
-    }
-    /* the CPU path: the GxVertex read_vertex makes, rebuilt from the ring (no colour 1, no matrix indices) */
-    imm_layout_c();
-    const int32_t* off = s_imm_off_c;
-    const u8* src = base + first * s_imm_stride_c;
-    for (u32 i = 0; i < n; i++, src += s_imm_stride_c) {
-        GxVertex* v = &s_verts[i];
-        v->pnmtx = (u8)gx.cur_pnmtx;
-        memcpy(v->texmtx, gx.cur_texmtx, sizeof(v->texmtx));
-        memcpy(v->pos, src + off[0], 12);
-        v->has_nrm = (u8)has_nrm;
-        if (has_nrm) {
-            memcpy(v->nrm, src + off[5], 12);
-        }
-        v->clr[0] = (GXColor){src[off[1]], src[off[1] + 1], src[off[1] + 2], src[off[1] + 3]};
-        v->clr[1] = (GXColor){255, 255, 255, 255};
-        for (int t = 0; t < 8; t++) {
-            if (attr_slot[t] < 3) {
-                memcpy(v->tex[t], src + off[2 + attr_slot[t]], 8);
-            } else {
-                v->tex[t][0] = v->tex[t][1] = 0.0f;
-            }
-        }
-    }
-    if (k == GXI_CPU) {
-        gx_draw_vertices_cpu(prim, s_verts, n);
-        s_id.cpu++;
-    } else {
-        gx_draw_vertices(prim, s_verts, n);
-        s_id.old++;
-    }
-}
-
-/* Game thread, recording: a primitive written at GXEnd (1) or recorded the old way (0). */
-void gx_imm_rec_count(int ok) {
-    if (ok) {
-        s_id.rec++;
-    } else {
-        s_id.rec_fail++;
-    }
-}
-
 void gx_immdirect_log(u32 frames) {
     u32 f = frames ? frames : 1;
     PLOG_I("gximmdirect frame %lu: per frame %lu to the ring, %lu routed to the cpu, %lu the old way, %lu nothing to "
-           "draw | recorded at GXEnd %lu, the old way %lu",
+           "draw",
            (unsigned long)gx_perf_frame_no(), (unsigned long)(s_id.shader / f), (unsigned long)(s_id.cpu / f),
-           (unsigned long)(s_id.old / f), (unsigned long)(s_id.none / f), (unsigned long)(s_id.rec / f),
-           (unsigned long)(s_id.rec_fail / f));
-    s_id.shader = s_id.cpu = s_id.old = s_id.none = s_id.rec = s_id.rec_fail = 0;
+           (unsigned long)(s_id.old / f), (unsigned long)(s_id.none / f));
+    s_id.shader = s_id.cpu = s_id.old = s_id.none = 0;
 }
 
 /* ---- Encoding a primitive into a recorded display list ---- */
@@ -1093,7 +1045,7 @@ static void copy_index(Reader* r, u8 d) {
 
 /* Re-encodes one vertex from pipe slots into GameCube bytes. */
 static void encode_vertex(Reader* r, u8 fmt) {
-    const GxState* g = gx_g(); /* the game thread records lists: its view of the vertex state */
+    const GxState* g = &gx;
     const GxAttrFmt* vat = g->vat[fmt];
     for (int a = GX_VA_PNMTXIDX; a <= GX_VA_TEX7MTXIDX; a++) {
         if (g->vtx_desc[a] != GX_NONE) {
@@ -1192,7 +1144,7 @@ void gx_end_open_primitive(const void* caller) {
     }
 }
 
-void* gx_begin_caller; /* the code that began the primitive being drawn (the translator's), for diagnostics */
+__thread void* gx_begin_caller; /* the code that began the primitive being drawn, for diagnostics (per thread: gxsplit=1's decode thread sets its own from the events) */
 static void* s_begin_ra; /* the game thread's: the code that began the open primitive */
 
 void GXBegin(GXPrimitive type, GXVtxFmt vtxfmt, u16 nverts) {
@@ -1206,7 +1158,7 @@ void GXBegin(GXPrimitive type, GXVtxFmt vtxfmt, u16 nverts) {
     s_begin_ra = __builtin_return_address(0);
     s_in_begin = 1;
     gx_prim_open = 1;
-    gx_rec_fast_update();
+    gx_set_mode_update();
     s_prim = (u8)type;
     s_fmt = (u8)vtxfmt;
     s_nverts = nverts;
@@ -1214,7 +1166,8 @@ void GXBegin(GXPrimitive type, GXVtxFmt vtxfmt, u16 nverts) {
 }
 
 static int s_in_list; /* a GXCallDisplayList is running (for the counters) */
-int gx_pipe_in_list(void) { return s_in_list; }
+/* the words side (gxsplit: an event decodes) reads the context the event carried */
+int gx_pipe_in_list(void) { return __builtin_expect(gx_split_dec, 0) ? gx_split_w_inlist : s_in_list; }
 static u32 s_list_kind; /* what the running list held: 1 primitives, 2 port opcodes, 4 raw primitives */
 
 static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
@@ -1275,7 +1228,7 @@ static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
 }
 
 /* ---- Sprite runs (switch nspr; gx_nspr_run.h has the rule, gx_nspr.c the switch, counters, verify and log) ----
- * A sprite (GX_QUADS, 4 vertices, game thread, gxthread=0) is not drawn at its GXEnd: its pipe writes are copied to
+ * A sprite (GX_QUADS, 4 vertices, game thread) is not drawn at its GXEnd: its pipe writes are copied to
  * the run and gx_prim_open stays 1, so the next GX call that is not the next sprite's GXBegin draws the run first
  * (gx_end_open_primitive, as for a primitive the game never closed). The run is drawn as one GX_QUADS primitive of
  * 4 x q vertices through the immediate path: the same route, conversion and triangle order as q separate draws. */
@@ -1286,9 +1239,6 @@ static PPCWGPipe* s_run_sl; /* NSPR_RUN_SLOTS, heap, on first use */
  * that does not join the pending run: the vertex description and formats cannot change inside a run (a setter ends
  * it), so a sprite that joins passes as the run's first did. */
 static int nspr_sprite_starts(u32 w) {
-    if (gx_rec_on() || gx_tls_translator) {
-        return NSPR_X_REC;
-    }
     if (gx_dl_recording() || gx_dlc_capturing) {
         return NSPR_X_DLREC;
     }
@@ -1329,7 +1279,7 @@ static int nspr_add(u32 w) {
     memcpy(s_run_sl + s_run.slots, s_pipe, w * sizeof(PPCWGPipe));
     nspr_run_add(&s_run, s_fmt, w, s_begin_ra);
     gx_prim_open = 1;
-    gx_rec_fast_update();
+    gx_set_mode_update();
     return 1;
 }
 
@@ -1339,7 +1289,7 @@ static void nspr_flush(int why) {
     s_run.slots = 0;
     if (!s_in_begin) {
         gx_prim_open = 0;
-        gx_rec_fast_update();
+        gx_set_mode_update();
     }
     gx_begin_caller = (void*)run.ra;
     u64 t0 = GX_PERF_T();
@@ -1382,7 +1332,7 @@ void GXEnd(void) {
     }
     s_in_begin = 0;
     gx_prim_open = 0;
-    gx_rec_fast_update();
+    gx_set_mode_update();
     if (__builtin_expect(gx_own_on, 0)) {
         gx_own_prim(s_begin_ra, s_nverts, (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe)); /* switch gxown */
     }
@@ -1424,11 +1374,6 @@ void GXEnd(void) {
                 put_u32(s_pipe[i].u32); /* each write's value; u8 and u16 writes use the low bytes */
             }
         }
-    } else if (s_nverts > 0 && gx_rec_on()) {
-        if (!gx_rec_prim_direct((u8)(s_prim | s_fmt), s_nverts, s_begin_ra, s_pipe)) {
-            gx_rec_prim((u8)(s_prim | s_fmt), s_nverts, s_begin_ra, s_pipe,
-                        (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe));
-        }
     } else if (s_nverts > 0) {
         gx_begin_caller = s_begin_ra;
         u64 t0 = GX_PERF_T();
@@ -1442,13 +1387,12 @@ void GXEnd(void) {
 }
 
 /* Retained objects (gx_nobj.c): the pipe made ready for a native draw as GXBegin makes it (an open primitive closed,
- * pending raw writes run). 0: the draw must go through GXBegin (no gximmfl, a display list recording or caching, the
- * record ring on). */
+ * pending raw writes run). 0: the draw must go through GXBegin (no gximmfl, a display list recording or caching). */
 int gx_pipe_native_begin(const void* ident) {
     if (s_in_begin || s_run.q != 0) {
         gx_end_open_primitive(ident);
     }
-    if (!gx_opt_immfl || gx_dl_recording() || gx_rec_on() || gx_dlc_capturing) {
+    if (!gx_opt_immfl || gx_dl_recording() || gx_dlc_capturing) {
         return 0;
     }
     run_pending_raw();
@@ -1456,26 +1400,8 @@ int gx_pipe_native_begin(const void* ident) {
     return 1;
 }
 
-/* Translator side of a recorded GXBegin/GXEnd: the pipe writes as words (each
- * write's low 32 bits, which is what the readers take from a slot). */
-static PPCWGPipe* s_tr_slots; /* PIPE_SLOTS, heap */
-
-void gx_draw_prim(u8 primfmt, u16 nverts, const void* caller, const u32* words, u32 nwords) {
-    if (nwords > PIPE_SLOTS) {
-        nwords = PIPE_SLOTS;
-    }
-    for (u32 i = 0; i < nwords; i++) {
-        s_tr_slots[i].u32 = words[i];
-    }
-    gx_begin_caller = (void*)caller;
-    Reader r = {s_tr_slots, NULL, NULL};
-    u64 t0 = GX_PERF_T();
-    draw_from_reader(&r, (u8)(primfmt & 0xF8), (u8)(primfmt & 7), nverts);
-    if (gx_perf_on > 0) {
-        gx_perf.imm_prims++;
-        gx_perf.t_imm += plat_ticks() - t0;
-    }
-}
+/* The slots a raw primitive of a display list is decoded from (run_commands): PIPE_SLOTS, heap. */
+static PPCWGPipe* s_tr_slots;
 
 volatile PPCWGPipe* port_gx_wg_overflow(void) {
     plat_fatal("GX: write-gather pipe overflow (%s)", s_in_begin ? "in a primitive" : "raw commands");
@@ -1491,8 +1417,19 @@ static const u8* s_list_start;
 static u32 s_list_bytes;
 
 void gx_pipe_cur_list(const void** list, u32* nbytes) {
+    if (__builtin_expect(gx_split_dec, 0)) {
+        *list = gx_split_w_list;
+        *nbytes = gx_split_w_nbytes;
+        return;
+    }
     *list = s_list_start;
     *nbytes = s_list_bytes;
+}
+
+void gx_pipe_ctx_g(u32* out) {
+    out[0] = (u32)s_in_list;
+    out[1] = s_in_list ? (u32)s_list_start : 0u;
+    out[2] = s_in_list ? s_list_bytes : 0u;
 }
 
 static const PPCWGPipe* s_slots_end; /* the end of the slots a pipe-mode run_commands reads */
@@ -1603,28 +1540,11 @@ int gx_pipe_state_list(const void* list, u32 nbytes) {
 }
 
 static void run_pending_raw(void) {
-    if (__builtin_expect(gx_rec_fast.w == 1, 1) && !gx_on_translator()) {
-        /* the game thread records with no primitive open and no display list (gx_internal.h): the tests below
-         * end here */
-        if (port_gx_wg_ptr != s_pipe) {
-            gx_rec_raw(s_pipe, (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe));
-            port_gx_wg_ptr = s_pipe;
-        }
-        return;
-    }
-    if (gx_rec_mode && gx_tls_translator) {
-        return; /* the pipe is the game thread's; it recorded what was pending */
-    }
     if (s_in_begin || port_gx_wg_ptr == s_pipe) {
         return;
     }
     if (s_run.q != 0) {
         nspr_flush(NSPR_E_RAW); /* the raw commands come after the run's sprites */
-    }
-    if (gx_rec_on() && !gx_dl_recording()) {
-        gx_rec_raw(s_pipe, (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe));
-        port_gx_wg_ptr = s_pipe;
-        return;
     }
     Reader r = {s_pipe, NULL, NULL};
     s_slots_end = (const PPCWGPipe*)port_gx_wg_ptr;
@@ -1632,23 +1552,10 @@ static void run_pending_raw(void) {
     port_gx_wg_ptr = s_pipe;
 }
 
-/* Translator side of recorded raw pipe commands. */
-void gx_run_raw(const u32* words, u32 nwords) {
-    if (nwords > PIPE_SLOTS) {
-        nwords = PIPE_SLOTS;
-    }
-    for (u32 i = 0; i < nwords; i++) {
-        s_tr_slots[i].u32 = words[i];
-    }
-    Reader r = {s_tr_slots, NULL, NULL};
-    s_slots_end = s_tr_slots + nwords;
-    run_commands(&r, 0);
-}
-
 void gx_pipe_alloc(void) {
     if (s_pipe == NULL) {
         s_pipe = gx_big_alloc("gx pipe", sizeof(PPCWGPipe) * PIPE_SLOTS);
-        s_tr_slots = gx_big_alloc("gx pipe (translator)", sizeof(PPCWGPipe) * PIPE_SLOTS);
+        s_tr_slots = gx_big_alloc("gx pipe (raw primitives)", sizeof(PPCWGPipe) * PIPE_SLOTS);
         s_verts = gx_big_alloc("gx pipe vertices", sizeof(GxVertex) * VERTS_MAX);
         port_gx_wg_ptr = s_pipe;
         port_gx_wg_end = s_pipe + PIPE_SLOTS;
@@ -1660,13 +1567,6 @@ void gx_pipe_reset(void) {
 }
 
 void GXCallDisplayList(void* list, u32 nbytes) {
-    if (__builtin_expect(gx_rec_fast.w == 1, 1) && !gx_on_translator()) {
-        /* the game thread records with no primitive open and no display list: the tests below end in
-         * gx_rec_list (run_pending_raw takes its own fast case) */
-        run_pending_raw();
-        gx_rec_list(list, nbytes, __builtin_return_address(0));
-        return;
-    }
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0));
     }
@@ -1674,14 +1574,7 @@ void GXCallDisplayList(void* list, u32 nbytes) {
     if (gx_dl_recording()) {
         plat_fatal("GXCallDisplayList inside a display list being recorded");
     }
-    if (gx_rec_on()) {
-        gx_rec_list(list, nbytes, __builtin_return_address(0));
-        return;
-    }
     gx_call_list(list, nbytes, __builtin_return_address(0));
-    if (gx_rec_direct) {
-        gx_rec_direct_list();
-    }
 }
 
 void gx_call_list(const void* list, u32 nbytes, const void* caller) {
@@ -1739,9 +1632,8 @@ void GXBeginDisplayList(void* list, u32 size) {
         plat_fatal("GXBeginDisplayList twice");
     }
     plat_memstable_release(list, size); /* the CPU builds a list here: no longer disc content */
-    gx_dl_has_ops = 0;
     s_dl_buf = list;
-    gx_rec_fast_update();
+    gx_set_mode_update();
     s_dl_size = size;
     s_dl_used = 0;
     s_dl_overflow = 0;
@@ -1761,10 +1653,7 @@ u32 GXEndDisplayList(void) {
     if (s_dl_overflow) {
         PLOG_W("GX: display list overflowed its %lu-byte buffer", (unsigned long)s_dl_size);
     }
-    if (gx_dl_has_ops) {
-        gx_rec_state_list(s_dl_buf, used); /* calling it changes the translator's state behind the record */
-    }
     s_dl_buf = NULL;
-    gx_rec_fast_update();
+    gx_set_mode_update();
     return used;
 }

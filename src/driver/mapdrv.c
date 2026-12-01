@@ -2450,15 +2450,25 @@ static void nmapBakeMatFn(void* a) {
 static int nmapBakeMesh(GxRetArena* arena, NmPart* p, MapFileMesh* mesh) {
     const void* lists[64];
     u32 sizes[64];
+    const void** bl = lists;
+    u32* bs = sizes;
     int j;
-    if (mesh->displayListCount < 1 || mesh->displayListCount > 64) {
+    int n = (int)mesh->displayListCount;
+    if (n < 1 || n > (gx_ret_cov ? 1024 : 64)) { // 1024: gxbatch's member limit
         return 0;
     }
-    for (j = 0; j < mesh->displayListCount; j++) {
-        lists[j] = (const void*)mesh->displayLists.packedLists[j].offset;
-        sizes[j] = mesh->displayLists.packedLists[j].size;
+    if (n > 64) {
+        bl = gx_ret_alloc(arena, (u32)n * (u32)sizeof(void*));
+        bs = gx_ret_alloc(arena, (u32)n * 4u);
+        if (bl == NULL || bs == NULL) {
+            return 0;
+        }
     }
-    return gx_ret_bake_mesh(arena, &p->mesh, lists, sizes, (u32)mesh->displayListCount);
+    for (j = 0; j < n; j++) {
+        bl[j] = (const void*)mesh->displayLists.packedLists[j].offset;
+        bs[j] = mesh->displayLists.packedLists[j].size;
+    }
+    return gx_ret_bake_mesh(arena, &p->mesh, bl, bs, (u32)n);
 }
 
 // mapSetMaterialTev inputs that change per frame or come from other drivers: such parts stay on GX (stage 2)
@@ -2650,6 +2660,8 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
             gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
             gx_ret_count(GX_RET_R_NONE);
             MC_LAP(MC_N_AFTER);
+        } else if (port_abl_nmapgx && ((r == GX_RET_R_FORMAT && (port_abl_nmapgx & 1)) || (r == GX_RET_R_DYN && (port_abl_nmapgx & 2)))) {
+            gx_ret_count(r); // ablate=nmapfmt/nmapdyn (Debug mode, measurement): the part is not drawn
         } else {
             if (dl) {
                 mapSetPolygonVtxDesc(obj, mesh);

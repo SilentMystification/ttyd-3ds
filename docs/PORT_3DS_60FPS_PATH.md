@@ -1185,3 +1185,15 @@ Noise is about 0.3 ms busy. The `frame` column is the Azahar frame period (cappe
 
 - determ_ab (build 942, shots 780-785): D against B and N against B, gor_01 and pik_00: 6 of 6 identical in all four runs (D against B shown with 36k and 22k colours, not blank shots).
 - GameCube build (`configure.py --version G8ME01`, `ninja`): 100 %.
+
+## nmap coverage (branch `nmapcov`, 2026-12-01)
+
+Question: can the `format` and `dyn` parts (GX path under nmap) go native? Azahar, config N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1`.
+
+**Upper bound (LTO, `ablate=nmapgx`, `gx_perf_ab --repeat 2`, `gxthreadstats=60` only, window 121-241 after the warp, core-0 busy).** gor_01 32.6 -> 30.8 ms (1.8 ms); pik_00 33.1 -> 29.0 ms (4.1 ms). Both are above 0.5 ms. `ablate=nmapfmt` / `nmapdyn` / `nmapgx` skip the `format` / `dyn` fallback parts (Debug mode, measurement only; picture changes).
+
+**What `format` is.** Not a vertex format. `nmapBakeMesh` refused a mesh with more than 64 packed display lists (stack arrays; the part stayed on the GX path). Measured: gor_01 24 objects (65-242 lists), pik_00 35 objects (65-298 lists); all are ver1.02 display-list parts. The pre-1.02 immediate-vertex case (map file below 1.02) occurs in neither scene. gxbatch takes up to 1024 members, so `nmapcov=1` raises the limit to 1024 (arrays from the arena).
+
+**Result of `nmapcov=1`.** `nmap=2` verify (480 frames): gor_01 state checks 14700 differ 0, class checks differ 0; pik_00 19134 / differ 0, class differ 0. Batch checks show differ 2 (gor_01) and 36 (pik_00); the same count without `nmapcov` is 3 to 17 in gor_01 (a cache re-form, not a state difference; it was there before). determ N vs N+nmapcov=1 (dev build, shots 185-190): gor_01 6/6, pik_00 6/6 identical. LTO busy (N vs N+nmapcov=1): gor_01 32.5 -> 31.2 ms (-1.3), pik_00 33.2 -> 33.0 ms (-0.2; the `dyn` parts are the larger share there). GameCube build 100 %.
+
+**What `dyn` is in pik_00.** Display-list parts (`lit 0`) of objects with `MAPOBJ_TEV_CALLBACK(1)` (flags 0x01000000; 23 parts, 1,400 per 60 frames). Making them native (skipping the per-frame `dyn` test for display-list parts) gives nmap=2 state differ 0 but a different picture: determ pik_00 shows 199 pixels different (a window with a white shine streak: the GX path draws the animated streak, the native path does not). So the callback has a per-frame input that the baked state does not carry and that `GxState` does not show; the cause is not found (not the GXLoadTexObj copy). Not enabled; the `dyn` test stays. Next step if wanted: find what the callback in pik_00 reads per frame (event script that installs it: `evt_map` `mapSetTevCallback`) and put that value into the per-frame patch.

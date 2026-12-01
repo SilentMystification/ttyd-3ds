@@ -14,6 +14,7 @@ extern const char* const port_gt_name2[GT2_NSLOT];
 int port_abl_on = -1;
 int port_abl_gxw;  /* ablate=gxwords: the GX words side returns early (docs/PORT_3DS_CORESPLIT.md, S1) */
 int port_abl_pose; /* ablate=poseeval: animPoseMain does nothing inside the camDraw window */
+int port_abl_nmapgx; /* ablate=nmapfmt / nmapdyn / nmapgx: nmap parts that fall back to GX for `format` (1) / `dyn` (2) are not drawn */
 static u64 s_gt;
 static u64 s_gt2;
 static int s_cball;
@@ -33,6 +34,15 @@ int port_abl_probe(void) {
             s_cball = hit = 1;
         } else if (strcmp(tok, "gxwords") == 0) {
             port_abl_gxw = hit = 1;
+        } else if (strcmp(tok, "nmapfmt") == 0) {
+            port_abl_nmapgx |= 1;
+            hit = 1;
+        } else if (strcmp(tok, "nmapdyn") == 0) {
+            port_abl_nmapgx |= 2;
+            hit = 1;
+        } else if (strcmp(tok, "nmapgx") == 0) {
+            port_abl_nmapgx |= 3;
+            hit = 1;
         } else if (strcmp(tok, "poseeval") == 0) {
             port_abl_pose = hit = 1;
         } else if (strncmp(tok, "pc_", 3) == 0) {

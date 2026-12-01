@@ -240,6 +240,8 @@ class Session:
         if attempt > 1:
             drop = set(s.get("retry_drop", []))
             words = [w for w in words if w.split("=")[0] not in drop]
+        if words and not any(w.startswith("resmode=") for w in words):
+            words.append("resmode=0")  # GC Native unless the step names a resolution mode (options.txt never decides)
         tag = f"{s['id']}-{attempt}"
         if s.get("tag", self.defaults.get("tag", True)):
             words.append(f"hwb={tag}")

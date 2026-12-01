@@ -877,6 +877,36 @@ void GXSetCurrentMtx(u32 id) {
     FIFO_PUB(set_current_mtx, (id));
 }
 
+/* Wide resolution modes (plat_gpu_wide_pad > 0): the projection and viewport the GPU uses (gx.proj, gx.vp) from the
+ * game's (gx.proj_g, gx.vp_g). A perspective projection drawn through a full-width viewport (left 0, width = the game's
+ * EFB width PLAT_GPU_GAME_EFB_W) is widened Hor+: the viewport gains `pad` EFB pixels on each side and the projection's x row is scaled by
+ * W / (W + 2 pad), so a point keeps its window position (the centre W columns are the game's picture) and the
+ * vertical field of view is unchanged. Everything else (orthographic 2D, viewports smaller than the EFB, used for
+ * copies to textures) is drawn as the game set it. Only the picture changes: the game's own matrices, getters, the
+ * bounding box and every value the game reads back stay the game's. Narrow modes: a plain copy. */
+static void gx_wide_update(void) {
+    memcpy(gx.proj, gx.proj_g, sizeof(gx.proj));
+    memcpy(gx.vp, gx.vp_g, sizeof(gx.vp));
+    u32 wide = 0;
+    const f32 pad = plat_gpu_wide_pad();
+    if (pad > 0.0f && gx.proj_g[0] == (f32)GX_PERSPECTIVE && gx.vp_g[0] == 0.0f && gx.vp_g[2] == (f32)PLAT_GPU_GAME_EFB_W) {
+        const f32 w = (f32)PLAT_GPU_GAME_EFB_W, k = w / (w + 2.0f * pad);
+        gx.proj[1] *= k;
+        gx.proj[2] *= k;
+        gx.vp[0] = -pad;
+        gx.vp[2] = w + 2.0f * pad;
+        wide = 1;
+    } else if (pad > 0.0f && (gx.vp_g[0] < 0.0f || gx.vp_g[0] + gx.vp_g[2] > (f32)PLAT_GPU_GAME_EFB_W)) {
+        /* the game's own viewport reaches past the EFB width: drawn as set, and a full-width scissor opens to it
+         * (build_sci; the shown region ends at -pad and W + pad) */
+        wide = 1;
+    }
+    gx.wide = wide;
+    gx_cmark(gx.proj, sizeof(gx.proj));
+    gx_cmark(gx.vp, sizeof(gx.vp));
+    gx_cmark(&gx.wide, sizeof(gx.wide));
+}
+
 void GXSetProjection(const f32 mtx[4][4], GXProjectionType type) {
     GX_CLOSE_PRIMITIVE();
     f32 p[7];
@@ -893,37 +923,47 @@ void GXSetProjection(const f32 mtx[4][4], GXProjectionType type) {
         p[4] = mtx[1][3];
     }
     REC(SetProjection, F2U(p[0]), F2U(p[1]), F2U(p[2]), F2U(p[3]), F2U(p[4]), F2U(p[5]), F2U(p[6]));
-    SAME(gx_mem_equal(gx.proj, p, sizeof(gx.proj)));
-    memcpy(gx.proj, p, sizeof(gx.proj));
-    gx_cmark(gx.proj, sizeof(gx.proj));
+    SAME(gx_mem_equal(gx.proj_g, p, sizeof(gx.proj_g)));
+    memcpy(gx.proj_g, p, sizeof(gx.proj_g));
+    gx_cmark(gx.proj_g, sizeof(gx.proj_g));
+    const u32 was = gx.wide;
+    gx_wide_update();
     touch_xf(GXD_CLIP);
+    if (gx.wide | was) {
+        touch(GXD_SCI); /* the viewport and scissor follow the projection type */
+    }
 }
 
 void GXSetProjectionv(const f32* ptr) {
     GX_CLOSE_PRIMITIVE();
     RECT(SetProjection, F2U(ptr[0]), F2U(ptr[1]), F2U(ptr[2]), F2U(ptr[3]), F2U(ptr[4]), F2U(ptr[5]), F2U(ptr[6]));
-    SAME(gx_mem_equal(gx.proj, ptr, sizeof(gx.proj)));
-    memcpy(gx.proj, ptr, sizeof(gx.proj));
-    gx_cmark(gx.proj, sizeof(gx.proj));
+    SAME(gx_mem_equal(gx.proj_g, ptr, sizeof(gx.proj_g)));
+    memcpy(gx.proj_g, ptr, sizeof(gx.proj_g));
+    gx_cmark(gx.proj_g, sizeof(gx.proj_g));
+    const u32 was = gx.wide;
+    gx_wide_update();
     touch_xf(GXD_CLIP);
+    if (gx.wide | was) {
+        touch(GXD_SCI);
+    }
 }
 
 void GXGetProjectionv(f32* ptr) {
     gx_rec_getter(GXG_PROJ);
-    memcpy(ptr, gx_g()->proj, sizeof(gx.proj));
+    memcpy(ptr, gx_g()->proj_g, sizeof(gx.proj_g));
 }
 
 void GXSetViewport(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz) {
     REC(SetViewport, F2U(left), F2U(top), F2U(wd), F2U(ht), F2U(nearz), F2U(farz));
     const f32 v[6] = {left, top, wd, ht, nearz, farz};
-    SAME(gx_mem_equal(gx.vp, v, sizeof(v)));
-    gx.vp[0] = left;
-    gx.vp[1] = top;
-    gx.vp[2] = wd;
-    gx.vp[3] = ht;
-    gx.vp[4] = nearz;
-    gx.vp[5] = farz;
-    gx_cmark(gx.vp, sizeof(gx.vp));
+    SAME(gx_mem_equal(gx.vp_g, v, sizeof(v)));
+    memcpy(gx.vp_g, v, sizeof(v));
+    gx_cmark(gx.vp_g, sizeof(gx.vp_g));
+    const u32 was = gx.wide;
+    gx_wide_update();
+    if (gx.wide | was) {
+        touch_xf(GXD_CLIP); /* the projection follows the viewport */
+    }
     touch(GXD_SCI);
 }
 
@@ -937,7 +977,7 @@ void GXSetViewportJitter(f32 left, f32 top, f32 wd, f32 ht, f32 nearz, f32 farz,
 
 void GXGetViewportv(f32* vp) {
     gx_rec_getter(GXG_VIEWPORT);
-    memcpy(vp, gx_g()->vp, sizeof(gx.vp));
+    memcpy(vp, gx_g()->vp_g, sizeof(gx.vp_g));
 }
 
 void GXSetZScaleOffset(f32 scale, f32 offset) {
@@ -2651,12 +2691,12 @@ void gx_shadow_call(u32 id, const u32* w) {
     }
     case REC_SetProjection:
         for (int i = 0; i < 7; i++) {
-            g->proj[i] = U2F(w[i]);
+            g->proj[i] = g->proj_g[i] = U2F(w[i]);
         }
         break;
     case REC_SetViewport:
         for (int i = 0; i < 6; i++) {
-            g->vp[i] = U2F(w[i]);
+            g->vp[i] = g->vp_g[i] = U2F(w[i]);
         }
         break;
     case REC_SetScissor: memcpy(g->scissor, w, sizeof(g->scissor)); break;

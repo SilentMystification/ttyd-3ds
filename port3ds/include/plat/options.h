@@ -112,6 +112,14 @@ void plat_options_save(void);
 #define PLAT_OPT_KEY_QUALITY "quality"
 #define PLAT_OPT_KEY_LANGUAGE "language"
 #define PLAT_OPT_KEY_TEXFILTER "texfilter"
+/* Resolution mode (Options, Settings tab "Resolution"): read once at boot by plat_gpu_init (the EFB layout and the
+ * VRAM table depend on it), so a change applies after Reboot Game. The switch resmode=0..3 wins over the setting
+ * (test tools pin resmode=0). GC Native is the reference for picture identity; the others change only the picture. */
+#define PLAT_OPT_KEY_RESMODE "resmode"
+#define PLAT_OPT_RES_GC 0        /* GC Native: the game's 608x480 EFB, 4:3, pillarboxed (default) */
+#define PLAT_OPT_RES_GC_WIDE 1   /* GC Wide: 800x480, Hor+ (more world at the sides), fills the top screen */
+#define PLAT_OPT_RES_3DS 2       /* 3DS Native: 304x240, 4:3, pillarboxed */
+#define PLAT_OPT_RES_3DS_WIDE 3  /* 3DS Wide: 400x240, Hor+, fills the top screen */
 #define PLAT_OPT_KEY_RETAIL "retail" /* old key (retail mode = Debug mode off): 1 reads as off under auto */
 
 /* 1 when the player wants stereoscopic 3D (default 1; the 3D slider still

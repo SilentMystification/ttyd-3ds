@@ -202,6 +202,14 @@ typedef struct {
     /* bounding box (GXReadBoundingBox) */
     u16 bbox[4]; /* left, top, right, bottom */
 
+    /* Wide resolution modes (plat_gpu_wide_pad, gx_state.c gx_wide_update): proj and vp above are what the GPU uses;
+     * proj_g and vp_g are what the game set (its getters, the bounding box and the window positions read these).
+     * wide: 1 while a full-width perspective viewport is widened (the scissor is widened with it, build_sci). In
+     * GC Native and 3DS Native proj == proj_g, vp == vp_g, wide == 0. */
+    f32 proj_g[7];
+    f32 vp_g[6];
+    u32 wide;
+
     /* state version: bumped by every setter, so the emitter knows when to
      * rebuild the PICA state */
     u32 version;

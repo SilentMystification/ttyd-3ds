@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "OWNER-GATED: do not run without the owner's go. Console A/B of the EFB resolution (switch efbnative, docs/PORT_3DS_SWITCHES.md): D (608x480 EFB) vs EN1 (304x240) vs EN2 (608x240) in gor_01, pik_00 and battle, two windows each. The decider is the GPU ms of the gxthread line (and the frame period); then the owner looks at the picture (copies, effects, stereo). Not run. Dev CIA, Debug mode on, gxthreadstats=60 is added to every run. Windows are counted by game frame (settle 900). Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/efbnative.json. For the B base add BEN1/BEN2 to the configs (hw_baseline.py).",
+  "note": "OWNER-GATED: do not run without the owner's go. Console GPU cost of the resolution modes (Options 'Resolution', switch resmode; docs/PORT_3DS_SWITCHES.md): R0 GC Native 608x480 vs R1 GC Wide 800x480 vs R2 3DS Native 304x240 vs R3 3DS Wide 400x240, in gor_01, pik_00 and battle, two windows each (settle 900). The decider is the GPU ms of the gxthread line (and the frame period); the picture is checked by eye after. Game state is the same in every mode (checked in Azahar with gwdump). Not run. Dev CIA, Debug mode on, gxthreadstats=60 is added to every run. Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/resmodes.json. For the B base add BR0..BR3 to the configs (hw_baseline.py).",
   "defaults": {
     "timeout_s": 300,
     "poll_s": 5,
@@ -36,15 +36,16 @@
       "retries": 2
     },
     {
-      "id": "EN",
+      "id": "RM",
       "phase": "A",
-      "title": "efbnative: D vs EN1 vs EN2 in gor_01, pik_00, battle",
+      "title": "resolution modes: R0 vs R1 vs R2 vs R3 in gor_01, pik_00, battle",
       "type": "baseline",
       "scenes": "gor_01,pik_00,battle",
       "configs": [
-        "D",
-        "EN1",
-        "EN2"
+        "R0",
+        "R1",
+        "R2",
+        "R3"
       ],
       "settle": 900,
       "windows": 2,

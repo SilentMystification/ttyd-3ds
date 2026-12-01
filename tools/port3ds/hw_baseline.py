@@ -101,13 +101,14 @@ CONFIGS["E2"] = "efbpack=2"
 CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
 CONFIGS["vshk120"] = "gxvshk=120"  # item 1.3: the stream hysteresis 90 frames later
 CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
-# efbnative A/B (docs/PORT_3DS_SWITCHES.md, switch efbnative): the EFB rendered at 304x240 (EN1) or 608x240 (EN2) instead
-# of 608x480; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit; docs/PORT_3DS_60FPS_PATH.md, "B")
-CONFIGS["EN1"] = "efbnative=1"
-CONFIGS["EN2"] = "efbnative=2"
+# Resolution modes (Options "Resolution", switch resmode; docs/PORT_3DS_SWITCHES.md): R0 GC Native 608x480 (= D),
+# R1 GC Wide 800x480, R2 3DS Native 304x240, R3 3DS Wide 400x240; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit;
+# docs/PORT_3DS_60FPS_PATH.md, "B"). Every other config runs resmode=0 (run_switches).
+for _r in range(4):
+    CONFIGS[f"R{_r}"] = f"resmode={_r}"
 _B = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
-CONFIGS["BEN1"] = _B + " efbnative=1"
-CONFIGS["BEN2"] = _B + " efbnative=2"
+for _r in range(4):
+    CONFIGS[f"BR{_r}"] = _B + f" resmode={_r}"
 HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 # The old C3-based names. They now mean the D-based configs; the old meaning (on C3) hangs the console.
@@ -147,7 +148,9 @@ def aligned_settle(settle, window):
 
 
 def run_switches(scene, cfg, window, run_id):
-    return " ".join(w for w in (SCENES[scene], CONFIGS[cfg], f"gxthreadstats={window}", "fastboot", "livelog",
+    # resmode=0 (GC Native) unless the config names a resolution mode: the saved option never decides a test
+    res = "" if "resmode=" in CONFIGS[cfg] or "resmode=" in SCENES[scene] else "resmode=0"
+    return " ".join(w for w in (SCENES[scene], CONFIGS[cfg], res, f"gxthreadstats={window}", "fastboot", "livelog",
                                 f"hwb={run_id}") if w)
 
 

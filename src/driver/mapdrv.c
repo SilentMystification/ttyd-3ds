@@ -7,6 +7,7 @@
 #include "port_disc_data.h"
 #include "port_addr.h"
 #include "port3ds/gamepar.h"
+#include "port3ds/widescreen.h"
 #include "plat/job.h"
 #include "plat/plat.h"
 #include <stdlib.h>
@@ -3036,7 +3037,15 @@ static inline BOOL mapClipTest(Vec* v) {
     return FALSE;
 }
 
+#ifdef TARGET_PORT
+// Wide resolution modes (port3ds/widescreen.h): the bbox test only decides what is drawn, so it accepts the wider
+// x range of the picture (mapWideClipX = 800 / 608 there, 1 in the 4:3 modes).
+static f32 mapWideClipX = 1.0f;
+#define MAP_CLIP_IN(v) \
+    ((v).z > -1.0f && (v).z < 0.0f && (v).x >= -mapWideClipX && (v).x <= mapWideClipX && (v).y >= -1.0f && (v).y <= 1.0f)
+#else
 #define MAP_CLIP_IN(v) ((v).z > -1.0f && (v).z < 0.0f && (v).x >= -1.0f && (v).x <= 1.0f && (v).y >= -1.0f && (v).y <= 1.0f)
+#endif
 
 #ifdef TARGET_PORT
 // mapdispjob (port3ds/include/port3ds/gamepar.h): mapDisp in three phases. A: the matrices of every entry
@@ -3495,6 +3504,7 @@ void mapDisp(void) {
     u64 port_mc0 = mc_on ? plat_ticks() : 0; // mapcost: the queue + cull pass
     s32 port_verify_n = -1; // mapdispjob=2: where phase B's records began
     u32 port_verify_objs = 0;
+    mapWideClipX = port_wide_scale(); // fixed at boot; before the jobs read it
     if (portMapDispJob(wp, camera, &port_verify_n, &port_verify_objs)) {
         goto port_done; // mapdispjob: done in phases
     }

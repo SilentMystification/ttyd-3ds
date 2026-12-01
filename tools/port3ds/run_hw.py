@@ -64,6 +64,8 @@ def main():
         sw.remove("nofastboot")
     elif "fastboot" not in sw:
         sw.append("fastboot")  # presses A through the boot screens
+    if not any(w.startswith("resmode=") for w in sw):
+        sw.append("resmode=0")  # tests run GC Native unless they name a resolution mode (options.txt never decides)
     if "nolivelog" in sw:
         sw.remove("nolivelog")
     elif "livelog" not in sw:

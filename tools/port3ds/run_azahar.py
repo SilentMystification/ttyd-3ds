@@ -437,6 +437,10 @@ def main():
         sw.remove("nofastboot")
     elif "fastboot" not in sw:
         sw.append("fastboot")  # presses A through the boot screens
+    # Resolution mode: tests run GC Native (the picture-identity reference) unless the run names a mode, so a
+    # "Resolution" option saved in the profile's options.txt never changes a test.
+    if not any(w.startswith("resmode=") for w in sw):
+        sw.append("resmode=0")
     (ttyd_dir / "debug3ds.txt").write_text(" ".join(sw) + "\n")
     game_log = sdmc / args.log
     if game_log.exists():

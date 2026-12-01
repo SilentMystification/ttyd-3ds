@@ -527,11 +527,15 @@ static const char* debug_mode_name(void) {
 /* The Debug mode asked for differs from the one this launch booted in: the rest of it applies at the next start. */
 static int debug_pending(void) { return !PLAT_RETAIL_BUILD && plat_debug_wanted() == plat_retail_booted(); }
 static int devupdate_pending(void) { return plat_debug() && plat_devupdate_wanted() != plat_devupdate_enabled(); }
+/* the Resolution option differs from the mode in force (read at boot; the switch resmode= wins over the option) */
+static int resmode_pending(void) {
+    return !plat_switch_has("resmode") && plat_opt_get(PLAT_OPT_KEY_RESMODE, PLAT_OPT_RES_GC) != plat_gpu_resmode();
+}
 
 static void v_reboot(char* o, int n) {
     snprintf(o, (size_t)n, "%s",
              s_armed == 0                             ? "A again"
-             : debug_pending() || devupdate_pending() ? "needed"
+             : debug_pending() || devupdate_pending() || resmode_pending() ? "needed"
                                                       : "");
 }
 void plat_options_reboot_game(void) {
@@ -746,6 +750,9 @@ const char* plat_sys_status(int which) {
     }
     if (devupdate_pending()) {
         return which >= 0 ? "Dev server applies after Reboot Game" : "";
+    }
+    if (resmode_pending()) {
+        return which >= 0 ? "Resolution applies after Reboot Game" : "";
     }
     if (which == PLAT_SYS_DEBUG && plat_devupdate_enabled()) {
         char addr[24];

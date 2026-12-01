@@ -18,6 +18,9 @@
 #include <string.h>
 #include "version.h"
 #include "libc_decls.h"
+#ifdef TARGET_PORT
+#include "port3ds/widescreen.h"
+#endif
 
 #if VERSION >= VERSION_US
 // US-only named constant (dispdrv reads it by name), followed by a zero word
@@ -1268,6 +1271,22 @@ static void disp_texture(CameraId camId, void* param) {
     GXSetTevColor(GX_TEVREG0, work->entries[0].color);
     GXBegin(GX_QUADS, GX_VTXFMT0, 4);
     size = 304.0f;
+#ifdef TARGET_PORT
+    {
+        // wide resolution modes (port3ds/widescreen.h): the quad and its texture coordinates reach the wider
+        // picture's sides (the iris and spot keep their shape; clamped texels fill the sides)
+        const f32 ws = port_wide_scale();
+        const f32 t0 = 0.5f - 0.5f * ws, t1 = 0.5f + 0.5f * ws;
+        GXPosition3f32(-size * ws, size, 0.0f);
+        GXTexCoord2f32(t0, 0.0f);
+        GXPosition3f32(size * ws, size, 0.0f);
+        GXTexCoord2f32(t1, 0.0f);
+        GXPosition3f32(size * ws, -size, 0.0f);
+        GXTexCoord2f32(t1, 1.0f);
+        GXPosition3f32(-size * ws, -size, 0.0f);
+        GXTexCoord2f32(t0, 1.0f);
+    }
+#else
     GXPosition3f32(-size, size, 0.0f);
     GXTexCoord2f32(0.0f, 0.0f);
     GXPosition3f32(size, size, 0.0f);
@@ -1276,6 +1295,7 @@ static void disp_texture(CameraId camId, void* param) {
     GXTexCoord2f32(1.0f, 1.0f);
     GXPosition3f32(-size, -size, 0.0f);
     GXTexCoord2f32(0.0f, 1.0f);
+#endif
     GXSetProjectionv(proj);
 }
 
@@ -1330,6 +1350,9 @@ static void zFill(void) {
     y0 = (camera->near + camera->far) / 2.0f;
     y0 = y0 * (f32)tan(0.5f * ((6.2831855f * camera->fovY) / 360.0f));
     x1 = y0 * camera->aspect;
+#ifdef TARGET_PORT
+    x1 *= port_wide_scale(); // wide resolution modes: the depth fill covers the wider picture (port3ds/widescreen.h)
+#endif
     y1 = -y0;
     x0 = -x1;
     GXInitTexObj(&obj, depth_image, 4, 4, GX_TF_Z8, GX_REPEAT, GX_REPEAT, GX_FALSE);
@@ -1461,6 +1484,14 @@ static void disp_maku(CameraId camId, void* param) {
     PSMTXConcat(mtx, mtx2, mtx);
     PSMTXTrans(mtx2, 32.0f, -24.0f, 0.0f);
     PSMTXConcat(mtx, mtx2, mtx);
+#ifdef TARGET_PORT
+    // wide resolution modes (port3ds/widescreen.h): the curtain / frame animation is a full-screen cover; it is
+    // widened about the screen centre (x 0 on the fade camera) so it still closes the whole (wider) picture
+    if (port_wide_scale() != 1.0f) {
+        PSMTXScale(mtx2, port_wide_scale(), 1.0f, 1.0f);
+        PSMTXConcat(mtx2, mtx, mtx);
+    }
+#endif
     animPoseDrawMtx(entry->poseId, mtx, 1, 0.0f, scale);
     animPoseDrawMtx(entry->poseId, mtx, 2, 0.0f, scale);
     animPoseDrawMtx(entry->poseId, mtx, 3, 0.0f, scale);
@@ -1594,10 +1625,21 @@ static void disp_dummy_black(CameraId camId, void* param) {
     GXSetVtxDesc(GX_VA_POS, GX_DIRECT);
     GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_S16, 0);
     GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+#ifdef TARGET_PORT
+    {
+        // wide resolution modes: the screen cover reaches the wider picture's sides (port3ds/widescreen.h)
+        const s16 hx = (s16)(32.0f * port_wide_scale() + 0.999f);
+        GXPosition3s16(-hx, 24, 0);
+        GXPosition3s16(hx, 24, 0);
+        GXPosition3s16(hx, -24, 0);
+        GXPosition3s16(-hx, -24, 0);
+    }
+#else
     GXPosition3s16(-32, 24, 0);
     GXPosition3s16(32, 24, 0);
     GXPosition3s16(32, -24, 0);
     GXPosition3s16(-32, -24, 0);
+#endif
     GXSetProjectionv(proj);
 }
 

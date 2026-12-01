@@ -25,8 +25,10 @@ typedef struct {
     /* efbpack: only the target's memory rows [win_m0, win_m0 + win_rows) are allocated (else 0 and target_h) */
     int win_m0, win_rows;
     int depth24;              /* the depth buffer is D24 (3 bytes a pixel), else D24S8 */
-    /* switch efbnative: the target's columns (512), the texture view's rows (1024) and the columns shown (480), scaled */
+    /* resolution mode: the target's columns (512), the texture view's rows (1024) and the columns shown (480), scaled */
     int target_w, view_h, region_w;
+    /* the EFB x range the depth grid covers: 0 and 608, or -96 and 800 in the wide resolution modes */
+    float efb_x0, efb_w;
 } StereoInit;
 
 void stereo_init(const StereoInit* in);

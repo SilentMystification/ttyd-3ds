@@ -45,7 +45,7 @@
 #define VIEW_V0 (VIEW_H - s_in.target_h)
 #define REGION_W (s_in.region_w)
 #define REGION_H (s_in.region_h)
-#define EFB_W 608
+#define EFB_W (s_in.efb_w) /* 608, or 800 in the wide resolution modes (from EFB x s_in.efb_x0) */
 #define EFB_H 480
 #define SS 4 /* depth samples per cell side */
 #define GRID_MAX_W 80
@@ -218,7 +218,7 @@ static int make_resources(void) {
         for (int i = 0; i <= s_gw; i++) {
             int k = j * (s_gw + 1) + i;
             float tx, ty;
-            s_in.efb_point((float)i * EFB_W / s_gw, (float)j * EFB_H / s_gh, &tx, &ty);
+            s_in.efb_point(s_in.efb_x0 + (float)i * EFB_W / s_gw, (float)j * EFB_H / s_gh, &tx, &ty);
             s_base[k][0] = 2.0f * tx / REGION_W - 1.0f;
             s_base[k][1] = 2.0f * ty / REGION_H - 1.0f;
             for (int b = 0; b < 2; b++) {
@@ -397,7 +397,7 @@ void stereo_snapshot(void) {
     C3D_ImmDrawBegin(GPU_TRIANGLE_STRIP);
     for (int k = 0; k < 4; k++) {
         float tx, ty;
-        s_in.efb_point(cx[k] * EFB_W, cy[k] * EFB_H, &tx, &ty);
+        s_in.efb_point(s_in.efb_x0 + cx[k] * EFB_W, cy[k] * EFB_H, &tx, &ty);
         C3D_ImmSendAttrib(-1.0f + 2.0f * cx[k] * gw / s_sw, -1.0f + 2.0f * cy[k] * gh / s_sh, -0.5f, 1.0f);
         C3D_ImmSendAttrib(255, 255, 255, 255);
         C3D_ImmSendAttrib(tx / TARGET_W, (ty + VIEW_V0) / VIEW_H, 0, 1);

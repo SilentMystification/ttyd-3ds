@@ -1984,8 +1984,8 @@ void gx_rec_getter_check(int which) {
     switch (which) {
     case GXG_VTXDESC: same = gx_mem_equal(g->vtx_desc, gx.vtx_desc, sizeof(gx.vtx_desc)); break;
     case GXG_VAT: same = gx_mem_equal(g->vat, gx.vat, sizeof(gx.vat)); break;
-    case GXG_PROJ: same = gx_mem_equal(g->proj, gx.proj, sizeof(gx.proj)); break;
-    case GXG_VIEWPORT: same = gx_mem_equal(g->vp, gx.vp, sizeof(gx.vp)); break;
+    case GXG_PROJ: same = gx_mem_equal(g->proj_g, gx.proj_g, sizeof(gx.proj_g)); break;
+    case GXG_VIEWPORT: same = gx_mem_equal(g->vp_g, gx.vp_g, sizeof(gx.vp_g)); break;
     case GXG_SCISSOR: same = gx_mem_equal(g->scissor, gx.scissor, sizeof(gx.scissor)); break;
     case GXG_CULL: same = g->cull == gx.cull; break;
     case GXG_COPYSRC: same = gx_mem_equal(g->copy_src, gx.copy_src, sizeof(gx.copy_src)); break;

@@ -65,6 +65,7 @@ PlatRecoveryHook plat_devupdate_recovery_hook(void); /* for the crash handler; N
 int plat_gpuprobe_requested(void);   /* dev build and the switch is given */
 int plat_gpuprobe_mode(void);        /* 1 once the probe mode runs (no game, no game GPU) */
 void plat_gpuprobe_mode_run(void) __attribute__((noreturn));
+int plat_no_game_gpu(void);          /* 1 when the game has no GPU of its own: probe/calib mode, or before plat_gpu_init (boot.c) */
 
 /* calib_mode.c: dev tool inside the game CIA (switch calib; development builds only) */
 int plat_calib_requested(void);      /* dev build and the switch is given */

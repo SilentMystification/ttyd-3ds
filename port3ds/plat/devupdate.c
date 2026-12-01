@@ -140,12 +140,8 @@ static void* st_read(const char* path, size_t* n, void* user) {
 }
 static const DevUpdateStore s_store = {st_write, st_append, st_rename, st_remove, st_mkdir, st_flush, st_read};
 
-/* Probe and calibration modes run INSTEAD of the game: no game GPU, so no render thread to sync and no top screen to
- * grey. plat_gpu_sync in calib mode ran the render path on a context nobody set up (command buffer full, svcBreak
- * in stereo_snapshot) when an update or relaunch paused the idle calib loop. */
-static int no_game_gpu(void) {
-    return plat_gpuprobe_mode() || plat_calib_mode();
-}
+/* The decision of on_begin, kept for on_resume: the GPU state must not change between the two halves of a pause. */
+static int s_pause_nogpu;
 
 /* Game thread, once per frame (plat_frame_poll): the pause point. */
 void plat_devupdate_frame(void) {
@@ -153,7 +149,7 @@ void plat_devupdate_frame(void) {
     if (!s_pause_req) {
         return;
     }
-    if (!no_game_gpu()) {
+    if (!plat_no_game_gpu()) { /* probe and calib modes: no game GPU, no render thread to sync (render_record would overflow the command buffer) */
         plat_gpu_sync(); /* the render thread has run everything this frame recorded */
     }
     s_paused = 1;
@@ -235,14 +231,15 @@ static void on_begin(void* user) {
         PLOG_I("devupdate: the game thread paused after %d ms (phase \"%s\", options menu %d, save busy %d)", waited,
                plat_get_phase(), plat_options_menu_is_open(), s_save_busy != NULL ? s_save_busy() : 0);
     }
-    if (no_game_gpu()) {
+    s_pause_nogpu = plat_no_game_gpu();
+    if (s_pause_nogpu) {
         devupdate_step_begin("hold watchdog (probe mode)");
         plat_wd_hold(1); /* probe mode: no game, no audio, no GPU of the game to grey */
     } else {
         devupdate_step_begin("mute audio, hold watchdog");
         plat_pause_begin_updater(s_paused); /* the shared debug pause: watchdog held (no frames is not a hang), sound muted, top screen greyed (only with the game thread parked: the GPU is idle then) */
     }
-    devupdate_step_end(true, s_paused && !no_game_gpu() ? "greyed" : NULL);
+    devupdate_step_end(true, s_paused && !s_pause_nogpu ? "greyed" : NULL);
     devupdate_step_begin("core 1 limit");
     plat_cpu_limit_transfer(1);
     devupdate_step_end(true, "30%");
@@ -279,10 +276,11 @@ static void on_resume(void* user) {
     plat_cpu_limit_transfer(0);
     s_pause_req = 0;
     LightEvent_Signal(&s_resume);
-    if (no_game_gpu()) {
+    if (s_pause_nogpu) {
         plat_wd_hold(0);
-    } else
-    plat_pause_end(); /* un-grey, un-mute, release the watchdog, count the pause */
+    } else {
+        plat_pause_end(); /* un-grey, un-mute, release the watchdog, count the pause */
+    }
 }
 
 /* Before a relaunch. This only waits for a save write in progress to finish:

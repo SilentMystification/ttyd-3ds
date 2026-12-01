@@ -16,6 +16,12 @@
 #endif
 // FAKE: battle_message.c calls windowDispGX_Waku_col through this prototype (the types it was compiled with) instead of the one in driver/windowdrv.h; same registers, behaviour-identical.
 typedef void (*WindowDispWakuColPtrFn)(u16, GXColor*, f32, f32, f32, f32, f32);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline void windowDispWakuColPtr(u16 tex, GXColor* color, f32 x, f32 y, f32 w, f32 h, f32 curve) { windowDispGX_Waku_col(tex, *color, x, y, w, h, curve); }
+#else
+#define windowDispWakuColPtr ((WindowDispWakuColPtrFn)windowDispGX_Waku_col)
+#endif
 
 static void _disp(CameraId cameraId, void* param);
 
@@ -95,7 +101,7 @@ static void _disp(CameraId cameraId, void* param) {
     w = (s32)width + 20;
     x -= (s32)width / 2;
     h = (s32)(lines * 29) + 3;
-    ((WindowDispWakuColPtrFn)windowDispGX_Waku_col)(0, col, x - 10.0f, -29.0f + (3.0f + y), w, h, 10.0f);
+    windowDispWakuColPtr(0, col, x - 10.0f, -29.0f + (3.0f + y), w, h, 10.0f);
     FontDrawStart();
     FontDrawMessage(x, (s32)y - 29, announce->text);
 }

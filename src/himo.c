@@ -10,6 +10,12 @@
 typedef void (*Spline_maketableLocalFn)(s32, Vec*, f32*, f32*);
 // FAKE: himo.c calls spline_getvalue through this prototype (the types it was compiled with) instead of the one in driver/mapdrv.h; same registers, behaviour-identical.
 typedef void (*Spline_getvalueArgOrderFn)(Vec*, s32, Vec*, f32*, f32*, f32);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline void spline_getvalueArgOrder(Vec* out, s32 n, Vec* pts, f32* ts, f32* tbl, f32 t) { spline_getvalue(out, t, n, pts, ts, (Vec*)tbl); }
+#else
+#define spline_getvalueArgOrder ((Spline_getvalueArgOrderFn)spline_getvalue)
+#endif
 
 typedef struct HimoWork {
     /* 0x00 */ Vec p0;
@@ -160,12 +166,12 @@ static void vivihimoDisp(CameraId camId, HimoWork* w) {
     pwid = k * (tanBase + (f32)tan(ang0));
     pA = mA;
     pB = mB;
-    ((Spline_getvalueArgOrderFn)spline_getvalue)(&prev, 4, pts, t1, t2, 0.0f);
+    spline_getvalueArgOrder(&prev, 4, pts, t1, t2, 0.0f);
     himoMtx(w, tmp, 0.0f, &prev);
     PSMTXConcat(cam->view, tmp, pA);
     tp = tmp;
     for (i = 0; i < 15;) {
-        ((Spline_getvalueArgOrderFn)spline_getvalue)(&cur, 4, pts, t1, t2, t);
+        spline_getvalueArgOrder(&cur, 4, pts, t1, t2, t);
         GXLoadPosMtxImm(pA, 0);
         himoMtx(w, tp, t, &cur);
         PSMTXConcat(cam->view, tp, pB);

@@ -65,6 +65,12 @@
 #include "unit/party/unit_party_nokotarou.h"
 // FAKE: battle_seq_end.c calls windowDispGX_Waku_col through this prototype (the types it was compiled with) instead of the one in driver/windowdrv.h; same registers, behaviour-identical.
 typedef void (*WindowDispWakuColFloatsFirstFn)(f32, f32, f32, f32, f32, u16, GXColor);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline void windowDispWakuColFloatsFirst(f32 x, f32 y, f32 w, f32 h, f32 curve, u16 tex, GXColor color) { windowDispGX_Waku_col(tex, color, x, y, w, h, curve); }
+#else
+#define windowDispWakuColFloatsFirst ((WindowDispWakuColFloatsFirstFn)windowDispGX_Waku_col)
+#endif
 
 typedef struct SeqEndObj {
     Vec pos;       // 0x0
@@ -973,7 +979,7 @@ static void _MarioExpDisp(CameraId camId, void* param) {
             u32 len = strlen(buf);
             width = 12.5f * len + 65.0f;
         }
-        ((WindowDispWakuColFloatsFirstFn)windowDispGX_Waku_col)(180.0f, -160.0f, width, 32.0f, 10.0f, 0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF});
+        windowDispWakuColFloatsFirst(180.0f, -160.0f, width, 32.0f, 10.0f, 0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF});
 
         iconDispGx(&pos, ICON_DISP_2D, ICON_18C, 1.0f);
         FontDrawStart();
@@ -998,7 +1004,7 @@ static void _LvupParamConfirmDisp(CameraId camId, void* param) {
     pouchGetPtr();
     sprintf(buf, msgSearch("btl_msg_lvup_ok"));
     len = strlen(buf);
-    ((WindowDispWakuColFloatsFirstFn)windowDispGX_Waku_col)(-30.0f - (w = 6.25f * len), 30.0f, 12.5f * len + 65.0f, 32.0f, 10.0f, 0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF});
+    windowDispWakuColFloatsFirst(-30.0f - (w = 6.25f * len), 30.0f, 12.5f * len + 65.0f, 32.0f, 10.0f, 0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF});
     windowDispGX_Waku_col(0, (GXColor){0xFF, 0xFF, 0xFF, 0xFF}, -70.0f, -10.0f, 130.0f, 60.0f, 10.0f);
     FontDrawStart();
     FontDrawString(zero - w, 27.0f, buf);

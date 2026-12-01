@@ -18,6 +18,12 @@
 // FAKE: the Stampede Yoshis call btlDispTexPlane with the float arguments listed first. The registers are the
 // same as (id, color, 0, x, y, z, sx, sy); listing the floats first makes MWCC load the texture id last, as here.
 typedef void (*BtlDispTexPlaneFloatsFirstFn)(f32 tX, f32 tY, f32 tZ, f32 sX, f32 sY, u32 id, GXColor color, s32 unused);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee, and a struct by value is not a pointer on ARM; call it with its real signature
+static inline void btlDispTexPlaneFloatsFirst(f32 tX, f32 tY, f32 tZ, f32 sX, f32 sY, u32 id, GXColor color, s32 unused) { btlDispTexPlane(id, color, unused, tX, tY, tZ, sX, sY); }
+#else
+#define btlDispTexPlaneFloatsFirst ((BtlDispTexPlaneFloatsFirstFn)btlDispTexPlane)
+#endif
 #include "battle/battle_event_default.h"
 #include "battle/battle_event_cmd.h"
 #include "battle/battle_camera.h"
@@ -2578,7 +2584,7 @@ static void _btlYoshiDisp(CameraId camera, YoshiGundanWork* w) {
     for (i = 0; i < 256; i++) {
         p = &w->parts[i];
         s = (p->vx < 0.0f) ? 0.4f : -0.4f;
-        ((BtlDispTexPlaneFloatsFirstFn)btlDispTexPlane)(p->x, p->y + 20.0f, p->z, s, 0.4f, _yoshig_tpl_no_tbl[p->frame], (GXColor){255, 255, 255, 255}, 0);
+        btlDispTexPlaneFloatsFirst(p->x, p->y + 20.0f, p->z, s, 0.4f, _yoshig_tpl_no_tbl[p->frame], (GXColor){255, 255, 255, 255}, 0);
     }
 }
 #else
@@ -2586,7 +2592,7 @@ static void _btlYoshiDisp(CameraId camera, YoshiGundanWork* w) {
 static void _btlYoshiDisp(CameraId camera, YoshiGundanPart* p) {
     f32 s;
     s = (p->vx < 0.0f) ? 0.4f : -0.4f;
-    ((BtlDispTexPlaneFloatsFirstFn)btlDispTexPlane)(p->x, p->y + 20.0f, p->z, s, 0.4f, _yoshig_tpl_no_tbl[p->frame], (GXColor){255, 255, 255, 255}, 0);
+    btlDispTexPlaneFloatsFirst(p->x, p->y + 20.0f, p->z, s, 0.4f, _yoshig_tpl_no_tbl[p->frame], (GXColor){255, 255, 255, 255}, 0);
 }
 #endif
 

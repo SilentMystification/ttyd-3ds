@@ -11,6 +11,12 @@
 #include "battle/battle_enemy_item.h"
 // FAKE: battle_event_cmd.c calls intpl_sub through this prototype (the argument order it was compiled with) instead of the one in battle/battle_sub.h; same registers, behaviour-identical.
 typedef f32 (*IntplSubArgOrderFn)(s32 mode, f32 start, f32 end, s32 cur, s32 steps);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline f32 intplSubArgOrder(s32 mode, f32 start, f32 end, s32 cur, s32 steps) { return intpl_sub(mode, cur, steps, start, end); }
+#else
+#define intplSubArgOrder ((IntplSubArgOrderFn)intpl_sub)
+#endif
 #include "battle/battle_unit.h"
 #include "battle/battle_unit_event.h"
 #include "eff/eff_nice.h"
@@ -3304,9 +3310,9 @@ USER_FUNC(btlevtcmd_DivePosition) {
         }
         BtlUnit_LoadSeMode(3, kind, &unit->moveSndTable, &unit->moveSnd);
     }
-    unit->moveCurrentPos.x = ((IntplSubArgOrderFn)intpl_sub)(mode, unit->moveStartPos.x, unit->moveTargetPos.x, (s32)unit->moveProgress, unit->moveFrames);
-    unit->moveCurrentPos.y = ((IntplSubArgOrderFn)intpl_sub)(mode, unit->moveStartPos.y, unit->moveTargetPos.y, (s32)unit->moveProgress, unit->moveFrames);
-    unit->moveCurrentPos.z = ((IntplSubArgOrderFn)intpl_sub)(mode, unit->moveStartPos.z, unit->moveTargetPos.z, (s32)unit->moveProgress, unit->moveFrames);
+    unit->moveCurrentPos.x = intplSubArgOrder(mode, unit->moveStartPos.x, unit->moveTargetPos.x, (s32)unit->moveProgress, unit->moveFrames);
+    unit->moveCurrentPos.y = intplSubArgOrder(mode, unit->moveStartPos.y, unit->moveTargetPos.y, (s32)unit->moveProgress, unit->moveFrames);
+    unit->moveCurrentPos.z = intplSubArgOrder(mode, unit->moveStartPos.z, unit->moveTargetPos.z, (s32)unit->moveProgress, unit->moveFrames);
     if (floor) {
         f32 fy = BattleGetFloorHeight(_battleWorkPointer, unit->moveCurrentPos.x, unit->moveCurrentPos.y, unit->moveCurrentPos.z);
         if (unit->moveCurrentPos.y < fy) {
@@ -3439,7 +3445,7 @@ USER_FUNC(btlevtcmd_EllipseMovePosition) {
     }
     w = (f32)width;
     ang = angleABf(cx, cz, unit->moveStartPos.x, unit->moveStartPos.z);
-    t = ((IntplSubArgOrderFn)intpl_sub)(mode, 180.0f, 0.0f, (s32)unit->moveProgress, unit->moveFrames);
+    t = intplSubArgOrder(mode, 180.0f, 0.0f, (s32)unit->moveProgress, unit->moveFrames);
     unit->moveCurrentPos.x = cx - (r * sinfd(ang) * cosfd(t) + w * cosfd(ang) * sinfd(t));
     unit->moveCurrentPos.z = cz + r * cosfd(ang) * cosfd(t) - w * sinfd(ang) * sinfd(t);
     BtlUnit_SetPos(unit, unit->moveCurrentPos.x, unit->moveCurrentPos.y, unit->moveCurrentPos.z);
@@ -4984,9 +4990,9 @@ USER_FUNC(btlevtcmd_DivePartsPosition) {
         }
         BtlUnit_LoadSeMode(3, kind, &part->moveSndTable, &part->moveSnd);
     }
-    part->moveCurrentPos.x = ((IntplSubArgOrderFn)intpl_sub)(mode, part->moveStartPos.x, part->moveTargetPos.x, (s32)part->moveFrame, part->moveTotalFrames);
-    part->moveCurrentPos.y = ((IntplSubArgOrderFn)intpl_sub)(mode, part->moveStartPos.y, part->moveTargetPos.y, (s32)part->moveFrame, part->moveTotalFrames);
-    part->moveCurrentPos.z = ((IntplSubArgOrderFn)intpl_sub)(mode, part->moveStartPos.z, part->moveTargetPos.z, (s32)part->moveFrame, part->moveTotalFrames);
+    part->moveCurrentPos.x = intplSubArgOrder(mode, part->moveStartPos.x, part->moveTargetPos.x, (s32)part->moveFrame, part->moveTotalFrames);
+    part->moveCurrentPos.y = intplSubArgOrder(mode, part->moveStartPos.y, part->moveTargetPos.y, (s32)part->moveFrame, part->moveTotalFrames);
+    part->moveCurrentPos.z = intplSubArgOrder(mode, part->moveStartPos.z, part->moveTargetPos.z, (s32)part->moveFrame, part->moveTotalFrames);
     if (floor) {
         f32 fy = BattleGetFloorHeight(_battleWorkPointer, part->moveCurrentPos.x, part->moveCurrentPos.y, part->moveCurrentPos.z);
         if (part->moveCurrentPos.y < fy) {

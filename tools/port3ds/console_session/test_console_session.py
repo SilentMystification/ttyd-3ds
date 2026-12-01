@@ -626,6 +626,27 @@ branch_random_16K     1000 ops      5.00 ms       5.00 ns/op
 SYN_PMU = "branch_random_16K  cycles/op 12.5 dmiss/op 0.10 imiss/op 0.01\n"
 
 
+class ConsoleLogFormatTests(unittest.TestCase):
+    """The console log of 2026-12-01: the boot line holds 256 characters (the tag at the end of a long switch list was
+    cut) and the gxthread line has a translator field before render."""
+    LINE = ("#9 gxthread 0 frame {f}: game us: frame 36289 busy 26814 fences 0 idle 9475 | translator 0 (copydisp 0) "
+            "render 15385 (core 2 42%) | rec 0\n")
+
+    def test_tag_goes_first(self):
+        s = {"id": "SP.gor_01w.best", "type": "run", "switches": "map=gor_01 padscript=" + "wait*50," * 40 + " fastboot"}
+        e, tag, _ = Fake(make_args(tempfile.mkdtemp()), None).entry_for(s, 1)
+        self.assertEqual(e["switches"].split()[0], f"hwb={tag}")
+
+    def test_cut_tag_and_translator_field(self):
+        cut = ('#2 TTYD 3DS, switches "map=gon_02 story=30 battle=1 hwb=SP.battle.#3 boot: argc 0\n'
+               "#5 warp: gon_02  (switch) at game frame 567\n")
+        text = cut + "".join(self.LINE.format(f=f) for f in range(61, 1200, 60))
+        rows = S.hw_baseline.parse(text, "SP.battle.best-1", 781, 3, 180)
+        self.assertEqual([r["end"] for r in rows], [841, 901, 961])
+        rows = S.hw_baseline.parse(text.replace("hwb=SP.battle.#3", "hwb=SP.battle.best-1"), "SP.battle.best-1", 781, 3, 180)
+        self.assertEqual(len(rows), 3)
+
+
 class CollectorTests(unittest.TestCase):
     def test_parsers(self):
         p = collect.parse_probe(SYN_PROBE)

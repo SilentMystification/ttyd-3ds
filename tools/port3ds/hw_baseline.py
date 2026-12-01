@@ -144,8 +144,9 @@ def run_switches(scene, cfg, window, run_id):
     res = "" if "resmode=" in CONFIGS[cfg] or "resmode=" in SCENES[scene] else "resmode=0"
     # fixed RNG seed unless the scene or config names one
     seed = "" if "seed=" in CONFIGS[cfg] or "seed=" in SCENES[scene] else "seed=1"
-    return " ".join(w for w in (SCENES[scene], CONFIGS[cfg], res, seed, f"gxthreadstats={window}", "fastboot", "livelog",
-                                f"hwb={run_id}") if w)
+    # hwb= first: the game's boot log line cuts the switch text at about 194 characters (a tag at the end got lost)
+    return " ".join(w for w in (f"hwb={run_id}", SCENES[scene], CONFIGS[cfg], res, seed, f"gxthreadstats={window}",
+                                "fastboot", "livelog") if w)
 
 
 WARP = re.compile(r"warp: \S+ .*\(switch\) at game frame (\d+)")
@@ -181,6 +182,18 @@ PACE = re.compile(r"pace \d+: 60 vblanks: shown (\d+) repeats (\d+) dropped (\d+
 WORK = re.compile(r"\| work (\d+) wait render (\d+) wait gpu (\d+) gpu (\d+)\s*$")
 
 
+def tag_line(ln, run_id):
+    """True when the boot line `ln` carries this run's tag. Old logs (before 2026-12-01): the game's log line holds
+    256 characters, so a tag at the end of a long switch list was cut ("hwb=SP.battle." for "SP.battle.best-1", then
+    "#3 boot:" of the next record glued on); such a cut tag counts when it is a prefix of the run id."""
+    if "switches" not in ln:
+        return False
+    if f"hwb={run_id}" in ln:
+        return True
+    m = re.search(r"hwb=([^\s#]*)(?:#\d+ boot:)?", ln)
+    return bool(m) and run_id.startswith(m.group(1)) and ("#" in ln[m.end(1):m.end(1) + 1])
+
+
 def parse(text, run_id, first, count, after_warp=None):
     """The window rows of one run: only lines after the boot line that carries this run's id. after_warp (frames):
     the scene warps, and a window counts only when it starts that many frames after the warp line's frame (no
@@ -188,7 +201,7 @@ def parse(text, run_id, first, count, after_warp=None):
     lines = text.splitlines()
     start = None
     for i, ln in enumerate(lines):
-        if f"hwb={run_id}" in ln and "switches" in ln:
+        if tag_line(ln, run_id):
             start = i
     if start is None:
         return []

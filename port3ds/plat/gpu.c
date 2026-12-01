@@ -301,6 +301,8 @@ static DVLB_s* s_dvlb;
 static shaderProgram_s s_prog;
 static int s_uloc_rot0, s_uloc_rot1;
 /* shader path (vsh) uniforms */
+static int s_uloc_tg[3]; /* vshslim: the bools of the three texture units (-1: the shader has none) */
+static int s_vshslim;    /* switch vshslim (default 0): skip the texture units whose rows are all zero */
 static int s_uloc_vsh, s_uloc_clip, s_uloc_texrow, s_uloc_texsel, s_uloc_vscale, s_uloc_clrmix, s_uloc_matclr;
 /* GX lighting in the shader (PlatGpuVshLight) */
 static int s_uloc_lit, s_uloc_eyerow, s_uloc_nrmrow, s_uloc_amb, s_uloc_dmode, s_uloc_amode, s_uloc_lpos, s_uloc_ldir,
@@ -3052,15 +3054,46 @@ static inline void vunif_u(VUnif* u, int id, float x, float y, float z, float w)
  * offset here too, from the same record. */
 static void vsh_const_rows_m(VUnif* u, const PlatGpuVshConst* c, u32 mask);
 static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) { vsh_const_rows_m(u, c, PLAT_VSH_R_ALL); }
+/* The shader's draw bools of a uniform block, as bits: 0 lit, 1..3 texture unit 0..2 does work. A unit whose s and t
+ * rows are zero and whose q row is (0, 0, 0, 1) makes (0, 0, 0, 1) from any vertex, which the shader writes without
+ * running the unit (vshslim). The post-transform rows (postf.w) keep every unit live. */
+static s32 vsh_bool_bits(const PlatGpuVshConst* c) {
+    s32 bits = (c->flags & PLAT_VSH_LIT) != 0 ? 1 : 0;
+    for (int u = 0; u < 3; u++) {
+        int dead = 0;
+        if (s_vshslim && s_uloc_tg[u] >= 0 && c->postf[3] == 0.0f) {
+            const float* r = c->tex[3 * u];
+            dead = r[0] == 0.0f && r[1] == 0.0f && r[2] == 0.0f && r[3] == 0.0f && r[4] == 0.0f && r[5] == 0.0f &&
+                   r[6] == 0.0f && r[7] == 0.0f && r[8] == 0.0f && r[9] == 0.0f && r[10] == 0.0f && r[11] == 1.0f;
+        }
+        bits |= dead ? 0 : 2 << u;
+    }
+    return bits;
+}
+
+/* citro3d's bool b (location loc) when it differs, or always without gxdirect */
+static void vsh_bool_set(int loc, int on) {
+    if (loc < 0) {
+        return;
+    }
+    if (!s_direct || ((C3D_BoolUnifs[GPU_VERTEX_SHADER] >> (loc - 0x68) & 1) != 0) != (on != 0)) {
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, loc, on != 0);
+        s_c3d_unif = 1;
+    }
+}
+
+static void vsh_bools_apply(s32 bits) {
+    vsh_bool_set(s_uloc_lit, bits & 1);
+    for (int u = 0; u < 3; u++) {
+        vsh_bool_set(s_uloc_tg[u], bits >> (1 + u) & 1);
+    }
+}
+
 static void vsh_apply_const(const PlatGpuVshConst* c) {
     vsh_const_rows(&s_vr, c);
     if (s_uloc_lit >= 0) {
-        bool lit = (c->flags & PLAT_VSH_LIT) != 0;
         /* gxdirect: only a change dirties citro3d (a dirty uniform costs a C3Di_UpdateContext before the next draw) */
-        if (!s_direct || ((C3D_BoolUnifs[GPU_VERTEX_SHADER] >> (s_uloc_lit - 0x68) & 1) != 0) != lit) {
-            C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_lit, lit);
-            s_c3d_unif = 1;
-        }
+        vsh_bools_apply(vsh_bool_bits(c));
     }
 }
 
@@ -4391,7 +4424,7 @@ static void oh_op(s32 lit, s32 lcount) {
 static int s_oc_rot = -1; /* s_rot when oh_const last made rows (plat_gpu_vsh_const_d) */
 static void oh_const_lit(const PlatGpuVshConst* c) {
     if (s_uloc_lit >= 0) {
-        s32 lit = (c->flags & PLAT_VSH_LIT) != 0;
+        s32 lit = vsh_bool_bits(c); /* bit 0 lit, bits 1-3 the texture units that work */
         if (lit != s_om.lit) {
             oh_op(lit, -1);
             s_om.lit = lit;
@@ -4702,9 +4735,8 @@ static void oh_draw(const void* stream, u32 layout, u32 scales, u32 cull, const 
 
 /* Render thread: citro3d's `lit` and light count as the replay sets them (a change dirties citro3d). */
 static void oh_apply_unif(s32 lit, s32 lcount) {
-    if (lit >= 0 && s_uloc_lit >= 0 && ((C3D_BoolUnifs[GPU_VERTEX_SHADER] >> (s_uloc_lit - 0x68) & 1) != 0) != (lit != 0)) {
-        C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_lit, lit != 0);
-        s_c3d_unif = 1;
+    if (lit >= 0 && s_uloc_lit >= 0) {
+        vsh_bools_apply(lit);
     }
     if (lcount >= 0 && s_uloc_lit >= 0 && C3D_IVUnif[GPU_VERTEX_SHADER][s_uloc_lcount - 0x60] != IVec_Pack(lcount, 0, 1, 0)) {
         C3D_IVUnifSet(GPU_VERTEX_SHADER, s_uloc_lcount, lcount, 0, 1, 0);
@@ -9724,6 +9756,14 @@ void plat_gpu_init(void) {
         plat_fatal("gpu: the shader has no tgsrc uniform");
     }
     s_uloc_lit = shaderInstanceGetUniformLocation(s_prog.vertexShader, "lit");
+    s_vshslim = plat_switch_int("vshslim", 0) != 0;
+    for (int u = 0; u < 3; u++) {
+        static const char* const tgn[3] = {"tg0", "tg1", "tg2"};
+        s_uloc_tg[u] = shaderInstanceGetUniformLocation(s_prog.vertexShader, tgn[u]);
+        if (s_uloc_tg[u] >= 0) {
+            C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_tg[u], true); /* every unit works until a draw says otherwise */
+        }
+    }
     s_uloc_eyerow = shaderInstanceGetUniformLocation(s_prog.vertexShader, "eyerow");
     s_uloc_nrmrow = shaderInstanceGetUniformLocation(s_prog.vertexShader, "nrmrow");
     s_uloc_amb = shaderInstanceGetUniformLocation(s_prog.vertexShader, "amb");

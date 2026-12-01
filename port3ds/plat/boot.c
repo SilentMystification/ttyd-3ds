@@ -283,6 +283,14 @@ int plat_frame_poll(void) {
  * the HOME Menu). Works before and after the game set up the GPU. */
 static void (*s_gpu_shutdown)(void);
 void plat_set_gpu_shutdown(void (*fn)(void)) { s_gpu_shutdown = fn; }
+
+/* The game's own GPU is not up: the probe and calibration modes run INSTEAD of the game (gfx only, no render thread, no
+ * citro3d context), and before plat_gpu_init or after its shutdown (a message screen) nothing is registered. Anything
+ * that would sync the render thread, record GPU work or grey the game's last frame checks this first (devupdate's
+ * pause). Off the normal path: it is read at a pause, not per frame. */
+int plat_no_game_gpu(void) {
+    return s_gpu_shutdown == NULL || plat_gpuprobe_mode() || plat_calib_mode();
+}
 static void (*s_gpu_abort)(void);
 void plat_set_gpu_abort(void (*fn)(void)) { s_gpu_abort = fn; }
 

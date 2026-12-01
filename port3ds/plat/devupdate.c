@@ -140,13 +140,20 @@ static void* st_read(const char* path, size_t* n, void* user) {
 }
 static const DevUpdateStore s_store = {st_write, st_append, st_rename, st_remove, st_mkdir, st_flush, st_read};
 
+/* Probe and calibration modes run INSTEAD of the game: no game GPU, so no render thread to sync and no top screen to
+ * grey. plat_gpu_sync in calib mode ran the render path on a context nobody set up (command buffer full, svcBreak
+ * in stereo_snapshot) when an update or relaunch paused the idle calib loop. */
+static int no_game_gpu(void) {
+    return plat_gpuprobe_mode() || plat_calib_mode();
+}
+
 /* Game thread, once per frame (plat_frame_poll): the pause point. */
 void plat_devupdate_frame(void) {
     devupdate_queue_frame(); /* a queue entry's frame count (a plain return when no queue runs) */
     if (!s_pause_req) {
         return;
     }
-    if (!plat_gpuprobe_mode()) {
+    if (!no_game_gpu()) {
         plat_gpu_sync(); /* the render thread has run everything this frame recorded */
     }
     s_paused = 1;
@@ -228,14 +235,14 @@ static void on_begin(void* user) {
         PLOG_I("devupdate: the game thread paused after %d ms (phase \"%s\", options menu %d, save busy %d)", waited,
                plat_get_phase(), plat_options_menu_is_open(), s_save_busy != NULL ? s_save_busy() : 0);
     }
-    if (plat_gpuprobe_mode()) {
+    if (no_game_gpu()) {
         devupdate_step_begin("hold watchdog (probe mode)");
         plat_wd_hold(1); /* probe mode: no game, no audio, no GPU of the game to grey */
     } else {
         devupdate_step_begin("mute audio, hold watchdog");
         plat_pause_begin_updater(s_paused); /* the shared debug pause: watchdog held (no frames is not a hang), sound muted, top screen greyed (only with the game thread parked: the GPU is idle then) */
     }
-    devupdate_step_end(true, s_paused && !plat_gpuprobe_mode() ? "greyed" : NULL);
+    devupdate_step_end(true, s_paused && !no_game_gpu() ? "greyed" : NULL);
     devupdate_step_begin("core 1 limit");
     plat_cpu_limit_transfer(1);
     devupdate_step_end(true, "30%");
@@ -272,7 +279,7 @@ static void on_resume(void* user) {
     plat_cpu_limit_transfer(0);
     s_pause_req = 0;
     LightEvent_Signal(&s_resume);
-    if (plat_gpuprobe_mode()) {
+    if (no_game_gpu()) {
         plat_wd_hold(0);
     } else
     plat_pause_end(); /* un-grey, un-mute, release the watchdog, count the pause */

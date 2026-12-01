@@ -3688,6 +3688,22 @@ static u32 s_abl_cull;
 
 int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 nbytes0, u32* hint0, void** group,
                         u32* cull) {
+    if (__builtin_expect(gx_abl_warm, 0) && (port_abl_nmapw & 4)) {
+        /* ablate=nmapvr (S10 bound): ens and the checks run; vsh_state and the uniform rows are skipped */
+        ensure_state();
+        if (empty_target()) {
+            return 0;
+        }
+        int bpv = gx_bp_push(GBP_ROUTE);
+        void* gv = gx_vsh_batch_route(GXW.cur_pnmtx, bat, list0, nbytes0, hint0);
+        gx_bp_pop(bpv);
+        if (gv == NULL) {
+            return 0;
+        }
+        *group = gv;
+        *cull = s_abl_cull;
+        return 1;
+    }
     if (__builtin_expect(gx_abl_warm, 0)) {
         /* ablate=nmapw (Debug, measurement): a warm native part's state build, uniform check and uniform rows are
          * skipped; the route's bookkeeping runs */

@@ -13,8 +13,25 @@ int port_fst_load(PortFst* fst, const uint8_t* raw, uint32_t size) {
         return -1;
     }
     uint32_t count = be32(raw + 8);
-    if (count == 0 || (uint64_t)count * 12 > size) {
+    if (count == 0 || (uint64_t)count * 12 >= size) {
         return -1;
+    }
+    /* A damaged table must not send the path walk outside the table (out-of-range reads end the process on the
+     * console): the last name ends inside the buffer, every name starts in the string table, and a directory's
+     * next index and parent stay inside the table. The three retail discs pass. */
+    uint32_t strtab = size - count * 12;
+    if (raw[size - 1] != '\0') {
+        return -1;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t* r = raw + i * 12;
+        uint32_t w0 = be32(r);
+        if ((w0 & 0xFFFFFF) >= strtab) {
+            return -1;
+        }
+        if ((w0 >> 24) != 0 && (be32(r + 8) <= i || be32(r + 8) > count || (i != 0 && be32(r + 4) >= i))) {
+            return -1;
+        }
     }
     PortFstEntry* e = malloc(sizeof(PortFstEntry) * count);
     if (e == NULL) {

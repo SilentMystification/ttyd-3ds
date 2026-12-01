@@ -34,6 +34,7 @@ static int16_t* s_samples;
 static int16_t* s_scratch; /* null output: where the samples go */
 static LightEvent s_frame_event;
 static Thread s_thread;
+static volatile int s_audio_stop; /* ndsp_shutdown: the NDSP thread returns at its next wake */
 static volatile int s_output;
 static volatile uint32_t s_frames, s_underruns;
 
@@ -1142,6 +1143,9 @@ static void ndsp_thread(void* arg) {
     uint64_t prev_wake = svcGetSystemTick();
     for (;;) {
         LightEvent_Wait(&s_frame_event);
+        if (__atomic_load_n(&s_audio_stop, __ATOMIC_ACQUIRE)) {
+            return; /* ndsp_shutdown waits for this: no NDSP or DSP call from this thread after ndspExit */
+        }
         uint64_t t0 = svcGetSystemTick();
         if (t0 - prev_wake > (uint64_t)SYSCLOCK_ARM11 / 2) {
             PLOG_W("audio: ndsp thread woke after %lu ms (suspended? the DSP ran dry)",
@@ -1236,8 +1240,15 @@ static void null_thread(void* arg) {
     }
 }
 
-/* exit(): silence the channel and release the DSP for the HOME Menu. */
+/* exit(): silence the channel and release the DSP for the HOME Menu. Also the crash path's audio hook.
+ * The audio thread leaves first (at most 0.2 s; it is not joined from itself, when it is the thread that crashed):
+ * a thread that still filled and queued buffers made NDSP and DSP calls after ndspExit closed the service. */
 static void ndsp_shutdown(void) {
+    __atomic_store_n(&s_audio_stop, 1, __ATOMIC_RELEASE);
+    if (s_thread != NULL && threadGetCurrent() != s_thread) {
+        LightEvent_Signal(&s_frame_event);
+        threadJoin(s_thread, 200000000ULL);
+    }
     ndspSetCallback(NULL, NULL);
     for (int ch = 0; ch <= VOICE_CHANNELS; ch++) {
         ndspChnReset(ch);

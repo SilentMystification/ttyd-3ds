@@ -1,0 +1,36 @@
+# Accepted hits of tools/port3ds/lint_sanity.py: rule file function detail. Each was reviewed
+# (docs/PORT_3DS_SANITY.md). Regenerate with --update-baseline only after a review of the new hits.
+smallstack libs/ctr-devkit/crash/crash.c crash_start guard_main: 4096 bytes
+smallstack libs/ctr-devkit/supervisor/client.c ctrdk_supervisor_heartbeat hb_main: 8192 bytes
+smallstack libs/ctr-devkit/supervisor/hb.c sv_hb_start hb_main: 8192 bytes
+stack port3ds/game/gx/gx_draw.c fog_ramp_tex tiled: 2048 bytes
+stack port3ds/game/gx/gx_tex.c box_first cols: 2048 bytes
+stack port3ds/game/gx/gx_tex.c etc1_encode cols: 2048 bytes
+stack port3ds/game/gx/gx_tex.c tile_level cols: 2048 bytes
+stack port3ds/plat/lz.c plat_lz_pack table: 16384 bytes
+wait libs/ctr-devkit/devupdate/devupdate.c recovery_main LightEvent_Wait
+wait port3ds/game/ar.c dma_thread plat_event_wait
+wait port3ds/game/card.c card_thread plat_event_wait
+wait port3ds/game/gx/gx_rec.c translator_main plat_event_wait
+wait port3ds/game/gx/gx_rec.c wait_translated plat_event_wait
+wait port3ds/game/os_misc.c alarm_thread plat_event_wait
+wait port3ds/game/os_thread.c host_entry plat_event_wait
+wait port3ds/game/os_thread.c switch_away plat_event_wait
+wait port3ds/plat/audio.c ndsp_thread LightEvent_Wait
+wait port3ds/plat/boot.c message_screen gspWaitForVBlank
+wait port3ds/plat/disc.c io_thread LightEvent_Wait
+wait port3ds/plat/disc.c plat_disc_read LightEvent_Wait
+wait port3ds/plat/gpu.c capture_depth C3D_SyncDisplayTransfer
+wait port3ds/plat/gpu.c capture_efb C3D_SyncDisplayTransfer
+wait port3ds/plat/gpu.c efb_pack_create C3D_SyncMemoryFill
+wait port3ds/plat/gpu.c plat_gpu_tex_read C3D_SyncDisplayTransfer
+wait port3ds/plat/gpu.c render_thread LightEvent_Wait
+wait port3ds/plat/job.c worker_entry LightEvent_Wait
+wait port3ds/plat/sdio.c plat_sd_flush LightEvent_Wait
+wait port3ds/plat/sdio.c plat_sd_read_file LightEvent_Wait
+wait port3ds/plat/stereo.c shot_target C3D_SyncDisplayTransfer
+wait port3ds/plat/thread.c plat_event_wait LightEvent_Wait
+wait port3ds/plat/vblank.c plat_vblank_wait_past gspWaitForVBlank
+wait port3ds/plat/vblank.c vblank_thread gspWaitForVBlank
+wait port3ds/plat/vramtex.c vt_frame C3D_SyncTextureCopy
+gspexit port3ds/plat/gpu.c exit_release_main gfxExit before plat_vblank_stop

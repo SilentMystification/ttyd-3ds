@@ -1,5 +1,6 @@
 /* Linear-heap statistics (Debug mode only; non-retail builds). The linker sends every call of linearAlloc,
- * linearMemAlign and linearFree (the game's, citro3d's and libctru's callers) here (--wrap=..., CMakeLists.txt).
+ * linearMemAlign and linearFree (the game's, citro3d's and libctru's callers) to plat/heaplock.c (--wrap=...,
+ * CMakeLists.txt), which takes the allocator lock and reports each block here (plat_linstat_add, plat_linstat_del).
  * Each live block is kept in a bounded hash table (pointer, size, call site = return address, which tools
  * addr2line); plat_linstat_log() (game/vi.c, every 60 game frames) writes the free linear memory, the largest
  * free block (a bounded bisection with real allocations freed at once) and the five call sites holding most bytes. */
@@ -11,26 +12,11 @@
 
 #include "plat/plat.h"
 
-void* __real_linearAlloc(size_t);
 void* __real_linearMemAlign(size_t, size_t);
 void __real_linearFree(void*);
-
-/* libctru's linear heap (2.7.0, allocator/linear.cpp) takes no lock. The GX words side (gxsplit=1: the gxback thread),
- * the game thread, the render thread and the job workers all allocate or free in it: every call goes through this one
- * lock (every build; --wrap=linearAlloc,linearMemAlign,linearFree in CMakeLists.txt). Re-entry on the same thread (a
- * wrapped call inside another) takes it once. An uncontended LightLock is no system call. */
-static LightLock s_lin_lock = 1;
-static __thread int t_lin;
-static inline void lin_lock(void) {
-    if (t_lin++ == 0) {
-        LightLock_Lock(&s_lin_lock);
-    }
-}
-static inline void lin_unlock(void) {
-    if (--t_lin == 0) {
-        LightLock_Unlock(&s_lin_lock);
-    }
-}
+void plat_heaplock_lock(void); /* heaplock.c: the lock of libctru's linear and VRAM allocators */
+int plat_heaplock_lock_bounded(void);
+void plat_heaplock_unlock(void);
 
 #ifndef TTYD_RETAIL
 void plat_gpu_arena_log(void); /* gpu.c */
@@ -54,7 +40,6 @@ static LsBlock s_blk[LS_BLOCKS];
 static LsSite s_site[LS_SITES];
 static uint32_t s_nsite, s_lost_blocks, s_lost_bytes;
 static volatile int s_lock;
-static __thread int t_in;
 
 static void ls_lock(void) {
     while (__atomic_exchange_n(&s_lock, 1, __ATOMIC_ACQUIRE)) {
@@ -62,7 +47,7 @@ static void ls_lock(void) {
 }
 static void ls_unlock(void) { __atomic_store_n(&s_lock, 0, __ATOMIC_RELEASE); }
 
-static void ls_add(void* p, uint32_t pc) {
+void plat_linstat_add(void* p, uint32_t pc) {
     if (p == NULL) {
         return;
     }
@@ -100,7 +85,7 @@ static void ls_add(void* p, uint32_t pc) {
     ls_unlock();
 }
 
-static void ls_del(void* p) {
+void plat_linstat_del(void* p) {
     if (p == NULL) {
         return;
     }
@@ -119,52 +104,22 @@ static void ls_del(void* p) {
     ls_unlock();
 }
 
-void* __wrap_linearAlloc(size_t size) {
-    lin_lock();
-    void* p = __real_linearAlloc(size);
-    lin_unlock();
-    if (!t_in) {
-        ls_add(p, (uint32_t)(uintptr_t)__builtin_return_address(0));
-    }
-    return p;
-}
-void* __wrap_linearMemAlign(size_t size, size_t align) {
-    t_in++; /* linearAlloc may call linearMemAlign: the outer call is the site */
-    lin_lock();
-    void* p = __real_linearMemAlign(size, align);
-    lin_unlock();
-    t_in--;
-    if (!t_in) {
-        ls_add(p, (uint32_t)(uintptr_t)__builtin_return_address(0));
-    }
-    return p;
-}
-void __wrap_linearFree(void* p) {
-    ls_del(p);
-    lin_lock();
-    __real_linearFree(p);
-    lin_unlock();
-}
-
-/* Largest block: bisection on real allocations (4 KiB steps), each freed at once. */
+/* Largest block: bisection on real allocations (4 KiB steps), each freed at once. The unwrapped functions (the
+ * probes are not blocks to track), under the allocator lock: another thread may allocate meanwhile. */
 static uint32_t ls_largest(uint32_t free_bytes) {
     uint32_t lo = 0, hi = free_bytes >> 12; /* pages */
-    t_in++;
+    plat_heaplock_lock();
     while (lo < hi) {
         uint32_t mid = (lo + hi + 1) >> 1;
-        lin_lock();
         void* p = __real_linearMemAlign((size_t)mid << 12, 0x1000);
         if (p != NULL) {
             __real_linearFree(p);
-        }
-        lin_unlock();
-        if (p != NULL) {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    t_in--;
+    plat_heaplock_unlock();
     return lo << 12;
 }
 
@@ -204,34 +159,20 @@ void plat_linstat_log(uint32_t frame) {
     PLOG_I("%s", line);
     plat_gpu_arena_log();
 }
-#else
-/* retail: the lock only (no statistics) */
-void* __wrap_linearAlloc(size_t size) {
-    lin_lock();
-    void* p = __real_linearAlloc(size);
-    lin_unlock();
-    return p;
-}
-void* __wrap_linearMemAlign(size_t size, size_t align) {
-    lin_lock();
-    void* p = __real_linearMemAlign(size, align);
-    lin_unlock();
-    return p;
-}
-void __wrap_linearFree(void* p) {
-    lin_lock();
-    __real_linearFree(p);
-    lin_unlock();
-}
 #endif
 
 /* Largest free linear block for the crash report's memory line (CrashAppInfo.linear_largest): the same bisection,
- * 4 KiB steps, at most 14 allocations freed at once. It calls the unwrapped functions, so the crashing thread never
- * waits for the heap lock or the tracking lock. */
+ * 4 KiB steps, at most 14 allocations freed at once. It calls the unwrapped functions (the tracking lock is never
+ * taken: its holder may be the thread that crashed) under the allocator lock, waited for at most 50 ms: the other
+ * threads still run during a crash report, and a probe beside their allocations would damage the free list. 0 when
+ * the lock did not come (a thread stopped inside the allocator). */
 unsigned plat_linstat_largest(void) {
 #define LS_ALLOC __real_linearMemAlign
 #define LS_FREE __real_linearFree
     uint32_t lo = 0, hi = linearSpaceFree() >> 12;
+    if (!plat_heaplock_lock_bounded()) {
+        return 0;
+    }
     while (lo < hi) {
         uint32_t mid = (lo + hi + 1) >> 1;
         void* p = LS_ALLOC((size_t)mid << 12, 0x1000);
@@ -242,5 +183,6 @@ unsigned plat_linstat_largest(void) {
             hi = mid - 1;
         }
     }
+    plat_heaplock_unlock();
     return lo << 12;
 }

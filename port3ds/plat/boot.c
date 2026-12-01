@@ -304,6 +304,7 @@ void plat_crash_gpu_down(void) {
  * ignore it and just return). */
 void plat_quit(int relaunch) {
     plat_wd_quiesce();
+    plat_devupdate_stop(); /* before the GPU goes down: its thread draws the bottom screen and flushes through GSP */
     plat_console_halt(); /* the log writer must not print to the console once gfxExit has closed GSP */
     if (s_gpu_shutdown != NULL) {
         s_gpu_shutdown(); /* waits for the render thread, then C3D_Fini and gfxExit (a hung GPU: reset, gfxExit) */
@@ -315,7 +316,6 @@ void plat_quit(int relaunch) {
      * A no-op after a clean gpu_shutdown (the queue is idle, gfx is down). */
     plat_gpu_exit_release("plat_quit");
     plat_cpu_limit_restore();
-    plat_devupdate_stop();
     plat_sd_flush();
     plat_log_stop();
     plat_log_crash_close();

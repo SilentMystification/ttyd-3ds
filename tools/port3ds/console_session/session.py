@@ -395,6 +395,10 @@ class Session:
             if rc != 0:
                 self.log(f"  push failed rc {rc}: {' '.join(out.split())[-160:]}")
                 return result("push failed", f"rc {rc}")
+            if "already installed" in out:
+                # same build already on the console: devupdate skipped the install and relaunched with the new
+                # switches, which is what this step wants (PASS)
+                self.log("  already installed: install skipped, relaunched with the switches")
         else:
             end = self.now() + self.restart_wait
             while True:

@@ -873,7 +873,11 @@ void msgAnalize(smartEntry* smart, const char* msg) {
     u16 glyph;
     s16 x;
     s16 y; // s16 in the original: extsh before every int->float use (0x20b0, 0x2b98) and after <pos> (0x23b0)
+#ifdef TARGET_PORT
+    s16 rubyX = 0; // port-only: a <R...> tag before any <r> reads it unset in the original (value not proven)
+#else
     s16 rubyX;
+#endif
     s32 time;
     u32 flags;
     char tag[0x80];

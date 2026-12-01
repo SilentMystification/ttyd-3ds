@@ -89,6 +89,9 @@ if(TTYD_FAST_MATH_FLAGS)
 endif()
 if(NOT TTYD_WARNINGS)
     list(APPEND TTYD_C_FLAGS -w)
+else()
+    # The audit build also names the reads of locals that were never set (docs/PORT_3DS_UNINIT.md).
+    list(APPEND TTYD_C_FLAGS -Wuninitialized -Wmaybe-uninitialized)
 endif()
 set(TTYD_DEFINES
     VERSION_${TTYD_VERSION}

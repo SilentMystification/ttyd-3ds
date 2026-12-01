@@ -607,6 +607,11 @@ static s32 collisionCurve(s32 mode, void* curve, Vec pos, CamRoadHit* hit) {
             } else if (dz != 0.0) {
                 s = (qz - lz0) / dz;
             }
+#ifdef TARGET_PORT
+            else {
+                s = 0.0f; // port-only: a zero-length segment leaves s unset in the original (value not proven)
+            }
+#endif
             dz2 = pz - qz;
             dx2 = px - qx;
             yy = s * (nrm[i + 1].y - nrm[i].y) + nrm[i].y;

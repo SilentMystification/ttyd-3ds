@@ -4908,6 +4908,9 @@ static s32 mobj_koopa_fireber_dodai_evt(MapObjectEntry* mobj) {
     s32 i;
 #endif
     MarioWork* mario = marioGetPtr();
+#ifdef TARGET_PORT
+    npc = NULL; // port-only: the original reads npc unset after the state 12 loop when the fireball count is 0
+#endif
     if (mobj->state < 10) {
         if (distABf(mario->position.x, mario->position.y, mobj->position.x, mobj->position.y) < 150.0f) {
             if (psndSFXChk(mobj->typeWork)) {
@@ -4996,7 +4999,11 @@ static s32 mobj_koopa_fireber_dodai_evt(MapObjectEntry* mobj) {
                 npc->scale.z = npc->scale.y = npc->scale.x;
                 npc->jumpTargetPos.y -= 0.2f;
             }
+#ifdef TARGET_PORT
+            if (npc == NULL || npc->moveTime <= npc->moveElapsed) {
+#else
             if (npc->moveTime <= npc->moveElapsed) {
+#endif
                 mobj->state = 99;
             }
             break;

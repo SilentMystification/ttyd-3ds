@@ -1848,6 +1848,10 @@ static void rsh_window_tev(MapTevCallbackInfo* info) {
     texCoord = info->texMap;
     indStage = info->indStage;
     flags = p->flags;
+#ifdef TARGET_PORT
+    // port-only: the original reads x0..y1 unset when no parent is a group; start with the empty box (returns below)
+    x0 = y0 = x1 = y1 = 0x3FF;
+#endif
     if (flags & MAPOBJ_FLAG_IN_GROUP) {
         while ((p = p->parent) != NULL) {
             u32 f = p->flags;

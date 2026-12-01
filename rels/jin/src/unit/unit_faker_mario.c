@@ -157,7 +157,11 @@ static USER_FUNC(_save_param) {
     BattleUnit* unit = BattleGetUnitPtr(wp, BattleTransID(event, id1));
     BattleUnit* party = BattleGetUnitPtr(wp, BattleTransID(event, id2));
     FakerParam* params = (FakerParam*)unit->countersetWeapon;
+#ifdef TARGET_PORT
+    FakerParam* p = NULL; // port-only: the original writes through an unset pointer for another party kind
+#else
     FakerParam* p;
+#endif
 
     switch (party->currentKind) {
         case UNIT_GOOMBELLA_CHAPTER4:
@@ -173,6 +177,11 @@ static USER_FUNC(_save_param) {
             p = &params[3];
             break;
     }
+#ifdef TARGET_PORT
+    if (p == NULL) {
+        return EVT_RETURN_DONE;
+    }
+#endif
     p->size = party->sizeMultiplier;
     p->statusFlags = party->statusFlags;
 #if VERSION >= VERSION_US
@@ -200,7 +209,11 @@ static USER_FUNC(_load_param) {
     BattleUnit* unit = BattleGetUnitPtr(wp, BattleTransID(event, id1));
     BattleUnit* party = BattleGetUnitPtr(wp, BattleTransID(event, id2));
     FakerParam* params = (FakerParam*)unit->countersetWeapon;
+#ifdef TARGET_PORT
+    FakerParam* p = NULL; // port-only: the original writes through an unset pointer for another party kind
+#else
     FakerParam* p;
+#endif
 
     switch (party->currentKind) {
         case UNIT_GOOMBELLA_CHAPTER4:
@@ -216,6 +229,11 @@ static USER_FUNC(_load_param) {
             p = &params[3];
             break;
     }
+#ifdef TARGET_PORT
+    if (p == NULL) {
+        return EVT_RETURN_DONE;
+    }
+#endif
     party->sizeMultiplier = p->size;
     party->statusFlags = p->statusFlags;
 #if VERSION >= VERSION_US

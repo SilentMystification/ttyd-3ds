@@ -160,10 +160,8 @@ static inline void touch(u32 cls) {
  * transform reads them per vertex), so the PICA state is not rebuilt for them
  * (switch gxstatever=0: they bump the state version as every setter does). */
 u32 gx_xf_version;
-u64 gx_xf_rows;
-u32 gx_tex_marks;
-u32 gx_cmarks[GX_CM_WORDS];
-_Static_assert(offsetof(GxState, alpha_comp0) - offsetof(GxState, tex_map) <= 32u * 16u, "gxsplit: TEX chunks fit gx_tex_marks");
+u32 gx_wm[GX_WM_WORDS];
+u64 gx_wsum;
 
 static inline void touch_xf(u32 cls) {
     if (gx_prim_is_open()) {
@@ -217,6 +215,18 @@ static inline u32 ld32(const void* p) {
     return v;
 }
 static inline void st32(void* p, u32 v) { __builtin_memcpy(p, &v, 4); }
+/* gxsplit (S5b): store n (at most 32) words at dst; the result has a bit for each word that differed (and was stored) */
+static inline u32 store_diff(void* dst, const void* src, u32 n) {
+    u32 m = 0;
+    for (u32 k = 0; k < n; k++) {
+        const u32 v = ld32((const u8*)src + 4 * k);
+        if (v != ld32((const u8*)dst + 4 * k)) {
+            st32((u8*)dst + 4 * k, v);
+            m |= 1u << k;
+        }
+    }
+    return m;
+}
 static inline u32 ld16(const void* p) {
     u16 v;
     __builtin_memcpy(&v, p, 2);
@@ -703,11 +713,14 @@ static inline int words_equal(const void* a, const void* b, u32 n) {
 }
 static FIFO_FAST void load_pos_mtx_fast(const f32 mtx[3][4], u32 id) {
     const u32 i = id / 3;
-    if (i >= GX_POS_MTX_COUNT || words_equal(gx.pos_mtx[i], mtx, 12)) {
+    if (i >= GX_POS_MTX_COUNT) {
         return;
     }
-    memcpy(gx.pos_mtx[i], mtx, sizeof(gx.pos_mtx[i]));
-    gx_xf_mark(gx.pos_mtx[i], sizeof(gx.pos_mtx[i]));
+    const u32 m = store_diff(gx.pos_mtx[i], mtx, 12); /* (S5b) only the words that changed are marked */
+    if (m == 0) {
+        return;
+    }
+    gx_wmark_mask((u32)((const u8*)gx.pos_mtx[i] - (const u8*)&gx) >> 2, m);
     fifo_touch_xf(GXD_CLIP);
 }
 FIFO_VER(load_pos_mtx, (const f32 mtx[3][4], u32 id), (mtx, id), id / 3 < GX_POS_MTX_COUNT ? gx.pos_mtx[id / 3] : NULL,
@@ -737,15 +750,17 @@ static FIFO_COLD void load_nrm_mtx_old(const f32 mtx[3][4], u32 id) { load_nrm_m
 static FIFO_APPLY void load_nrm_mtx_apply(const f32 mtx[3][4], u32 id) { load_nrm_mtx_body(2, mtx, id); }
 static FIFO_FAST void load_nrm_mtx_fast(const f32 mtx[3][4], u32 id) {
     const u32 i = id / 3;
-    if (i >= GX_POS_MTX_COUNT ||
-        (words_equal(gx.nrm_mtx[i][0], mtx[0], 3) && words_equal(gx.nrm_mtx[i][1], mtx[1], 3) &&
-         words_equal(gx.nrm_mtx[i][2], mtx[2], 3))) {
+    if (i >= GX_POS_MTX_COUNT) {
         return;
     }
-    for (int r = 0; r < 3; r++) {
-        memcpy(gx.nrm_mtx[i][r], mtx[r], sizeof(gx.nrm_mtx[i][r]));
+    u32 m = 0;
+    for (u32 r = 0; r < 3; r++) {
+        m |= store_diff(gx.nrm_mtx[i][r], mtx[r], 3) << (r * 3u);
     }
-    gx_xf_mark(gx.nrm_mtx[i], sizeof(gx.nrm_mtx[i]));
+    if (m == 0) {
+        return;
+    }
+    gx_wmark_mask((u32)((const u8*)gx.nrm_mtx[i] - (const u8*)&gx) >> 2, m);
     fifo_touch_xf(GXD_CLIP);
 }
 FIFO_VER(load_nrm_mtx, (const f32 mtx[3][4], u32 id), (mtx, id), id / 3 < GX_POS_MTX_COUNT ? gx.nrm_mtx[id / 3] : NULL,
@@ -821,18 +836,17 @@ static FIFO_FAST void load_tex_mtx_fast(const f32 mtx[][4], u32 id, GXTexMtxType
     }
     const u32 three = type == GX_MTX3x4;
     static const u32 row2[4] = {0, 0, 0x3F800000u, 0}; /* 0, 0, 1.0f, 0 */
-    if ((is3x4 == NULL || *is3x4 == three) && words_equal(dst, mtx, 8) &&
-        words_equal(dst[2], three ? mtx[2] : (const f32*)(const void*)row2, 4)) {
+    const u32 m = store_diff(dst, mtx, 8) | store_diff(dst[2], three ? mtx[2] : (const f32*)(const void*)row2, 4) << 8;
+    const int flag = is3x4 != NULL && *is3x4 != (u8)three;
+    if (m == 0 && !flag) {
         return;
     }
-    if (is3x4 != NULL) {
-        *is3x4 = (u8)three;
+    if (m != 0) {
+        gx_wmark_mask((u32)((const u8*)dst - (const u8*)&gx) >> 2, m); /* (S5b) only the words that changed */
     }
-    memcpy(dst, mtx, sizeof(f32) * 8);
-    memcpy(dst[2], three ? mtx[2] : (const f32*)(const void*)row2, sizeof(f32) * 4);
-    gx_xf_mark(dst, 48);
-    if (is3x4 != NULL) {
-        gx_xf_mark(is3x4, 1);
+    if (flag) {
+        *is3x4 = (u8)three;
+        gx_wmark(is3x4, 1);
     }
     fifo_touch_xf(GXD_TEXROW);
 }
@@ -959,6 +973,7 @@ void GXSetScissor(u32 left, u32 top, u32 wd, u32 ht) {
     gx.scissor[1] = top;
     gx.scissor[2] = wd;
     gx.scissor[3] = ht;
+    gx_pix_mark(gx.scissor, sizeof(gx.scissor));
     touch(GXD_SCI);
 }
 
@@ -977,6 +992,7 @@ void GXSetScissorBoxOffset(s32 x_off, s32 y_off) {
     SAME(gx.scissor_off[0] == x_off && gx.scissor_off[1] == y_off);
     gx.scissor_off[0] = x_off;
     gx.scissor_off[1] = y_off;
+    gx_pix_mark(gx.scissor_off, sizeof(gx.scissor_off));
     touch(GXD_SCI);
 }
 
@@ -1053,7 +1069,7 @@ void GXSetTexCoordGen2(GXTexCoordID dst_coord, GXTexGenType func, GXTexGenSrc sr
 /* the one-byte setters: compare, store, the class bit */
 #define GX_MARK_GXD_CHAN(p) gx_cmark((p), 1)
 #define GX_MARK_GXD_TEV(p) gx_cmark((p), 1)
-#define GX_MARK_GXD_PIX(p) ((void)(p))
+#define GX_MARK_GXD_PIX(p) gx_pix_mark((p), 1)
 #define FIFO_BYTE_SETTER(pub, name, rec_id, T, field, cls)                    \
     static FIFO_FAST void name##_fast(T v) {                                  \
         if (gx.field == FB(v)) {                                              \
@@ -1914,6 +1930,7 @@ static inline void pix_put(u8* p, u32 n, u32 lo, u32 hi, u32 cls) {
     if (n > 4) {
         p[4] = (u8)hi;
     }
+    gx_pix_mark(p, n);
     fifo_touch(cls);
 }
 
@@ -1929,6 +1946,7 @@ static FIFO_BODY void alpha_compare_body(const int hot, GXCompare comp0, u8 ref0
     gx.alpha_op = (u8)op;
     gx.alpha_comp1 = (u8)comp1;
     gx.alpha_ref1 = ref1;
+    gx_pix_mark(&gx.alpha_comp0, 5);
     touch(GXD_PIX);
 }
 static FIFO_COLD void alpha_compare_old(GXCompare comp0, u8 ref0, GXAlphaOp op, GXCompare comp1, u8 ref1) {
@@ -1963,6 +1981,7 @@ static FIFO_BODY void blend_mode_body(const int hot, GXBlendMode type, GXBlendFa
     gx.blend_src = (u8)src_factor;
     gx.blend_dst = (u8)dst_factor;
     gx.blend_logic = (u8)op;
+    gx_pix_mark(&gx.blend_type, 4);
     touch(GXD_PIX);
 }
 static FIFO_COLD void blend_mode_old(GXBlendMode type, GXBlendFactor src_factor, GXBlendFactor dst_factor,
@@ -1991,6 +2010,7 @@ static FIFO_BODY void z_mode_body(const int hot, GXBool compare_enable, GXCompar
     gx.z_enable = compare_enable;
     gx.z_func = (u8)func;
     gx.z_update = update_enable;
+    gx_pix_mark(&gx.z_enable, 3);
     touch(GXD_PIX);
 }
 static FIFO_COLD void z_mode_old(GXBool compare_enable, GXCompare func, GXBool update_enable) {
@@ -2018,6 +2038,7 @@ void GXSetDstAlpha(GXBool enable, u8 alpha) {
     SAME(gx.dst_alpha_enable == (u8)enable && gx.dst_alpha == alpha);
     gx.dst_alpha_enable = enable;
     gx.dst_alpha = alpha;
+    gx_pix_mark(&gx.dst_alpha_enable, 2);
     touch(GXD_PIX);
 }
 
@@ -2034,6 +2055,7 @@ void GXSetPixelFmt(GXPixelFmt pix_fmt, GXZFmt16 z_fmt) {
     SAME(gx.pixel_fmt == (u8)pix_fmt && gx.z_fmt == (u8)z_fmt);
     gx.pixel_fmt = (u8)pix_fmt;
     gx.z_fmt = (u8)z_fmt;
+    gx_pix_mark(&gx.pixel_fmt, 2);
     touch(GXD_PIX);
 }
 
@@ -2048,6 +2070,7 @@ void GXSetFog(GXFogType type, f32 startz, f32 endz, f32 nearz, f32 farz, GXColor
     gx.fog_near = nearz;
     gx.fog_far = farz;
     gx.fog_color = color;
+    gx_pix_mark(&gx.fog_type, (u32)((u8*)&gx.fog_color - (u8*)&gx.fog_type) + 4u);
     touch(GXD_PIX | GXD_TEV); /* the fog takes a TEV stage and a texture unit (gx_draw.c, gxfogramp) */
 }
 
@@ -2058,6 +2081,7 @@ void GXSetZTexture(GXZTexOp op, GXTexFmt fmt, u32 bias) {
     gx.ztex_op = (u8)op;
     gx.ztex_fmt = (u8)fmt;
     gx.ztex_bias = bias;
+    gx_pix_mark(&gx.ztex_op, (u32)((u8*)&gx.ztex_bias - (u8*)&gx.ztex_op) + 4u);
     touch(GXD_PIX);
 }
 
@@ -2065,6 +2089,7 @@ void GXSetLineWidth(u8 width, GXTexOffset texOffsets) {
     REC(SetLineWidth, width, texOffsets);
     SAME(gx.line_width == width);
     gx.line_width = width;
+    gx_pix_mark(&gx.line_width, 1);
     touch(GXD_PIX);
 }
 
@@ -2145,10 +2170,13 @@ static FIFO_BODY void load_tex_obj_body(const int hot, GXTexObj* obj, GXTexMapID
             }
         }
         SAME(gx.tex_map_valid[id] && gx_mem_equal(&gx.tex_map[id], obj, sizeof(GxTexObj)));
+        const u8 was_valid = gx.tex_map_valid[id];
         gx.tex_map[id] = *(GxTexObj*)obj;
         gx.tex_map_valid[id] = 1;
         gx_tex_mark(&gx.tex_map[id], sizeof(GxTexObj));
-        gx_tex_mark(&gx.tex_map_valid[id], 1);
+        if (!was_valid) {
+            gx_tex_mark(&gx.tex_map_valid[id], 1); /* (S5b) the flag changes once; a reload leaves it set */
+        }
         touch(GXD_TEX);
     }
 }
@@ -2163,13 +2191,17 @@ static FIFO_FAST void load_tex_obj_fast(GXTexObj* obj, GXTexMapID id, void* ra) 
     if (__builtin_expect(!tex_obj_ok(t), 0)) {
         tex_obj_warn(obj, ra);
     }
-    if (gx.tex_map_valid[id] && words_equal(&gx.tex_map[id], obj, sizeof(GxTexObj) / 4)) {
+    const u32 m = store_diff(&gx.tex_map[id], obj, sizeof(GxTexObj) / 4); /* (S5b) only the words that changed are marked */
+    if (m == 0 && gx.tex_map_valid[id]) {
         return;
     }
-    gx.tex_map[id] = *t;
-    gx.tex_map_valid[id] = 1;
-    gx_tex_mark(&gx.tex_map[id], sizeof(GxTexObj));
-    gx_tex_mark(&gx.tex_map_valid[id], 1);
+    if (m != 0) {
+        gx_wmark_mask((u32)((const u8*)&gx.tex_map[id] - (const u8*)&gx) >> 2, m);
+    }
+    if (!gx.tex_map_valid[id]) {
+        gx.tex_map_valid[id] = 1;
+        gx_tex_mark(&gx.tex_map_valid[id], 1);
+    }
     fifo_touch(GXD_TEX);
 }
 FIFO_VER(load_tex_obj, (GXTexObj * obj, GXTexMapID id, void* ra), (obj, id, ra),
@@ -2209,8 +2241,12 @@ void GXLoadTlut(GXTlutObj* tlut_obj, u32 tlut_name) {
             }
         }
         SAME(gx_mem_equal(&gx.tlut[tlut_name], tlut_obj, sizeof(GxTlutObj)));
-        gx.tlut[tlut_name] = *(GxTlutObj*)tlut_obj;
-        gx_tex_mark(&gx.tlut[tlut_name], sizeof(GxTlutObj));
+        /* (S5b) the dirty class stays (the palette's memory may have changed under the same object); the words of the
+         * object go to the words side only when they differ */
+        if (!words_equal(&gx.tlut[tlut_name], tlut_obj, sizeof(GxTlutObj) / 4)) {
+            gx.tlut[tlut_name] = *(GxTlutObj*)tlut_obj;
+            gx_tex_mark(&gx.tlut[tlut_name], sizeof(GxTlutObj));
+        }
         touch(GXD_TEX);
     }
 }

@@ -438,6 +438,8 @@ void plat_gpu_shot(const char* path);
  * record, so the shot follows the same frame as without it: the hook returns 1 when it took the request; the
  * submitting thread later calls plat_gpu_shot again (the hook returns 0 there). NULL removes it. */
 void plat_gpu_set_shot_hook(int (*hook)(const char* path));
+/* The map= warp has begun: with switch warprel, shot numbers (shots=, shotfrom=) count presented frames from here. */
+void plat_gpu_shot_warp(void);
 
 #ifdef __cplusplus
 }

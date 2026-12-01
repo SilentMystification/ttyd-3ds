@@ -63,6 +63,9 @@ void plat_pad_state(PlatPadState* s);
 /* Called once per game frame: advances scripted input (switch padscript). */
 void plat_input_frame(void);
 
+/* The map= warp has begun: with switch warprel, a padscript starts here (until then no step runs and no frame counts). */
+void plat_input_script_start(void);
+
 #ifdef __cplusplus
 }
 #endif

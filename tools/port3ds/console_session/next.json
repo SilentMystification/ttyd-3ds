@@ -1,6 +1,7 @@
 {
   "format": 1,
-  "note": "OWNER-GATED: do not run without the owner's go. The next console session (docs/CONSOLE_SESSION_NEXT.md): everything pending in docs/PORT_3DS_SWITCHES.md and docs/PORT_3DS_60FPS_PATH.md in one run, ordered by value and safety: H0 install; X1-X3 supervisor and terminate sanity; B0 baseline D; K1 PICA cost probe; PC pacing; GC gpuclean; HS GPU-hang A/B (vstride fix); GS and GP gxsubmit; PRO prologue (fog counter, copy targets); EB efbpack; VTB vramtable; NS nspr; SC and SA sincosfast; NM nmap; NP npcmemo; NF nmapfast; HF hitfast; BE best config; X4 crash screen; X5 supervisor reboot (last: it restarts the console). Every other step is gated on H0 (the dev CIA installed). Hang steps and the never-run native chain (HS, GS, GP, PRO, VTB, NM, NP, NF, HF, BE) have retries 0. Never C3 (gxthread=2 gxpipeline=1). Every baseline run ends at game frame 1201 (settle 1081, 3 windows) or its 300 s timeout; est_s is the estimated console seconds per run or step (plan prints the total). Linear-memory stats (the linstat lines) are in every Debug-mode log. Command: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/next.json --ip 192.168.8.221 --owner-go --with-destructive.",
+  "note": "OWNER-GATED: do not run without the owner's go. The next console session (docs/CONSOLE_SESSION_NEXT.md): everything pending in docs/PORT_3DS_SWITCHES.md and docs/PORT_3DS_60FPS_PATH.md in one run, ordered by value and safety: H0 install; X1-X3 supervisor and terminate sanity; B0 baseline D; K1 PICA cost probe; PC pacing; GC gpuclean; HS GPU-hang A/B (vstride fix); GS and GP gxsubmit; PRO prologue (fog counter, copy targets); EB efbpack; VTB vramtable; NS nspr; SC and SA sincosfast; NM nmap; NP npcmemo; NF nmapfast; HF hitfast; BE best config; X4 crash screen; X5 supervisor reboot (last: it restarts the console). Every other step is gated on H0 (the dev CIA installed). Hang steps and the never-run native chain (HS, GS, GP, PRO, VTB, NM, NP, NF, HF, BE) have retries 0. Never C3 (gxthread=2 gxpipeline=1). Every baseline run ends 3 windows (60 frames each) after the first counted window, which starts 180 frames after the map= warp line (the direct boot: no logos; the warp is at game frame ~170-250 in Azahar, later on the console), or at its 300 s timeout; est_s is the estimated console seconds per run or step (plan prints the total). Linear-memory stats (the linstat lines) are in every Debug-mode log. Command: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/next.json --ip 192.168.8.221 --owner-go --with-destructive.",
+  "after_warp": 180,
   "defaults": {
     "timeout_s": 300,
     "poll_s": 5,
@@ -21,9 +22,9 @@
   },
   "vars": {},
   "extra_scenes": {
-    "pause_hw": "map=gor_01 story=30 padscript=wait*900,start*3",
-    "gor_01w": "map=gor_01 story=30 padscript=wait*820,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
-    "pik_00w": "map=pik_00 story=30 padscript=wait*820,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
+    "pause_hw": "map=gor_01 story=30 warprel padscript=wait*100,start*3",
+    "gor_01w": "map=gor_01 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
+    "pik_00w": "map=pik_00 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
   },
   "extra_configs": {
     "vstrideold": "vstrideold=1",
@@ -301,10 +302,10 @@
     {
       "id": "PRO",
       "phase": "H",
-      "title": "prologue scene (aaa_00 new game), D, gxthreadstats=30 copystats=30: fog counter and copy targets to game frame 6061 (the 752-byte switch limit ends the script there)",
+      "title": "prologue scene (aaa_00 new game), D, gxthreadstats=30 copystats=30: fog counter and copy targets to 5466 game frames past the warp (the 752-byte switch limit ends the script there)",
       "kind": "prologue",
-      "switches": "fastboot map=aaa_00,prologue padscript=wait*1450,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97 gxthreadstats=30 copystats=30 vramstats=30 livelog",
-      "until": "gxthread \\d frame 6061:",
+      "switches": "fastboot map=aaa_00,prologue warprel padscript=wait*855,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97,a*3,wait*97 gxthreadstats=30 copystats=30 vramstats=30 livelog",
+      "until": "warp: \\S+ [^\\n]*at game frame \\d+(?:[\\s\\S]*?gxthread \\d frame \\d+:){183}",
       "timeout_s": 420,
       "retries": 0,
       "fail_on": [

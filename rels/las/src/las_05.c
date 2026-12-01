@@ -126,7 +126,11 @@ static s32 _kurokaron_run_away(f32 x, f32 z, f32 tx, f32 tz) {
     s32 cnt;
     s32 next;
     s32 i;
+#ifdef TARGET_PORT
+    s32 result = 0; // port-only: the original returns an unset value when no waypoint qualifies (value not proven)
+#else
     s32 result;
+#endif
 
     base = angleABf(x, z, tx, tz);
     cur = kurokaron_move_index;

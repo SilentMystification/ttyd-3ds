@@ -989,6 +989,12 @@ static s32 hitcheck(YuuNpc* npc) {
     }
     v.z += npc->zofs;
     PSVECAdd(&npc->pos, &v, &p);
+#ifdef TARGET_PORT
+    // port-only: x and z stay unset in the original when v.x or v.z is 0 and the last test below reads them
+    // (value not proven)
+    x = p.x;
+    z = p.z;
+#endif
     h = yuunpc_hit_get(p.x, &p.z);
     if (npc->pos.y > h) {
         npc->pos = p;
@@ -1552,7 +1558,11 @@ static void yuunpc_pose_minigame4_main(void) {
     f32 px;
     f32 off;
     f32 w;
+#ifdef TARGET_PORT
+    f32 d = 0.0f; // port-only: a tile type without a case leaves d unset in the original (value not proven)
+#else
     f32 d;
+#endif
     f32 dz;
     f32 ha;
     f32 hb;

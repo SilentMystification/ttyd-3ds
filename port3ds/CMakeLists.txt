@@ -92,6 +92,7 @@ if(NOT TTYD_WARNINGS)
 else()
     # The audit build also names the reads of locals that were never set (docs/PORT_3DS_SANITY.md, "Uninitialised
     # locals": the partyChkGnd class). A local whose address goes to another function is not reported.
+    # Triage of the reports: docs/PORT_3DS_UNINIT.md.
     list(APPEND TTYD_C_FLAGS -Wuninitialized -Wmaybe-uninitialized)
 endif()
 set(TTYD_DEFINES

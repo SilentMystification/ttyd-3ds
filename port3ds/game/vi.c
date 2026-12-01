@@ -827,8 +827,9 @@ static void vsync0_retrace(void) {
     }
     port_irq_leave();
     u64 now = plat_ticks();
-    if (s_n == 0) {
-        s_t0 = now;
+    if (s_t0 == 0) {
+        s_t0 = now; /* the first window starts here; every later window starts at the end of the one before */
+        return;
     }
     if (++s_n == 60) {
         u64 us = (now - s_t0) / (PLAT_TICKS_PER_SEC / 1000000u);
@@ -836,6 +837,7 @@ static void vsync0_retrace(void) {
                (unsigned long)(us ? 60000000ull / us : 0), (unsigned long)(us ? 60000000ull * 10 / us % 10 : 0),
                (unsigned long)(us / 60));
         s_n = 0;
+        s_t0 = now;
     }
 }
 

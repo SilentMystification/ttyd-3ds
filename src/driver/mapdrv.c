@@ -2387,10 +2387,19 @@ typedef struct {
     u8 rebakes;
     u8 nkey;
     u8 lit; // stage 2
+    // nmapcov=2: a part of an object with a TEV callback (no other per-frame flag): its material is baked with the callback
+    // and the callback runs again each frame on the baked state (what it reads per frame: the camera and the object matrix,
+    // which only change the texture matrices it loads)
+    u8 cbcand; // built as a callback part
+    u8 cbok;   // the bake captured the callback's inputs
+    MapTevCallback cbfn;
+    s32 cbDrawMode, cbStage, cbCoord, cbMap, cbInd;
 } NmPart;
 typedef struct {
     NmPart* parts; // partCount, NULL: not built
     u32 reason;    // the object's reason when parts is NULL after a build
+    u32 sig;       // nmapcov=2: the flags the build used (display list, callback slot): the parts are built again when they change
+    u32 rebuilds;
 } NmObj;
 typedef struct {
     MapObject* objects;
@@ -2443,9 +2452,34 @@ typedef struct {
     LightEntry** lights;
     s32 count;
 } NmBakeMat;
+// the inputs mapSetMaterialTev gave the TEV callback in the last bake (nmapcov=2)
+static struct {
+    int valid;
+    MapTevCallback fn;
+    s32 drawMode, stage, coord, map, ind;
+} nmCbCap;
 static void nmapBakeMatFn(void* a) {
     NmBakeMat* b = a;
+    nmCbCap.valid = 0;
     mapSetMaterialL(b->obj, b->material, b->lights, b->count, FALSE);
+}
+
+/** The callback of slot (flags & MAPOBJ_FLAG_TEV_CALLBACK_MASK) in the active group, as mapSetMaterialTev reads it. */
+static MapTevCallback nmapCurCallback(u32 flags) {
+    return ((MapTevCallback*)((u8*)&mapWork[activeGroup] + offsetof(MapEntry, tevCallbacks)))[(u32)(flags & MAPOBJ_FLAG_TEV_CALLBACK_MASK) >> 24];
+}
+
+/** The TEV callback again with the inputs of the bake (mapSetMaterialTev's call), after the baked material state. */
+static void nmapReplayCallback(MapObject* obj, const NmPart* p) {
+    MapTevCallbackInfo info;
+    *(MapObject**)info.mapObj = current_mp;
+    info.mtx = obj->modelWorldMtx;
+    *(s32*)info.drawMode = p->cbDrawMode;
+    info.tevStage = p->cbStage;
+    info.texCoord = p->cbMap;
+    info.texMap = p->cbCoord;
+    info.indStage = p->cbInd;
+    p->cbfn(&info);
 }
 
 static int nmapBakeMesh(GxRetArena* arena, NmPart* p, MapFileMesh* mesh) {
@@ -2473,6 +2507,7 @@ static int nmapBakeMesh(GxRetArena* arena, NmPart* p, MapFileMesh* mesh) {
 }
 
 // mapSetMaterialTev inputs that change per frame or come from other drivers: such parts stay on GX (stage 2)
+#define NM_SIG_FLAGS (MAPOBJ_FLAG_DISPLAY_LIST | MAPOBJ_FLAG_TEV_CALLBACK_MASK)
 #define NM_DYN_FLAGS                                                                                                  \
     (MAPOBJ_FLAG_CHAR_SHADOW | MAPOBJ_FLAG_PROJ_TEXTURE | MAPOBJ_FLAG_DEPTH_SHADOW | MAPOBJ_FLAG_DEPTH_SHADOW_ADD |   \
      MAPOBJ_FLAG_HIGHLIGHT | MAPOBJ_FLAG_HIGHLIGHT_OBJ_COLOR | MAPOBJ_FLAG_CHARGE_SHINE | MAPOBJ_FLAG_TEV_CALLBACK_MASK)
@@ -2486,6 +2521,7 @@ static __attribute__((noinline, cold)) void nmapBuildObj(NmSlot* s, NmObj* no, M
         no->reason = GX_RET_R_KIND;
         return;
     }
+    no->sig = obj->flags & NM_SIG_FLAGS;
     if (s->arena == NULL) {
         s->arena = gx_ret_arena_new();
     }
@@ -2503,7 +2539,12 @@ static __attribute__((noinline, cold)) void nmapBuildObj(NmSlot* s, NmObj* no, M
             p->reason = GX_RET_R_FORMAT; // immediate GXBegin vertices
             continue;
         }
-        if (!dl && ((obj->flags & NM_DYN_FLAGS) || (mat->tevMode && (*mat->tevMode == 8 || *mat->tevMode == 9)))) {
+        if (!dl && gx_ret_cov >= 2 && (obj->flags & MAPOBJ_FLAG_TEV_CALLBACK_MASK) &&
+            (obj->flags & NM_DYN_FLAGS) == (obj->flags & MAPOBJ_FLAG_TEV_CALLBACK_MASK) &&
+            !(mat->tevMode && (*mat->tevMode == 8 || *mat->tevMode == 9)) && nmapCurCallback(obj->flags) != NULL) {
+            p->cbcand = 1; // nmapcov=2: baked with the callback, which runs again each frame (nmapDrawParts)
+            p->cbfn = nmapCurCallback(obj->flags);
+        } else if (!dl && ((obj->flags & NM_DYN_FLAGS) || (mat->tevMode && (*mat->tevMode == 8 || *mat->tevMode == 9)))) {
             p->reason = GX_RET_R_DYN; // retrace-driven colour, the queen scroll, shadows and highlights
             continue;
         }
@@ -2548,6 +2589,12 @@ static NmObj* nmapObj(MapObject* obj) {
         return NULL;
     }
     no = &s->obj[obj - e->objects];
+    if (gx_ret_cov >= 2 && no->parts != NULL && no->sig != (obj->flags & NM_SIG_FLAGS) && no->rebuilds < 3) {
+        // a map script changed the object after the build (display list off, a TEV callback on): its parts are built again
+        no->parts = NULL;
+        no->reason = 0;
+        no->rebuilds++;
+    }
     if (no->parts == NULL && no->reason == 0) {
         MC_LAP(MC_LOOKUP);
         nmapBuildObj(s, no, obj);
@@ -2610,7 +2657,9 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
         mapSetTextureMatrix(mat);
         mapSetMaterialLastStageBlend(obj->flags, obj->color, mat->blendColor);
         MC_LAP(MC_PSETUP);
-        if (r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS)) {
+        if (r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS) &&
+            !(p->cbcand && !dl && (obj->flags & NM_DYN_FLAGS) == (obj->flags & MAPOBJ_FLAG_TEV_CALLBACK_MASK) &&
+              nmapCurCallback(obj->flags) == p->cbfn)) {
             r = GX_RET_R_DYN; // set after the build (a highlight, a shadow, a tev callback): per-frame inputs, lit or display-list part
         }
         if (p->lit && r == GX_RET_R_NONE) {
@@ -2628,6 +2677,9 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
             if (p->lit) {
                 mapSetMaterialL(obj, mat, lights, count, TRUE);
                 gx_ret_apply(p->mat);
+                if (p->cbcand) {
+                    nmapReplayCallback(obj, p);
+                }
             }
             gx_ret_apply(p->st);
             gx_ret_vmid();
@@ -2651,6 +2703,9 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
                 mapSetMaterialL(obj, mat, lights, count, TRUE); // the light objects: the game's loop
                 MC_LAP(MC_N_LIGHT);
                 gx_ret_apply(p->mat);
+                if (p->cbcand) {
+                    nmapReplayCallback(obj, p);
+                }
             }
             gx_ret_apply(p->st);
             MC_LAP(MC_N_APPLY);
@@ -2682,6 +2737,18 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
                     NmBakeMat b = {obj, mat, lights, count};
                     p->rebakes++;
                     p->mat = gx_ret_bake_state(s->arena, nmapBakeMatFn, &b, GX_RET_EX_LIGHTS);
+                    if (p->cbcand && p->mat != NULL) {
+                        if (nmCbCap.valid && nmCbCap.fn == p->cbfn) {
+                            p->cbDrawMode = nmCbCap.drawMode;
+                            p->cbStage = nmCbCap.stage;
+                            p->cbCoord = nmCbCap.coord;
+                            p->cbMap = nmCbCap.map;
+                            p->cbInd = nmCbCap.ind;
+                            p->cbok = 1;
+                        } else {
+                            p->mat = NULL; // the bake did not run the callback it was built for
+                        }
+                    }
                     p->nkey = (u8)nk;
                     memcpy(p->key, key, nk * 4);
                     if (p->mat == NULL) {
@@ -4502,6 +4569,15 @@ void mapSetMaterialTev(s32 texCount, s32 drawMode, s32 flags, Mtx mtx) {
         info.texMap = coord;
         info.indStage = 0;
         callback = ((MapTevCallback*)((u8*)&mapWork[activeGroup] + offsetof(MapEntry, tevCallbacks)))[(u32)(flags & MAPOBJ_FLAG_TEV_CALLBACK_MASK) >> 24];
+#ifdef TARGET_PORT
+        nmCbCap.valid = 1; // nmap (nmapcov=2): the inputs the bake of a callback part must replay
+        nmCbCap.fn = callback;
+        nmCbCap.drawMode = drawMode;
+        nmCbCap.stage = info.tevStage;
+        nmCbCap.coord = info.texMap;
+        nmCbCap.map = info.texCoord;
+        nmCbCap.ind = info.indStage;
+#endif
         if (callback) {
             callback(ip);
         }

@@ -47,7 +47,7 @@ typedef struct {
     uint32_t w[17];
 } GxRetCls;
 
-extern int gx_ret_cov; /* nmapcov=1 */
+extern int gx_ret_cov; /* nmapcov=1 (long meshes), 2 (and TEV-callback parts) */
 int gx_ret_live_nmapfast(int v); /* the live change of nmapfast (0 or 1); 0 if nmap=1 is not running */
 extern int gx_ret_mode; /* -1 until the first gx_ret_on, then the switch's value in force */
 int gx_ret_init(void);

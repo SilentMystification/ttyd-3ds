@@ -52,13 +52,15 @@ SHIFT = {"US": 0, "JP": 0, "PAL": 250}
 def scenes(region):
     """(name, regions, switches, run_azahar args, extra log regex that must match)"""
     d = SHIFT[region]
-    f = 780 + d
-    field = f"map=gor_01 story=30 mash=30 shotfrom={f} shots=1 shotmax=6"
-    fa = ["--frames", str(f + 20)]
+    # Direct boot: the warp comes at game frame about 140-250 (PAL later), so frames after the warp
+    # (warprel) are used for the shots; the run stops at an absolute frame past warp + 120.
+    f = 100
+    field = f"map=gor_01 story=30 warprel mash=30 shotfrom={f} shots=1 shotmax=6"
+    fa = ["--frames", str(450 + d)]
     return [
         ("title", "US JP PAL", "mash=30 shots=100 shotmax=%d" % (10 + d // 100), ["--frames", str(800 + d)], None),
         ("field", "US JP PAL", field, fa, None),
-        ("battle", "US JP PAL", "map=gon_02 story=30 battle=1 btlauto=perfect mash=30 shots=250 shotmax=8",
+        ("battle", "US JP PAL", "map=gon_02 story=30 warprel battle=1 btlauto=perfect mash=30 shots=60 shotmax=8",
          ["--frames", str(800 + d)], None),
         ("fonttest", "JP", "fonttest=sjis mash=30 shotfrom=520 shots=1 shotmax=3", ["--frames", "540", "--long", "150"],
          r"fonttest: SJIS font loaded"),
@@ -76,7 +78,7 @@ def run_scene(region, scene, switches, args, extra, build, disc_version, profile
     sdmc = profile / "data" / "azahar-emu" / "sdmc" / "3ds" / "ttyd"
     shutil.rmtree(sdmc / "shots", ignore_errors=True)
     cmd = [sys.executable, str(TOOLS / "run_azahar.py"), "--build", str(build), "--disc-version", disc_version,
-           "--switches", switches, "--profile", str(profile), "--last", str(outdir)] + args
+           "--switches", switches, "--profile", str(profile), "--last", str(outdir)] + ([] if ("--timeout" in args or "--long" in args) else ["--long", "150"]) + args
     if expect:
         cmd += ["--until", expect]
     r = subprocess.run(cmd, capture_output=True, text=True, cwd=REPO)

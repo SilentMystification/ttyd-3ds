@@ -520,6 +520,8 @@ static void map_log_frame(void) {
     memcpy(from, to, sizeof(from));
 }
 
+void port_cheats_frame(void); /* cheats_ttyd.c */
+
 static void frame_hooks(void) {
     if (port_gt_on > 0) { /* game-time census: busy = frame start to here */
         port_gt_frame(s_frame_start ? plat_ticks() - s_frame_start - (plat_paused_ticks() - s_pause_base) : 0);
@@ -542,6 +544,7 @@ static void frame_hooks(void) {
         warp_to(map, bero);
     }
     warp_switch();
+    port_cheats_frame(); /* cheats_ttyd.c: does nothing while every cheat is off */
     sweep_frame();
     map_log_frame();
     if (port_lp_active()) {

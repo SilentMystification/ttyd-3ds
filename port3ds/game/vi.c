@@ -274,6 +274,7 @@ static void warp_switch(void) {
     }
     if ((seqGetSeq() == SEQ_TITLE && !in_game) || (seqGetSeq() == SEQ_GAME && strcmp(gp->currentMapName, map) != 0)) {
         warp_new_game(plat_switch_int("story", 0), plat_switch_int("party", 1));
+        tst_seed_apply();
         PLOG_I("warp: %s %s (switch) at game frame %u", map, bero, (unsigned)s_frames);
         plat_input_script_start(); /* warprel: padscript and shot numbers count from here */
         plat_gpu_shot_warp();

@@ -232,6 +232,8 @@ class Session:
             words = [w for w in words if w.split("=")[0] not in drop]
         if words and not any(w.startswith("resmode=") for w in words):
             words.append("resmode=0")  # GC Native unless the step names a resolution mode (options.txt never decides)
+        if words and not any(w.startswith("seed=") for w in words):
+            words.append("seed=1")  # fixed RNG seed: the map starts from the same RNG state in every run
         tag = f"{s['id']}-{attempt}"
         if s.get("tag", self.defaults.get("tag", True)):
             words.append(f"hwb={tag}")

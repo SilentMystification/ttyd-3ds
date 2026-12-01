@@ -13,6 +13,7 @@
 #include "test_mode.h"
 
 u32 ttyd_rand_state(void);
+void ttyd_srand(unsigned int seed);
 
 int tst_sw_has(const char* word) { return plat_switch_has(word); }
 
@@ -28,6 +29,8 @@ void tst_log(const char* fmt, ...) {
 }
 
 u32 tst_rand_state(void) { return ttyd_rand_state(); }
+
+void tst_srand(u32 seed) { ttyd_srand(seed); }
 
 /* The render thread is idle after plat_gpu_sync, so the named shot catches the
  * next present: the frame the game draws now, finished at frame `frame`. */

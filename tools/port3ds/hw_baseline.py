@@ -142,7 +142,9 @@ def aligned_settle(settle, window):
 def run_switches(scene, cfg, window, run_id):
     # resmode=0 (GC Native) unless the config names a resolution mode: the saved option never decides a test
     res = "" if "resmode=" in CONFIGS[cfg] or "resmode=" in SCENES[scene] else "resmode=0"
-    return " ".join(w for w in (SCENES[scene], CONFIGS[cfg], res, f"gxthreadstats={window}", "fastboot", "livelog",
+    # fixed RNG seed unless the scene or config names one
+    seed = "" if "seed=" in CONFIGS[cfg] or "seed=" in SCENES[scene] else "seed=1"
+    return " ".join(w for w in (SCENES[scene], CONFIGS[cfg], res, seed, f"gxthreadstats={window}", "fastboot", "livelog",
                                 f"hwb={run_id}") if w)
 
 

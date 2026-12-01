@@ -39,11 +39,11 @@
 #include "plat_internal.h"
 #include "stereo.h"
 
-#define TARGET_W 512
-#define VIEW_H 1024 /* the textures' rows; the EFB target has s_in.target_h of them (VIEW_V0 fewer rows) */
+#define TARGET_W (s_in.target_w)
+#define VIEW_H (s_in.view_h) /* the textures' rows; the EFB target has s_in.target_h of them (VIEW_V0 fewer rows) */
 #define TARGET_H (s_in.target_h)
 #define VIEW_V0 (VIEW_H - s_in.target_h)
-#define REGION_W 480
+#define REGION_W (s_in.region_w)
 #define REGION_H (s_in.region_h)
 #define EFB_W 608
 #define EFB_H 480

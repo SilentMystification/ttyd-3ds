@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. Console A/B of the EFB resolution (switch efbnative, docs/PORT_3DS_SWITCHES.md): D (608x480 EFB) vs EN1 (304x240) vs EN2 (608x240) in gor_01, pik_00 and battle, two windows each. The decider is the GPU ms of the gxthread line (and the frame period); then the owner looks at the picture (copies, effects, stereo). Not run. Dev CIA, Debug mode on, gxthreadstats=60 is added to every run. Windows are counted by game frame (settle 900). Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/efbnative.json. For the B base add BEN1/BEN2 to the configs (hw_baseline.py).",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 10,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_configs": {},
+  "steps": [
+    {
+      "id": "H0",
+      "phase": "S",
+      "title": "install the dev CIA (Debug mode on)",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=H0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "EN",
+      "phase": "A",
+      "title": "efbnative: D vs EN1 vs EN2 in gor_01, pik_00, battle",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle",
+      "configs": [
+        "D",
+        "EN1",
+        "EN2"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ]
+    }
+  ]
+}

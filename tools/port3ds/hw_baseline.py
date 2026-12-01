@@ -101,6 +101,13 @@ CONFIGS["E2"] = "efbpack=2"
 CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
 CONFIGS["vshk120"] = "gxvshk=120"  # item 1.3: the stream hysteresis 90 frames later
 CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
+# efbnative A/B (docs/PORT_3DS_SWITCHES.md, switch efbnative): the EFB rendered at 304x240 (EN1) or 608x240 (EN2) instead
+# of 608x480; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit; docs/PORT_3DS_60FPS_PATH.md, "B")
+CONFIGS["EN1"] = "efbnative=1"
+CONFIGS["EN2"] = "efbnative=2"
+_B = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
+CONFIGS["BEN1"] = _B + " efbnative=1"
+CONFIGS["BEN2"] = _B + " efbnative=2"
 HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 # The old C3-based names. They now mean the D-based configs; the old meaning (on C3) hangs the console.

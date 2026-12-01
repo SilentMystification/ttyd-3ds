@@ -26,7 +26,7 @@
 #include "port3ds/gx_ret.h"
 
 int gx_ret_mode = -1;
-int gx_ret_cov; /* switch nmapcov=1: meshes of 65..1024 lists are native parts too */
+int gx_ret_cov; /* switch nmapcov=1: meshes of 65..1024 lists are native parts too; 2: also TEV-callback parts (callback run each frame) and parts rebuilt when a script changes the object's flags */
 int gx_nmapfast;
 
 #define GXS_BYTES ((u32)sizeof(GxState))
@@ -164,7 +164,10 @@ int gx_ret_init(void) {
             m = 0;
         } else {
             s_budget = (u32)plat_switch_int("nmapkb", 1024) * 1024u;
-            gx_ret_cov = plat_switch_int("nmapcov", 0) != 0;
+            gx_ret_cov = plat_switch_int("nmapcov", 0);
+            if (gx_ret_cov < 0 || gx_ret_cov > 2) {
+                gx_ret_cov = 0;
+            }
             gx_nmapfast = plat_switch_int("nmapfast", 0);
             if (gx_nmapfast < 0 || gx_nmapfast > 2) {
                 gx_nmapfast = 0;
@@ -172,7 +175,7 @@ int gx_ret_init(void) {
             plat_gpu_set_fast(gx_nmapfast != 0);
             s_cls_ok = gx_cls_on();
             PLOG_I("nmap=%d: retained map parts%s, arena budget %lu KB, class records %s%s", m, m == 2 ? " (verify)" : "",
-                   (unsigned long)(s_budget >> 10), s_cls_ok ? "on" : "off (needs gxdirty=1 and gxfogcache)", gx_ret_cov ? ", nmapcov" : "");
+                   (unsigned long)(s_budget >> 10), s_cls_ok ? "on" : "off (needs gxdirty=1 and gxfogcache)", gx_ret_cov == 2 ? ", nmapcov=2" : gx_ret_cov ? ", nmapcov" : "");
         }
     }
     gx_ret_mode = m;

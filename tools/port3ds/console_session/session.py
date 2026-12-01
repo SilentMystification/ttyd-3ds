@@ -801,6 +801,12 @@ class Session(LiveMixin):
                     self.log(f"STOP: {self.abort}. The console needs a power cycle (hold POWER, start TTYD from the HOME Menu).")
                 self.log(f"STOP: {self.abort}; state in {self.state}; continue with: session.py run --resume --out {self.out}"
                          + (" --no-supervisor" if self.nosv else ""))
+                # the steps that ran are worth a report even when the session stops
+                try:
+                    collect_mod.collect(self.out, self.out / "results", self.doc, ROOT)
+                    self.log(f"partial results: {self.out / 'results'}")
+                except Exception as e:  # the stop itself must not fail on a half-filled folder
+                    self.log(f"partial results not written: {e}")
                 return 2
         counts = {k: sum(1 for r in self.records if r["status"] == k) for k in DONE_STATES}
         self.log(f"done: {counts}")

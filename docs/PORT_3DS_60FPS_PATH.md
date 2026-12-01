@@ -1210,3 +1210,116 @@ Question: can the `format` and `dyn` parts (GX path under nmap) go native? Azaha
 **What `dyn` is in pik_00 (branch `nmapdyn`, 2026-12-02; the text above this line in the old version was wrong).** The 23 parts are the train's groups `pika_*`. `pik_00`'s script (`hom_10_evt_resha_sub`) installs `resha_tev` (`envAddTev(7)`) and, per group, sets `MAPOBJ_TEV_CALLBACK(1)` and clears `MAPOBJ_FLAG_DISPLAY_LIST`. nmap built the parts on the first draw, while the objects still had display lists (`p->reason` NONE, `lit` 0); the script cleared the flag later. The GX fallback uses the object's flags of that frame (not a display list: `mapSetMaterial` with the callback), native used the stale display-list state (no callback stage), hence the missing shine. `nmap=2` could not see it: its GX reference also used `p->lit`. Log line from the dev build: `flags 11000002 dl_now 0 lit 0 reason 0` for every part. What the callback reads per frame: `envAddTev` type 7 loads texture matrix 3 from `view * object matrix` (`camGetCurPtr()->view`, `info->mtx`; coordinates from the normal, `GX_TG_NRM`); the texture (`env.tpl` 5), stages and generator are constant. (`retraceCount` is read by types 1 and 2 only.)
 
 **Result of `nmapcov=2`.** Switch value 2 of `nmapcov` (default 0): (1) an object whose flags `DISPLAY_LIST` or `TEV_CALLBACK` changed after its build is built again (`NmObj.sig`, at most 3 times); (2) a non-display-list object whose only per-frame flag is a TEV callback gets lit parts baked with the callback (`mapSetMaterialTev` records the callback's inputs in `nmCbCap`), and each frame `nmapReplayCallback` calls the callback again after the baked material state, so its texture matrices are current. Everything else about the callback is constant. **Upper bound** (LTO, `ablate=nmapdyn`, `--repeat 2`, window 121-241): pik_00 busy 33.0 -> 31.7 ms (1.3 ms; the mesh draw stays, so the real gain is smaller). **Measured** (LTO, N vs N+nmapcov=2, `--repeat 2`): pik_00 33.1 -> 31.1 ms (-2.0, of which about 0.2 is `nmapcov=1`'s long meshes), gor_01 32.8 -> 31.7 (-1.1, long meshes). Counters (nmap=1): pik_00 `dyn` 1380 -> 0 and `format` 1320 -> 0 per 60 frames, all native. **Gates** (dev build, Azahar): `nmap=2 nmapcov=2` state checks differ 0 and class checks differ 0 in pik_00 (43048 per window) and gor_01 (30960); determ N vs N+nmapcov=2: pik_00 6/6 (shots 185-190) and 4/4 (400-550), gor_01 6/6; B+`gxsplit=1` vs +`nmapcov=2` pik_00 6/6. GameCube build `30 files OK`. The switch is temporary (`docs/PORT_3DS_SWITCHES.md`). Open: the rebuild rule also changes other objects whose display-list flag a script clears after the build (the airport panels under `evt_ride_airport`, flush); under `nmapcov=2` they follow the flags of the frame instead of the stale state.
+
+## Core 0 census, SP + texture fixes (2026-12-02)
+
+Branch `c0census` from `port3ds` 497f3a44. Data only; no code change. Question: what does core 0 spend in SP (gor_01), how much of it is
+GX-level emulation (events into the `gxsplit` ring), how much is native (`nmap`, `nanim`, `nspr`) and how much is game logic, and what is the
+PICA-shaped fix of each large item.
+
+### How it was measured, and what the numbers mean
+
+- Azahar, dev build (`tools/port3ds/build.sh --dev`, no LTO, build #1085), mono, direct boot `map=gor_01 story=30 seed=1`, windows of 60 frames
+  ending 181-301 (steady from 181; the warp is at game frame 57). Three runs, one per config, one scene.
+  - SP+tex = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 tex16=1 vramtable=1`.
+  - Run 1: SP+tex `gametime=1 gxthreadstats=60` (subsystem timers and per-callback timers). Log `build/c0-sp1/game_log.txt`.
+  - Run 2: SP+tex `gxown=60 gxownmode=1 gxthreadstats=60` (GX event counts per owner). Log `build/c0-sp2/`.
+  - Run 3: D+tex (`tex16=1 vramtable=1`, no native path, no `gxsplit`) `gametime=1`. Log `build/c0-d1/`.
+- `gametime=1` costs about 1.6 ms (SP: busy 28.8 ms with the timers, 27.2 ms in the `gxthread` line of the same run). The tables below use the timer values
+  (they add up to the timed busy). `gametime2` was not run.
+- **The `gxown` census is not usable for ms under `gxsplit`**: it raised core-0 busy from 27.2 to 68.6 ms (x2.5) and put the map at 25 ms. Use
+  it only for event counts. The counts are API-level events (one per GX setter, list call or primitive of the game), not ring events. The ring
+  carried 1,727 events and 453 KB per frame in the same scene (746 state events, 197 immediate, the rest call events) after `gxfifo` folded the
+  setters.
+- `tools/port3ds/gxown_report.py` has no execute bit in this tree: run it with `python3`. `[GAMETIME] cb` lines hold `cam<<24 | mode<<28 | address`; a small script resolved them with addr2line
+  (`marioGetScale` is `marioDisp`, `partyCountActive` is `partyDisp`: nearest symbols of the draw callbacks).
+- **Azahar against console.** Console 2026-12-02 gor_01, `vsync=0`: D core 0 44-45 ms, SP core 0 33.5 ms. Azahar dev build here: D 40.7 ms, SP 27.2 ms.
+  So the console is x1.10 (D) and x1.23 (SP) of this Azahar dev build; against the Azahar LTO build (SP gor_01 busy 20.3-23.3 in the CORESPLIT
+  results) the console is x1.5. Rule used below: console ms = dev-Azahar ms x 1.2 for SP items (x1.1 for D items); LTO-Azahar ms = dev ms / 1.26 (the callback sum 20.6 ms here against
+  16.3 ms in S7). SP is above the D ratio because the ring writes and the core-2 hand-off cost more on hardware than Azahar models; this is a
+  guess from two numbers, not a measurement per item. GPU time is not in this section: the console GPU (26 ms D, about 38 ms SP after the texture
+  fixes) is above 33 ms and sets the frame rate until it falls, whatever core 0 does.
+
+### Core 0 per frame, gor_01 (Azahar dev, ms)
+
+| Part | D+tex | SP+tex | Notes |
+|---|---|---|---|
+| busy (with the timers) | 40.70 | 28.82 | `gxthread` line, clean: D 40.76, SP 27.23 |
+| game logic (marked subsystems outside `camDraw`) | 6.6 | 5.4 | `marioMain` 3.68 / 2.37, `mapDisp` 1.09 / 1.05, `evtmgr` 0.47 / 0.43, `npc` 0.45 / 0.36, `mobj` 0.27, `map` 0.27, `psnd` 0.15 / 0.10, `hit` 0.06, `cam` 0.10 / 0.09, the rest under 0.05 each |
+| main.c between the calls ("other") | 0.85 | 1.71 | SP: the frame-end `GXDrawDone` fence waits 1.64 ms for the gxback thread (`fences per frame: drawdone 1.00 1642`) |
+| `camDraw` (all drawing) | 33.2 | 21.7 | `dispDraw` 32.6 / 21.3 (13 callback entries), `dispSort` 0.19, `sysDummyDraw` 0.1 |
+| of which draw callbacks (sum of the per-callback timers) | 31.2 | 20.6 | the rest of `dispDraw` is per-entry blend set-up: 0.7 ms in SP |
+
+Native path against GX-level path inside the 28.8 ms of SP (estimated split, see the notes in the tables below): game logic 5.4 ms (19 %), frame-end
+fence and glue 1.7 ms (6 %), native draws about 4.1 ms (14 %: `nmap` about 3.4, `nanim` about 0.7, `nspr` under 0.1), GX-level draw (the game's
+setters, matrices, list calls and fan loops, through `gxfifo` into the ring) about 17.6 ms (61 %). "GX-level" here includes the game's own per-draw
+material and matrix code that runs before each GX call: the CORESPLIT S12 timers put that at about 45 us per paper-pose draw, more than the
+setters themselves.
+
+### Callbacks by owner (per frame; ms are Azahar dev, SP and D; counts from the `gxown` run, SP)
+
+| Owner (callback) | SP ms | D ms | Path in SP | API events/frame (SP) | Notes |
+|---|---|---|---|---|---|
+| shadows (`shadowDisp`, cam 4 mode 9, plus cam 2 mode 5) | 6.60 | 4.42 | GX-level; no native path; list calls copy vertex arrays into the ring | 753 (614 setters, 139 list calls) | 8 shadows, 3 passes each; 162 vertex events and 437 KB of the 453 KB ring per frame before `gxmacro` (S11) |
+| characters: npc (`npcDisp`, 13 calls) | 5.75 | 8.67 | `nanim` takes 46 draws (vertices only); 181 paper-pose draws go through GX fan loops; all material and matrix setters GX-level | 927 (841 setters, 86 primitives) | `npcmemo` skips 195 of 212 TEV, 199 of 212 channel setups per frame |
+| map (`mapDispMapGrp` 22 calls 3.24, `mapDispMapObj` 87 calls 2.08 + 17 calls 0.30 + 5 calls 0.09) | 5.71 | 12.77 | `nmap` native 229 parts per frame; GX fallback 38 parts (`format` 16, `kind` 22) | 3,544 (2,084 setters, 1,459 list calls) | the 1,459 list calls are the 16 `format` parts (65-242 lists each); `nmapcov` is not in SP. Native/GX split of the 5.71 ms: estimated about 3.4 native (14.8 us a part), about 2.3 GX fallback (the `ablate=nmapgx` bound, 1.8 ms LTO x1.26) |
+| characters: mario + party (`marioDisp` 0.72, `partyDisp` 0.54) | 1.26 | 2.61 | GX-level (`nanim` for non-paper shapes) | 191 | |
+| characters: mobj (`mobjDisp`, two cameras) | 0.59 | 1.24 | GX-level | 277 | |
+| window and HUD (`statusWinDisp`) | 0.52 | 1.00 | GX-level; `nspr` joins nothing (`longest 1`, 14 sprites in 14 draws) | 843 (24 primitives) | |
+| icons (`iconDisp`) | 0.07 | 0.08 | GX-level | 91 | |
+| everything else (bg, fades, env, capture) | 0.1 | 0.1 | GX-level | about 60 | |
+| `dispDraw` per-entry blend set-up and `sysDummyDraw` (not in a callback) | 0.7 + 0.1 | - | GX-level | 1,304 setters | the "dispdrv" row of the census |
+
+### Ranked top 10, core 0, SP+tex, gor_01 (Azahar dev ms; console about x1.2)
+
+| # | Item | ms | % of 28.8 | Path | Share that is GX-level events |
+|---|---|---|---|---|---|
+| 1 | Shadows (`shadowDisp`) | 6.60 | 22.9 | GX fallback | 100 % (3 passes x 10 setters x 8 shadows, list calls with vertex copies into the ring); costs 2.2 ms MORE than D (4.42) because the ring copies the shadow vertex arrays |
+| 2 | NPC and paper poses (`npcDisp`) | 5.75 | 20.0 | `nanim` 46 draws + GX fan loops 181 draws + GX material and matrix blocks | about 88 %; native about 0.7 ms (S12: nanim checks and conversion 1.0 of 11.9 inflated ms) |
+| 3 | Map (`mapDispMapGrp`, `mapDispMapObj`) | 5.71 | 19.8 | `nmap` native 229 parts + GX 38 parts | about 40 % (2.3 ms) GX; 60 % (3.4 ms) native |
+| 4 | Mario and partner logic (`marioMain`: `partyMain` 1.0, `marioMove` 0.79, `marioChkGnd` 0.32, `marioChkOverhead` 0.16, `hitCheckVecFilter` rays) | 2.37 | 8.2 | game logic (the `hitfast` rays already in) | 0 % |
+| 5 | Frame end: main.c "other" (`GXDrawDone` fence 1.64 ms waiting for core 2) | 1.71 | 5.9 | fence on the GX words side | 100 % (it is the lag of the gxback thread, core 2 busy 22.3 ms) |
+| 6 | Mario and partner draw (`marioDisp`, `partyDisp`) | 1.26 | 4.4 | GX-level + `nanim` | about 90 % |
+| 7 | `mapDisp` (the game's, builds the draw entries) | 1.05 | 3.6 | game logic | 0 % |
+| 8 | `dispDraw` per-entry blend set-up, `dispSort`, `sysDummyDraw` | 0.98 | 3.4 | GX-level setters (1,304 per frame) + sort | about 70 % |
+| 9 | `mobjDisp` | 0.59 | 2.0 | GX-level | 100 % |
+| 10 | `statusWinDisp` + `iconDisp` | 0.59 | 2.0 | GX-level (`nspr` no gain) | 100 % |
+| - | next: `evtmgr` 0.43, `npc` logic 0.36, `mobj` logic 0.27, `map` logic 0.27 | | | game logic | |
+
+Sums: items 1, 2, 6, 8, 9, 10 and the GX part of 3 are the GX-level emulation: about 17.6 ms (61 %). Game logic: items 4 and 7 plus the small
+subsystems: 5.4 ms (19 %). Native draw: 4.1 ms (14 %). Item 5 is a core-2 effect on core 0.
+
+### What the D to SP change did (the same timers)
+
+Map 12.77 -> 5.71 (`nmap`), npc 8.67 -> 5.75 (`nanim`, `npcmemo`), `marioMain` 3.68 -> 2.37 (`hitfast`), mario + party draw 2.61 -> 1.26, mobj 1.24 -> 0.59, window 1.00 -> 0.52,
+but **shadows 4.42 -> 6.60** (worse; the SP ring copies the vertex arrays of the shadow list calls) and the frame-end wait 0.85 -> 1.71 (core 2 is nearly
+the critical path: gxback busy 22.3 ms against core 0 busy 27.2 ms). So the first SP cut that has a real size is the one that is already built and not in the SP string.
+
+### PICA-shaped fix for each of the top five
+
+| # | Fix | Est. ms saved (dev Azahar; console x1.2) | In `PORT_3DS_NATIVE_RENDER.md`? Status |
+|---|---|---|---|
+| 1 | **Shadows as prebuilt lists plus per-shadow rows.** Each of the 7 shadow shapes is baked once as three PICA command lists (the volume passes and their fixed state). Per shadow the game writes the matrix, two colours and a call. Interim form at the GX layer is `gxmacro=1` (built, S11): one call event per shadow, gxback replays the recorded draws. The native form drops the ring and replays the PICA lists at the driver (`cylinderShadowDraw`). | `gxmacro=1`: core 0 -5.0 ms (LTO, gor_01, S11; dev about -6.3), core 2 -2.1 ms; so 6.6 -> about 1 ms. Console about -6 ms if the ratio holds. | Step 4 "shadows" in the order, "no renderer built". `gxmacro` is the GX-layer stand-in (CORESPLIT S11), TEMPORARY, Azahar only, console pending. Native form not started. |
+| 2 | **Paper and NPC poses: a material class per shape draw, and paper through `nanim`.** Key the whole material block (light set, texture frame, TEV, fog) per (pose, shape draw) and keep the PICA state block and the uniform rows; per frame only the matrix rows (view x model, one rows write) and the vertex gather. Give `nanim` the 173 paper shape draws per frame (fallback `paper`) with a static index list and a dynamic gather. Skin work stays on CPU once per pose (no weighted skinning in TTYD: `animPoseMain` output is read as is). | S12: the material block is 5.7 of 11.9 inflated ms, the matrix block 2.1, the fan loops 0.4; the one-event matrix block gave 0 (S12). Memos for light, texture key and TEV are about 1 ms each: 2.5-3 ms of 5.75 (console about -3.3). | `nanim` (step 3) built and on; the material block stays GX ("boundary lower than the table above"; "TEV memo: not built"); paper is a listed fallback; "setters: none planned". Memos are named in S12 as the only cuts left. **Not planned**: paper through `nanim`, the per-draw material class. |
+| 3 | **Map: finish `nmap`, then replay prebuilt per-object lists.** (a) `nmapcov=2` removes the 38 GX fallback parts (the 16 `format` parts hold the 1,459 list calls; the `dyn` parts are pik_00's). (b) Stage 1b: per-part class ids handed to the back end without interning, clip rows without the uniform-block path, build at load, so a native part costs a key check, the clip rows and one chunk call (target about 6 us a part against 14.8 now). | (a) -1.3 ms LTO gor_01 (nmapcov section, older base), dev about -1.6 to -2.3 (bound `nmapgx` 1.8 LTO). (b) 229 parts x about 8 us = about -1.8. Together 3-4 ms of 5.7 (console about -4). S9 bound for prebuilt words: core 2 -1.6 to -2.6 ms, core 0 not the target. | `nmap` stages 1, 2 built and on. `nmapcov=1/2` built (switch, default 0, not in the SP string, console not run). Stage 1b "Not done from the plan (next)". S9 and S10 (prebuilt words, class-keyed skip) judged not safe to build. |
+| 4 | **Mario and partner rays: a world-version counter and a frame-to-frame ray cache; then `partyMain` on another core.** Game logic, not a render item. | S7 estimate: about 1.0-1.5 ms of 2.37 (standing still it is more; walking less). Console about -1.5. | Not in the render plan. `PORT_3DS_GAMEPAR.md` (core 1/2 parallelism) and `hitfast` (built, in SP) cover the collision part; the ray cache needs a collision-world version that does not exist (S7). |
+| 5 | **Shorten the core-2 tail so the frame-end fence is not waited on.** The fence is core 0 waiting for gxback. Every cut on core 2 (`gxmacro` -2.1, prebuilt words S9 -1.6 to -2.6 decode ms) shortens it; core 0 recovers up to 1.6 ms of the 1.7. | up to -1.2 (after item 1, core 2 busy 22.3 -> about 20; the fence is then close to 0). Console about -1.4. | CORESPLIT S9/S11. Not in `PORT_3DS_NATIVE_RENDER.md`. |
+
+If items 1-5 land: SP 28.8 -> about 16 (dev Azahar), console about 19 ms. That is near 60 fps on core 0 only if the console's x1.2 holds; with the console GPU at
+about 38 ms the frame rate is 30 fps at best, and the GPU is the blocker until it is below 33 ms (then 30 fps) and below 16.7 ms (then 60 fps).
+
+### Limits
+
+One run per config, one scene, dev build without LTO (LTO changes the shares: S7 shadow 2.2 ms, map 5.5, npc 5.2 ms), timers cost 1.6 ms, Azahar is not
+the console. The native/GX split of the map (3.4/2.3) and of `npcDisp` (0.7/5.0) is derived from the ablation bounds and the S12 timers, not from a
+per-draw timer. `gxmacro` and `nmapcov=2` were not run here (three-run limit; their numbers are from S11 and the nmapcov section, LTO). The `gxown`
+event counts are API-level and do not equal ring events.
+
+### Ranked work list (from this census)
+
+1. `gxmacro=1`: add to the SP string for the console (built; about -6 ms core 0 on the console if S11 holds; then native shadow lists).
+2. `nmapcov=2`: add to the SP string (built; 38 GX parts -> native; about -2 ms), then nmap stage 1b (class ids, clip rows at bake: about -2 ms).
+3. NPC and paper poses: material class per shape draw and paper through `nanim` (new; about -3 ms).
+4. After 1-3: re-measure the frame-end fence (core 2 tail); expect about -1.2 ms for free.
+5. Mario and partner rays: world-version counter and ray cache (about -1.5 ms; game logic).
+6. Under 1 ms each, later: mario/party/mobj draws (1.85 ms together) share the material-class cache of item 2; `dispDraw` per-entry blend state as prebuilt blocks (0.7 ms); `mapDisp` list build (1.05 ms, `mapdispjob` measures 0 on Azahar).

@@ -265,7 +265,11 @@ static void warp_switch(void) {
             state = 1;
         } else {
             const char *sj_map, *sj_bero;
-            if (tst_storyjump_target(&sj_map, &sj_bero)) { /* storyjump= alone: the point's map */
+            if (tst_scenes_first(&sj_map, &sj_bero)) { /* scenes=: the first scene is the switch warp (test_scenes.c) */
+                snprintf(map, sizeof(map), "%.15s", sj_map);
+                snprintf(bero, sizeof(bero), "%.15s", sj_bero);
+                state = 1;
+            } else if (tst_storyjump_target(&sj_map, &sj_bero)) { /* storyjump= alone: the point's map */
                 snprintf(map, sizeof(map), "%.15s", sj_map);
                 snprintf(bero, sizeof(bero), "%.15s", sj_bero);
                 state = 1;
@@ -588,6 +592,8 @@ static void frame_hooks(void) {
         warp_to(map, bero);
     }
     warp_switch();
+    tst_scenes_frame(s_frames, s_warp_switch_done); /* scenes=: later scenes (a load and a branch when the switch is off) */
+    tst_live_frame();                               /* devupdate set: live switch changes at this frame boundary */
     port_cheats_frame(); /* cheats_ttyd.c: does nothing while every cheat is off */
     sweep_frame();
     map_log_frame();

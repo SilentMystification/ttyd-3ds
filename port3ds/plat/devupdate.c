@@ -343,6 +343,66 @@ static bool recovery_hook(const char* report, void* user) {
     return devupdate_enter_recovery(report);
 }
 
+/* ---- live switch changes (the "set" command) ----
+ * on_set runs on the update server thread: it asks the game's allow-list and queues the change in a ring; the game
+ * thread takes the entries at its frame boundary (plat_live_poll). One producer (the server handles one request at
+ * a time), one consumer. */
+#define LIVE_RING 8
+typedef struct {
+    char key[32];
+    char value[32];
+} LiveEntry;
+static LiveEntry s_live_ring[LIVE_RING];
+static volatile uint32_t s_live_head, s_live_tail; /* head: written by the server thread, tail: by the game thread */
+static PlatLiveAllow s_live_allow;
+static PlatLiveApply s_live_apply;
+volatile int plat_live_queued;
+
+void plat_live_register(PlatLiveAllow allow, PlatLiveApply apply) {
+    s_live_allow = allow;
+    s_live_apply = apply;
+}
+
+static int on_set(const char* key, const char* value, char* reply, size_t reply_n, void* user) {
+    (void)user;
+    if (s_live_allow == NULL || s_live_apply == NULL || strlen(key) >= sizeof(s_live_ring[0].key) ||
+        strlen(value) >= sizeof(s_live_ring[0].value)) {
+        PLOG_W("live: %s not live-safe", key);
+        snprintf(reply, reply_n, "%s not live-safe (no live changes registered or text too long)", key);
+        return 1;
+    }
+    char why[64];
+    why[0] = '\0';
+    if (!s_live_allow(key, value, why, sizeof(why))) {
+        PLOG_W("live: %s not live-safe", key);
+        snprintf(reply, reply_n, "%s not live-safe%s%s", key, why[0] != '\0' ? ": " : "", why);
+        return 1;
+    }
+    uint32_t head = s_live_head;
+    if (head - s_live_tail >= LIVE_RING) {
+        snprintf(reply, reply_n, "%s: the game has not taken the earlier changes yet", key);
+        return 2;
+    }
+    LiveEntry* e = &s_live_ring[head % LIVE_RING];
+    snprintf(e->key, sizeof(e->key), "%s", key);
+    snprintf(e->value, sizeof(e->value), "%s", value);
+    __atomic_store_n(&s_live_head, head + 1, __ATOMIC_RELEASE);
+    plat_live_queued = 1;
+    snprintf(reply, reply_n, "%s=%s queued for the next frame", key, value);
+    return 0;
+}
+
+void plat_live_run(void) {
+    plat_live_queued = 0;
+    while (s_live_tail != __atomic_load_n(&s_live_head, __ATOMIC_ACQUIRE)) {
+        LiveEntry e = s_live_ring[s_live_tail % LIVE_RING];
+        __atomic_store_n(&s_live_tail, s_live_tail + 1, __ATOMIC_RELEASE);
+        if (s_live_apply != NULL) {
+            s_live_apply(e.key, e.value);
+        }
+    }
+}
+
 PlatRecoveryHook plat_devupdate_recovery_hook(void) { return plat_devupdate_enabled() ? recovery_hook : NULL; }
 
 void plat_devupdate_init(void) {
@@ -377,6 +437,7 @@ void plat_devupdate_init(void) {
     cfg.files_dir = "queue"; /* sdmc:/3ds/ttyd/queue: uploaded padfiles, queue.txt, results.txt, out/ */
     cfg.files_ro_dir = "sdmc:/3ds/ttyd"; /* read-only over the PC ("files get @/latest.log"): the game's latest.log and previous.log */
     cfg.store = &s_store;
+    cfg.on_set = on_set;
     int32_t rc = devupdate_start(&cfg);
     if (rc != 0) {
         PLOG_E("devupdate: not started (%08lx)", (unsigned long)rc);

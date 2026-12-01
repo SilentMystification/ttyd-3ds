@@ -179,6 +179,19 @@ int gx_ret_init(void) {
     return m;
 }
 
+/* Live change of nmapfast (port3ds/game/test_live.c, game thread, frame boundary, 0 or 1, nmap=1 running). The kept uniform
+ * block is a full copy of the published one in both modes and plat_gpu_vsh_const_d falls back to the full upload when the
+ * id chain does not match, so a change between frames cannot leave a stale block. Returns 0 if nmap is not running. */
+int gx_ret_live_nmapfast(int v) {
+    if (gx_ret_mode != 1) {
+        return 0;
+    }
+    gx_nmapfast = v != 0;
+    plat_gpu_set_fast(gx_nmapfast != 0);
+    PLOG_I("nmapfast=%d (live)", gx_nmapfast);
+    return 1;
+}
+
 /* ---- Arena ---- */
 
 GxRetArena* gx_ret_arena_new(void) { return calloc(1, sizeof(GxRetArena)); }

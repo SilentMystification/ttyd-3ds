@@ -85,6 +85,15 @@ int tst_stage_poll(int settle);
  * The GameCube build's breakpoint for run_dolphin.py --shots. */
 void tst_shot_point(u32 frame);
 extern volatile u32 tst_shot_frame;
+/* Starts battle setup `word` (a name or number of the current map's area) once the field has been up `wait` frames: the
+ * battle= machinery for one battle (port3ds/game/test_scenes.c). */
+void tst_battle_request(const char* word, int wait);
+#ifndef TARGET_GCDEBUG
+/* ---- test_scenes.c, test_live.c (port only) ---- */
+int tst_scenes_first(const char** map, const char** bero); /* scenes= : the first scene, standing in for map= */
+void tst_scenes_frame(u32 frame, int warped);
+void tst_live_frame(void); /* live switch changes (devupdate set) */
+#endif
 /* ---- test_battle.c: btlauto= ---- */
 void tst_battle_frame(u32 frame);
 /* ---- test_font.c (port only): fonttest=sjis ---- */

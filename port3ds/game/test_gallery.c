@@ -664,6 +664,18 @@ static void battle_frame(u32 frame) {
     }
 }
 
+/* One battle on request (the scene list, test_scenes.c): the same as battle=<word> with battlewait=<wait>. */
+void tst_battle_request(const char* word, int wait) {
+    strncpy(s_btl_list[0], word, sizeof(s_btl_list[0]) - 1);
+    s_btl_list[0][sizeof(s_btl_list[0]) - 1] = '\0';
+    strcpy(s_btl_word, s_btl_list[0]);
+    s_btl_n = 1;
+    s_btl_i = 0;
+    s_btl_wait = wait;
+    s_btl_state = 1;
+    tst_log("battle: %s after %d frames on the map (scene)", s_btl_word, s_btl_wait);
+}
+
 /* ---- battle stage maps (stg_*) for the map sweep ----
  * The stg_* maps are the battle backgrounds: bmapLoad loads one next to the
  * bti_0x stage as a battle's specificStageDataDir, so no map change can enter

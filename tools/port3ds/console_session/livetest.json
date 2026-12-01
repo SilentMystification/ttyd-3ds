@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED on a console (needs --owner-go). One boot for a scene list and one boot for live A/B (docs/PORT_3DS_TESTING.md, 'Scene list and live changes'). Install the dev CIA first (step H0), or have it running already. Run: session.py run --manifest tools/port3ds/console_session/livetest.json --ip $N3DS_IP --owner-go [--no-supervisor]. Azahar: devupdate.py azahar-session start --supervise ..., then --ip 127.0.0.1 --port <the session's port> --no-supervisor.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 3,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": ["\\[CRASH\\]"]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "steps": [
+    {
+      "id": "SC1",
+      "phase": "L",
+      "type": "scenes",
+      "title": "three scenes in one boot (config B: the best native config)",
+      "scenes": "gor_01;pik_00;battle",
+      "config": "B",
+      "dwell": 300,
+      "settle": 60,
+      "min_windows": 2
+    },
+    {
+      "id": "LV1",
+      "phase": "L",
+      "type": "liveab",
+      "title": "npcmemo off/on/off/on in one boot, gor_01",
+      "scene": "gor_01",
+      "config": "B",
+      "key": "npcmemo",
+      "a": 0,
+      "b": 1,
+      "windows": 3,
+      "cycles": 2
+    }
+  ]
+}

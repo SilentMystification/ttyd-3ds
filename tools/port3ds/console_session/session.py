@@ -45,6 +45,7 @@ sys.path.insert(0, str(HERE))
 
 import collect as collect_mod  # noqa: E402
 import hw_baseline  # noqa: E402
+from livetools import LiveMixin  # noqa: E402  (the "scenes" and "liveab" step types)
 
 _spec = importlib.util.spec_from_file_location("devupdate", DEVUPDATE)
 du = importlib.util.module_from_spec(_spec)
@@ -116,7 +117,7 @@ def baseline_runs(step, doc, settle, windows):
     return out
 
 
-class Session:
+class Session(LiveMixin):
     def __init__(self, args):
         self.args = args
         self.doc = load_manifest(args.manifest)
@@ -545,6 +546,8 @@ class Session:
         for rx in s.get("expect", []):
             if not re.search(rx, scope):
                 return False, f"expected line missing: {rx}"
+        if s.get("kind") == "scenes":
+            return self.live_verdict(s, r)
         if s.get("kind") == "baseline":
             m = s["meta"]
             rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"], m.get("after_warp"))
@@ -789,7 +792,8 @@ class Session:
                 self.log(f"[{s['id']}] SKIP: {rec['why']}")
             else:
                 t = s.get("type", "run")
-                rec = (self.do_cmd(s) if t == "cmd" else self.do_bisect(s) if t == "bisect" else self.do_run(s))
+                rec = (self.do_cmd(s) if t == "cmd" else self.do_bisect(s) if t == "bisect" else self.do_scenes(s) if t == "scenes"
+                       else self.do_liveab(s) if t == "liveab" else self.do_run(s))
             self.records.append(rec)
             self.save()
             if self.abort:
@@ -835,6 +839,10 @@ def print_commands(s, out=print):
         if g:
             out(f"# gate (checked from earlier results): {json.dumps(g)}")
         t = st.get("type", "run")
+        if t in ("scenes", "liveab"):
+            out(f"# one launch ({t}): {st.get('scenes') or st.get('scene')}" + (f", {st['key']} {st['a']}/{st['b']} live" if t == "liveab" else ""))
+            out(f"devupdate.py {' '.join(s.net)} restart <switches>    # then: log polled" + ("; set key=value between phases" if t == "liveab" else ""))
+            continue
         if t == "cmd":
             argv = [expand(a, s.vars) for a in st["argv"]]
             sub = f" --sv-port {s.args.sv_port}" if argv[0] in ("supervisor", "loop") else ""

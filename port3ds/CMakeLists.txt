@@ -89,6 +89,10 @@ if(TTYD_FAST_MATH_FLAGS)
 endif()
 if(NOT TTYD_WARNINGS)
     list(APPEND TTYD_C_FLAGS -w)
+else()
+    # The audit build also names the reads of locals that were never set (docs/PORT_3DS_SANITY.md, "Uninitialised
+    # locals": the partyChkGnd class). A local whose address goes to another function is not reported.
+    list(APPEND TTYD_C_FLAGS -Wuninitialized -Wmaybe-uninitialized)
 endif()
 set(TTYD_DEFINES
     VERSION_${TTYD_VERSION}
@@ -367,12 +371,15 @@ target_link_options(ttyd PRIVATE -Wl,--gc-sections -Wl,--wrap=svcBreak -Wl,--wra
 if(TTYD_LTO)
     target_link_options(ttyd PRIVATE -flto=auto -O2)
 endif()
-# linear heap statistics (plat/port_linstat.c): Debug-mode log lines, not in a retail build.
+# libctru's linear and VRAM allocators have no lock and the port calls them from several threads: every entry point
+# goes through plat/heaplock.c (docs/PORT_3DS_SANITY.md, finding 1; tools/port3ds/lint_sanity.py checks this list).
+# The linear heap statistics (plat/port_linstat.c, Debug-mode log lines, not in a retail build) hang on the same wraps.
+foreach(_fn linearAlloc linearMemAlign linearRealloc linearGetSize linearFree linearSpaceFree
+            vramAlloc vramAllocAt vramMemAlign vramMemAlignAt vramRealloc vramGetSize vramFree vramSpaceFree)
+    target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
+endforeach()
 # libm call counter (plat/port_mathcount.c; docs/PORT_3DS_SINCOS.md): Debug-mode statistics, not in a retail build.
 if(NOT TTYD_RETAIL)
-    foreach(_fn linearAlloc linearMemAlign linearFree)
-        target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
-    endforeach()
     foreach(_fn sin cos sinf cosf tan tanf atan atan2 atan2f acos asin hypot pow log sqrt PSMTXRotRad)
         target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
     endforeach()

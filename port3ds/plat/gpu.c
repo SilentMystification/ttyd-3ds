@@ -223,6 +223,7 @@ static void hangloc_list_note(const u32* w, u32 nwords);
 static void hangloc_report(void);
 
 static volatile int s_fence_overdue; /* a fence wait passed its first 2 s timeout and is still waiting */
+static volatile int s_dead;          /* gpu_abort ran (crash screen, or an exit with a hung GPU); defined with the render thread */
 static int gpu_reset_try(const char* why);
 /* GPU hang reset (gpu_reset_try on the game thread, gpu_reset_apply on the render thread) */
 static GpuResetLimiter s_reset_lim;
@@ -237,7 +238,11 @@ static void gpu_fence_wait(u32 seq) {
             break;
         }
         u64 tw = svcGetSystemTick();
-        if (LightEvent_WaitTimeout(&s_fence_ev, 2000000000LL) != 0 && svcGetSystemTick() - tw >= SYSCLOCK_ARM11 * 3 / 2) {
+        /* Not after gpu_abort (s_dead): the crash screen is up and the render thread is parked for good, so the wait
+         * cannot end. A hang dump (SD writes beside the crash report) and a GPU core reset under the crash screen
+         * would only do harm. */
+        if (LightEvent_WaitTimeout(&s_fence_ev, 2000000000LL) != 0 && svcGetSystemTick() - tw >= SYSCLOCK_ARM11 * 3 / 2 &&
+            !s_dead) {
             PLOG_W("gpu: fence wait for seq %lu: done seq %lu, busy %d, game frame %lu, render phase %lu (rec %lu)",
                    (unsigned long)seq, (unsigned long)__atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE),
                    (int)s_busy, (unsigned long)s_frame_counter, (unsigned long)s_rphase, (unsigned long)s_rseq);
@@ -545,7 +550,7 @@ static void wait_idle(void) {
                        (unsigned)s_apt_hold, s_apt_parked, (unsigned long)plat_vblank_count(), plat_gpu_phase_line());
             }
             if ((s64)(now - next_reset) >= 0 && !__atomic_load_n(&s_apt_hold, __ATOMIC_ACQUIRE) &&
-                !__atomic_load_n(&s_apt_parked, __ATOMIC_ACQUIRE)) {
+                !__atomic_load_n(&s_apt_parked, __ATOMIC_ACQUIRE) && !s_dead /* as in gpu_fence_wait */) {
                 next_reset = now + 2ull * SYSCLOCK_ARM11;
                 __atomic_store_n(&s_fence_overdue, 1, __ATOMIC_RELEASE);
                 plat_wd_hold(1); /* the dump's SD writes (see gpu_fence_wait) */
@@ -8728,6 +8733,10 @@ static void apt_hook_first(APT_HookType type, void* param) {
             svcSleepThread(200000LL);
         }
     }
+    /* gxsubmit: a native frame runs on the port's own GX queue. citro3d's hook (next) waits only for citro3d's
+     * queue, so without this wait APT took the GPU away with that frame in flight (3dbrew GPU/Pitfalls). Bounded
+     * (2 s); nothing to wait for with gxsubmit=0. */
+    ns_shutdown_wait();
     if (ok) {
         PLOG_I("gpu: %s: render idle, frame closed", what);
     } else {
@@ -8769,7 +8778,7 @@ static void apt_hook_last(APT_HookType type, void* param) {
 static int gpu_reset_pending(void) { return __atomic_load_n(&s_reset_req, __ATOMIC_ACQUIRE) != s_reset_seen; }
 
 static int gpu_reset_try(const char* why) {
-    if (!s_threaded || __atomic_load_n(&s_apt_hold, __ATOMIC_ACQUIRE)) {
+    if (!s_threaded || __atomic_load_n(&s_apt_hold, __ATOMIC_ACQUIRE) || s_dead) {
         return 0;
     }
     /* A process that was suspended (Rosalina menu) wakes with its timeouts expired: wait a little and see

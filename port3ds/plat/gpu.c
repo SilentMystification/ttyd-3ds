@@ -1813,6 +1813,18 @@ uint32_t plat_gpu_tex_create(uint32_t width, uint32_t height, uint32_t fmt, cons
     return h;
 }
 
+int plat_gpu_tex_info(uint32_t handle, uint32_t* fmt, uint32_t* place, uint32_t* bytes) {
+    if (handle == 0 || handle >= MAX_TEX || !s_tex[handle].live || s_tex[handle].tex.data == NULL) {
+        return 0;
+    }
+    const TexSlot* t = &s_tex[handle];
+    uintptr_t a = (uintptr_t)t->tex.data;
+    *fmt = (uint32_t)t->tex.fmt;
+    *place = a >= 0x1F000000u && a < 0x1F600000u ? 1u : a >= 0x1E800000u && a < 0x1EA00000u ? 2u : 0u;
+    *bytes = (uint32_t)t->tex.size;
+    return 1;
+}
+
 /* plat_gpu_tex_create in two steps, for a caller that writes level 0 itself: the texture's memory (*size bytes;
  * its contents undefined, as after plat_gpu_tex_create past `bytes`), then plat_gpu_tex_create_end once written. */
 uint32_t plat_gpu_tex_create_begin(uint32_t width, uint32_t height, uint32_t fmt, void** data, uint32_t* size) {

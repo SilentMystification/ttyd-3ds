@@ -540,6 +540,9 @@ static void tex_units_from(PlatGpuTexUnit* units3, int units, const int* umap, c
         tu->wrap_t = wrap[t->wrap_t % 3];
         tu->proj = u == 0 && GXW.texgen[ucoord[0]].func == GX_TG_MTX3x4;
         gx_tex_unit_sampler(tu, t, map); /* min/mag filter, mip filter, LOD bias (the texfilter option) */
+        if (__builtin_expect(gx_texfmtlog_on, 0)) {
+            gx_tex_fmtlog_note(t, tu->handle);
+        }
     }
 }
 

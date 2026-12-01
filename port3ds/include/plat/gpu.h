@@ -69,6 +69,9 @@ uint32_t plat_gpu_tex_create_mip(uint32_t width, uint32_t height, uint32_t fmt, 
                                  const void* mip_pixels, uint32_t mip_bytes, uint32_t levels);
 /* The most levels after level 0 a texture of this size can have (0 when a side is 8). */
 uint32_t plat_gpu_tex_max_levels(uint32_t width, uint32_t height);
+/* What a live texture is, for diagnostics: its PICA format (PLAT_TEXFMT_*), where its memory is (0 linear,
+ * 1 VRAM, 2 QTM) and its level 0 size in bytes. false for a handle that is not live. */
+int plat_gpu_tex_info(uint32_t handle, uint32_t* fmt, uint32_t* place, uint32_t* bytes);
 /* Texture tiling by the GPU transfer engine (switch texdt; see plat/gpu.c). The caller writes the texels linear
  * (top row first, no padding, the texture's own format: RGBA8, RGB565, RGBA5551 or RGBA4; sides powers of two,
  * at least 8, no mip chain) into a staging block, flushes it on the writing thread, and hands it over; the

@@ -506,6 +506,9 @@ u32 gx_tex_handle_for(int map, u16* out_w, u16* out_h);
 void gx_tex_unit_sampler(PlatGpuTexUnit* tu, const GxTexObj* t, int map);
 void gx_tex_invalidate_all(void);
 void gx_tex_frame_end(void);
+/* texfmtlog (Debug mode): note the texture a state build looked up for a unit (see gx_tex.c) */
+extern int gx_texfmtlog_on;
+void gx_tex_fmtlog_note(const GxTexObj* t, u32 handle);
 u32 gx_tex_uploads_this_frame(void);
 /* changes whenever a handle a lookup gave may be gone or shadowed (an entry freed, the copy registry changed) */
 u32 gx_tex_lookup_gen(void);

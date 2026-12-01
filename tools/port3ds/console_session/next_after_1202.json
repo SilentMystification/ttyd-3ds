@@ -33,7 +33,9 @@
   "vsB": "vsync=0 tex16=1 vramtable=1 vshslim=1",
   "SPT": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1",
   "SPTQ": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1",
-  "SPTQS": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 vshslim=1"
+  "SPTQS": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 vshslim=1",
+  "SPTQM": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 gxmacro=1",
+  "SPTQMC": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 gxmacro=1 nmapcov=2"
  },
  "steps": [
   {
@@ -126,7 +128,9 @@
    "configs": [
     "SPT",
     "SPTQ",
-    "SPTQS"
+    "SPTQS",
+    "SPTQM",
+    "SPTQMC"
    ],
    "windows": 2,
    "timeout_s": 180,

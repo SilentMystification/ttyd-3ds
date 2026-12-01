@@ -1,0 +1,98 @@
+{
+ "format": 1,
+ "after_warp": 240,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {
+  "pause_hw": "map=gor_01 story=30 warprel padscript=wait*100,start*3",
+  "gor_01w": "map=gor_01 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
+  "pik_00w": "map=pik_00 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
+ },
+ "note": "2026-12-02 texture ablation in gor_01 (vsync=0): 16-bit formats, ETC1, VRAM table; plus the vertex cost probe.",
+ "extra_configs": {
+  "Dv": "vsync=0 texfmtlog=60",
+  "D16": "vsync=0 texfmtlog=60 tex16=1",
+  "DVT": "vsync=0 texfmtlog=60 vramtable=1",
+  "D16VT": "vsync=0 texfmtlog=60 tex16=1 vramtable=1",
+  "DE1VT": "vsync=0 texfmtlog=60 texetc1=1 vramtable=1"
+ },
+ "steps": [
+  {
+   "id": "K0",
+   "phase": "S",
+   "title": "install the dev CIA",
+   "cia": "dev",
+   "switches": "devupdate fastboot livelog",
+   "until": "switches",
+   "timeout_s": 240,
+   "expect": [
+    "hwb=K0"
+   ],
+   "retries": 2
+  },
+  {
+   "id": "VP",
+   "phase": "A",
+   "title": "PICA cost probe: vertex cases",
+   "kind": "probe",
+   "tag": false,
+   "switches": "gpuprobe=cost probe=costvtx livelog",
+   "until": "GPUPROBE COST DONE",
+   "timeout_s": 300,
+   "expect": [
+    "GPUPROBE COST DONE"
+   ],
+   "retries": 1,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "the GPU did not finish a frame"
+   ],
+   "collect": [
+    "gpuprobe_cost.txt"
+   ]
+  },
+  {
+   "id": "TX",
+   "phase": "N",
+   "title": "texture ablation, gor_01, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "Dv",
+    "D16",
+    "DVT",
+    "D16VT",
+    "DE1VT"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

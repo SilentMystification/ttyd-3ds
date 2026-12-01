@@ -1,0 +1,115 @@
+{
+ "format": 1,
+ "after_warp": 240,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {
+  "pause_hw": "map=gor_01 story=30 warprel padscript=wait*100,start*3",
+  "gor_01w": "map=gor_01 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
+  "pik_00w": "map=pik_00 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
+ },
+ "note": "2026-12-02: texture/state/list probe; K vs K stereo=0 (vsync=0); D texfmtlog in gor_01.",
+ "extra_configs": {
+  "Kv": "gxone=1 gxchunk=1 vsync=0",
+  "Kvs": "gxone=1 gxchunk=1 vsync=0 stereo=0",
+  "Dtf": "vsync=0 texfmtlog=60"
+ },
+ "steps": [
+  {
+   "id": "K0",
+   "phase": "S",
+   "title": "install the dev CIA",
+   "cia": "dev",
+   "switches": "devupdate fastboot livelog",
+   "until": "switches",
+   "timeout_s": 240,
+   "expect": [
+    "hwb=K0"
+   ],
+   "retries": 2
+  },
+  {
+   "id": "TP",
+   "phase": "A",
+   "title": "PICA cost probe: texfill, texchg, state, lists",
+   "kind": "probe",
+   "tag": false,
+   "switches": "gpuprobe=cost probe=texfill,texchg,state,lists livelog",
+   "until": "GPUPROBE COST DONE",
+   "timeout_s": 300,
+   "expect": [
+    "GPUPROBE COST DONE"
+   ],
+   "retries": 1,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "the GPU did not finish a frame"
+   ],
+   "collect": [
+    "gpuprobe_cost.txt"
+   ]
+  },
+  {
+   "id": "KS",
+   "phase": "N",
+   "title": "K vs K stereo=0, vsync=0, gor_01",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "Kv",
+    "Kvs"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "TF",
+   "phase": "N",
+   "title": "D with texfmtlog=60, vsync=0, gor_01",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "Dtf"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

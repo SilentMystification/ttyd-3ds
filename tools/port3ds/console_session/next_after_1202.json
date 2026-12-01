@@ -1,0 +1,145 @@
+{
+ "format": 1,
+ "after_warp": 240,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "note": "Next console session (merged build after 2026-12-02): vertex probe, QTM texture tier, vshslim, SP with texture fixes, log path check.",
+ "extra_configs": {
+  "D": "vsync=0 texfmtlog=60 vramstats=60",
+  "DVT": "vsync=0 texfmtlog=60 vramstats=60 vramtable=1",
+  "DVQ": "vsync=0 texfmtlog=60 vramstats=60 vramtable=1 texqtm=1",
+  "DVQ2": "vsync=0 texfmtlog=60 vramstats=60 vramtable=1 texqtm=1 place=gx_record:heap",
+  "F16": "vsync=0 texfmtlog=60 vramstats=60 tex16=1",
+  "F16VT": "vsync=0 texfmtlog=60 vramstats=60 tex16=1 vramtable=1",
+  "F16VQ": "vsync=0 texfmtlog=60 vramstats=60 tex16=1 vramtable=1 texqtm=1",
+  "vsA": "vsync=0 tex16=1 vramtable=1",
+  "vsB": "vsync=0 tex16=1 vramtable=1 vshslim=1",
+  "SPT": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1",
+  "SPTQ": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1",
+  "SPTQS": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 vshslim=1"
+ },
+ "steps": [
+  {
+   "id": "Q0",
+   "phase": "S",
+   "title": "install the dev CIA",
+   "cia": "dev",
+   "switches": "devupdate fastboot livelog",
+   "until": "switches",
+   "timeout_s": 240,
+   "expect": [
+    "hwb=Q0"
+   ],
+   "retries": 2
+  },
+  {
+   "id": "QT",
+   "phase": "N",
+   "title": "texture tier: linear, VRAM, VRAM + QTM; then with the format switch; gor_01, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "D",
+    "DVT",
+    "DVQ",
+    "DVQ2",
+    "F16",
+    "F16VT",
+    "F16VQ"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "VS1",
+   "phase": "A",
+   "title": "PICA vertex cost probe (costvtx: unlit, lit, slim variants)",
+   "kind": "probe",
+   "tag": false,
+   "switches": "gpuprobe=cost probe=costvtx livelog",
+   "until": "GPUPROBE COST DONE",
+   "timeout_s": 240,
+   "expect": [
+    "GPUPROBE COST DONE"
+   ],
+   "retries": 1,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "the GPU did not finish a frame"
+   ],
+   "collect": [
+    "gpuprobe_cost.txt"
+   ]
+  },
+  {
+   "id": "VS2",
+   "phase": "A",
+   "title": "gor_01: vshslim off (A) against on (B)",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "vsA",
+    "vsB"
+   ],
+   "settle": 900,
+   "windows": 2,
+   "timeout_s": 300,
+   "retries": 0,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq"
+   ]
+  },
+  {
+   "id": "SPX",
+   "phase": "N",
+   "title": "SP with texture fixes, QTM tier, vshslim; gor_01, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "SPT",
+    "SPTQ",
+    "SPTQS"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

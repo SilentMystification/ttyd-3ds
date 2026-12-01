@@ -74,9 +74,6 @@ CONFIGS = {
     "gpuplacek": "gxone=1 gxchunk=1 gpuplace=1",  # gpuplace on K: the frame list in QTM too
     "gpuall": "gpuclean=1 gpuplace=1 vramtex=1 vramstats=60",  # gpuplace merge: everything
     "efb608": "efb608",                        # 608-row EFB target (VRAM free, render; a few pixels differ)
-    # pacing A/B (docs/PORT_3DS_SWITCHES.md, switch pacing): P against D, KP against K
-    "P": "pacing=1",
-    "KP": "gxone=1 gxchunk=1 pacing=1",
     # gxsubmit A/B (docs/PORT_3DS_SWITCHES.md, switch gxsubmit): KS against K, IS against I
     "KS": "gxone=1 gxchunk=1 gxsubmit=1",
     "IS": "gxone=1 gxchunk=1 gximmfl=1 gxsubmit=1",

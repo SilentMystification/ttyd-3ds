@@ -34,7 +34,7 @@
     "Knmap": "gxone=1 gxchunk=1 nmap=1",
     "N": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1",
     "Nmemo": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 npcmemo=1",
-    "KPS": "gxone=1 gxchunk=1 pacing=1 gxsubmit=1",
+    "KPS": "gxone=1 gxchunk=1 gxsubmit=1",
     "Nfast": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1",
     "Nhit": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 hitfast=1",
     "best": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
@@ -160,13 +160,12 @@
     {
       "id": "PC",
       "phase": "A",
-      "title": "pacing: D vs P vs KP in gor_01 and battle",
+      "title": "pacing is plain code now (switch removed): D vs K in gor_01 and battle",
       "type": "baseline",
       "scenes": "gor_01,battle",
       "configs": [
         "D",
-        "P",
-        "KP"
+        "K"
       ],
       "settle": 1081,
       "windows": 3,
@@ -277,7 +276,7 @@
     {
       "id": "GP",
       "phase": "A",
-      "title": "gxsubmit with pacing=1: KPS in gor_01 and battle, read against KP of step PC (once; never run)",
+      "title": "gxsubmit on the plain pacing: KPS in gor_01 and battle, read against K of step PC (once; never run)",
       "type": "baseline",
       "scenes": "gor_01,battle",
       "configs": [

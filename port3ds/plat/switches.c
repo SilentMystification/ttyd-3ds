@@ -137,6 +137,18 @@ int plat_switch_int(const char* key, int fallback) {
     return end == v ? fallback : (int)r;
 }
 
+void plat_switch_override(const char* key, const char* value) {
+    char pre[64];
+    int n = snprintf(pre, sizeof(pre), "%s=%s ", key, value);
+    size_t len = strlen(s_text);
+    if (n <= 0 || (size_t)n >= sizeof(pre) || len + (size_t)n >= sizeof(s_text)) {
+        return;
+    }
+    memmove(s_text + n, s_text, len + 1);
+    memcpy(s_text, pre, (size_t)n);
+    memset(s_cache, 0, sizeof(s_cache));
+}
+
 /* The stored setting (Options, Debug page): what a launch without a debug=/retail= switch does. */
 static int setting_debug(void) {
     if (PLAT_RETAIL_BUILD) {

@@ -47,6 +47,17 @@ static s32 hitfastMode(void) {
     return s_hitfast;
 }
 
+#ifdef TARGET_PORT
+/* devupdate `set hitfast=0/1` (port3ds/game/test_live.c), at a frame boundary on the game thread. The entry walk tests
+   `boxes != NULL`, so a live 1 gives the sphere reject at once and the triangle boxes for maps loaded afterwards (boxes
+   are built in hitCalcVtxPosition, freed in hitReInit). */
+void hitfastSetLive(s32 m);
+void hitfastSetLive(s32 m) {
+    s_hitfast = m != 0;
+    PLOG_I("hitfast=%d (live)", (int)s_hitfast);
+}
+#endif
+
 #define HF_E 0.05f /* slack on every box test: float error of the exact tests is below 1e-3, see hf_miss_* */
 
 /* The box of one triangle (world space): centre and half extent of its three vertices (half extent grown by HF_E),

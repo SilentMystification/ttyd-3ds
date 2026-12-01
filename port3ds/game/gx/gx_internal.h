@@ -228,6 +228,7 @@ extern GxState gx_split_w;
  * an inline decode). gx_split_thr: gxsplit=1 runs (the decode thread exists). */
 extern __thread int gx_split_dec;
 extern int gx_split_thr;
+int gx_split_live_pub(int pb); /* the live change of gxsplitpub; 0 if the decode thread is not running */
 /* gxsplit: the pipe context of the event being decoded (gx_pipe_in_list / gx_pipe_cur_list answer these on the words
  * side) */
 extern int gx_split_w_inlist;

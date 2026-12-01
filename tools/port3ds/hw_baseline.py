@@ -254,6 +254,75 @@ def mean(rows, key):
     return sum(r[key] for r in rows) / len(rows)
 
 
+# ---- one boot, many measurements: the scene list (scenes=) and live changes (devupdate set) ----
+# port3ds/game/test_scenes.c logs "scene K/N: <scene> at game frame F" (the warp started) and "scene K/N: up at game frame F"
+# (the scene is running); port3ds/game/test_live.c logs "live: <key>=<value> at game frame F" (the change took effect at the
+# frame boundary F). A window line belongs to the segment whose mark line came last before it in the log, and counts when it
+# starts at least `settle` frames after that mark's frame (the rule of parse()'s after_warp), so a window that straddles a
+# mark is never counted for either side.
+SCENE_WARP = re.compile(r"scene (\d+)/(\d+): (?!up at)(\S+) at game frame (\d+)")
+SCENE_UP = re.compile(r"scene (\d+)/(\d+): up at game frame (\d+)")
+LIVE_SET = re.compile(r"live: ([A-Za-z0-9_]+)=(\S+) at game frame (\d+)")
+
+
+def parse_segments(text, run_id, kind, settle=60, settle_first=None):
+    """Split one run's window lines by the scene or live log lines. kind "scenes": a segment starts at each "scene K/N: up"
+    line; "live": the first segment starts at the scene's "up" line, each later one at a "live:" line (the phases A, B,
+    A, B ...). settle_first replaces settle for the first segment of a live run. Only lines after this run's boot line
+    count. Returns [{"label", "key", "value", "scene", "mark", "rows"}] in log order (rows as parse() makes them)."""
+    lines = text.splitlines()
+    start = None
+    for i, ln in enumerate(lines):
+        if f"hwb={run_id}" in ln and "switches" in ln:
+            start = i
+    if start is None:
+        return []
+    segs, cur, name = [], None, {}
+    for ln in lines[start:]:
+        wm = SCENE_WARP.search(ln)
+        if wm:
+            name[int(wm.group(1))] = wm.group(3)
+            continue
+        um = SCENE_UP.search(ln)
+        lm = LIVE_SET.search(ln) if kind == "live" else None
+        if um and (kind == "scenes" or not segs):
+            k = int(um.group(1))
+            first_live = kind == "live" and settle_first is not None
+            cur = {"label": f"{k}/{um.group(2)} {name.get(k, '?')}" if kind == "scenes" else "start", "key": None,
+                   "value": None, "scene": name.get(k), "mark": int(um.group(3)), "lines": [],
+                   "settle": settle_first if first_live else settle}
+            segs.append(cur)
+        elif lm:
+            cur = {"label": f"{lm.group(1)}={lm.group(2)}", "key": lm.group(1), "value": lm.group(2), "scene": None,
+                   "mark": int(lm.group(3)), "lines": [], "settle": settle}
+            segs.append(cur)
+        elif cur is not None:
+            cur["lines"].append(ln)
+    out = []
+    for sg in segs:
+        first = sg["mark"] + sg["settle"] + WINDOW
+        rows = parse(f"switches hwb={run_id}\n" + "\n".join(sg["lines"]), run_id, first, 1 << 30)
+        out.append({**{k: sg[k] for k in ("label", "key", "value", "scene", "mark")}, "rows": rows})
+    return out
+
+
+def parse_scenes(text, run_id, settle=60):
+    """The windows of each scene of a `scenes=` run."""
+    return parse_segments(text, run_id, "scenes", settle)
+
+
+def parse_live(text, run_id, settle=0, settle_first=120):
+    """The windows of each phase of a live A/B run: the boot's value, then one segment per `live:` line."""
+    return parse_segments(text, run_id, "live", settle, settle_first)
+
+
+def seg_mean(rows):
+    """frame / busy / render ms means of one segment's rows ({} when none)."""
+    if not rows:
+        return {}
+    return {k: mean(rows, k) for k in ("frame", "busy", "render")}
+
+
 def run_one(args, scene, cfg, last_frame, first):
     run_id = f"{int(time.time()) % 100000000:x}"
     sw, restart, attach = commands(args, scene, cfg, run_id, last_frame)

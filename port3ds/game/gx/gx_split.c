@@ -300,6 +300,17 @@ static PlatEvent* s_ev_work;    /* game -> decode thread: events published */
 static PlatEvent* s_ev_done;    /* decode thread -> game: s_want_pos reached */
 static u32 s_spin = 4096;       /* polls before a wait sleeps (switch gxsplitspin) */
 static u32 s_pub = 1;           /* events between read-index stores (switch gxsplitpub, TEMPORARY) */
+
+/* Live change of gxsplitpub (port3ds/game/test_live.c, game thread): the decode thread reads s_pub once per event, a plain
+ * 32-bit word. Returns 0 when the decode thread is not running (gxsplit=1). */
+int gx_split_live_pub(int pb) {
+    if (!gx_split_thr) {
+        return 0;
+    }
+    __atomic_store_n(&s_pub, pb <= 1 ? 1u : (u32)pb, __ATOMIC_RELAXED);
+    PLOG_I("gxsplitpub=%d (live)", pb);
+    return 1;
+}
 static inline u32 load_sc(const u32* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 static inline void store_sc(u32* p, u32 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
 static inline int load_sci(const int* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }

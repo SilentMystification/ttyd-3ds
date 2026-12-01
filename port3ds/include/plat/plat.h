@@ -69,6 +69,26 @@ void plat_mathcount_frame(const char* map);
 int plat_switch_has(const char* word);
 int plat_switch_value(const char* key, char* out, size_t n);
 int plat_switch_int(const char* key, int fallback);
+/* Makes later lookups of `key` read `value` (the text "key=value " goes in front of the switch text; the first match wins).
+ * Game thread only; for the live changes below, after the owner of the cached value has been told. */
+void plat_switch_override(const char* key, const char* value);
+
+/* ---- Live switch changes (plat/devupdate.c; docs/PORT_3DS_TESTING.md "Live changes") ----
+ * The PC tool's `devupdate.py set key=value` reaches the game here, while it runs. The update server thread asks
+ * `allow` (any thread: a pure lookup in the game's allow-list; returns 1, or 0 with a reason in why) and queues the
+ * change; plat_live_poll(), called once per game frame on the game thread, hands the queued changes to `apply` at
+ * that frame boundary. A refused key logs "live: <key> not live-safe". The platform layer knows no keys. Debug mode
+ * only (the update server does not run otherwise): the per-frame cost when nothing is queued is one load. */
+typedef int (*PlatLiveAllow)(const char* key, const char* value, char* why, size_t why_n);
+typedef void (*PlatLiveApply)(const char* key, const char* value);
+void plat_live_register(PlatLiveAllow allow, PlatLiveApply apply);
+extern volatile int plat_live_queued;
+void plat_live_run(void);
+static inline void plat_live_poll(void) {
+    if (__builtin_expect(plat_live_queued, 0)) {
+        plat_live_run();
+    }
+}
 
 /* ---- Time (plat/boot.c) ---- */
 #define PLAT_TICKS_PER_SEC 268111856u /* ARM11 system tick */

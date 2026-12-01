@@ -207,6 +207,18 @@ static void entry_snap(int kind, Entry* e) {
     }
 }
 
+/* Live change (port3ds/game/test_live.c, game thread, frame boundary): mode 0 or 1. The memo table is emptied, so no
+ * entry written before the change is used after it. */
+void gx_memo_live_set(int mode) {
+    if (s_mode < 0) {
+        memo_init();
+    }
+    s_mode = mode != 0;
+    memset(s_used, 0, sizeof(s_used));
+    memset(s_next, 0, sizeof(s_next));
+    PLOG_I("npcmemo=%d (live)", s_mode);
+}
+
 /* Nothing records and no primitive is open: a setter applies to `gx` at once. gxown's bit only adds its hook. */
 static inline int quiet(void) { return (gx_set_mode.w & ~(uintptr_t)GX_SET_MODE_OWN) == 0; }
 

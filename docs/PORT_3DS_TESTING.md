@@ -338,6 +338,32 @@ python3 tools/port3ds/run_azahar.py --build build/3ds/game-dev/ttyd.3dsx --log 3
 The `gxthread   fog:` line (Debug mode, `gxthreadstats=N fogcount=1`) gives per frame the draws with a valid GX fog:
 how many used the ramp stage and how many fell back to the PICA fog (3 texture units, no free TEV stage, `gxfogramp=0`).
 
+### Scene list and live changes (one boot, many measurements)
+
+A console run costs about 40 s, most of it the boot (relaunch, logos, the direct-boot warp). Two tools remove the boot from the loop.
+
+**Scene list.** Switch `scenes=<scene>;<scene>;...` with `scenedwell=F` (game frames per scene after it is up; default 300, least 60). A scene is `<map>[,<bero>]`, `battle` (setup 1 on `gon_02`, as the hw_baseline scene `battle`) or `battle:<map>:<setup>`. The first scene is the switch warp (it replaces `map=`; `story=` and `party=` apply as for `map=`). After the dwell the game warps to the next scene with the same call as the debug menu (`seqSetSeq(SEQ_MAP_CHANGE)`); a battle is ended first with `BATTLE_SEQ_END`, as the map sweep does. Add `btlauto=perfect` when a scene is a battle (the session tool does). The log has `scene K/N: <scene> at game frame F` (warp started), `scene K/N: up at game frame F` (the map is in SEQ_GAME, or the battle is set up; the dwell counts from here) and `scenes: done at game frame F`. A scene that is not up after 900 frames logs a warning and the list goes on. `port3ds/game/test_scenes.c`; the code has a hook comment where the `seed=` re-seed of branch `rngseed` goes (the same call as at the first warp). Not tested: the same map twice in a row (the "up" test would pass at once).
+
+**Live changes.** `devupdate.py set key=value [key=value ...]` (ctr-devkit protocol command 8) changes a switch while the game runs. The update server thread asks the game's allow-list (`port3ds/game/test_live.c`) and queues the change; the game applies it at its next frame boundary and logs `live: <key>=<value> at game frame F`. A key that is not on the list is refused with `live: <key> not live-safe` in the log and `error 30 ...` on the PC; so is a value out of range or a missing precondition. Debug mode off: no update server, so nothing can be set. Cost when unused: one load per frame.
+
+| Key | Values | Why it is live-safe | Precondition |
+|---|---|---|---|
+| `hitfast` | 0, 1 | collision rays test the box pointer per entry (`entry->boxes != NULL`); boxes of the loaded map stay as they are, so a live 1 gives the sphere reject at once and the triangle boxes for maps loaded after the change | none |
+| `npcmemo` | 0, 1 | the setter memo is tested per call; its table is emptied at every change, so no entry from before is used; `=2` (verify) is not live | none |
+| `nmapfast` | 0, 1 | the kept uniform block is a full copy of the published one in both modes and the delta upload falls back to the full one when the id chain does not match; per draw test | `nmap=1` running, no `gxsplit=1` (the words side would read it on another thread) |
+| `gxsplitpub` | 0..4096 | one 32-bit word read by the decode thread once per event | `gxsplit=1` running |
+
+Refused on purpose (read once at boot, they pick memory, threads or a code path): `gxsplit`, `gxone`, `gxchunk`, `nmap`, `nmapcov` (decides which meshes are native parts when a map is built), `resmode`, `efbpack`, `vramtable`, `gxckheld` (chunk state carried between frames), `texfast` (a fast-lookup cache that is not rebuilt), `gxsubmit`. To add a switch: write its setter beside its cached value, add a row to `k_live` in `test_live.c`, and add it here.
+
+**session.py step types.** Both run over the game's own dev server (restart, log, set) and need no supervisor; with `--no-supervisor` nothing changes.
+
+```json
+{"id": "SC1", "type": "scenes", "scenes": "gor_01;pik_00;battle", "config": "D", "dwell": 300, "settle": 60, "min_windows": 2}
+{"id": "LV1", "type": "liveab", "scene": "gor_01", "config": "B", "key": "npcmemo", "a": 0, "b": 1, "windows": 3, "cycles": 2}
+```
+
+`scenes`: one launch; `hw_baseline.parse_scenes` splits the 60-frame `gxthread` windows per scene (a window counts when it starts `settle` frames after the "up" line); the step records `scenes.json` and `scenes.md` beside the log and passes when every scene has `min_windows` windows. `liveab`: one launch in the scene with `key=A`; every `windows` windows the tool sends `set key=B`, then `set key=A`, ... (`2 * cycles` phases); `hw_baseline.parse_live` splits the windows per phase by the `live:` lines (the first window after a change is cut, because it started before the change; the first phase skips `settle`, default 120 frames, after the scene is up); `liveab.md` has a row per phase and the mean of the A phases against the B phases. Boot to boot noise (a different warp frame, a different heap) is gone because both values run in the same process. Both step types are for measuring a change that can be switched live; a switch that cannot (see the refused list) still needs one launch per value. A live A/B is not a replacement for the boot run of the final decision on a switch whose effect depends on loads (`hitfast` boxes).
+
 ### Crashes, svcBreak and hangs
 
 Exceptions, `plat_fatal`, the watchdog (`wdog=N`, default 10 s without a frame) and every `svcBreak` (the game links with `--wrap=svcBreak`, so libctru and citro3d panics count) go through one report path in `port3ds/plat/crash.c`.

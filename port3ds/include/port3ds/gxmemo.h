@@ -41,6 +41,7 @@ enum { GXMEMO_OFF = 0, GXMEMO_SKIP = 1, GXMEMO_RUN = 2 };
 #define GXMEMO_KEY_MAX 64
 
 int gx_memo_enter(int kind, const uint32_t* key, uint32_t n);
+void gx_memo_live_set(int mode); /* the live change of the switch (0 or 1), game thread */
 void gx_memo_leave(int kind, const uint32_t* key, uint32_t n);
 
 #ifdef __cplusplus

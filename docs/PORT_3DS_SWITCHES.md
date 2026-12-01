@@ -300,6 +300,7 @@ objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained
 |---|---|---|
 | `map`, `story`, `party`, `warpingame`, `storyjump` | vi.c:234, 219, 219, 258, 177; test_mode.c:369 | warp and story set-up |
 | `fastboot` | vi.c:200 | mash through title cards |
+| `scenes`, `scenedwell` | test_scenes.c (`scenes_read`); vi.c `warp_switch` takes the first scene | KEEP (T, added 2026-12-01, branch `liveab`). `scenes=<scene>;<scene>;...` (a scene is `<map>[,<bero>]`, `battle` or `battle:<map>:<setup>`), `scenedwell=F` frames per scene after it is up (default 300, least 60): one boot walks the list, logs `scene K/N: <scene> at game frame F`, `scene K/N: up at game frame F` and `scenes: done at game frame F`. Default off: one load and a branch per frame |
 | `sweep` | vi.c:285 | map sweep (`map_sweep.py`) |
 | `bench` | vi.c:614 | `bench F-T` timing line (works with Debug mode off through retailkeep) |
 | `dvdsettle` | - | (A, above) |

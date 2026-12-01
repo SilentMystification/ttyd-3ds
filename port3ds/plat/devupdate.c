@@ -38,6 +38,7 @@
 #include "plat/audio.h"
 #include "plat/gpu.h"
 #include "plat/options.h"
+#include "options_internal.h"
 #include "plat_internal.h"
 #include "port3ds_build.h"
 
@@ -184,12 +185,14 @@ static void updater_redraw(void) {
     if (req_key != s_footer_req || s_footer[0] == '\0') {
         char addr[24];
         plat_devupdate_address(addr, sizeof(addr)); /* a soc call: once per request, not per redraw */
-        snprintf(s_footer, sizeof(s_footer), "dev server %s", addr[0] ? addr : "(no network address)");
+        snprintf(s_footer, sizeof(s_footer), "%s", addr[0] ? addr : "(no network address)");
         s_footer_req = req_key;
     }
     static char lines[30 * 41];
     static uint8_t kinds[30];
-    DevUpdateFormatInfo info = {"TTYD 3DS updater", s_build_line, s_footer};
+    char foot[48];
+    plat_footer_text(foot, (int)sizeof(foot), s_footer); /* the server address and the uptime at the bottom right */
+    DevUpdateFormatInfo info = {"TTYD 3DS updater", s_build_line, foot};
     devupdate_format(p, &info, lines, kinds, 40, 30);
     plat_updater_lines(lines, kinds, 30, recovery);
 }

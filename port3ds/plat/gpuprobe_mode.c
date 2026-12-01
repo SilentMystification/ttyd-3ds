@@ -548,12 +548,24 @@ static void cost_log(int level, const char* text, void* user) {
 
 static int cost_uloc(const char* name) { return shaderInstanceGetUniformLocation(cs.prog.vertexShader, name); }
 
-static void cost_texture_fill(C3D_Tex* t) {
-    u32* p = t->data;
-    for (u32 k = 0; k < t->size / 4; k++) {
+/* Fills one texture. The CPU never writes VRAM: a VRAM texture is filled in a linear staging buffer and copied
+ * in by citro3d (flush + GPU copy). A linear texture is filled in place. */
+static void cost_texture_fill(C3D_Tex* t, int in_vram) {
+    u32 size = t->size;
+    u32* p = in_vram ? linearAlloc(size) : (u32*)t->data;
+    if (p == NULL) {
+        PLOG_W("gpuprobe cost: no linear memory to stage the VRAM texture");
+        return;
+    }
+    for (u32 k = 0; k < size / 4; k++) {
         p[k] = 0x80402010u * (k | 1u);
     }
-    C3D_TexFlush(t);
+    if (in_vram) {
+        C3D_TexUpload(t, p);
+        linearFree(p);
+    } else {
+        C3D_TexFlush(t);
+    }
     C3D_TexSetFilter(t, GPU_LINEAR, GPU_LINEAR);
     C3D_TexSetWrap(t, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 }
@@ -654,6 +666,8 @@ static void cost_run(void) {
         }
         /* pass 1: the modes with no texture bound */
         cost_quad_pass(COST_FLAT, COST_DEPTH);
+        /* the vertex cases before the textured ones: a failure in the textured cases keeps these rows */
+        cost_vertex_cases();
         /* pass 2: the two texture sources (a texture is bound only from here on) */
         if (!cs.hung) {
             cs.have_tex_vram = C3D_TexInitVRAM(&cs.tex_vram, COST_TEX_W, COST_TEX_H, GPU_RGBA8);
@@ -661,13 +675,13 @@ static void cost_run(void) {
             if (!cs.have_tex_vram) {
                 PLOG_W("gpuprobe cost: no VRAM for the %dx%d texture: texvram cases skipped", COST_TEX_W, COST_TEX_H);
             } else {
-                cost_texture_fill(&cs.tex_vram);
+                cost_texture_fill(&cs.tex_vram, 1);
             }
             if (!cs.have_tex_lin) {
                 PLOG_W("gpuprobe cost: no memory for the %dx%d linear texture: texlin cases skipped", COST_TEX_W,
                        COST_TEX_H);
             } else {
-                cost_texture_fill(&cs.tex_lin);
+                cost_texture_fill(&cs.tex_lin, 0);
             }
             cost_quad_pass(COST_TEX_VRAM, COST_TEX_LIN);
             if (!cs.hung) {
@@ -679,7 +693,6 @@ static void cost_run(void) {
                 }
             }
         }
-        cost_vertex_cases();
     }
     if (!cs.hung) { /* a hung GPU may still read these: they stay allocated then, the process ends soon */
         if (cs.quads != NULL) {

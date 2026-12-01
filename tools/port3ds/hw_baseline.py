@@ -20,7 +20,7 @@ devupdate switch (docs/PORT_3DS_60FPS.md Step 2 has the exact order). For each s
      busy ms, render ms (render minus its vblank wait) per window, then the mean of the windows.
 
 Windows end at frames 61, 121, ... (every 60). A scene with a `map=` switch warps at a game frame that is NOT
-fixed: about 595 in Azahar, 770-802 on the console (builds #745, #790). The windows that count are therefore
+fixed: about 140-250 in Azahar since the direct boot (595 before it), 770-802 on the console before it (builds #745, #790). The windows that count are therefore
 the first three that START at least --after-warp frames (default 180) after the frame in the log line
 `warp: <map> (switch) at game frame N`. (Until 2026-11-30 the windows were the fixed frames 781/841/901: on
 the console those were the boot screens before the warp, about 31 draws a frame, and every console number
@@ -105,6 +105,13 @@ CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=6
 # console_session/next.json); SP moves the GX words side to the gxback thread on core 2 (the split line: core-2 ms)
 CONFIGS["B"] = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
 CONFIGS["SP"] = CONFIGS["B"] + " gxsplit=1"
+# efbnative A/B (docs/PORT_3DS_SWITCHES.md, switch efbnative): the EFB rendered at 304x240 (EN1) or 608x240 (EN2) instead
+# of 608x480; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit; docs/PORT_3DS_60FPS_PATH.md, "B")
+CONFIGS["EN1"] = "efbnative=1"
+CONFIGS["EN2"] = "efbnative=2"
+_B = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
+CONFIGS["BEN1"] = _B + " efbnative=1"
+CONFIGS["BEN2"] = _B + " efbnative=2"
 HAZARD = {name for name, sw in CONFIGS.items() if "gxthread=2" in sw.split()}
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 # The old C3-based names. They now mean the D-based configs; the old meaning (on C3) hangs the console.

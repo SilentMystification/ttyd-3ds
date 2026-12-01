@@ -93,7 +93,10 @@ def is_hazard_switches(text):
 
 def baseline_runs(step, doc, settle, windows):
     """A baseline step -> its run steps (one per scene and config; "D#2" is a repeat of D). Step fields "settle" and
-    "windows" override the command line's; "extra" adds switch words to every run."""
+    "windows" override the command line's; "extra" adds switch words to every run. A scene with a map= switch is
+    measured relative to the warp when the step or the manifest has "after_warp": N (frames between the log's
+    `warp: ... at game frame W` and the first counted window's start); the run ends N/60 + 1 + windows window lines
+    after the warp line, whatever W is. Without "after_warp": the absolute frames from settle."""
     settle, windows = step.get("settle", settle), step.get("windows", windows)
     scenes = expand(step["scenes"], doc["vars"]).split(",")
     first = hw_baseline.aligned_settle(settle, hw_baseline.WINDOW)
@@ -106,6 +109,10 @@ def baseline_runs(step, doc, settle, windows):
         for raw in step["configs"]:
             cfg, _, rep = raw.partition("#")
             cfg = by_lower.get(cfg.lower(), cfg)
+            after = step.get("after_warp", doc.get("after_warp"))
+            rel = after is not None and "map=" in scene_sw[scene]
+            until = (rf"warp: \S+ [^\n]*at game frame \d+(?:[\s\S]*?gxthread \d frame \d+:)"
+                     rf"{{{-(-after // hw_baseline.WINDOW) + 1 + windows}}}") if rel else rf"gxthread \d frame {last}:"
             sw = " ".join(w for w in (scene_sw[scene], cfg_switches(cfg, doc),
                                       expand(step.get("extra", ""), doc["vars"]),
                                       f"gxthreadstats={hw_baseline.WINDOW}", "fastboot", "livelog") if w)
@@ -113,9 +120,9 @@ def baseline_runs(step, doc, settle, windows):
             out.append({**{k: v for k, v in step.items() if k not in ("type", "scenes", "configs", "extra", "settle",
                                                                         "windows")},
                         "id": sid, "type": "run", "kind": "baseline", "switches": sw,
-                        "until": rf"gxthread \d frame {last}:", "timeout_s": step.get("timeout_s", 300),
+                        "until": until, "timeout_s": step.get("timeout_s", 300),
                         "meta": {"group": step["id"], "scene": scene, "config": cfg, "repeat": int(rep or 1),
-                                 "first": first, "windows": windows}})
+                                 "first": first, "windows": windows, **({"after_warp": after} if rel else {})}})
     return out
 
 
@@ -338,13 +345,35 @@ class Session:
                 got.append(remote)
         rc, out = self.devupdate(["files", "ls", "@/gpuhang"], timeout=150)
         if rc == 0:
+            # only dumps not seen before (by name and size): old dumps stay on the SD card and are megabytes each
+            seen = getattr(self, "_hang_seen", None)
+            first = seen is None
+            if first:
+                seen = self._hang_seen = set()
             for line in out.splitlines():
                 p = line.split(None, 2)
                 if len(p) == 3 and p[0] == "-":
+                    key = (p[2], p[1])
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    if first and getattr(self, "_hang_baseline", False):
+                        continue
                     rc, _ = self.devupdate(["files", "get", f"@/gpuhang/{p[2]}", "-o", str(edir / "gpuhang" / p[2])], timeout=150)
                     if rc == 0:
                         got.append(f"gpuhang/{p[2]}")
         return got
+
+    def hang_baseline(self):
+        """Remember the dumps already on the card at the session start, so runs fetch only new ones."""
+        self._hang_seen = set()
+        rc, out = self.devupdate(["files", "ls", "@/gpuhang"], timeout=150)
+        if rc == 0:
+            for line in out.splitlines():
+                p = line.split(None, 2)
+                if len(p) == 3 and p[0] == "-":
+                    self._hang_seen.add((p[2], p[1]))
+        return len(self._hang_seen)
 
     def run_direct(self, s, attempt, extra_switches=""):
         """One attempt without the supervisor: `push` (H0-like steps with a CIA) or `restart <switches>`, then the
@@ -373,6 +402,10 @@ class Session:
             if rc != 0:
                 self.log(f"  push failed rc {rc}: {' '.join(out.split())[-160:]}")
                 return result("push failed", f"rc {rc}")
+            if "already installed" in out:
+                # same build already on the console: devupdate skipped the install and relaunched with the new
+                # switches, which is what this step wants (PASS)
+                self.log("  already installed: install skipped, relaunched with the switches")
         else:
             end = self.now() + self.restart_wait
             while True:
@@ -452,7 +485,15 @@ class Session:
         if rc != 2:
             got = self.collect_direct(e, edir, s)
             if (edir / "crash.txt").exists():
-                crash = (edir / "crash.txt").read_text(errors="replace")
+                full = (edir / "crash.txt").read_text(errors="replace")
+                # crash.txt on the console is an append-only history (it cannot be deleted over devupdate):
+                # only the part added since the last fetch belongs to this attempt.
+                prev = getattr(self, "_crash_prev", None)
+                if prev is None:
+                    crash = full  # no baseline: the session start fetch failed
+                else:
+                    crash = full[len(prev):] if full.startswith(prev) else full
+                self._crash_prev = full
             self.log(f"  collected {len(got)} files: {' '.join(got) or 'none'}")
         if text:
             (adir / "latest.log").write_text(text)
@@ -511,7 +552,7 @@ class Session:
                 return False, f"expected line missing: {rx}"
         if s.get("kind") == "baseline":
             m = s["meta"]
-            rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"])
+            rows = hw_baseline.parse(text, r["tag"], m["first"], m["windows"], m.get("after_warp"))
             if len(rows) < m["windows"]:
                 return False, f"only {len(rows)} of {m['windows']} windows"
         return True, ""
@@ -723,6 +764,13 @@ class Session:
             if not self.wait_reach(0):
                 self.log("STOP: neither the dev server nor FTP answers: start TTYD (or ftpd) on the console, or check the address")
                 return 2
+            # baseline of the console's append-only crash.txt: only entries added after this are judged
+            try:
+                self._crash_prev = du.files_get(self.namespace(), "@/crash.txt").decode(errors="replace")
+            except (RuntimeError, OSError):
+                self._crash_prev = ""
+            self.log(f"crash.txt baseline: {len(self._crash_prev)} bytes of earlier history ignored")
+            self.log(f"gpuhang baseline: {self.hang_baseline()} dumps already on the card are not fetched again")
         elif not self.sv_alive():
             self.log("STOP: the supervisor does not answer (one-time setup not done, or the address is wrong)")
             return 2

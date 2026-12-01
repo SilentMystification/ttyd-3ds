@@ -31,3 +31,7 @@ typedef struct LogoWork {
 void seq_logoInit(SequenceWork* work);
 void seq_logoMain(SequenceWork* work);
 void seq_logoExit(SequenceWork* work);
+
+#ifdef TARGET_PORT
+BOOL port_logoSkip(SequenceWork* work);
+#endif

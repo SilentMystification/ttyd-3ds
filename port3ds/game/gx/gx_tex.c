@@ -199,6 +199,12 @@ static unsigned s_st_tot_hashes, s_st_tot_bytes, s_st_tot_lookups, s_st_tot_mism
 static u32 s_dbg_tlut_hash[CACHE_SIZE];
 static int s_compact;
 static int s_tex16;
+static int s_etc1;   /* texetc1 (switch, default 0) */
+static int s_texmip; /* texmip (switch, default 0) */
+static int s_texbw;  /* texbw (Debug switch, counters in plat/vramtex.c) */
+static int etc1_size_ok(u32 w, u32 h);
+static void etc_log(void);
+static void etc1_tile_level(const u8* px, u32 w, u32 h, u32 pw, u32 ph, u32 fmt, u8* out);
 static unsigned s_ex_n[2], s_ex_old[2], s_ex_new[2], s_ex_all; /* tex16 counters: [0] opaque 565 -> RGB8/RGBA4, [1] 5551 -> RGBA8/RGBA4; atomic */
 static unsigned s_cv_n[16], s_cv_bad[16], s_cv_texels[16], s_cv_old_bad[16], s_cv_saved;
 
@@ -296,6 +302,9 @@ static void stat_frame_end(void) {
         PLOG_I("texexact: %u uploads of colour textures (opaque or cut-out), changed: opaque RGB565->RGB8/RGBA4 %u textures %u->%u KB, "
                "cut-out RGBA5551->RGBA8/RGBA4 %u textures %u->%u KB (level 0, power-of-two size)",
                s_ex_all, s_ex_n[0], s_ex_old[0] >> 10, s_ex_new[0] >> 10, s_ex_n[1], s_ex_old[1] >> 10, s_ex_new[1] >> 10);
+    }
+    if (s_etc1 && (s_stats_every || s_texbw) && s_st_tot_frames % 120 == 119) {
+        etc_log();
     }
     if (s_compact == 2 && s_st_tot_frames % 120 == 119) {
         PLOG_I("texcompact: verify (new fmt: textures/texels/mismatched texels) L4 %u/%u/%u LA4 %u/%u/%u L8 %u/%u/%u RGBA4 %u/%u/%u; "
@@ -668,8 +677,10 @@ static u32 fmt_bits(u32 fmt) {
     switch (fmt) {
     case PLAT_TEXFMT_RGBA8: return 32;
     case PLAT_TEXFMT_RGB8: return 24;
-    case PLAT_TEXFMT_L4: return 4;
+    case PLAT_TEXFMT_L4:
+    case PLAT_TEXFMT_ETC1: return 4;
     case PLAT_TEXFMT_L8:
+    case PLAT_TEXFMT_ETC1A4:
     case PLAT_TEXFMT_LA4: return 8;
     default: return 16;
     }
@@ -714,6 +725,9 @@ static u32 pick_format_ex(const u8* px, u32 w, u32 h, int compact, int mips, int
             return PLAT_TEXFMT_L8;
         }
     }
+    if (s_etc1 && !gray && mips == 0 && (opaque || binary) && etc1_size_ok(w, h)) {
+        return opaque ? PLAT_TEXFMT_ETC1 : PLAT_TEXFMT_ETC1A4;
+    }
     u32 f = gray ? PLAT_TEXFMT_LA8 : opaque ? PLAT_TEXFMT_RGB565 : binary ? PLAT_TEXFMT_RGBA5551 : PLAT_TEXFMT_RGBA8;
     if (!s_tex16 && !gray && (f == PLAT_TEXFMT_RGB565 || f == PLAT_TEXFMT_RGBA5551)) {
         int fits = f == PLAT_TEXFMT_RGB565 ? fit565 : fit5551;
@@ -738,8 +752,290 @@ static u32 pick_format_ex(const u8* px, u32 w, u32 h, int compact, int mips, int
 }
 static u32 pick_format(const u8* px, u32 w, u32 h) { return pick_format_ex(px, w, h, s_compact, 0, NULL); }
 
+static u32 level_bytes(u32 fmt, u32 pw, u32 ph);
+
+/* ---- texetc1 (switch, default 0): ETC1 / ETC1A4 for large colour textures (lossy, near-identical) ----
+ * An opaque texture of at least 64x64 texels (power-of-two size, at most 512x512) that is not grey is stored as ETC1
+ * (4 bits a texel); one with only 0 / 255 alpha as ETC1A4 (8 bits: a 4-bit alpha block, then the ETC1 block). Textures
+ * with a mip chain (texfilter=mip, texmip) and partial alpha keep their formats. The encoder is the port's own, in
+ * the texture's decode thread (the texasync worker, else the bind): per 4x4 block both flips, the half colours from
+ * the mean (differential mode when the 5-bit bases are within -4..3, else individual 4-bit), the modifier table and
+ * pixel indices by the best match of the intensity (the mean of the three channel differences), so a block costs
+ * about 1 K simple operations. No search: the loss is small on smooth photos and visible at hard colour edges.
+ * Encoded data is cached by a hash of the decoded RGBA (up to ETC_CACHE_KB), so a texture the cache evicted and the
+ * game loads again costs a copy. Game state is not touched (this is only the picture the GPU samples).
+ * PICA layout: 8x8 tiles in rows; a tile holds four 4x4 blocks (0 1 / 2 3); a block is a little-endian 64-bit word of
+ * the standard (big-endian) ETC1 block, pixels numbered x * 4 + y; ETC1A4 puts a 64-bit alpha word (4 bits a pixel,
+ * same numbering) before it. The memory rows run bottom-up as for every other format (see tile_level). */
+#define ETC_CACHE_KB 2048
+#define ETC_CACHE_N 48
+static const u8 k_etc_mod[8][2] = {{2, 8}, {5, 17}, {9, 29}, {13, 42}, {18, 60}, {24, 80}, {33, 106}, {47, 183}};
+static struct {
+    unsigned made, hit, bytes_made, bytes_saved, ticks_us;
+} s_etc_st;
+typedef struct {
+    u32 k1, k2, bytes, age;
+    u16 pw, ph;
+    u8 fmt;
+    u8* data;
+} EtcEntry;
+static EtcEntry s_etc_cache[ETC_CACHE_N];
+static u32 s_etc_cache_bytes, s_etc_age;
+static volatile int s_etc_lock;
+static u32 hash_span(u32 h, const u8* p, u32 n);
+
+static void etc_lock(void) {
+    while (__atomic_exchange_n(&s_etc_lock, 1, __ATOMIC_ACQUIRE)) {
+    }
+}
+static void etc_unlock(void) { __atomic_store_n(&s_etc_lock, 0, __ATOMIC_RELEASE); }
+
+static int etc1_size_ok(u32 w, u32 h) {
+    u32 pw = pow2(w), ph = pow2(h);
+    return pw >= 64 && ph >= 64 && pw <= 512 && ph <= 512;
+}
+
+static inline int etc_clamp(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+/* One 4x4 block. p: 16 RGBA pixels, index y * 4 + x. Returns the standard big-endian ETC1 word and the alpha word. */
+static u64 etc1_block(const u8* p, u64* alpha_out) {
+    int wgt[16];
+    u64 alpha = 0;
+    int nopaque = 0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            int a = p[(y * 4 + x) * 4 + 3] >= 128;
+            wgt[y * 4 + x] = a;
+            nopaque += a;
+            alpha |= (u64)(a ? 15 : 0) << (4 * (x * 4 + y));
+        }
+    }
+    *alpha_out = alpha;
+    if (nopaque == 0) {
+        for (int i = 0; i < 16; i++) {
+            wgt[i] = 1; /* nothing shows: any colour; use the texels (a smooth block) */
+        }
+    }
+    u64 best = 0;
+    int best_err = 0x7FFFFFFF;
+    for (int flip = 0; flip < 2; flip++) {
+        int sum[2][3] = {{0}}, cnt[2] = {0}, hs[16];
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                int i = y * 4 + x, h = flip ? y >= 2 : x >= 2;
+                hs[i] = h;
+                if (wgt[i]) {
+                    cnt[h]++;
+                    for (int c = 0; c < 3; c++) {
+                        sum[h][c] += p[i * 4 + c];
+                    }
+                }
+            }
+        }
+        int mean[2][3], q5[2][3], q4[2][3];
+        for (int h = 0; h < 2; h++) {
+            for (int c = 0; c < 3; c++) {
+                if (cnt[h] == 0) { /* this half is all transparent: the other half's colour */
+                    mean[h][c] = sum[1 - h][c] / (cnt[1 - h] ? cnt[1 - h] : 1);
+                } else {
+                    mean[h][c] = (sum[h][c] + cnt[h] / 2) / cnt[h];
+                }
+                q5[h][c] = (mean[h][c] * 31 + 127) / 255;
+                q4[h][c] = (mean[h][c] * 15 + 127) / 255;
+            }
+        }
+        int diff = 1;
+        for (int c = 0; c < 3; c++) {
+            int d = q5[1][c] - q5[0][c];
+            diff &= d >= -4 && d <= 3;
+        }
+        int base[2][3];
+        for (int h = 0; h < 2; h++) {
+            for (int c = 0; c < 3; c++) {
+                base[h][c] = diff ? (q5[h][c] << 3 | q5[h][c] >> 2) : q4[h][c] * 17;
+            }
+        }
+        int tbl[2], err = 0;
+        u32 pidx[16];
+        for (int h = 0; h < 2; h++) {
+            int d[16], n = 0, ids[16];
+            for (int i = 0; i < 16; i++) {
+                if (hs[i] == h && wgt[i]) {
+                    d[n] = ((int)p[i * 4] - base[h][0] + (int)p[i * 4 + 1] - base[h][1] + (int)p[i * 4 + 2] - base[h][2]) / 3;
+                    ids[n] = i;
+                    n++;
+                }
+            }
+            int bt = 0, be = 0x7FFFFFFF;
+            for (int t = 0; t < 8; t++) {
+                int m4[4] = {k_etc_mod[t][0], k_etc_mod[t][1], -k_etc_mod[t][0], -k_etc_mod[t][1]};
+                int e = 0;
+                for (int j = 0; j < n; j++) {
+                    int me = 0x7FFFFFFF;
+                    for (int k = 0; k < 4; k++) {
+                        int v = d[j] - m4[k];
+                        v *= v;
+                        me = v < me ? v : me;
+                    }
+                    e += me;
+                }
+                if (e < be) {
+                    be = e;
+                    bt = t;
+                }
+            }
+            tbl[h] = bt;
+            err += be;
+            int m4[4] = {k_etc_mod[bt][0], k_etc_mod[bt][1], -k_etc_mod[bt][0], -k_etc_mod[bt][1]};
+            for (int i = 0; i < 16; i++) {
+                if (hs[i] == h) {
+                    pidx[i] = 0;
+                }
+            }
+            for (int j = 0; j < n; j++) {
+                int bk = 0, me = 0x7FFFFFFF;
+                for (int k = 0; k < 4; k++) {
+                    int v = d[j] - m4[k];
+                    v *= v;
+                    if (v < me) {
+                        me = v;
+                        bk = k;
+                    }
+                }
+                pidx[ids[j]] = (u32)bk;
+            }
+        }
+        if (err < best_err) {
+            best_err = err;
+            u64 w;
+            if (diff) {
+                u64 dr = (u64)(q5[1][0] - q5[0][0]) & 7, dg = (u64)(q5[1][1] - q5[0][1]) & 7, db = (u64)(q5[1][2] - q5[0][2]) & 7;
+                w = (u64)q5[0][0] << 59 | dr << 56 | (u64)q5[0][1] << 51 | dg << 48 | (u64)q5[0][2] << 43 | db << 40 | 1ull << 33;
+            } else {
+                w = (u64)q4[0][0] << 60 | (u64)q4[1][0] << 56 | (u64)q4[0][1] << 52 | (u64)q4[1][1] << 48 |
+                    (u64)q4[0][2] << 44 | (u64)q4[1][2] << 40;
+            }
+            w |= (u64)tbl[0] << 37 | (u64)tbl[1] << 34 | (u64)flip << 32;
+            for (int y = 0; y < 4; y++) {
+                for (int x = 0; x < 4; x++) {
+                    int i = y * 4 + x, b = x * 4 + y;
+                    w |= (u64)((pidx[i] >> 1) & 1) << (16 + b) | (u64)(pidx[i] & 1) << b;
+                }
+            }
+            best = w;
+        }
+    }
+    return best;
+}
+
+static void etc_log(void) {
+    PLOG_I("texetc1: %u textures encoded (%u KB, %u KB less than 16-bit, %u ms of encoding), %u from the cache (%u KB cached)",
+           s_etc_st.made, s_etc_st.bytes_made >> 10, s_etc_st.bytes_saved >> 10, s_etc_st.ticks_us / 1000, s_etc_st.hit,
+           (unsigned)(s_etc_cache_bytes >> 10));
+}
+
+static void etc_put64(u8* o, u64 v) {
+    for (int i = 0; i < 8; i++) {
+        o[i] = (u8)(v >> (8 * i));
+    }
+}
+
+/* The tiles of the texture: rows from the bottom (as tile_level), the source resampled (nearest) to pw x ph. */
+static void etc1_encode(const u8* px, u32 w, u32 h, u32 pw, u32 ph, int has_a, u8* out) {
+    u16 cols[GX_COLS_MAX];
+    int have_cols = pw != w && gx_build_cols(cols, w, pw);
+    u32 tiles_w = pw >> 3, bsz = has_a ? 16 : 8;
+    for (u32 by = 0; by < ph; by += 4) {
+        for (u32 bx = 0; bx < pw; bx += 4) {
+            u8 blk[16 * 4];
+            for (u32 y = 0; y < 4; y++) {
+                const u8* row = px + (size_t)(((ph - 1 - (by + y)) * h / ph) * w) * 4;
+                for (u32 x = 0; x < 4; x++) {
+                    u32 mx = bx + x;
+                    memcpy(blk + (y * 4 + x) * 4, row + (size_t)(pw == w ? mx : have_cols ? cols[mx] : mx * w / pw) * 4, 4);
+                }
+            }
+            u64 alpha, col = etc1_block(blk, &alpha);
+            u32 tile = (by >> 3) * tiles_w + (bx >> 3), n = ((by >> 2) & 1) * 2 + ((bx >> 2) & 1);
+            u8* o = out + ((size_t)tile * 4 + n) * bsz;
+            if (has_a) {
+                etc_put64(o, alpha);
+                o += 8;
+            }
+            etc_put64(o, col);
+        }
+    }
+}
+
+static void etc1_tile_level(const u8* px, u32 w, u32 h, u32 pw, u32 ph, u32 fmt, u8* out) {
+    int has_a = fmt == PLAT_TEXFMT_ETC1A4;
+    u32 bytes = level_bytes(fmt, pw, ph);
+    u32 k1 = hash_span(2166136261u, px, w * h * 4), k2 = hash_span(0x9E3779B9u, px, w * h * 4);
+    u64 t0 = plat_ticks();
+    etc_lock();
+    for (int i = 0; i < ETC_CACHE_N; i++) {
+        EtcEntry* c = &s_etc_cache[i];
+        if (c->data != NULL && c->k1 == k1 && c->k2 == k2 && c->pw == pw && c->ph == ph && c->fmt == fmt && c->bytes == bytes) {
+            memcpy(out, c->data, bytes);
+            c->age = ++s_etc_age;
+            s_etc_st.hit++;
+            etc_unlock();
+            return;
+        }
+    }
+    etc_unlock();
+    etc1_encode(px, w, h, pw, ph, has_a, out);
+    u8* copy = (bytes <= ETC_CACHE_KB * 1024u / 4) ? malloc(bytes) : NULL;
+    if (copy != NULL) {
+        memcpy(copy, out, bytes);
+        etc_lock();
+        int slot = -1;
+        for (int i = 0; i < ETC_CACHE_N && slot < 0; i++) {
+            slot = s_etc_cache[i].data == NULL ? i : slot;
+        }
+        while (slot < 0 || s_etc_cache_bytes + bytes > ETC_CACHE_KB * 1024u) { /* evict the oldest */
+            int old = -1;
+            for (int i = 0; i < ETC_CACHE_N; i++) {
+                if (s_etc_cache[i].data != NULL && (old < 0 || (s32)(s_etc_cache[i].age - s_etc_cache[old].age) < 0)) {
+                    old = i;
+                }
+            }
+            if (old < 0) {
+                break;
+            }
+            s_etc_cache_bytes -= s_etc_cache[old].bytes;
+            free(s_etc_cache[old].data);
+            s_etc_cache[old].data = NULL;
+            slot = slot < 0 ? old : slot;
+        }
+        if (slot >= 0) {
+            EtcEntry* c = &s_etc_cache[slot];
+            c->k1 = k1;
+            c->k2 = k2;
+            c->bytes = bytes;
+            c->age = ++s_etc_age;
+            c->pw = (u16)pw;
+            c->ph = (u16)ph;
+            c->fmt = (u8)fmt;
+            c->data = copy;
+            s_etc_cache_bytes += bytes;
+            copy = NULL;
+        }
+        etc_unlock();
+        free(copy);
+    }
+    __atomic_fetch_add(&s_etc_st.made, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_etc_st.bytes_made, bytes, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_etc_st.bytes_saved, pw * ph * 2 - bytes, __ATOMIC_RELAXED); /* vs the 16-bit format it replaces */
+    __atomic_fetch_add(&s_etc_st.ticks_us, (unsigned)((plat_ticks() - t0) / (PLAT_TICKS_PER_SEC / 1000000u)), __ATOMIC_RELAXED);
+}
+
 /* RGBA8 rows (row 0 = GX t 0), w x h, resampled (nearest) to pw x ph and Morton tiled into `out`. */
 static void tile_level(const u8* px, u32 w, u32 h, u32 pw, u32 ph, u32 fmt, u8* out) {
+    if (fmt == PLAT_TEXFMT_ETC1 || fmt == PLAT_TEXFMT_ETC1A4) {
+        etc1_tile_level(px, w, h, pw, ph, fmt, out);
+        return;
+    }
     u32 tiles_w = pw >> 3;
     u16 cols[GX_COLS_MAX];
     int have_cols = pw != w && gx_build_cols(cols, w, pw);
@@ -995,8 +1291,11 @@ static u32 upload_rgba8(const u8* px, u32 w, u32 h, u16* out_w, u16* out_h, cons
     int cutout = 0;
     u32 fmt = pick_format_ex(px, w, h, s_compact, mipk, &cutout);
     u32 pw = pow2(w), ph = pow2(h);
-    if (s_compact == 2) {
-        compact_verify(px, w, h, pw, ph, fmt, pick_format_ex(px, w, h, 0, mipk, NULL));
+    if (s_compact == 2 && fmt < PLAT_TEXFMT_ETC1) {
+        u32 of = pick_format_ex(px, w, h, 0, mipk, NULL);
+        if (of < PLAT_TEXFMT_ETC1) {
+            compact_verify(px, w, h, pw, ph, fmt, of);
+        }
     }
     *out_levels = 0;
     *out_mip_bytes = 0;
@@ -1189,7 +1488,14 @@ static void entry_free(CacheEntry* e) {
 }
 
 /* Whether a texture of this GX size gets a chain in mip mode (the sampler exempts the tiny ones anyway). */
-static int wants_mips(const GxTexObj* t) { return s_mode == TF_MIP && t->width > 4 && t->height > 4; }
+static int wants_mips(const GxTexObj* t) {
+    if (s_mode == TF_MIP) {
+        return t->width > 4 && t->height > 4;
+    }
+    /* texmip: a chain for a plain-linear texture the game gave no levels (the sampler then reads them, see
+     * gx_tex_unit_sampler); the game's filter is kept, so only minified draws change */
+    return s_texmip && !t->mipmap && t->min_filter == GX_LINEAR && t->width >= 64 && t->height >= 64;
+}
 
 
 
@@ -1354,7 +1660,7 @@ static PreTex* pre_find(const void* image, u16 w, u16 h, u8 fmt) {
 
 /* Public: the game has a plain texture in memory that it will probably draw soon. */
 void GXPrefetchTexPort(const void* image, u16 w, u16 h, u32 format, int has_clut) {
-    if (!s_async || s_pre == NULL || image == NULL || s_mode == TF_MIP) {
+    if (!s_async || s_pre == NULL || image == NULL || s_mode == TF_MIP || s_texmip) {
         return;
     }
     if (gx_rec_mode != 0 && !gx_tls_translator) {
@@ -1450,7 +1756,7 @@ static int pre_take(const GxTexObj* t, u32* handle, u16* tw, u16* th, u32* bytes
         s_as.wait_n++;
         s_as.wait_ticks += plat_ticks() - t0;
     }
-    if (!p->ok || s_mode == TF_MIP || p->gen != plat_memstable_gen()) {
+    if (!p->ok || s_mode == TF_MIP || wants_mips(t) || p->gen != plat_memstable_gen()) {
         s_as.stale_gen += p->ok;
     } else if (s_verify && hash_bytes_raw(t->image, p->gx_bytes) != p->hash) {
         s_as.verify_bad++;
@@ -2194,7 +2500,7 @@ static void census_sample(const GxTexObj* t, int copy, int ind, int tiny) {
 /* The filter fields of texture unit `tu` for map `map` (texture `t`), after gx_tex_handle_for(map). */
 void gx_tex_unit_sampler(PlatGpuTexUnit* tu, const GxTexObj* t, int map) {
     int copy = s_last.copy, ind = 0, tiny = t->width <= 4 || t->height <= 4;
-    if (s_mode != TF_GAME || s_census_every) {
+    if (s_mode != TF_GAME || s_census_every || s_texmip) {
         ind = map_is_indirect(map);
     }
     if (s_census_every) {
@@ -2205,6 +2511,11 @@ void gx_tex_unit_sampler(PlatGpuTexUnit* tu, const GxTexObj* t, int map) {
     tu->min_linear = t->min_filter == GX_LINEAR || t->min_filter == GX_LIN_MIP_NEAR || t->min_filter == GX_LIN_MIP_LIN;
     tu->mip_linear = 0;
     tu->lod_bias = 0.0f;
+    if (s_mode == TF_GAME && s_texmip && !copy && !ind && !tiny && !t->mipmap && t->min_filter == GX_LINEAR &&
+        s_last.levels != 0) {
+        tu->mip_linear = 1; /* texmip: the chain wants_mips made, read by LOD (the game's min/mag filters stay) */
+        return;
+    }
     if (s_mode == TF_GAME || copy || ind || tiny) {
         return; /* see the rule above s_mode */
     }
@@ -2487,6 +2798,12 @@ void gx_tex_init(void) {
     s_trust_on = plat_switch_int("textrust", 1) != 0;
     s_compact = plat_switch_int("texcompact", 0);
     s_tex16 = plat_switch_int("tex16", 0) != 0;
+    s_etc1 = plat_switch_int("texetc1", 0) != 0;
+    s_texmip = plat_switch_int("texmip", 0) != 0;
+    s_texbw = plat_switch_int("texbw", 0);
+    if (s_etc1 || s_texmip) {
+        PLOG_I("texbw switches: texetc1=%d texmip=%d", s_etc1, s_texmip);
+    }
     PLOG_I("tex16=%d (%s)", s_tex16, s_tex16 ? "RGB565 / RGBA5551 whatever the colours" : "exact: RGB8 / RGBA8 where the colours do not fit 16 bits");
     if (s_compact) {
         PLOG_I("texcompact: %d", s_compact);

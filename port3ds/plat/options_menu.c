@@ -6,14 +6,14 @@
  *
  * Bottom console rows (1-based, 40 columns; the menu covers the whole screen
  * while it is open, and the HUD and log come back on close, see plat/menu.c):
- *   1        the tab bar, the current tab in [brackets]
- *   2        the current tab's full title, the uptime ("uptime 1:23:45"), [Close] button
- *   3        blank
- *   4-23     the tab's options, two rows each: the label, then the value indented below it; the selected
- *            option in cyan (10 options visible; scrolls when there are more)
+ *   1-2      the tab bar over two rows (tabs that do not fit on row 1 go on row 2), the current tab in [brackets]
+ *   3        the current tab's full title, [Close] button
+ *   4        blank
+ *   5-24     the tab's options, one row each (label, value); the selected option in cyan
+ *            (20 options visible; scrolls when there are more)
  *   26-28    help for the selected row (platform rows, and game items that have help)
  *   29       status: the result of the last action, else a pending-restart note
- *   30       key help
+ *   30       key help, the uptime on the right ("uptime 1:23:45")
  * Keys: L/R tab, Up/Down move, Left/Right change a value, A changes it too
  * (or runs an action), B or SELECT closes. Touch: tap a tab, tap a row to
  * select and change it (as A), tap [Close] to close.
@@ -30,10 +30,11 @@
 #include "plat/input.h"
 #include "plat_internal.h"
 
-#define FIRST_ROW 4  /* row 3 stays blank, under the title row */
-#define ENTRY_ROWS 2 /* each option: the label row, then the value row */
-#define VISIBLE 10   /* options on the screen: rows 4-23 */
-#define SEL_COLOR 36 /* ANSI cyan */
+#define TITLE_ROW 3  /* rows 1-2: the tab bar */
+#define FIRST_ROW 5  /* row 4 stays blank, under the title row */
+#define VISIBLE 20   /* options on the screen: rows 5-24, one row each */
+#define SEL_COLOR 136 /* bright cyan: printed as 96 (36 + 100 marks the bright variant) */
+#define TAB_COLOR 132 /* bright green: the current tab */
 #define HELP_ROW 26
 #define HELP_ROWS 3
 #define STATUS_ROW 29
@@ -53,6 +54,7 @@ static int s_ent_n;
 static char s_note[41];
 static int s_item_armed = -1; /* a game ACTION item waiting for its second A (its index in the item list) */
 static int s_bar_x0[MAX_TABS], s_bar_x1[MAX_TABS]; /* tab bar columns (0-based, end exclusive) for touch */
+static int s_bar_row[MAX_TABS];                    /* tab bar row (1 or 2) for touch */
 
 static int page_count(const PlatOptMenu* m) {
     int n = 0;
@@ -77,14 +79,6 @@ static int tab_page(const PlatOptMenu* m, int t) {
 static const char* tab_title(const PlatOptMenu* m, int t) {
     int p = tab_page(m, t);
     return p == PLAT_OPT_PAGE_SETTINGS ? "Settings" : p == PLAT_OPT_PAGE_DEBUG ? "Debug" : m->pages[p];
-}
-
-static const char* tab_short(const PlatOptMenu* m, int t) {
-    int p = tab_page(m, t);
-    if (p >= 0 && m->tabs != NULL) {
-        return m->tabs[p];
-    }
-    return tab_title(m, t);
 }
 
 static void build_tab(const PlatOptMenu* m) {
@@ -165,36 +159,57 @@ static void put(int row, const char* text) {
     }
 }
 
-/* Row 1: " Settings Ctrl Display ...", the current tab between '[' and ']' (the separators). */
+/* Rows 1-2: " Settings Ctrl Display ...", the current tab between '[' and ']' (the separators); tabs that do
+ * not fit on row 1 continue on row 2. */
 static void draw_tabs(const PlatOptMenu* m) {
-    char line[41];
-    memset(line, ' ', 40);
-    line[40] = '\0';
-    int x = 0, prev_cur = 0;
+    char line[2][41];
+    memset(line, ' ', sizeof(line));
+    line[0][40] = line[1][40] = '\0';
+    int r = 0, x = 0, prev_cur = 0;
     for (int t = 0; t < tab_count(m); t++) {
         s_bar_x0[t] = s_bar_x1[t] = -1;
+        s_bar_row[t] = 0;
         if (!tab_visible(m, t)) {
             continue;
         }
-        const char* name = tab_short(m, t);
+        const char* name = tab_title(m, t); /* full names: the bar has two rows */
         int len = (int)strlen(name);
-        if (x + 1 + len > 40) {
-            break; /* no room (a game with more pages than fit): the tab is reached with L/R only */
+        if (x + 1 + len > 39 && r == 0) { /* keep a column for the closing ']' */
+            if (prev_cur && x < 40) {
+                line[0][x] = ']';
+            }
+            r = 1;
+            x = 0;
+            prev_cur = 0;
         }
-        line[x] = t == s_tab ? '[' : prev_cur ? ']' : ' ';
-        memcpy(line + x + 1, name, (size_t)len);
+        if (x + 1 + len > 40) {
+            break; /* no room on two rows: the tab is reached with L/R only */
+        }
+        line[r][x] = t == s_tab ? '[' : prev_cur ? ']' : ' ';
+        memcpy(line[r] + x + 1, name, (size_t)len);
         s_bar_x0[t] = x;
         s_bar_x1[t] = x + 1 + len;
+        s_bar_row[t] = r + 1;
         x += 1 + len;
         prev_cur = t == s_tab;
     }
     if (prev_cur && x < 40) {
-        line[x] = ']';
+        line[r][x] = ']';
     }
-    put(1, line);
+    for (int rr = 0; rr < 2; rr++) {
+        int c0 = 0, c1 = 0;
+        if (s_tab < MAX_TABS && s_bar_row[s_tab] == rr + 1) {
+            c0 = s_bar_x0[s_tab];
+            c1 = s_bar_x1[s_tab] + 1; /* the name and its closing ']' */
+        }
+        plat_console_row_seg(rr + 1, line[rr], c1 > c0 ? TAB_COLOR : 0, c0, c1);
+        if (line[rr][0] != '\0') {
+            PLOG_D("options: screen row %2d |%s|", rr + 1, line[rr]);
+        }
+    }
 }
 
-static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* line, char* vline, int n) {
+static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* line, int n) {
     char val[24] = "";
     const char* label;
     if (e->sys) {
@@ -217,8 +232,7 @@ static void row_text(const PlatOptMenu* m, const Entry* e, int selected, char* l
             snprintf(val, sizeof(val), "A again");
         }
     }
-    snprintf(line, (size_t)n, "%c %.38s", selected ? '>' : ' ', label);
-    snprintf(vline, (size_t)n, "    %.36s", val);
+    snprintf(line, (size_t)n, "%c %-21.21s %-16.16s", selected ? '>' : ' ', label, val);
 }
 
 /* The help text in up to HELP_ROWS lines, broken at spaces. */
@@ -259,26 +273,19 @@ static void draw(const PlatOptMenu* m) {
     char buf[48];
     snprintf(buf, sizeof(buf), " %s", tab_title(m, s_tab));
     memcpy(line, buf, strlen(buf) < 30 ? strlen(buf) : 30);
-    plat_uptime_text(buf, (int)sizeof(buf));
-    size_t ul = strlen(buf) < 16 ? strlen(buf) : 16;
-    memcpy(line + 30 - ul, buf, ul); /* right-aligned before [ Close ] (tab titles are <= 12 characters) */
     memcpy(line + 31, "[ Close ]", 9);
-    put(2, line);
+    put(TITLE_ROW, line);
     put(FIRST_ROW - 1, "");
     for (int r = 0; r < VISIBLE; r++) {
-        int k = s_scroll + r, row = FIRST_ROW + r * ENTRY_ROWS;
+        int k = s_scroll + r, row = FIRST_ROW + r;
         if (k >= s_ent_n) {
             put(row, "");
-            put(row + 1, "");
             continue;
         }
-        char vline[48];
-        row_text(m, &s_ent[k], k == s_sel, line, vline, (int)sizeof(line));
+        row_text(m, &s_ent[k], k == s_sel, line, (int)sizeof(line));
         put_color(row, line, k == s_sel ? SEL_COLOR : 0);
-        put_color(row + 1, vline, k == s_sel ? SEL_COLOR : 0);
     }
-    put(FIRST_ROW + VISIBLE * ENTRY_ROWS, "");
-    put(FIRST_ROW + VISIBLE * ENTRY_ROWS + 1, "");
+    put(FIRST_ROW + VISIBLE, "");
     const char* help = NULL;
     if (s_sel < s_ent_n && s_ent[s_sel].sys) {
         int cnt = 0;
@@ -294,7 +301,11 @@ static void draw(const PlatOptMenu* m) {
                     : plat_sys_status(page == PLAT_OPT_PAGE_SETTINGS ? PLAT_SYS_SETTINGS
                                       : page == PLAT_OPT_PAGE_DEBUG  ? PLAT_SYS_DEBUG
                                                                      : -1));
-    put(30, "L/R tab Up/Dn move </> A set B close");
+    {
+        char foot[48];
+        plat_footer_text(foot, (int)sizeof(foot), "L/R Up/Dn </> A B close"); /* the uptime at the bottom right */
+        put(30, foot);
+    }
     plat_console_unlock();
 }
 
@@ -421,20 +432,20 @@ static void handle_touch(const PlatOptMenu* m) {
     hidTouchRead(&tp);
     int row = tp.py / 8 + 1; /* console row, 1-based */
     int col = tp.px / 8;     /* 0-based */
-    if (row == 1) {
+    if (row == 1 || row == 2) {
         for (int t = 0; t < tab_count(m); t++) {
-            if (s_bar_x0[t] >= 0 && col >= s_bar_x0[t] && col <= s_bar_x1[t]) {
+            if (s_bar_row[t] == row && s_bar_x0[t] >= 0 && col >= s_bar_x0[t] && col <= s_bar_x1[t]) {
                 enter_tab(m, t);
                 s_redraw = 1;
                 break;
             }
         }
-    } else if (row == 2) {
+    } else if (row == TITLE_ROW) {
         if (col >= 30) {
             s_open = 0;
         }
-    } else if (row >= FIRST_ROW && row < FIRST_ROW + VISIBLE * ENTRY_ROWS) {
-        int k = s_scroll + (row - FIRST_ROW) / ENTRY_ROWS;
+    } else if (row >= FIRST_ROW && row < FIRST_ROW + VISIBLE) {
+        int k = s_scroll + (row - FIRST_ROW);
         if (k < s_ent_n) {
             select_row(k);
             Entry e = s_ent[k];

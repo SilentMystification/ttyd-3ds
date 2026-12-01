@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: not run. Texture bandwidth A/B (branch texbw): D vs compact (texcompact=1, exact), etc1 (texetc1=1, lossy), mip (texmip=1) in gor_01, pik_00, battle; short runs (settle 900, 2 windows); every config carries texbw=60 (sampled-bytes counters); GPU ms decides. Driver: tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/texbw.json",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 10,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_configs": {
+    "bwD": "texbw=60",
+    "bwcompact": "texbw=60 texcompact=1",
+    "bwetc1": "texbw=60 texetc1=1",
+    "bwmip": "texbw=60 texmip=1"
+  },
+  "steps": [
+    {
+      "id": "H0",
+      "phase": "S",
+      "title": "install the dev CIA (Debug mode on)",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=H0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "TB",
+      "phase": "A",
+      "title": "texture bandwidth: D vs compact vs etc1 vs mip",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle",
+      "configs": [
+        "bwD",
+        "bwcompact",
+        "bwetc1",
+        "bwmip"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ]
+    }
+  ]
+}

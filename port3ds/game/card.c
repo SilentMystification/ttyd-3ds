@@ -301,15 +301,19 @@ static s32 do_create(Job* j) {
     Slot* s = &s_files[n];
     memset(s, 0, sizeof(*s));
     own_ids(s->dir.gameName, s->dir.company);
-    strncpy((char*)s->dir.fileName, j->name, CARD_FILENAME_MAX);
+    memcpy(s->dir.fileName, j->name, strlen(j->name)); /* at most CARD_FILENAME_MAX bytes (checked above); the slot is zeroed */
     s->dir.time = (u32)OSTicksToSeconds(OSGetTime());
     s->dir.iconAddr = 0xFFFFFFFF;
     s->dir.commentAddr = 0xFFFFFFFF;
     s->dir.permission = CARD_ATTR_PUBLIC;
     s->dir.startBlock = (u16)(5 + used_blocks());
     s->dir.length = (u16)blocks;
-    snprintf(s->path, sizeof(s->path), CARD_DIR "/%.2s-%.4s-%s.gci", (const char*)s->dir.company,
-             (const char*)s->dir.gameName, j->name);
+    char company[3], game[5]; /* copies: the path is built from them, not from the slot it is written into */
+    memcpy(company, s->dir.company, 2);
+    company[2] = '\0';
+    memcpy(game, s->dir.gameName, 4);
+    game[4] = '\0';
+    snprintf(s->path, sizeof(s->path), CARD_DIR "/%s-%s-%s.gci", company, game, j->name);
     FILE* f = fopen(s->path, "wb");
     if (f == NULL) {
         return CARD_RESULT_IOERROR;

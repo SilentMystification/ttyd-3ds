@@ -810,7 +810,7 @@ void plat_hud_frame(const PlatHudStats* stats) {
     if (mode == PLAT_OPT_HUD_FULL && plat_retail()) {
         mode = PLAT_OPT_HUD_FPS; /* retail mode: no heap walk (mallinfo), VRAM probe or timing rows */
     }
-    char l[HUD_ROWS][48] = {"", "", "", "", ""};
+    char l[HUD_ROWS][96] = {"", "", "", "", ""};
     if (mode != PLAT_OPT_HUD_OFF) {
         snprintf(l[0], sizeof(l[0]), "%4.1f fps  %4.1f ms", (double)s_fps, s_fps > 0.0f ? 1000.0 / (double)s_fps : 0.0);
         if (mode == PLAT_OPT_HUD_FULL) {

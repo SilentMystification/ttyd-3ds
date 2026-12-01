@@ -102,7 +102,7 @@ LINE = re.compile(r"gxthread (\d) frame (\d+): game us: frame (\d+) busy (\d+) f
 RENDER = re.compile(r"gxthread   render \(last frame\): (\d+) us, (\d+) of them")
 # gxsplit=1 (docs/PORT_3DS_CORESPLIT.md, S6): the line just after the gxthread line; busy = the decode thread on core 2
 SPLIT = re.compile(r"gxthread   split frame (\d+): busy (\d+) wait (\d+) syncs (\d+) fences (\d+) full (\d+) sleeps (\d+) "
-                   r"events (\d+) kb (\d+)")
+                   r"events (\d+) kb (\d+)(?: fullus (\d+) refkb (\d+))?")
 WARP = re.compile(r"warp: \S+ [^\n]*\(switch\) at game frame (\d+)")
 BATCH = re.compile(r"gxbatch frame (\d+): per frame (\d+) opens drawing (\d+) lists")
 
@@ -136,7 +136,8 @@ def run(scene, config, args, tag):
                     render.append(int(rm.group(1)) - int(rm.group(2)))
                 sm = SPLIT.search(nxt)
                 if sm:
-                    split.append((int(sm.group(2)), int(sm.group(3))))
+                    split.append((int(sm.group(2)), int(sm.group(3)), int(sm.group(6)), int(sm.group(9)),
+                                  int(sm.group(10) or 0), int(sm.group(11) or 0)))
         bm = BATCH.search(ln)
         if bm and off + args.frm < int(bm.group(1)) <= off + args.to + 1:
             batch.append((int(bm.group(2)), int(bm.group(3))))
@@ -150,7 +151,12 @@ def run(scene, config, args, tag):
     out = {"frame": avg[0], "busy": avg[1], "fence": avg[2],
            "render": (sum(render) / len(render) / 1000.0) if render else avg[4], "windows": n,
            "dec": sum(x[0] for x in split) / len(split) / 1000.0 if split else 0.0,
-           "wait": sum(x[1] for x in split) / len(split) / 1000.0 if split else 0.0}
+           "wait": sum(x[1] for x in split) / len(split) / 1000.0 if split else 0.0,
+           # ring KB per frame, ring-full waits per frame, ms the game thread waited for ring room, KB sent by reference
+           "kb": sum(x[3] for x in split) / len(split) if split else 0.0,
+           "full": sum(x[2] for x in split) / len(split) if split else 0.0,
+           "fullms": sum(x[4] for x in split) / len(split) / 1000.0 if split else 0.0,
+           "refkb": sum(x[5] for x in split) / len(split) if split else 0.0}
     note = ""
     if batch:
         note = f"batches {batch[-1][0]} drawing {batch[-1][1]} lists/frame"
@@ -181,7 +187,7 @@ def main():
     configs = [("A", args.a)] + ([("B", args.b)] if args.b is not None else [])
     print(f"A: '{args.a}'" + (f"\nB: '{args.b}'" if args.b is not None else ""))
     print(f"windows ending in frames {args.frm + 1}..{args.to + 1}{'' if args.abs else ' after the warp'}; ms per frame (Azahar)")
-    print(f"{'scene':8} {'cfg':3} {'frame':>7} {'busy':>7} {'fence':>7} {'render':>7} {'dec':>7} {'wait':>7}  note")
+    print(f"{'scene':8} {'cfg':3} {'frame':>7} {'busy':>7} {'fence':>7} {'render':>7} {'dec':>7} {'wait':>7} {'ringKB':>7} {'full':>6} {'fullms':>7} {'refKB':>6}  note")
     bad = 0
     for scene in ",".join(AREAS if x == "areas" else x for x in args.scenes.split(",")).split(","):
         if scene not in SCENES:
@@ -201,7 +207,8 @@ def main():
                 bad = 1
                 continue
             print(f"{scene:8} {name:3} {best['frame']:7.1f} {best['busy']:7.1f} {best['fence']:7.1f} "
-                  f"{best['render']:7.1f} {best['dec']:7.1f} {best['wait']:7.1f}  {note}", flush=True)
+                  f"{best['render']:7.1f} {best['dec']:7.1f} {best['wait']:7.1f} {best['kb']:7.0f} {best['full']:6.0f} "
+                  f"{best['fullms']:7.2f} {best['refkb']:6.0f}  {note}", flush=True)
     return bad
 
 

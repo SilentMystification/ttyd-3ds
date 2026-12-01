@@ -310,6 +310,10 @@ extern u32 gx_dirty;
  * ring does not carry yet, gx_split.c notes them for the next event's state), so the two words together are the one
  * word of the run without the split. */
 extern int gx_split_mode;
+extern int gx_split_ref; /* gxsplitref is on (threaded split): 1, or 2 with the Debug hash and decode checks */
+int gx_split_ref_check(void);
+void gx_split_ref_bad(void);
+extern int gx_verts_stable; /* gxsplitref: the vertices the draw now passes live in a display-list cache entry (stable until it is freed) */
 u32* gx_split_wd_slow(void);
 static inline u32* gx_wdp(void) { return __builtin_expect(gx_split_mode == 0, 1) ? &gx_dirty : gx_split_wd_slow(); }
 #define GXWD (*gx_wdp())

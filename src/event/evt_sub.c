@@ -26,6 +26,9 @@
 #include "evt/evt_memcard.h"
 #include "evt/evt_sub.h"
 #include "libc_decls.h"
+#ifdef TARGET_PORT
+#include "port3ds/btltest.h"
+#endif
 #include "evt/evt_bero.h"
 #include "evt/evt_cam.h"
 #include "evt/evt_case.h"
@@ -2447,6 +2450,12 @@ USER_FUNC(evt_sub_rumble_onoff) {
 USER_FUNC(evt_sub_random) {
     EvtWord* args = event->args;
     s32 n = evtGetValue(event, args[0]);
+#ifdef TARGET_PORT
+    if (tst_btl_hooks) {
+        evtSetValue(event, args[1], tst_btl_rand(event->unitId, n + 1, rand() % (n + 1)));
+        return EVT_RETURN_DONE;
+    }
+#endif
     evtSetValue(event, args[1], rand() % (n + 1));
     return EVT_RETURN_DONE;
 }

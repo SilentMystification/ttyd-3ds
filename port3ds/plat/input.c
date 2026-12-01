@@ -260,7 +260,13 @@ static void scan(PlatInput* out);
 void plat_input_scan(PlatInput* out) {
     scan(out);
     if (s_extra_keys != NULL) {
-        out->held |= s_extra_keys();
+        uint32_t k = s_extra_keys();
+        /* the circle pad pushed fully, for test hooks (btlauto's stick keys) */
+        if (k & PLAT_KEY_STICK_RIGHT) out->circle_x = 156;
+        if (k & PLAT_KEY_STICK_LEFT) out->circle_x = -156;
+        if (k & PLAT_KEY_STICK_UP) out->circle_y = 156;
+        if (k & PLAT_KEY_STICK_DOWN) out->circle_y = -156;
+        out->held |= k & ~(PLAT_KEY_STICK_RIGHT | PLAT_KEY_STICK_LEFT | PLAT_KEY_STICK_UP | PLAT_KEY_STICK_DOWN);
     }
 }
 
@@ -349,5 +355,7 @@ void plat_input_frame(void) {
     plat_options_tick();
     plat_menu_frame(); /* runs the options menu while it is open: the game waits here */
     rec_pad_frame();
-    script_advance();
+    if (!s_script_wait) { /* warprel: the script's frames count from the warp, not from the boot */
+        script_advance();
+    }
 }

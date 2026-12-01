@@ -478,11 +478,18 @@ static void battle_start(u32 frame) {
     char area[4];
     AreaData* ad;
     NpcSetupBattleInfo* tbl;
-    s32 id = -1, n = 0, i;
+    s32 id = -1, n = 0, i, group = -1;
     NpcEntry* npc;
     FieldBattleData* fbat;
     PartyEntry* party;
+    char* dot;
 
+    /* "<setup>.<group>": that entry of the setup's group list instead of the weighted draw */
+    dot = strchr(s_btl_word, '.');
+    if (dot != NULL && is_number(dot + 1)) {
+        group = parse_int(dot + 1);
+        *dot = '\0';
+    }
     area[0] = gp->currentMapName[0];
     area[1] = gp->currentMapName[1];
     area[2] = gp->currentMapName[2];
@@ -517,6 +524,16 @@ static void battle_start(u32 frame) {
         return;
     }
     npcSetBattleInfo(npc, id);
+    if (group >= 0 && tbl[id].select != NULL) {
+        for (i = 0; tbl[id].select[i].weight != 0 && i < group; i++) {
+        }
+        if (i == group && tbl[id].select[i].weight != 0) {
+            npc->battleInfo.groupSetup = tbl[id].select[i].groupSetup;
+            npc->battleInfo.stageData = tbl[id].select[i].stageData;
+        } else {
+            tst_log("battle: setup %ld has no group %ld; the game's draw stays", (long)id, (long)group);
+        }
+    }
     if (npc->battleInfo.groupSetup == NULL) {
         tst_log("battle: setup %ld (%s) chose no group", (long)id, tbl[id].name);
         s_btl_state = 0;

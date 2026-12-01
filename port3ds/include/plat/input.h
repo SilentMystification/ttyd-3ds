@@ -24,6 +24,11 @@ extern "C" {
 #define PLAT_KEY_ZL (1u << 14)
 #define PLAT_KEY_ZR (1u << 15)
 #define PLAT_KEY_TOUCH (1u << 20)
+/* Extra-key hook only (plat_input_set_extra_keys): the circle pad pushed fully that way (libctru's KEY_CPAD_* bits) */
+#define PLAT_KEY_STICK_RIGHT (1u << 28)
+#define PLAT_KEY_STICK_LEFT (1u << 29)
+#define PLAT_KEY_STICK_UP (1u << 30)
+#define PLAT_KEY_STICK_DOWN (1u << 31)
 
 typedef struct {
     uint32_t held;      /* PLAT_KEY_* bits */

@@ -1,0 +1,43 @@
+{
+ "map": "jon_00",
+ "note": "Circle pad right, up, left, down (30 frames each: back near the start), then jump and hammer. Frames count from the warp (warprel). Edit per map when the start position needs another route.",
+ "default": "walk",
+ "paths": {
+  "walk": {
+   "steps": [
+    "cr*30",
+    "cu*30",
+    "cl*30",
+    "cd*30",
+    "wait*10",
+    "a*2",
+    "wait*40",
+    "b*2",
+    "wait*50"
+   ]
+  },
+  "loop": {
+   "steps": [
+    "cr*30",
+    "cu*30",
+    "cl*30",
+    "cd*30",
+    "wait*10"
+   ]
+  },
+  "jump": {
+   "steps": [
+    "a*2",
+    "wait*40",
+    "a*2",
+    "wait*40"
+   ]
+  },
+  "hammer": {
+   "steps": [
+    "b*2",
+    "wait*50"
+   ]
+  }
+ }
+}

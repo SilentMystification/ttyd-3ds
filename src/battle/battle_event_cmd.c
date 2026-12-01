@@ -34,6 +34,9 @@ typedef f32 (*IntplSubArgOrderFn)(s32 mode, f32 start, f32 end, s32 cur, s32 ste
 #include "mario/mario_pouch.h"
 #include "battle/battle_seq_command.h"
 #include "eff/eff_itemget.h"
+#ifdef TARGET_PORT
+#include "port3ds/btltest.h"
+#endif
 
 /** s32* eventId */
 USER_FUNC(btlevtcmd_WaitEventEnd) {
@@ -165,6 +168,12 @@ USER_FUNC(btlevtcmd_GetRandomValue) {
 
     max = evtGetValue(event, args[0]);
     index = args[1];
+#ifdef TARGET_PORT
+    if (tst_btl_hooks) {
+        evtSetValue(event, index, tst_btl_rand(event->unitId, max, irand(max)));
+        return EVT_RETURN_DONE;
+    }
+#endif
     evtSetValue(event, index, irand(max));
     return EVT_RETURN_DONE;
 }
@@ -188,6 +197,11 @@ USER_FUNC(btlevtcmd_DrawLots) {
         max += alloc[i];
     }
     ceiling = irand(max);
+#ifdef TARGET_PORT
+    if (tst_btl_hooks) {
+        ceiling = tst_btl_lots(event->unitId, alloc, count, ceiling);
+    }
+#endif
     nv[1] = 0;
     i = 0;
     nv[0] = i;
@@ -6329,6 +6343,11 @@ USER_FUNC(btlevtcmd_PayWeaponCost) {
     id = evtGetValue(event, args[0]);
     id = BattleTransID(event, id);
     weapon = (BattleWeapon*)evtGetValue(event, args[1]);
+#ifdef TARGET_PORT
+    if (tst_btl_hooks) {
+        tst_btl_weapon(id, weapon);
+    }
+#endif
     BtlUnit_PayWeaponCost(BattleGetUnitPtr(_battleWorkPointer, id), weapon);
     return EVT_RETURN_DONE;
 }
@@ -6434,6 +6453,11 @@ USER_FUNC(btlevtcmd_WeaponAftereffect) {
     s32 a1, a2, b;
     s32 r;
 
+#ifdef TARGET_PORT
+    if (tst_btl_hooks) {
+        tst_btl_weapon(event->unitId, w);
+    }
+#endif
     b = 0;
     a2 = 0;
     a1 = 0;

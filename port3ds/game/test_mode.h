@@ -22,8 +22,13 @@ void tst_srand(u32 seed);
 /* 1 if v is an address in this build's game memory (event GWs can hold
  * pointers, which differ between builds: gwdump writes them as P). */
 int tst_is_ptr(u32 v);
-/* Extra controller input for the next PADRead: GameCube PAD_BUTTON_* bits. */
+/* Extra controller input for the next PADRead: GameCube PAD_BUTTON_* bits, and
+ * the control stick pushed fully (TST_STICK_*; the port only). */
 void tst_set_keys(u32 buttons);
+#define TST_STICK_UP 0x10000u
+#define TST_STICK_DOWN 0x20000u
+#define TST_STICK_LEFT 0x40000u
+#define TST_STICK_RIGHT 0x80000u
 #ifndef TARGET_GCDEBUG
 /* Port only: the picture finished at game frame `frame` (the next one
  * presented) goes to gallery/fNNNNN.ppm. Called one frame before. The

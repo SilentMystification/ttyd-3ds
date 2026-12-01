@@ -40,6 +40,12 @@
 #include "rel_module.h"
 // FAKE: kpa.c calls iconDispGx through this prototype (the types it was compiled with) instead of the one in driver/icondrv.h; same registers, behaviour-identical.
 typedef void (*IconDispGxArgOrderFn)(f32, Vec*, s16, u16);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee; call it with its real order
+static inline void iconDispGxArgOrder(f32 scale, Vec* pos, s16 flags, u16 id) { iconDispGx(pos, flags, id, scale); }
+#else
+#define iconDispGxArgOrder ((IconDispGxArgOrderFn)iconDispGx)
+#endif
 
 typedef struct KpaGameWork {
     u8 stage;
@@ -706,23 +712,23 @@ static void kpa_status_disp(CameraId camera, void* param) {
     pos.x = -210.0f;
     pos.y = 160.0f;
 #if VERSION >= VERSION_US
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, kpa_status_icon_tbl[gp->language][0]);
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, kpa_status_icon_tbl[gp->language][0]);
 #else
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, (u32)gp->language ? 0x210 : 0x206);
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, (u32)gp->language ? 0x210 : 0x206);
 #endif
     pos.x = 50.0f;
     pos.y = 160.0f;
 #if VERSION >= VERSION_US
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, kpa_status_icon_tbl[gp->language][1]);
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, kpa_status_icon_tbl[gp->language][1]);
 #else
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, 0x208);
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, 0x208);
 #endif
     pos.x = 220.0f;
     pos.y = 160.0f;
 #if VERSION >= VERSION_US
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, kpa_status_icon_tbl[gp->language][2]);
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, kpa_status_icon_tbl[gp->language][2]);
 #else
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, 0x207);
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, 0x207);
 #endif
 
     n = pouchGetKpaScore();
@@ -739,34 +745,34 @@ static void kpa_status_disp(CameraId camera, void* param) {
     digit[4] = n / 10;
     digit[5] = n % 10;
     for (i = 0; i < 6; i++) {
-        ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(digit[i]));
+        iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(digit[i]));
         pos.x += 20.0f;
     }
     pos.x += 20.0f;
-    ((IconDispGxArgOrderFn)iconDispGx)(0.7f, &pos, ICON_DISP_2D, 0x18B + KPA_ICON_OFS);
+    iconDispGxArgOrder(0.7f, &pos, ICON_DISP_2D, 0x18B + KPA_ICON_OFS);
     pos.x += 30.0f;
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, 0x1D5 + KPA_ICON_OFS);
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, 0x1D5 + KPA_ICON_OFS);
 
     n = pouchGetKpaCoin();
     digit[0] = n / 10;
     digit[1] = n % 10;
     pos.x += 20.0f;
     for (i = 0; i < 2; i++) {
-        ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(digit[i]));
+        iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(digit[i]));
         pos.x += 20.0f;
     }
 
     pos.x = 50.0f;
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(kwp->stage));
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(kwp->stage));
     pos.x += 20.0f;
-    ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, 0x1EE + KPA_ICON_OFS);
+    iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, 0x1EE + KPA_ICON_OFS);
 
     n = kwp->lives;
     digit[0] = n / 10;
     digit[1] = n % 10;
     pos.x += 20.0f;
     for (i = digit[0] == 0; i < 2; i++) {
-        ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(digit[i]));
+        iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(digit[i]));
         pos.x += 20.0f;
     }
 
@@ -777,7 +783,7 @@ static void kpa_status_disp(CameraId camera, void* param) {
     digit[1] = n / 10;
     digit[2] = n % 10;
     for (i = 0; i < 3; i++) {
-        ((IconDispGxArgOrderFn)iconDispGx)(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(digit[i]));
+        iconDispGxArgOrder(1.0f, &pos, ICON_DISP_2D, NUMERIC_ID_AT(digit[i]));
         pos.x += 20.0f;
     }
 }

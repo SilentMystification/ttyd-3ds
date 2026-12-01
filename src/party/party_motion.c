@@ -29,6 +29,12 @@
 #include "mario/mario_hit.h"
 // FAKE: party_motion.c calls partySearchHead through this prototype (the types it was compiled with) instead of the one in party/party_hit.h; same registers, behaviour-identical.
 typedef void* (*PartySearchHeadRetVoidptrFn)(PartyEntry*, Vec*, f32*, f32);
+#ifdef TARGET_PORT
+// partySearchHead returns the hit entry under TARGET_PORT (the GameCube build reads it from a register the void function leaves behind)
+#define partySearchHeadRet partySearchHead
+#else
+#define partySearchHeadRet ((PartySearchHeadRetVoidptrFn)partySearchHead)
+#endif
 
 static BOOL partyChkMarioFollowY(MarioWork* mario);
 void partyChgMotSlitFloor(PartyEntry* party);
@@ -466,7 +472,7 @@ found:
     party->position.z = v.z;
     hh = party->height;
     hp = party->position;
-    hit = ((PartySearchHeadRetVoidptrFn)partySearchHead)(party, &hp, &hh, party->displayDirection);
+    hit = partySearchHeadRet(party, &hp, &hh, party->displayDirection);
     if (hit) {
         party->hitobjHead = hit;
     }
@@ -2048,7 +2054,7 @@ static void partyStayChkGnd(PartyEntry* party) {
 
     hp = party->position;
     hh = party->height;
-    hit = ((PartySearchHeadRetVoidptrFn)partySearchHead)(party, &hp, &hh, party->displayDirection);
+    hit = partySearchHeadRet(party, &hp, &hh, party->displayDirection);
     if (hit) {
         party->hitobjHead = hit;
     }
@@ -2782,7 +2788,7 @@ void partyWalkChkGnd(PartyEntry* party) {
 
     pos = party->position;
     height = party->height;
-    head = ((PartySearchHeadRetVoidptrFn)partySearchHead)(party, &pos, &height, party->displayDirection);
+    head = partySearchHeadRet(party, &pos, &height, party->displayDirection);
     if (head) {
         party->hitobjHead = head;
     }
@@ -2871,7 +2877,7 @@ static inline void partyFlyHeadCheck(PartyEntry* party) {
     if (!strcmp(gp->currentMapName, "las_10")) {
         pos = party->position;
         height = party->height;
-        head = ((PartySearchHeadRetVoidptrFn)partySearchHead)(party, &pos, &height, party->displayDirection);
+        head = partySearchHeadRet(party, &pos, &height, party->displayDirection);
         if (head) {
             party->hitobjHead = head;
             diff = pos.y - party->height - party->position.y;
@@ -3450,7 +3456,7 @@ found:
     party->position.z = v.z;
     hh = party->height;
     hp = party->position;
-    hit = ((PartySearchHeadRetVoidptrFn)partySearchHead)(party, &hp, &hh, party->displayDirection);
+    hit = partySearchHeadRet(party, &hp, &hh, party->displayDirection);
     if (hit) {
         party->hitobjHead = hit;
     }
@@ -3814,7 +3820,7 @@ void party_motion_homing_fly(PartyEntry* party) {
     if (!strcmp(gp->currentMapName, "las_10")) {
         hp = party->position;
         hh = party->height;
-        head = ((PartySearchHeadRetVoidptrFn)partySearchHead)(party, &hp, &hh, party->displayDirection);
+        head = partySearchHeadRet(party, &hp, &hh, party->displayDirection);
         if (head) {
             party->hitobjHead = head;
             hd = hp.y - party->height - party->position.y;

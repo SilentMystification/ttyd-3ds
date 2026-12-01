@@ -34,6 +34,12 @@
 // FAKE: _btlYoshiDisp calls btlDispTexPlane through this float-first prototype so the float arguments are evaluated
 // first; same registers as (id, color, 0, x, y, z, sX, sY), behaviour-identical.
 typedef void (*BtlDispTexPlaneArgOrderFn)(f32, f32, f32, f32, f32, u32, GXColor, s32);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee, and a struct by value is not a pointer on ARM; call it with its real signature
+static inline void btlDispTexPlaneArgOrder(f32 tX, f32 tY, f32 tZ, f32 sX, f32 sY, u32 id, GXColor color, s32 unused) { btlDispTexPlane(id, color, unused, tX, tY, tZ, sX, sY); }
+#else
+#define btlDispTexPlaneArgOrder ((BtlDispTexPlaneArgOrderFn)btlDispTexPlane)
+#endif
 
 #if VERSION <= VERSION_DEMO_JP
 void _btlYoshiDisp(CameraId camera, YoshiGundanWork* w);
@@ -2622,7 +2628,7 @@ void _btlYoshiDisp(CameraId camera, YoshiGundanWork* w) {
     for (i = 0; i < 256; i++) {
         p = &w->parts[i];
         s = (p->vx < 0.0f) ? 0.4f : -0.4f;
-        ((BtlDispTexPlaneArgOrderFn)btlDispTexPlane)(p->x, p->y + 20.0f, p->z, s, 0.4f, _yoshig_tpl_no_tbl[p->frame], (GXColor){255, 255, 255, 255}, 0);
+        btlDispTexPlaneArgOrder(p->x, p->y + 20.0f, p->z, s, 0.4f, _yoshig_tpl_no_tbl[p->frame], (GXColor){255, 255, 255, 255}, 0);
     }
 }
 #else
@@ -2633,7 +2639,7 @@ void _btlYoshiDisp(CameraId camera, YoshiGundanWork* w) {
 void _btlYoshiDisp(CameraId camera, YoshiGundanPart* p) {
     f32 s;
     s = (p->vx < 0.0f) ? 0.4f : -0.4f;
-    ((BtlDispTexPlaneArgOrderFn)btlDispTexPlane)(p->x, p->y + 20.0f, p->z, s, 0.4f, _yoshig_tpl_no_tbl[p->frame], (GXColor){255, 255, 255, 255}, 0);
+    btlDispTexPlaneArgOrder(p->x, p->y + 20.0f, p->z, s, 0.4f, _yoshig_tpl_no_tbl[p->frame], (GXColor){255, 255, 255, 255}, 0);
 }
 #endif
 

@@ -21,4 +21,9 @@ HitEntry* partySearchWallFront(PartyEntry* party, Vec* pos, f32 dist, f32 ang);
 void partyChkWallAround(PartyEntry* party, Vec* pos, f32 spd, f32 dir, f32 width, f32 height);
 BOOL partyChkBetweenWalls(PartyEntry* party, Vec pos);
 HitEntry* partyChkFrontStep(PartyEntry* party, f32 range, f32* outY, f32* outDist, f32* outAng);
+#ifdef TARGET_PORT
+// the callers read a hit entry from the return register the GameCube build leaves behind; ARM has to return it
+HitEntry* partySearchHead(PartyEntry* party, Vec* pos, f32* dist, f32 angle);
+#else
 void partySearchHead(PartyEntry* party, Vec* pos, f32* dist, f32 angle);
+#endif

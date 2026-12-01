@@ -228,7 +228,13 @@ USER_FUNC(evt_mapobj_color) {
     u8 b = evtGetValue(event, args[4]);
     u8 a = evtGetValue(event, args[5]);
     if (type == 0) {
+#ifdef TARGET_PORT
+        // the cast passes the colour by value where mapObjSetColor takes a pointer (PowerPC EABI passes the struct by address; ARM does not)
+        GXColor color = {r, g, b, a};
+        mapObjSetColor(name, &color);
+#else
         ((MapObjSetColorGxcolorFn)mapObjSetColor)(name, (GXColor){r, g, b, a});
+#endif
     } else {
         mapGrpSetColor(name, (GXColor){r, g, b, a});
     }

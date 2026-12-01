@@ -33,6 +33,12 @@ enum MotHammer2Flag {
 // FAKE: the US/JP code calls cos with a float constant (loaded with lfs, as a `double cos(float)` prototype
 // gives); the casts at the four calls keep that form.
 typedef double (*CosFloatArgFn)(f32);
+#ifdef TARGET_PORT
+// cos takes a double: through the f32 cast the argument reaches it in the wrong register (hard-float ABI)
+#define cosFloatArg(x) cos((double)(x))
+#else
+#define cosFloatArg ((CosFloatArgFn)cos)
+#endif
 // FAKE: mot_hammer.c calls effUltraHammerEntry through this prototype (the types it was compiled with) instead of the one in eff/eff_ultra_hammer.h; same registers, behaviour-identical.
 typedef EffectEntry* (*EffUltraHammerEntryArgOrderFn)(f32, f32, f32, f32, BOOL, s32);
 #ifdef TARGET_PORT
@@ -816,7 +822,7 @@ static HitEntry* hitEstimate(s32* out) {
     ang = 3.14159265f;
     cy = (f32)cos(ang);
 #else
-    cy = (f32)((CosFloatArgFn)cos)(3.14159265f);
+    cy = (f32)cosFloatArg(3.14159265f);
 #endif
     pos = mario->position;
     {
@@ -838,7 +844,7 @@ static HitEntry* hitEstimate(s32* out) {
     ang = 1.2217306f;
     cy = (f32)cos(ang);
 #else
-    cy = (f32)((CosFloatArgFn)cos)(1.2217306f);
+    cy = (f32)cosFloatArg(1.2217306f);
 #endif
     {
         Vec dir2 = {0.0f, 0.0f, 0.0f};
@@ -861,7 +867,7 @@ static HitEntry* hitEstimate(s32* out) {
     ang = 0.78539816f;
     cy = (f32)cos(ang);
 #else
-    cy = (f32)((CosFloatArgFn)cos)(0.78539816f);
+    cy = (f32)cosFloatArg(0.78539816f);
 #endif
     {
         Vec dir3 = {0.0f, 0.0f, 0.0f};
@@ -884,7 +890,7 @@ static HitEntry* hitEstimate(s32* out) {
     ang = 0.0f;
     cy = (f32)cos(ang);
 #else
-    cy = (f32)((CosFloatArgFn)cos)(0.0f);
+    cy = (f32)cosFloatArg(0.0f);
 #endif
     {
         Vec dir4 = {0.0f, 0.0f, 0.0f};

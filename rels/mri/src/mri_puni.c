@@ -1577,6 +1577,14 @@ int puniMoveAtari(PuniData* p, Vec start, Vec dir, int reflect, f32 dist) {
    pointer args to f1-f6 and r3-r10 independently, so the registers and the call are identical; the reorder makes
    the start loads code-generate before the pointer args, so they read r4 directly (scheduling). */
 typedef void* (*PuniHitCheckStartFirst)(f32, f32, f32, void*, f32*, f32*, f32*, f32*, f32*, f32*, f32*, f32, f32, f32);
+#ifdef TARGET_PORT
+// the cast call below passes its arguments by position once LTO inlines the callee (a float lands in the callback slot); call it with its real order
+static inline HitEntry* puniHitCheckStartFirst(f32 x, f32 y, f32 z, void* cb, f32* hx, f32* hy, f32* hz, f32* dist, f32* nx, f32* ny, f32* nz, f32 dx, f32 dy, f32 dz) {
+    return hitCheckFilter((HitFilterCallback)cb, hx, hy, hz, dist, nx, ny, nz, x, y, z, dx, dy, dz);
+}
+#else
+#define puniHitCheckStartFirst ((PuniHitCheckStartFirst)hitCheckFilter)
+#endif
 /**
  * Move step of the limited-speed Puni (JP and later):
  * like puniMoveAtari but without reflecting the velocity, and on floor 18 a hit simply stops the step.
@@ -1592,7 +1600,7 @@ static void puniMoveHitLimited(PuniData* p, Vec start, Vec dir, f32 dist) {
     p->hitCheck = NULL;
     p->hitMove = NULL;
     d = dist;
-    p->hitMove = ((PuniHitCheckStartFirst)hitCheckFilter)(start.x, start.y, start.z, NULL, &pa.x, &pa.y, &pa.z, &d, &hit.x, &hit.y, &hit.z, dir.x, dir.y, dir.z);
+    p->hitMove = puniHitCheckStartFirst(start.x, start.y, start.z, NULL, &pa.x, &pa.y, &pa.z, &d, &hit.x, &hit.y, &hit.z, dir.x, dir.y, dir.z);
     if (p->hitMove == NULL) {
         PSVECAdd(&p->pos, &p->vel, &p->pos);
     } else if (Punigp->floor != 18) {

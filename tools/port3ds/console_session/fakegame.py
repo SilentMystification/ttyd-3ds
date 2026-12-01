@@ -318,8 +318,17 @@ def handle(g, c):
             d = g.visible().encode() if rel == "latest.log" else g.files.get(rel)
             if rel == "crash.txt":
                 d = g.visible().encode() if g.recovery else None
+            rng = rel.split(" ")  # "PATH OFFSET [LENGTH]" like the real files get
+            if len(rng) > 1:
+                rel = rng[0]
+                d = g.visible().encode() if rel == "latest.log" else g.files.get(rel)
             if d is None:
                 out = f"error 21 no such file {rel}\n".encode()
+            elif len(rng) > 1:
+                total, off = len(d), int(rng[1])
+                d = d[off:off + int(rng[2])] if len(rng) > 2 else d[off:]
+                g.range_bytes = getattr(g, "range_bytes", 0) + len(d)
+                out = f"file {len(d)} {zlib.crc32(d) & 0xFFFFFFFF:08x} {total}\n".encode() + d + b"\ndone\n"
             else:
                 out = f"file {len(d)} {zlib.crc32(d) & 0xFFFFFFFF:08x}\n".encode() + d + b"\ndone\n"
         elif op == "ls":

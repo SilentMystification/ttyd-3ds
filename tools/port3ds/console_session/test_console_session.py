@@ -358,6 +358,7 @@ class NoSvConsole(S.Session):
         self.now, self.sleep = (lambda: self.t), self._adv
         self.cmds, self.launched, self.cur = [], 0.0, ("", "ok")
         self.up = True
+        self.fetched = []  # bytes moved by each log fetch
 
     def _adv(self, x):
         self.t += x
@@ -407,7 +408,21 @@ class NoSvConsole(S.Session):
             if not files_ok:
                 return 1, "no answer"
             Path(argv[2]).parent.mkdir(parents=True, exist_ok=True)
-            Path(argv[2]).write_text(self._log())
+            full = self._log()
+            if "--append" in argv:  # like devupdate log --append: only the bytes after the local copy
+                p = Path(argv[2])
+                have = p.read_bytes() if p.exists() else b""
+                data = full.encode()
+                if len(data) < len(have):
+                    have = b""  # the console's file is smaller: recreated
+                new = data[len(have):]
+                if "--partial" not in argv:
+                    new = new[:new.rfind(b"\n") + 1]
+                p.write_bytes(have + new)
+                self.fetched.append(len(new))
+                return 0, f"(+{len(new)} bytes)"
+            Path(argv[2]).write_text(full)
+            self.fetched.append(len(full))
             return 0, "ok"
         if c == "files" and argv[1] == "ls":
             if not files_ok:
@@ -467,6 +482,16 @@ class NoSupervisorTests(unittest.TestCase):
         self.assertNotIn("supervisor", verbs)
         self.assertTrue(any("hwb=R2-1" in " ".join(c) for c in s.cmds if c[0] == "restart"))
         self.assertTrue((Path(self.tmp.name) / "out/results/report.md").exists())
+
+    def test_log_polls_move_only_new_bytes(self):
+        s = self.sess(lambda tag: "ok")
+        rec = s.do_run({**self.steps[3], "timeout_s": 60})
+        self.assertEqual(rec["status"], "PASS")
+        text = (Path(rec["dir"]) / "latest.log").read_text()
+        self.assertIn("RUN DONE", text)
+        # one whole fetch (the boot line wait); every later poll moved only what was new, so the total is the file once
+        self.assertEqual(sum(s.fetched), len(text.encode()))
+        self.assertGreater(len(s.fetched), 3, "several polls happened")
 
     def test_hang_waits_for_recovery_pulls_logs_and_goes_on(self):
         s = self.sess(lambda tag: "hang" if tag == "R2-1" else "ok")

@@ -104,7 +104,7 @@ class LiveMixin:
         tag = re.search(r"hwb=(\S+)", e["switches"]).group(1)
         end = self.now() + e["start_timeout_s"]
         while self.now() < end:
-            text = self.fetch_log(logf)
+            text = self.fetch_log(logf, fresh=True)
             if text is not None and f"hwb={tag}" in text:
                 return True, text, ""
             self.sleep(min(e["poll_s"], 5))
@@ -132,6 +132,9 @@ class LiveMixin:
         self.log(f"[{s['id']}] live A/B {key}: phases {'/'.join(phases)}, {wins} windows each: {e['switches']}")
 
         def finish(ok, why, text=""):
+            if text:  # one last incremental fetch: the lines written since the previous poll
+                last = self.fetch_log(logf, final=True)
+                text = last if last is not None else text
             segs = hw_baseline.parse_live(text, tag, 0, settle_first) if text else []
             rec["segments"] = [{k: g[k] for k in ("label", "key", "value", "mark")} | {"windows": len(g["rows"]),
                                 **hw_baseline.seg_mean(g["rows"])} for g in segs]

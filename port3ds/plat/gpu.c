@@ -6435,6 +6435,304 @@ static u32 s_hl_stat_chunks, s_hl_stat_done, s_hl_stat_frames, s_hl_stat_exh, s_
 static gxCmdQueue_s* volatile s_hl_q;
 static gxCmdQueue_s* hl_queue(void) { return s_hl_q != NULL ? s_hl_q : (gxCmdQueue_s*)(void*)__C3D_Context; }
 
+/* ---- gpuprof=N: GPU time per chunk (Debug mode; a Debug tool, docs/PORT_3DS_SWITCHES.md) ----
+ *
+ * Uses gpuhangloc's chunking (N draws per GX queue entry). The queue runs only at C3D_FrameEnd, entry after entry, so the
+ * time between two completions is the GPU time of the entry. A sampler thread (not the game or render thread) reads the
+ * queue's `lastEntry` every 100 us and stamps the tick each entry is seen completed (error up to one poll step); when the
+ * queue has finished, it turns the frame's chunks into per-chunk ms. The render thread only walks the command words it
+ * already scans for draw triggers: a shadow of the PICA registers (render target, texture 0, blend, depth, primitive,
+ * vertex count) and per chunk sums of what the draws in it used. Owner ids (gxown) live on the game thread and a record
+ * replays later, so the "owner" table is the pass class: render target size, depth test, blend and texture on/off. Every
+ * 60 frames: the 10 slowest chunks and the table. The split itself adds one GX entry and interrupt per chunk: the sum
+ * of chunks is a little above the unsplit frame time. Fixed memory only. */
+typedef struct {
+    u32 draws, verts;
+    u16 rt_w, rt_h, tw, th;
+    u8 tfmt, tvram, ntex, nblend, ndepth, ndzw, prim, tchg, rt_chg, pad;
+    u32 us; /* GPU time, filled when the frame is finalized */
+} GpChunk;
+static GpChunk s_gp_ring[HL_RING], s_gp_acc;
+static int s_gp_on;
+static struct { /* shadow of the PICA registers the profile reads */
+    u32 texen, tdim, taddr, ttype, colop, blendf, dmask, nvert, prim, cdim, caddr;
+} s_gp_reg;
+static u32 s_gp_last_taddr = 0xFFFFFFFFu, s_gp_first_rt;
+static volatile u32 s_gp_t_lo[64]; /* sampler: tick (low 32 bits) each queue entry was seen completed */
+
+#define GP_TOP 10
+#define GP_CLS 24
+typedef struct {
+    GpChunk c;
+    HlChunk h;
+    u32 frame_us;
+} GpTop;
+typedef struct {
+    u16 rt_w, rt_h;
+    u8 depth, blend, tex;
+    u32 us, draws, verts, chunks;
+} GpCls;
+static struct { /* the sampler thread's window (only that thread touches it) */
+    u32 frames, lost, frame_us, chunk_us, other_us;
+    u32 ncls;
+    GpTop top[GP_TOP];
+    u32 ntop;
+    GpCls cls[GP_CLS];
+} s_gpw;
+
+static void gp_draw(void) {
+    GpChunk* a = &s_gp_acc;
+    a->draws++;
+    a->verts += s_gp_reg.nvert & 0xFFFFu;
+    a->prim |= (u8)(1u << ((s_gp_reg.prim >> 8) & 3u));
+    u32 rt_w = s_gp_reg.cdim & 0xFFFu, rt_h = ((s_gp_reg.cdim >> 12) & 0xFFFu) + 1;
+    if (a->draws == 1) {
+        a->rt_w = (u16)rt_w;
+        a->rt_h = (u16)rt_h;
+        s_gp_first_rt = s_gp_reg.caddr;
+    } else if (s_gp_reg.caddr != s_gp_first_rt || rt_w != a->rt_w || rt_h != a->rt_h) {
+        if (a->rt_chg < 255) {
+            a->rt_chg++;
+        }
+    }
+    if (s_gp_reg.texen & 1u) {
+        if (a->ntex < 255) {
+            a->ntex++;
+        }
+        u32 tw = (s_gp_reg.tdim >> 16) & 0x7FFu, th = s_gp_reg.tdim & 0x7FFu;
+        if (a->ntex == 1 || tw * th > (u32)a->tw * a->th) { /* the largest texture of the chunk's draws */
+            a->tw = (u16)tw;
+            a->th = (u16)th;
+            a->tfmt = (u8)(s_gp_reg.ttype & 0xFu);
+            a->tvram = (u8)(s_gp_reg.taddr >= 0x03000000u && s_gp_reg.taddr < 0x030C0000u);
+        }
+        if (s_gp_reg.taddr != s_gp_last_taddr && a->tchg < 255) {
+            a->tchg++;
+        }
+        s_gp_last_taddr = s_gp_reg.taddr;
+    }
+    u32 sc = (s_gp_reg.blendf >> 16) & 0xFu, dc = (s_gp_reg.blendf >> 20) & 0xFu;
+    if ((s_gp_reg.colop & 0x100u) && !(sc == 1 && dc == 0) && a->nblend < 255) {
+        a->nblend++;
+    }
+    if ((s_gp_reg.dmask & 1u) && a->ndepth < 255) {
+        a->ndepth++;
+    }
+    if ((s_gp_reg.dmask & 0x1000u) && a->ndzw < 255) {
+        a->ndzw++;
+    }
+}
+
+static u32* gp_slot(u32 reg) {
+    switch (reg) {
+    case 0x080: return &s_gp_reg.texen;
+    case 0x082: return &s_gp_reg.tdim;
+    case 0x085: return &s_gp_reg.taddr;
+    case 0x08E: return &s_gp_reg.ttype;
+    case 0x100: return &s_gp_reg.colop;
+    case 0x101: return &s_gp_reg.blendf;
+    case 0x11D: return &s_gp_reg.caddr;
+    case 0x11E: return &s_gp_reg.cdim;
+    case 0x107: return &s_gp_reg.dmask;
+    case 0x228: return &s_gp_reg.nvert;
+    case 0x25E: return &s_gp_reg.prim;
+    default: return NULL;
+    }
+}
+
+/* mask: the command's byte-enable nibble (citro3d's masked writes change some bytes of a register only) */
+static void gp_reg(u32 reg, u32 v, u32 mask) {
+    if (reg == 0x22E || reg == 0x22F) {
+        gp_draw();
+        return;
+    }
+    u32* slot = gp_slot(reg);
+    if (slot != NULL) {
+        u32 m = ((mask & 1u) ? 0xFFu : 0) | ((mask & 2u) ? 0xFF00u : 0) | ((mask & 4u) ? 0xFF0000u : 0) |
+                ((mask & 8u) ? 0xFF000000u : 0);
+        *slot = (*slot & ~m) | (v & m);
+    }
+}
+
+/* the complete commands w[0..n) (framing as hl_triggers) */
+static void gp_walk(const u32* w, u32 n) {
+    u32 i = 0;
+    while (i + 1 < n) {
+        u32 hdr = w[i + 1], reg = hdr & 0xFFFF, mask = (hdr >> 16) & 0xF, extra = (hdr >> 20) & 0xFF, consec = hdr >> 31;
+        if (i + 2 + extra > n) {
+            break;
+        }
+        for (u32 k = 0; k <= extra; k++) {
+            gp_reg(consec ? reg + k : reg, k == 0 ? w[i] : w[i + 1 + k], mask);
+        }
+        i += 2 + extra + ((extra + 2) & 1);
+    }
+}
+
+/* in hl_push: the open chunk's sums belong to the chunk pushed at ring slot `head` */
+static void gp_commit(u32 head) {
+    s_gp_ring[head % HL_RING] = s_gp_acc;
+    memset(&s_gp_acc, 0, sizeof(s_gp_acc));
+}
+
+static u32 gp_us(u64 ticks) { return (u32)(ticks * 1000000ull / SYSCLOCK_ARM11); }
+
+static const char* gp_fmt(u32 f) {
+    static const char* const n[16] = {"RGBA8", "RGB8", "RGB5A1", "RGB565", "RGBA4", "LA8", "HILO8", "L8",
+                                      "A8",    "LA4",  "L4",     "A4",     "ETC1",  "ETC1A4", "?", "?"};
+    return n[f & 15];
+}
+
+static void gp_class_add(const GpChunk* c) {
+    u8 d = c->ndepth * 2 > c->draws, b = c->nblend * 2 > c->draws, t = c->ntex * 2 > c->draws;
+    u32 i;
+    for (i = 0; i < s_gpw.ncls; i++) {
+        GpCls* k = &s_gpw.cls[i];
+        if (k->rt_w == c->rt_w && k->rt_h == c->rt_h && k->depth == d && k->blend == b && k->tex == t) {
+            break;
+        }
+    }
+    if (i == s_gpw.ncls) {
+        if (i == GP_CLS) {
+            i = GP_CLS - 1; /* overflow: the last row collects the rest */
+        } else {
+            s_gpw.ncls++;
+            s_gpw.cls[i] = (GpCls){c->rt_w, c->rt_h, d, b, t, 0, 0, 0, 0};
+        }
+    }
+    s_gpw.cls[i].us += c->us;
+    s_gpw.cls[i].draws += c->draws;
+    s_gpw.cls[i].verts += c->verts;
+    s_gpw.cls[i].chunks++;
+}
+
+static void gp_log_window(void) {
+    u32 f = s_gpw.frames ? s_gpw.frames : 1;
+    PLOG_I("gpuprof: N=%lu, %lu frames: GPU %lu.%02lu ms/frame (chunk lists %lu.%02lu, other entries %lu.%02lu: copies, transfers, "
+           "present), frames not timed %lu",
+           (unsigned long)s_hl_n, (unsigned long)s_gpw.frames, (unsigned long)(s_gpw.frame_us / f / 1000),
+           (unsigned long)(s_gpw.frame_us / f / 10 % 100), (unsigned long)(s_gpw.chunk_us / f / 1000),
+           (unsigned long)(s_gpw.chunk_us / f / 10 % 100), (unsigned long)(s_gpw.other_us / f / 1000),
+           (unsigned long)(s_gpw.other_us / f / 10 % 100), (unsigned long)s_gpw.lost);
+    for (u32 i = 0; i < s_gpw.ntop; i++) {
+        const GpTop* t = &s_gpw.top[i];
+        PLOG_I("gpuprof: top%lu %lu.%03lu ms: rec %lu frame %lu part %u chunk %u entry %u draws %lu-%lu (%lu, %lu verts) prim %s%s%s "
+               "rt %ux%u%s largest tex %ux%u %s %s (%u of %lu draws textured, %u texture changes) blend %u depth %u dwrite %u (of %lu) frame %lu.%02lu ms",
+               (unsigned long)(i + 1), (unsigned long)(t->c.us / 1000), (unsigned long)(t->c.us % 1000),
+               (unsigned long)t->h.seq, (unsigned long)t->h.frame, t->h.part, t->h.chunk, t->h.entry,
+               (unsigned long)t->h.first, (unsigned long)t->h.last, (unsigned long)t->c.draws, (unsigned long)t->c.verts,
+               (t->c.prim & 1) ? "T" : "", (t->c.prim & 2) ? "S" : "", (t->c.prim & 12) ? "F/G" : "", t->c.rt_w, t->c.rt_h,
+               t->c.rt_chg ? " (changes)" : "", t->c.tw, t->c.th, t->c.ntex ? gp_fmt(t->c.tfmt) : "none",
+               t->c.ntex ? (t->c.tvram ? "VRAM" : "linear") : "-", t->c.ntex, (unsigned long)t->c.draws, t->c.tchg, t->c.nblend,
+               t->c.ndepth, t->c.ndzw, (unsigned long)t->c.draws, (unsigned long)(t->frame_us / 1000),
+               (unsigned long)(t->frame_us / 10 % 100));
+    }
+    /* the class table, slowest first */
+    u8 used[GP_CLS] = {0};
+    for (u32 r = 0; r < s_gpw.ncls && r < 12; r++) {
+        u32 best = GP_CLS;
+        for (u32 i = 0; i < s_gpw.ncls; i++) {
+            if (!used[i] && (best == GP_CLS || s_gpw.cls[i].us > s_gpw.cls[best].us)) {
+                best = i;
+            }
+        }
+        if (best == GP_CLS) {
+            break;
+        }
+        used[best] = 1;
+        const GpCls* k = &s_gpw.cls[best];
+        PLOG_I("gpuprof: pass rt %ux%u depth %u blend %u tex %u: %lu.%02lu ms/frame, %lu draws/frame, %lu verts/frame, %lu chunks",
+               k->rt_w, k->rt_h, k->depth, k->blend, k->tex, (unsigned long)(k->us / f / 1000),
+               (unsigned long)(k->us / f / 10 % 100), (unsigned long)(k->draws / f), (unsigned long)(k->verts / f),
+               (unsigned long)k->chunks);
+    }
+    s_gpw.frames = s_gpw.lost = s_gpw.frame_us = s_gpw.chunk_us = s_gpw.other_us = s_gpw.ntop = s_gpw.ncls = 0;
+}
+
+/* sampler thread: the queue of epoch `ep` finished; t0 = tick the first entry started, nent = entries */
+static void gp_finalize(u32 ep, u32 t0, u32 nent) {
+    u32 dur[64];
+    u32 prev = t0, total = 0, in_chunks = 0;
+    for (u32 e = 0; e < nent && e < 64; e++) {
+        u32 t = s_gp_t_lo[e];
+        dur[e] = gp_us((u32)(t - prev));
+        prev = t;
+        total += dur[e];
+    }
+    u32 head = __atomic_load_n(&s_hl_head, __ATOMIC_ACQUIRE);
+    u32 lo = head > HL_RING ? head - HL_RING : 0;
+    u32 fus = total;
+    for (u32 i = lo; i < head; i++) {
+        const HlChunk* h = &s_hl_ring[i % HL_RING];
+        if (h->epoch != ep || h->entry >= nent || h->entry >= 64) {
+            continue;
+        }
+        GpChunk* c = &s_gp_ring[i % HL_RING];
+        c->us = dur[h->entry];
+        in_chunks += c->us;
+        gp_class_add(c);
+        u32 pos = s_gpw.ntop;
+        if (pos < GP_TOP) {
+            s_gpw.ntop++;
+        } else if (c->us <= s_gpw.top[GP_TOP - 1].c.us) {
+            continue;
+        } else {
+            pos = GP_TOP - 1;
+        }
+        while (pos > 0 && s_gpw.top[pos - 1].c.us < c->us) {
+            s_gpw.top[pos] = s_gpw.top[pos - 1];
+            pos--;
+        }
+        s_gpw.top[pos] = (GpTop){*c, *h, fus};
+    }
+    s_gpw.frames++;
+    s_gpw.frame_us += total;
+    s_gpw.chunk_us += in_chunks;
+    s_gpw.other_us += total > in_chunks ? total - in_chunks : 0;
+    if (s_gpw.frames >= 60) {
+        gp_log_window();
+    }
+}
+
+static void gp_sampler(void* arg) {
+    (void)arg;
+    u32 my_ep = 0xFFFFFFFFu, my_last = 0, t0 = 0;
+    int fin = 0, started = 0;
+    for (;;) {
+        svcSleepThread(100000);
+        const gxCmdQueue_s* q = hl_queue();
+        u32 ep = __atomic_load_n(&s_hl_epoch, __ATOMIC_ACQUIRE);
+        if (ep != my_ep) {
+            if (my_ep != 0xFFFFFFFFu && !fin && started) {
+                s_gpw.lost++; /* the frame's queue was cleared before the sampler saw it finish */
+            }
+            my_ep = ep;
+            my_last = 0;
+            fin = started = 0;
+        }
+        u32 num = q->numEntries, cur = q->curEntry, last = q->lastEntry;
+        if (fin || num == 0 || last < my_last || num > 64) {
+            continue;
+        }
+        u32 now = (u32)svcGetSystemTick();
+        if (!started && cur > 0) {
+            started = 1;
+            t0 = now;
+        }
+        if (!started) {
+            continue;
+        }
+        for (u32 e = my_last; e < last; e++) {
+            s_gp_t_lo[e] = now;
+        }
+        my_last = last;
+        if (last >= num && cur >= num) {
+            fin = 1;
+            gp_finalize(ep, t0, num);
+        }
+    }
+}
+
 /* Draw triggers in the command words w[0..n) (framing as gpu_cmd_diff.py and gpudump.c's mem_walk); *used: the words of
  * the complete commands (a command cut at n is left for the next scan). */
 static u32 hl_triggers(const u32* w, u32 n, u32* used) {
@@ -6452,6 +6750,9 @@ static u32 hl_triggers(const u32* w, u32 n, u32* used) {
         i += 2 + extra + ((extra + 2) & 1);
     }
     *used = i;
+    if (s_gp_on) {
+        gp_walk(w, i);
+    }
     return t;
 }
 
@@ -6460,6 +6761,9 @@ static void hl_push(u32 entry, u32 first, u32 last, int final) {
     *c = (HlChunk){s_hl_frame, s_hl_seq, s_hl_epoch, first, last, (u16)s_hl_part, (u16)s_hl_chunk, (u16)entry, (u8)final, 0};
     s_hl_chunk++;
     s_hl_stat_chunks++;
+    if (s_gp_on) {
+        gp_commit(s_hl_head);
+    }
     __atomic_store_n(&s_hl_head, s_hl_head + 1, __ATOMIC_RELEASE);
 }
 
@@ -6524,6 +6828,7 @@ static void hangloc_begin(int new_record) {
     s_hl_frame = r != NULL ? r->frame : 0;
     s_hl_seq = r != NULL ? r->seq : 0;
     s_hl_scan = s_hl_draws = s_hl_first = s_hl_chunk = s_hl_exh = 0;
+    memset(&s_gp_acc, 0, sizeof(s_gp_acc));
     s_hl_base = s_hl_cur = gpuCmdBuf;
     plat_gpudump_frame_base = gpuCmdBuf; /* the hang dump holds the frame's whole list, so its draw numbers are the chunks' */
     __atomic_store_n(&s_hl_epoch, ep + 1, __ATOMIC_RELEASE);
@@ -7357,6 +7662,7 @@ static void ns_hl_begin(const Record* r) {
     s_hl_frame = r->frame;
     s_hl_seq = r->seq;
     s_hl_scan = s_hl_draws = s_hl_first = s_hl_chunk = s_hl_exh = 0;
+    memset(&s_gp_acc, 0, sizeof(s_gp_acc));
     __atomic_store_n(&s_hl_epoch, s_hl_epoch + 1, __ATOMIC_RELEASE);
 }
 static void ns_hl_push(u32 entry, const u32* w, u32 n, int final) {
@@ -9129,6 +9435,16 @@ void plat_gpu_init(void) {
     {
         int n = plat_switch_int("gpuhangloc", 0); /* Debug mode only (the switch lookup is filtered in retail mode) */
         s_hl_n = n > 0 ? (u32)n : 0;
+        int pn = plat_switch_int("gpuprof", 0); /* Debug mode only */
+        if (pn > 0 && n <= 0) {
+            s_hl_n = (u32)pn;
+        }
+        if (pn > 0) {
+            s_gp_on = 1;
+            Thread gt = threadCreate(gp_sampler, NULL, 16 * 1024, 0x1F, -2, false);
+            PLOG_W("gpuprof=%d: GPU time per chunk of %lu draws, a line set every 60 frames%s", pn, (unsigned long)s_hl_n,
+                   gt != NULL ? "" : " (sampler thread failed: no times)");
+        }
         if (s_hl_n) {
             PLOG_W("gpuhangloc=%lu: command lists are cut into chunks of %lu draws (one GX entry each, up to 20 per record)",
                    (unsigned long)s_hl_n, (unsigned long)s_hl_n);

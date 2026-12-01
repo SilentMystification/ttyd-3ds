@@ -1,0 +1,83 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. Vertex shader slimming (switch vshslim, docs/PORT_3DS_GPUCOST.md 'Vertex cost'). Step VS1: the PICA cost probe, vertex cases only (gpuprobe=cost probe=costvtx): ns per vertex of the shader path with 3, 1 and 0 texture units, lit and unlit, and unlit measured twice (order effect), into fetched/gpuprobe_cost.txt. Step VS2: gor_01, 8 runs, 2 windows: vsync=0 tex16=1 vramtable=1 (vsA) against the same with vshslim=1 (vsB). Read the gpu field of the gxthread line. Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/vshslim.json --ip 192.168.8.221 --owner-go.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 3,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_configs": {
+    "vsA": "vsync=0 tex16=1 vramtable=1",
+    "vsB": "vsync=0 tex16=1 vramtable=1 vshslim=1"
+  },
+  "steps": [
+    {
+      "id": "VS0",
+      "phase": "S",
+      "title": "install the dev CIA (Debug mode on)",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=VS0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "VS1",
+      "phase": "A",
+      "title": "PICA vertex cost probe (costvtx: unlit, lit, slim variants)",
+      "kind": "probe",
+      "tag": false,
+      "switches": "gpuprobe=cost probe=costvtx livelog",
+      "until": "GPUPROBE COST DONE",
+      "timeout_s": 240,
+      "expect": [
+        "GPUPROBE COST DONE"
+      ],
+      "retries": 1,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "the GPU did not finish a frame"
+      ],
+      "collect": [
+        "gpuprobe_cost.txt"
+      ]
+    },
+    {
+      "id": "VS2",
+      "phase": "A",
+      "title": "gor_01: vshslim off (A) against on (B)",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "vsA",
+        "vsB"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ]
+    }
+  ],
+  "after_warp": 240
+}

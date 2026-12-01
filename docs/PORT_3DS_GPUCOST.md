@@ -167,3 +167,71 @@ The texture rows of the old table (`texvram`, `texlin`) were missing in console 
 `1f000000-1f5fffff:r`), so the first store faulted (data abort, `far=1f000000`, `crash.txt` of the K1 run) after the 72 quad
 rows of the three non-textured modes. Commit e6eea14a fixed that (staging in linear memory, vertex cases first); the rows
 have not been measured on the console since.
+
+## 7. Vertex cost (switch `vshslim`, 2026-12-02; code reading, nothing measured on the console yet)
+
+Console fact (`gpuprobe=cost probe=costvtx`): the shader path costs 134-169 ns per vertex (unlit 168.6, lit with one light
+133.8) and gor_01 sends about 52,700 vertices per frame, so 7-9 ms of the GPU frame is vertex work.
+
+### 7.1 Inventory (gor_01 frame)
+
+One vertex shader program serves every draw (`port3ds/shaders/gx.v.pica`, one DVLE, one outmap). It has two paths chosen by
+bool `vsh`: the CPU path (HUD, text, stereo warp: 6 instructions, v0-v4 as floats) and the shader path (cached display
+lists, native map and actor draws). The map draws of gor_01 are all the shader path. The program never changes during a
+frame, so there is no program switch to group.
+
+| Item | Value |
+|---|---|
+| Programs used | 1 (`gx.v.pica`). Booleans: `vsh`, `lit`, and since vshslim `tg0`, `tg1`, `tg2`. `ifc` branches: post-transform rows, lit specular, lit colour or alpha |
+| Static instructions on the shader path, unlit, before vshslim | about 79: position 5 (mul + 4 dp4), colour 2, branch tests 3, texgen set-up 4, unit 0 18, unit 1 20, unit 2 20, outputs 6 (mov x5, mul x1), `end` |
+| Same, lit with 1 light | about 79 + 20 (set-up: eye position, normal matrix, normalise) + 30 per light + 10 (clamp, colour apply) = about 140 |
+| Same, vshslim=1, one texture (units 1 and 2 dead) | about 43 (each dead unit becomes one `mov` plus its `ifu`) |
+| Same, vshslim=1, no texture | about 37 |
+| Inputs | v0 position (s16 x4 when the stream allows, else float x3), v1 colour (ubyte x4), v2-v4 texture slots (s16 or float x2 each; fixed attributes (0) when the stream lacks a slot), v5 normal (float x3, fixed (0, 0, 1) when absent). One buffer, interleaved, one attribute loader per present attribute |
+| Outputs | 6 declared: position, colour, texcoord0, texcoord0w, texcoord1, texcoord2 = 5 output registers (texcoord0 and its w share one) |
+| Uniforms | clip x4, texrow x9, tgsrc x3, texsel x3, vscale, clrmix, matclr, post x9, postf, light block (eyerow x3, nrmrow x3, amb, dmode, amode, ambmix, lsel, lpos/ldir/lcol/lka/lkk x8 each), bools, `lcount` |
+| Indexed? | yes: `C3D_DrawElements`-style packets with u16 indices (`gx_vsh.c` index segments, `plat_gpu_vsh_idx_reserve`). The post-transform vertex cache can work on them; display-list triangle strips and quads share vertices through the indices |
+| Positions | already s16 with the power-of-two scale in `vscale` (exact); normals are float x3; colours already ubyte |
+| Pre-multiplied matrices | already done on the CPU: `clip` rows are projection x position matrix (with the screen rotation), one dp4 per component |
+
+So of the four items the task listed, three are already in place: positions are short, colours are ubyte, matrices are
+pre-multiplied, draws are indexed. Normals stay float because the lit path (map materials) needs full precision for the
+identity rule. What was left: every vertex ran the full texgen of all three PICA texture units even when the draw uses
+one texture or none (the front end zeroes the rows of the units beyond `s_units`, but the shader still ran their 20
+instructions each and got (0, 0, 0, 1)).
+
+### 7.2 Why the probe measured unlit slower than lit
+
+The code gives no reason. The lit path executes every instruction the unlit path executes (the `ifu lit` block sits between
+the colour and the texgen code, nothing is skipped by it) and about 60 more. A shader whose cost grows with instruction
+count must be slower with lighting, not 35 ns faster. Candidates, in order of likelihood: (1) an order effect: `costvtx_unlit`
+is the first vertex case, run right after the quad cases, and its zero-vertex baseline frame is subtracted from the
+30,000-vertex frame, so a one-time cost (GPU or memory clock, first use of the vertex buffer, shader upload) would land
+only on it; (2) the zero-area triangles are rejected or set up at a rate that hides shader time (the 4 shader units run
+ahead of the setup unit), so lit and unlit both sit at the setup limit of about 130 ns and the 35 ns is noise; (3) a real
+effect of the unlit probe's uniforms (`texrow`, `tgsrc`, `post` stay zero in the probe). The probe now measures
+`costvtx_unlit` a second time at the end (`costvtx_unlit_again`) and adds the slim variants, which tells (1) from (2): if the
+slim rows are no cheaper than `costvtx_unlit`, vertex cost is setup-bound and vshslim will not help the frame.
+
+### 7.3 What vshslim=1 changes
+
+Texture units that do nothing are skipped. The shader wraps each unit in `ifu tgN`; the back end clears the bool when the
+unit's s and t rows are zero and its q row is (0, 0, 0, 1) (`vsh_bool_bits` in `plat/gpu.c`, from the uniform block, so
+plat stays game-agnostic and the front end is unchanged). A skipped unit writes the value the full code gives for those
+rows, (0, 0, 0, 1), so every pixel is identical (only a signed zero can differ, which the sampler does not see). Blocks
+with post-transform rows (`postf.w`, switch gxvshpost) keep all units. The bools travel with the existing `lit` plumbing
+(`OhUnif`, `oh_apply_unif`, gxdirect's bool compare), so a bool change costs the same as a `lit` change; they change only
+when the uniform block changes. With `vshslim=0` the three bools stay true and the shader runs what it ran before, plus
+three branch tests.
+
+Not done, because it needs a second shader program (a different outmap and entry point, written by gxdirect and the
+one-hop replay as program state): dropping the texcoord1/texcoord2 outputs and the view and normal registers per variant,
+and a lit-only or unlit-only program. Expected effect of what is done: a one-texture draw runs about 43 instead of 79
+instructions (-45%), an untextured draw about 37 (-53%). If vertex cost followed instruction count, 7-9 ms of vertex time
+would become about 4-5 ms (about -3 to -4 ms of the GPU frame). If the setup limit holds (7.2), the gain is near zero.
+The console decides: `tools/port3ds/console_session/vshslim.json` runs the probe cases `costvtx_slim_tex1`,
+`costvtx_slim_none`, `costvtx_slim_lit_tex1`, `costvtx_slim_lit_none` against `costvtx_unlit` and `costvtx_lit`, then gor_01
+with `vshslim` off and on.
+
+`vshslim=2` (verify mode) is not implemented: the dead-unit test compares uniform rows to constants, so there is nothing
+to verify against a CPU reference.

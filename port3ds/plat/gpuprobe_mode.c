@@ -137,6 +137,7 @@ static struct {
     DVLB_s* dvlb;
     shaderProgram_s prog;
     int u_rot0, u_rot1, u_vsh, u_clip, u_texsel, u_vscale, u_clrmix, u_matclr, u_lit, u_eyerow, u_nrmrow, u_amb;
+    int u_tg[3]; /* the texture unit bools (vshslim) */
     int u_dmode, u_amode, u_lpos, u_ldir, u_lcol, u_lka, u_lkk, u_lcount, u_lsel, u_ambmix;
     C3D_AttrInfo quad_attr, tri_attr;
     C3D_BufInfo quad_buf, tri_buf;
@@ -171,6 +172,15 @@ static void cost_out(const char* fmt, ...) {
 static void cost_row(const char* id, const char* group, const char* result, double ns, const char* unit, double lo_ms,
                      double hi_ms, const char* note) {
     cost_out("%-40s %-7s %-6s %10.3f %-4s %9.4f %9.4f  %s\n", id, group, result, ns, unit, lo_ms, hi_ms, note);
+}
+
+/* The shader's texture unit bools (bit u: unit u runs); a shader without them ignores the call. */
+static void cost_tg_bools(int mask) {
+    for (int u = 0; u < 3; u++) {
+        if (cs.u_tg[u] >= 0) {
+            C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_tg[u], (mask >> u & 1) != 0);
+        }
+    }
 }
 
 /* probe=ids: a comma list of case ids, groups ("cost", "costvtx") or prefix*; none selects all */
@@ -257,6 +267,7 @@ static int cost_quad_frame(C3D_RenderTarget* rt, int mode, int nq) {
     C3D_FVUnifSet(GPU_VERTEX_SHADER, cs.u_rot1, 0, 1, 0, 0);
     C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_vsh, false);
     C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_lit, false);
+    cost_tg_bools(7);
     for (int i = 0; i < nq; i++) {
         if (mode == COST_DEPTH && i == 1) {
             /* the first quad filled the depth buffer (always passes); the rest pass the test one by one */
@@ -439,7 +450,7 @@ static void cost_quad_pass(int first, int last) {
 }
 
 /* One frame of nv vertices of zero-area triangles through the shader path; lit: the light block runs. */
-static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit) {
+static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit, int tgmask) {
     if (!cost_begin()) {
         return -1.0f;
     }
@@ -478,6 +489,7 @@ static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit) {
     C3D_IVUnifSet(GPU_VERTEX_SHADER, cs.u_lcount, 0, 0, 1, 0); /* one light */
     C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_vsh, true);
     C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_lit, lit != 0);
+    cost_tg_bools(tgmask);
     if (nv > 0) {
         C3D_DrawArrays(GPU_TRIANGLES, 0, nv);
     }
@@ -490,11 +502,30 @@ static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit) {
     return ms;
 }
 
+/* The vertex cases: id, light block, texture units that run (bit mask). costvtx_unlit and costvtx_lit run all three
+ * units, as the shader did before vshslim. The slim cases give the shader path's cost with the units skipped (vshslim=1:
+ * a draw with one texture runs unit 0 only, an untextured one none). The last row repeats the first: the probe's first
+ * case may carry a one-time cost. */
+typedef struct {
+    const char* id;
+    int lit, tg;
+    const char* what;
+} CostVtxCase;
+static const CostVtxCase k_vtx_cases[] = {
+    {"costvtx_unlit", 0, 7, "lighting off, 3 texture units"},
+    {"costvtx_lit", 1, 7, "lighting on (1 light), 3 texture units"},
+    {"costvtx_slim_tex1", 0, 1, "lighting off, texture unit 0 only (vshslim, one texture)"},
+    {"costvtx_slim_none", 0, 0, "lighting off, no texture unit (vshslim, untextured)"},
+    {"costvtx_slim_lit_tex1", 1, 1, "lighting on (1 light), texture unit 0 only (vshslim)"},
+    {"costvtx_slim_lit_none", 1, 0, "lighting on (1 light), no texture unit (vshslim)"},
+    {"costvtx_unlit_again", 0, 7, "as costvtx_unlit, measured last (order effect)"},
+};
+#define COST_NVTX ((int)(sizeof k_vtx_cases / sizeof k_vtx_cases[0]))
+
 static void cost_vertex_cases(void) {
-    static const char* const ids[2] = {"costvtx_unlit", "costvtx_lit"};
     int any = 0;
-    for (int lit = 0; lit < 2; lit++) {
-        any |= cost_selected(ids[lit], "costvtx");
+    for (int k = 0; k < COST_NVTX; k++) {
+        any |= cost_selected(k_vtx_cases[k].id, "costvtx");
     }
     if (!any || cs.hung) {
         return;
@@ -508,24 +539,33 @@ static void cost_vertex_cases(void) {
     }
     if (why != NULL) {
         PLOG_W("gpuprobe cost: vertex cases skipped: %s", why);
-        for (int lit = 0; lit < 2; lit++) {
-            if (cost_selected(ids[lit], "costvtx")) {
-                cost_row(ids[lit], "costvtx", "SKIP", 0, "vtx", 0, 0, why);
+        for (int k = 0; k < COST_NVTX; k++) {
+            if (cost_selected(k_vtx_cases[k].id, "costvtx")) {
+                cost_row(k_vtx_cases[k].id, "costvtx", "SKIP", 0, "vtx", 0, 0, why);
                 cs.skipped++;
             }
         }
         return;
     }
-    double res[2] = {-1.0, -1.0};
-    for (int lit = 0; lit < 2 && !cs.hung; lit++) {
-        if (!cost_selected(ids[lit], "costvtx")) {
+    double res[COST_NVTX];
+    for (int k = 0; k < COST_NVTX; k++) {
+        res[k] = -1.0;
+    }
+    for (int k = 0; k < COST_NVTX && !cs.hung; k++) {
+        const CostVtxCase* vc = &k_vtx_cases[k];
+        if (!cost_selected(vc->id, "costvtx")) {
+            continue;
+        }
+        if (vc->tg != 7 && cs.u_tg[0] < 0) {
+            cost_row(vc->id, "costvtx", "SKIP", 0, "vtx", 0, 0, "the shader has no texture unit bools");
+            cs.skipped++;
             continue;
         }
         float lo = 1e9f, hi = 1e9f;
         int bad = 0;
         for (int r = 0; r < COST_REPS && !bad; r++) {
-            float a = cost_tri_time(rt, 0, lit);
-            float b = a < 0 ? -1.0f : cost_tri_time(rt, COST_VTX, lit);
+            float a = cost_tri_time(rt, 0, vc->lit, vc->tg);
+            float b = a < 0 ? -1.0f : cost_tri_time(rt, COST_VTX, vc->lit, vc->tg);
             if (a < 0 || b < 0) {
                 bad = 1;
                 break;
@@ -535,19 +575,23 @@ static void cost_vertex_cases(void) {
             plat_wd_progress();
         }
         if (bad) {
-            cost_row(ids[lit], "costvtx", "HANG", 0, "vtx", 0, 0, "frame wait timed out");
+            cost_row(vc->id, "costvtx", "HANG", 0, "vtx", 0, 0, "frame wait timed out");
             break;
         }
         double ns = (double)(hi - lo) * 1e6 / (double)COST_VTX;
-        char note[64];
-        snprintf(note, sizeof note, "0 vs %d vertices, %s%s", COST_VTX, lit ? "lighting on (1 light)" : "lighting off",
-                 hi <= lo ? " (no difference)" : "");
-        cost_row(ids[lit], "costvtx", "OK", ns, "vtx", lo, hi, note);
+        char note[96];
+        snprintf(note, sizeof note, "0 vs %d vertices, %s%s", COST_VTX, vc->what, hi <= lo ? " (no difference)" : "");
+        cost_row(vc->id, "costvtx", "OK", ns, "vtx", lo, hi, note);
         cs.measured++;
-        res[lit] = ns;
+        res[k] = ns;
     }
     if (!cs.hung) {
-        PLOG_I("gpuprobe cost: %d zero-area triangle vertices ns/vtx: unlit %.3f lit %.3f", COST_VTX, res[0], res[1]);
+        char line[240];
+        int n = snprintf(line, sizeof line, "gpuprobe cost: %d zero-area triangle vertices ns/vtx:", COST_VTX);
+        for (int k = 0; k < COST_NVTX && n > 0 && n < (int)sizeof line; k++) {
+            n += snprintf(line + n, sizeof line - (size_t)n, " %s %.3f", k_vtx_cases[k].id + 8, res[k]);
+        }
+        PLOG_I("%s", line);
         C3D_RenderTargetDelete(rt);
     }
 }
@@ -874,6 +918,7 @@ static float cost_small_time(C3D_RenderTarget* rt, const void* argp, int n) {
     C3D_FVUnifSet(GPU_VERTEX_SHADER, cs.u_rot1, 0, 1, 0, 0);
     C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_vsh, false);
     C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_lit, false);
+    cost_tg_bools(7);
     C3D_TexBind(0, textured ? &cs.ctex[0] : NULL);
     int seg = a->kind == SM_LISTS && a->nlists > 1 ? n / a->nlists : 0;
     for (int i = 0; i < n; i++) {
@@ -1226,6 +1271,9 @@ static void cost_run(void) {
     cs.u_clrmix = cost_uloc("clrmix");
     cs.u_matclr = cost_uloc("matclr");
     cs.u_lit = cost_uloc("lit");
+    cs.u_tg[0] = cost_uloc("tg0");
+    cs.u_tg[1] = cost_uloc("tg1");
+    cs.u_tg[2] = cost_uloc("tg2");
     cs.u_eyerow = cost_uloc("eyerow");
     cs.u_nrmrow = cost_uloc("nrmrow");
     cs.u_amb = cost_uloc("amb");

@@ -147,6 +147,17 @@ dumps hold only the command list; the queue also holds the display transfer, tex
 looked at those. The hang is 31-51 frames after the warp. Linear memory is nearly full after a warp (Azahar: 310 KiB
 free after gor_01 -> pik_00; console crash lines: 6.2 and 8.8 MB free in total, largest block not logged).
 
+- **1.0 (hangstall, 2026-12-01)** The #964 pik_00 runs with `gpudump=820` that "hung at record 825" were not a GPU
+  hang first. r3 and r4: the watchdog report (10 s without a frame) names render phase 7 (the gpudump write before
+  C3D_FrameEnd, rec 829 / 825); r4's `gpudump: ... .mem` and `.bin` lines come AFTER the `[CRASH]` lines, and its
+  `fence wait for seq 825` only after them. So the dump's card writes took over 10 s on the render thread, the
+  watchdog fired, `gpu_abort` unbound the GX queue, and the render thread's later C3D_FrameEnd went past the queue.
+  No "waited 2 s" line appeared because `s_done` (RESET_STICKY) was never cleared: `wait_idle` spun and its
+  timeout branch never ran. Fixed on branch hangstall (plain code): `s_done` cleared before each wait, GPU reset
+  and hang dump only while the render thread waits for the GPU (phase 1), render thread parked after `gpu_abort`,
+  watchdog held during the gpudump write. r5 (hang at frame 0 after r4's crash exit, start-up probe answered,
+  three resets did not help) is the state a crash exit left behind: every exit now resets a hung GPU and calls
+  gfxExit before aptExit. Console repro: `tools/port3ds/console_session/stall.json` (switch `stalltest`).
 - **1.1** `python3 tools/port3ds/gpu_cmd_diff.py --draws <bin>` with the `.mem` files for `hang_f801_r810`,
   `hang_f831_r840`, `hang_f852_r853` (in `build/console_pull/20261130_2258/gpuhang/` of the main checkout; never
   commit them). Report every draw whose index range, buffer end or NaN check fails.

@@ -915,18 +915,69 @@ static struct {
 
 /* gxsplit: an immediate primitive the shader path refused, drawn by the words side from its slots (the arrays it
  * indexes are the event's span copies while it decodes). old: the GxVertex path (gx_draw_vertices). */
+static GxVertex* s_verts_w; /* gxsplit=1: the words side's own (s_verts is the game thread's list decode buffer) */
+
 void gx_imm_cpu_w(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, int old) {
     Reader r = {sl, NULL, NULL};
+    GxVertex* v = s_verts;
+    if (gx_split_thr) {
+        if (s_verts_w == NULL) {
+            s_verts_w = gx_big_alloc("gx pipe vertices (gxback)", sizeof(GxVertex) * VERTS_MAX);
+        }
+        v = s_verts_w;
+    }
     for (u32 i = 0; i < n; i++) {
-        read_vertex_g(&r, fmt, &s_verts[i], gx_wp);
+        read_vertex_g(&r, fmt, &v[i], gx_wp);
     }
     if (old) {
-        gx_draw_vertices(prim, s_verts, n);
+        gx_draw_vertices(prim, v, n);
         s_id.old++;
     } else {
-        gx_draw_vertices_cpu(prim, s_verts, n);
+        gx_draw_vertices_cpu(prim, v, n);
         s_id.cpu++;
     }
+}
+
+/* gxsplit: a nanim mesh the route sent to the CPU path, drawn by the words side as the triangles of its list (the
+ * triangles the GX path's fans give, in their order): the n unique vertices read once, then the triangles in chunks. */
+static GxVertex* s_tri_w; /* IDX_CHUNK vertices, heap, on first use */
+#define IDX_CHUNK 1536u   /* 512 triangles */
+
+void gx_imm_cpu_indexed_w(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx) {
+    if (n == 0 || nidx < 3 || n > VERTS_MAX) {
+        return;
+    }
+    if (s_verts_w == NULL) {
+        s_verts_w = gx_big_alloc("gx pipe vertices (gxback)", sizeof(GxVertex) * VERTS_MAX);
+    }
+    if (s_tri_w == NULL) {
+        s_tri_w = gx_big_alloc("gx pipe triangles (gxback)", sizeof(GxVertex) * IDX_CHUNK);
+    }
+    Reader r = {sl, NULL, NULL};
+    for (u32 i = 0; i < n; i++) {
+        read_vertex_g(&r, fmt, &s_verts_w[i], gx_wp);
+    }
+    for (u32 done = 0; done + 3u <= nidx;) {
+        u32 c = nidx - done;
+        if (c > IDX_CHUNK) {
+            c = IDX_CHUNK;
+        }
+        c -= c % 3u;
+        for (u32 i = 0; i < c; i++) {
+            s_tri_w[i] = s_verts_w[idx[done + i] < n ? idx[done + i] : 0];
+        }
+        gx_draw_vertices_cpu(GX_TRIANGLES, s_tri_w, c);
+        done += c;
+    }
+    s_id.cpu++;
+}
+
+/* gxsplit: the game side's view, whatever gx_wp is (gxsplit=1 points it at the words side's state) */
+void gx_imm_layout_init(void) { imm_layout_c(); }
+
+u32 gx_imm_plan_slots_g(u8 fmt) {
+    imm_layout_c();
+    return imm_plan_get(&gx, fmt, 0)->vs;
 }
 
 /* The immediate primitive in pipe slots `sl` (gxthread=0, the split's direct part, a recorded GXR_PRIM). 0: the
@@ -1192,7 +1243,7 @@ void gx_end_open_primitive(const void* caller) {
     }
 }
 
-void* gx_begin_caller; /* the code that began the primitive being drawn (the translator's), for diagnostics */
+__thread void* gx_begin_caller; /* the code that began the primitive being drawn (the translator's), for diagnostics */
 static void* s_begin_ra; /* the game thread's: the code that began the open primitive */
 
 void GXBegin(GXPrimitive type, GXVtxFmt vtxfmt, u16 nverts) {
@@ -1214,7 +1265,8 @@ void GXBegin(GXPrimitive type, GXVtxFmt vtxfmt, u16 nverts) {
 }
 
 static int s_in_list; /* a GXCallDisplayList is running (for the counters) */
-int gx_pipe_in_list(void) { return s_in_list; }
+/* the words side (gxsplit: an event decodes) reads the context the event carried */
+int gx_pipe_in_list(void) { return __builtin_expect(gx_split_dec, 0) ? gx_split_w_inlist : s_in_list; }
 static u32 s_list_kind; /* what the running list held: 1 primitives, 2 port opcodes, 4 raw primitives */
 
 static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
@@ -1491,8 +1543,19 @@ static const u8* s_list_start;
 static u32 s_list_bytes;
 
 void gx_pipe_cur_list(const void** list, u32* nbytes) {
+    if (__builtin_expect(gx_split_dec, 0)) {
+        *list = gx_split_w_list;
+        *nbytes = gx_split_w_nbytes;
+        return;
+    }
     *list = s_list_start;
     *nbytes = s_list_bytes;
+}
+
+void gx_pipe_ctx_g(u32* out) {
+    out[0] = (u32)s_in_list;
+    out[1] = s_in_list ? (u32)s_list_start : 0u;
+    out[2] = s_in_list ? s_list_bytes : 0u;
 }
 
 static const PPCWGPipe* s_slots_end; /* the end of the slots a pipe-mode run_commands reads */

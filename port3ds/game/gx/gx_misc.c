@@ -66,6 +66,22 @@ _Static_assert(sizeof(PortFifo) <= sizeof(GXFifoObj), "PortFifo must fit GXFifoO
 static GXFifoObj s_fifo;
 static int s_ready;
 
+/* gxsplit: words-side steps the game side asks for (sync calls, gx_split.c) */
+static u32 w_frame_begin(const u32* a) {
+    (void)a;
+    plat_gpu_frame_begin();
+    gx_draw_frame_begin();
+    return 0;
+}
+
+static u32 w_gpu_sync(const u32* a) {
+    (void)a;
+    plat_gpu_sync();
+    return 0;
+}
+
+static u32 w_peek(const u32* a) { return plat_gpu_peek_argb((u16)a[0], (u16)a[1]); }
+
 GXFifoObj* GXInit(void* base, u32 size) {
     GXInitFifoBase(&s_fifo, base, size);
     if (!s_ready) {
@@ -76,9 +92,15 @@ GXFifoObj* GXInit(void* base, u32 size) {
     }
     /* the state is set up directly, with any translator idle; the shadow starts from it */
     gx_rec_excl_begin(GXF_READBACK);
+    gx_split_fence(GXF_READBACK); /* gxsplit=1: the words side idle (a GXInit after the first) */
     gx_state_init(PLAT_GPU_EFB_MAX_W, PLAT_GPU_EFB_MAX_H); /* the GameCube EFB's physical size */
-    plat_gpu_frame_begin();
-    gx_draw_frame_begin();
+    if (gx_split_mode != 0) {
+        /* gxsplit: the words side's frame start runs where every other words-side step runs (its thread) */
+        gx_split_sync(w_frame_begin, NULL, 0, 0);
+    } else {
+        plat_gpu_frame_begin();
+        gx_draw_frame_begin();
+    }
     memcpy(&gx_game, &gx, sizeof(gx));
     gx_vdesc_ver[1]++;
     gx_rec_excl_end();
@@ -158,6 +180,7 @@ u16 GXReadDrawSync(void) {
         gx_rec_fence(GXF_SYNC);
         return gx_game.draw_sync_token;
     }
+    gx_split_fence(GXF_SYNC); /* gxsplit=1: the token is reached once the words side took everything before it */
     gx_rec_sync_mark();
     return gx.draw_sync_token;
 }
@@ -175,7 +198,12 @@ void GXDrawDone(void) {
     }
     u64 t0 = GX_PERF_T();
     gx_batch_flush();
-    plat_gpu_sync();
+    if (gx_split_mode != 0) {
+        gx_split_fence(GXF_DRAWDONE); /* gxsplit=1: the words side catches up (counted as a fence) */
+        gx_split_sync(w_gpu_sync, NULL, 0, GXS_NOSTATE); /* the GPU wait on the words side; the game waits for it */
+    } else {
+        plat_gpu_sync();
+    }
     if (gx_perf_on > 0) {
         gx_perf.t_sync += plat_ticks() - t0;
     }
@@ -198,6 +226,10 @@ void GXClearBoundingBox(void) {
         gx_rec_call(REC_ClearBoundingBox, NULL, 0);
         return;
     }
+    if (gx_split_thr_game()) {
+        gx_batch_flush();            /* the draws before the clear do not count for the box */
+        gx_split_fence(GXF_READBACK); /* the box and its flags are the words side's while events are pending */
+    }
     gx_bbox_clear();
 }
 
@@ -206,6 +238,9 @@ void GXReadBoundingBox(u16* left, u16* top, u16* right, u16* bottom) {
     GX_CLOSE_PRIMITIVE();
     if (gx_rec_on()) {
         gx_rec_fence(GXF_READBACK); /* the box is the translator's, complete once it caught up */
+    }
+    if (gx_split_thr_game()) {
+        gx_split_fence(GXF_READBACK); /* the box is complete once the words side caught up */
     }
     u16 b[4];
     gx_bbox_read(b); /* the translator is idle here (fenced, or this thread translates) */
@@ -229,6 +264,11 @@ void GXPeekARGB(u16 x, u16 y, u32* color) {
         return;
     }
     gx_batch_flush();
+    if (gx_split_mode != 0) {
+        const u32 a[2] = {x, y};
+        *color = gx_split_sync(w_peek, a, 2, GXS_NOSTATE); /* the back end's record is the words side's */
+        return;
+    }
     *color = plat_gpu_peek_argb(x, y);
 }
 
@@ -445,7 +485,7 @@ void GXCopyDisp(void* dest, GXBool clear) {
 }
 
 void gx_copy_disp(void* dest, GXBool clear, const void* caller) {
-    if (gx_stat_draws == 0) {
+    if (gx_stat_draws == 0 && !gx_split_thr) { /* (gxsplit=1: the words side's counter, not read here) */
         /* a frame shown with nothing drawn since the last one: logged once per caller */
         static void* seen[8];
         void* ra = (void*)caller;

@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "OWNER-GATED: do not run without the owner's go. The next console session (docs/CONSOLE_SESSION_NEXT.md): everything pending in docs/PORT_3DS_SWITCHES.md and docs/PORT_3DS_60FPS_PATH.md in one run, ordered by value and safety: H0 install; X1-X3 supervisor and terminate sanity; B0 baseline D; K1 PICA cost probe; PC pacing; GC gpuclean; HS GPU-hang A/B (vstride fix); GS and GP gxsubmit; PRO prologue (fog counter, copy targets); EB efbpack; VTB vramtable; NS nspr; SC and SA sincosfast; NM nmap; NP npcmemo; NF nmapfast; HF hitfast; BE best config; X4 crash screen; X5 supervisor reboot (last: it restarts the console). Every other step is gated on H0 (the dev CIA installed). Hang steps and the never-run native chain (HS, GS, GP, PRO, VTB, NM, NP, NF, HF, BE) have retries 0. Never C3 (gxthread=2 gxpipeline=1). Every baseline run ends 3 windows (60 frames each) after the first counted window, which starts 180 frames after the map= warp line (the direct boot: no logos; the warp is at game frame ~170-250 in Azahar, later on the console), or at its 300 s timeout; est_s is the estimated console seconds per run or step (plan prints the total). Linear-memory stats (the linstat lines) are in every Debug-mode log. Command: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/next.json --ip 192.168.8.221 --owner-go --with-destructive.",
+  "note": "OWNER-GATED: do not run without the owner's go. The next console session (docs/CONSOLE_SESSION_NEXT.md): everything pending in docs/PORT_3DS_SWITCHES.md and docs/PORT_3DS_60FPS_PATH.md in one run, ordered by value and safety: H0 install; X1-X3 supervisor and terminate sanity; B0 baseline D; K1 PICA cost probe; PC pacing; GC gpuclean; HS GPU-hang A/B (vstride fix); GS and GP gxsubmit; KH gxckheld; PRO prologue (fog counter, copy targets); EB efbpack; VTB vramtable; NS nspr; SC and SA sincosfast; NM nmap; NP npcmemo; NF nmapfast; HF hitfast; BE best config; SP core split S6 (gxsplit=1, retries 0); X4 crash screen; X5 supervisor reboot (last: it restarts the console). Every other step is gated on H0 (the dev CIA installed). Hang steps and the never-run native chain (HS, GS, KH, GP, PRO, VTB, NM, NP, NF, HF, BE) have retries 0. Never C3 (gxthread=2 gxpipeline=1). Every baseline run ends 3 windows (60 frames each) after the first counted window, which starts 180 frames after the map= warp line (the direct boot: no logos; the warp is at game frame ~170-250 in Azahar, later on the console), or at its 300 s timeout; est_s is the estimated console seconds per run or step (plan prints the total). Linear-memory stats (the linstat lines) are in every Debug-mode log. Command: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/next.json --ip 192.168.8.221 --owner-go --with-destructive.",
   "after_warp": 180,
   "defaults": {
     "timeout_s": 300,
@@ -34,10 +34,12 @@
     "Knmap": "gxone=1 gxchunk=1 nmap=1",
     "N": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1",
     "Nmemo": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 npcmemo=1",
-    "KPS": "gxone=1 gxchunk=1 pacing=1 gxsubmit=1",
+    "KPS": "gxone=1 gxchunk=1 gxsubmit=1",
     "Nfast": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1",
     "Nhit": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 hitfast=1",
-    "best": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
+    "best": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1",
+    "SP": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1",
+    "Kheld": "gxone=1 gxchunk=1 gxckheld=1"
   },
   "steps": [
     {
@@ -160,13 +162,12 @@
     {
       "id": "PC",
       "phase": "A",
-      "title": "pacing: D vs P vs KP in gor_01 and battle",
+      "title": "pacing is plain code now (switch removed): D vs K in gor_01 and battle",
       "type": "baseline",
       "scenes": "gor_01,battle",
       "configs": [
         "D",
-        "P",
-        "KP"
+        "K"
       ],
       "settle": 1081,
       "windows": 3,
@@ -275,9 +276,36 @@
       }
     },
     {
+      "id": "KH",
+      "phase": "A",
+      "title": "gxckheld: D vs K vs K+gxckheld=1 in gor_01 and battle (chunk heads sent only where the GPU does not hold them; docs/PORT_3DS_KSLOW.md; never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01,battle",
+      "configs": [
+        "D",
+        "K",
+        "Kheld"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 110,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
       "id": "GP",
       "phase": "A",
-      "title": "gxsubmit with pacing=1: KPS in gor_01 and battle, read against KP of step PC (once; never run)",
+      "title": "gxsubmit on the plain pacing: KPS in gor_01 and battle, read against K of step PC (once; never run)",
       "type": "baseline",
       "scenes": "gor_01,battle",
       "configs": [
@@ -573,6 +601,33 @@
       "fail_on": [
         "\\[CRASH\\]",
         "GPU hang|fence wait for seq"
+      ],
+      "collect_dirs": [
+        "gpuhang"
+      ],
+      "retries": 0,
+      "gate": {
+        "step_ok": "H0"
+      }
+    },
+    {
+      "id": "SP",
+      "phase": "N",
+      "title": "core split S6: best (B) vs SP = B+gxsplit=1 (GX words side on the gxback thread, core 2) in gor_01, pik_00, battle, gor_01w; the `gxthread   split` line gives the core-2 decode ms (never run on the console)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00,battle,gor_01w",
+      "configs": [
+        "best",
+        "SP"
+      ],
+      "settle": 1081,
+      "windows": 3,
+      "timeout_s": 300,
+      "est_s": 120,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq",
+        "gxsplit: the decode thread is stuck"
       ],
       "collect_dirs": [
         "gpuhang"

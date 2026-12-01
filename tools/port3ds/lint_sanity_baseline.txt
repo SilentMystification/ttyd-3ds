@@ -33,3 +33,4 @@ wait port3ds/plat/thread.c plat_event_wait LightEvent_Wait
 wait port3ds/plat/vblank.c plat_vblank_wait_past gspWaitForVBlank
 wait port3ds/plat/vblank.c vblank_thread gspWaitForVBlank
 wait port3ds/plat/vramtex.c vt_frame C3D_SyncTextureCopy
+gspexit port3ds/plat/gpu.c exit_release_main gfxExit before plat_vblank_stop

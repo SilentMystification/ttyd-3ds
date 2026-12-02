@@ -1481,3 +1481,38 @@ config without a fault.
 is no `gxfault.txt` and no crash.txt, the cause is not a bad GX address; then run `ablate=cb_shadow` with `gpudump` and
 `gpudrawskip` to find which draw or copy of the frame leaves the kernel state wrong, and keep the Luma dump with its ELF
 (`build/elfs/`).
+
+## Console ablations (2026-12-03, build #1106, before stage 1)
+
+gor_01, `vsync=0`, base = SP + `tex16=1 vramtable=1` (core 0 work 33.3 ms, GPU 38.1 ms, 23.5 fps). Values: core 0 work / GPU
+(ms) with the item removed. Not additive (core 0 waits for core 2 at the frame-end fence).
+
+| ablate | core 0 | GPU | fps |
+|---|---|---|---|
+| none (ABL0) | 33.3 | 38.1 | 23.5 |
+| cb_map (all map drawing) | 16.7 | 14.4 | 45.3 |
+| nmapgx (map GX-fallback parts) | 24.2 | 32.0 | 28.4 |
+| cb_npc | 12.4 | 31.5 | 29.1 |
+| cb_mario,cb_party | 22.5 | 32.2 | 28.2 |
+| cb_win,cb_icon (2D UI) | 23.2 | 33.4 | 27.2 |
+| dispSort | 23.6 | 32.5 | 28.0 |
+| cb_mobj | 32.6 | 38.0 | 23.6 |
+| eff | 33.4 | 38.1 | 23.4 |
+| cb_shadow | console crash (kernel abort on core 2, see "Core 2 abort") | | |
+| cball | no start | | |
+
+NPC split, base SP + `tex16 vramtable gxsplitref npaper` (core 0 23.6, GPU 35.1, 26.1 fps):
+
+| ablate | core 0 | GPU |
+|---|---|---|
+| cb_npc | 12.2 | 31.3 |
+| npc_disp | 13.8 | 31.6 |
+| npc_mat | 19.6 | 34.5 |
+| npc_nat | 20.4 | 31.9 |
+| npc_mtx | 23.0 | 36.7 |
+| npc_pose | 22.9 | 35.1 |
+| npc_rmtx | 15.4 | 41.3 (GPU rises: the skip breaks state) |
+
+Reading: the map is the largest item on the GPU (-23.7 ms of 38.1; D's whole GPU frame is 23.2 ms), so the SP-vs-D GPU
+gap is probably in the native map path. NPC drawing is ~11 ms of core 0 on hardware (Azahar said 5.2): material setters
+4.0, native draw 3.2.

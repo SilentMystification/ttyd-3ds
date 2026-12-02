@@ -126,7 +126,7 @@ static void ctx_fields(u8* k, u8* sel) {
 _Static_assert(173 <= GXRC_CTX_W * 4, "context key");
 
 int gx_ret_init(void) {
-    int m = plat_switch_int("nmap", 0);
+    int m = plat_switch_int("nmap", plat_path_sp());
     if (m < 0 || m > 2) {
         m = 0;
     }
@@ -164,11 +164,8 @@ int gx_ret_init(void) {
             m = 0;
         } else {
             s_budget = (u32)plat_switch_int("nmapkb", 1024) * 1024u;
-            gx_ret_cov = plat_switch_int("nmapcov", 0);
-            if (gx_ret_cov < 0 || gx_ret_cov > 2) {
-                gx_ret_cov = 0;
-            }
-            gx_nmapfast = plat_switch_int("nmapfast", 0);
+            gx_ret_cov = 2; /* the coverage level of the winner: big parts and TEV-callback parts are native */
+            gx_nmapfast = plat_switch_int("nmapfast", plat_path_sp());
             if (gx_nmapfast < 0 || gx_nmapfast > 2) {
                 gx_nmapfast = 0;
             }

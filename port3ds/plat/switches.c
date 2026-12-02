@@ -137,6 +137,15 @@ int plat_switch_int(const char* key, int fallback) {
     return end == v ? fallback : (int)r;
 }
 
+int plat_path_sp(void) {
+    static int s_sp = -1;
+    if (s_sp < 0) {
+        char v[8];
+        s_sp = !(plat_switch_value("gxpath", v, sizeof(v)) && v[0] == 'd');
+    }
+    return s_sp;
+}
+
 void plat_switch_override(const char* key, const char* value) {
     char pre[64];
     int n = snprintf(pre, sizeof(pre), "%s=%s ", key, value);

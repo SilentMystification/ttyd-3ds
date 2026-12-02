@@ -436,7 +436,7 @@ void plat_memplace_init(void) {
      * buffers back in FCRAM (for comparison or a bad QTM). */
     int mapped = qtm_mapped();
     s_qtm = !plat_switch_has("noqtm") && mapped;
-    s_texqtm = plat_switch_int("texqtm", 0) != 0;
+    s_texqtm = 1; /* the QTM pool is the texture tier's: plain path */
     /* console 2026-11-30: the PICA reads QTM correctly (textures, vertices, indices, command lists) */
     s_qtmgpu = plat_switch_has("qtmgpu") || s_policy || s_texqtm;
     parse_place_switch();
@@ -633,7 +633,7 @@ static struct {
 } s_vt_tier[PLAT_VT_TIER_MAX];
 static int s_vt_ntier;
 
-int plat_vtable_wanted(void) { return plat_switch_int("vramtable", 0) != 0; }
+int plat_vtable_wanted(void) { return 1; }
 int plat_vtable_on(void) { return s_vt_built; }
 void* plat_vtable_stereo(int which) { return which == 0 ? (void*)s_vt_right : (void*)s_vt_dtarget; }
 

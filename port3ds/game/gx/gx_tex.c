@@ -198,14 +198,12 @@ static unsigned s_st_hashes, s_st_bytes, s_st_lookups, s_st_checks, s_st_mism, s
 static unsigned s_st_tot_hashes, s_st_tot_bytes, s_st_tot_lookups, s_st_tot_mism, s_st_tot_frames;
 static u32 s_dbg_tlut_hash[CACHE_SIZE];
 static int s_compact;
-static int s_tex16;
 static int s_etc1;   /* texetc1 (switch, default 0) */
 static int s_texmip; /* texmip (switch, default 0) */
 static int s_texbw;  /* texbw (Debug switch, counters in plat/vramtex.c) */
 static int etc1_size_ok(u32 w, u32 h);
 static void etc_log(void);
 static void etc1_tile_level(const u8* px, u32 w, u32 h, u32 pw, u32 ph, u32 fmt, u8* out);
-static unsigned s_ex_n[2], s_ex_old[2], s_ex_new[2], s_ex_all; /* tex16 counters: [0] opaque 565 -> RGB8/RGBA4, [1] 5551 -> RGBA8/RGBA4; atomic */
 static unsigned s_cv_n[16], s_cv_bad[16], s_cv_texels[16], s_cv_old_bad[16], s_cv_saved;
 
 
@@ -298,11 +296,6 @@ static void stat_mismatch(const CacheEntry* e, const GxTexObj* t, u32 bytes, int
 
 static void stat_frame_end(void) {
     s_st_frames++;
-    if (!s_tex16 && s_stats_every && s_st_tot_frames % 120 == 119) {
-        PLOG_I("texexact: %u uploads of colour textures (opaque or cut-out), changed: opaque RGB565->RGB8/RGBA4 %u textures %u->%u KB, "
-               "cut-out RGBA5551->RGBA8/RGBA4 %u textures %u->%u KB (level 0, power-of-two size)",
-               s_ex_all, s_ex_n[0], s_ex_old[0] >> 10, s_ex_new[0] >> 10, s_ex_n[1], s_ex_old[1] >> 10, s_ex_new[1] >> 10);
-    }
     if (s_etc1 && (s_stats_every || s_texbw) && s_st_tot_frames % 120 == 119) {
         etc_log();
     }
@@ -686,33 +679,20 @@ static u32 fmt_bits(u32 fmt) {
     }
 }
 
-/* tex16 (switch, default 0): 0 = exact: an opaque texture whose colours do not fit RGB565 exactly is stored as RGB8, a
- * one-bit-alpha one whose colours do not fit RGBA5551 as RGBA8. A channel value v "fits" n bits when the n-bit code
- * v >> (8 - n) gives v back, either through GX's own widening (code * 255 / (2^n - 1), what RGB565 and RGB5A3 texels
- * decode to) or through the PICA's bit replication. 1 = the old choice (RGB565 / RGBA5551 whatever the colours). */
-
-static inline int fit5(u32 v) {
-    u32 n = v >> 3;
-    return v == n * 255 / 31 || v == (n << 3 | n >> 2);
-}
-static inline int fit6(u32 v) {
-    u32 n = v >> 2;
-    return v == n * 255 / 63 || v == (n << 2 | n >> 4);
-}
+/* Colour textures are stored as RGB565 (opaque) or RGBA5551 (one-bit alpha) whatever the colours (owner decision of
+ * 2026-12-03: the colour depth change is accepted; the exact RGB8/RGBA8 choice and its switch tex16 are gone). */
 
 /* Level 0 of a texture in this PICA format: gray, opaque, one-bit alpha or full. `mips`: 0 no chain, 1 a chain
  * made by box filter, 2 a chain taken from the game's own levels. `cutout` (may be NULL): set when the texture is a
  * one-bit-alpha cut-out (it keeps no mip chain, whatever format it is stored in). */
 static u32 pick_format_ex(const u8* px, u32 w, u32 h, int compact, int mips, int* cutout) {
-    int gray = 1, opaque = 1, binary = 1, n17 = 1, fit565 = 1, fit5551 = 1;
+    int gray = 1, opaque = 1, binary = 1, n17 = 1;
     for (u32 i = 0; i < w * h; i++) {
         const u8* p = px + i * 4;
         gray &= p[0] == p[1] && p[1] == p[2];
         opaque &= p[3] == 255;
         binary &= p[3] == 0 || p[3] == 255;
         n17 &= p[0] % 17 == 0 && p[1] % 17 == 0 && p[2] % 17 == 0 && p[3] % 17 == 0;
-        fit565 &= fit5(p[0]) & fit6(p[1]) & fit5(p[2]);
-        fit5551 &= fit5(p[0]) & fit5(p[1]) & fit5(p[2]);
     }
     if (cutout != NULL) {
         *cutout = !gray && !opaque && binary;
@@ -729,22 +709,6 @@ static u32 pick_format_ex(const u8* px, u32 w, u32 h, int compact, int mips, int
         return opaque ? PLAT_TEXFMT_ETC1 : PLAT_TEXFMT_ETC1A4;
     }
     u32 f = gray ? PLAT_TEXFMT_LA8 : opaque ? PLAT_TEXFMT_RGB565 : binary ? PLAT_TEXFMT_RGBA5551 : PLAT_TEXFMT_RGBA8;
-    if (!s_tex16 && !gray && (f == PLAT_TEXFMT_RGB565 || f == PLAT_TEXFMT_RGBA5551)) {
-        int fits = f == PLAT_TEXFMT_RGB565 ? fit565 : fit5551;
-        __atomic_fetch_add(&s_ex_all, 1, __ATOMIC_RELAXED);
-        if (!fits) {
-            u32 k = f == PLAT_TEXFMT_RGB565 ? 0 : 1;
-            u32 nf = k == 0 ? PLAT_TEXFMT_RGB8 : PLAT_TEXFMT_RGBA8;
-            if (compact && n17 && mips == 0) {
-                nf = PLAT_TEXFMT_RGBA4;
-            }
-            u32 px_n = pow2(w) * pow2(h);
-            __atomic_fetch_add(&s_ex_n[k], 1, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&s_ex_old[k], px_n * 2, __ATOMIC_RELAXED);
-            __atomic_fetch_add(&s_ex_new[k], px_n * fmt_bits(nf) / 8, __ATOMIC_RELAXED);
-            return nf;
-        }
-    }
     if (compact && f == PLAT_TEXFMT_RGBA8 && n17 && mips == 0) {
         f = PLAT_TEXFMT_RGBA4;
     }
@@ -2944,14 +2908,12 @@ void gx_tex_init(void) {
     s_compact = plat_switch_int("texcompact", 0);
     gx_texfmtlog_on = plat_debug() ? plat_switch_int("texfmtlog", 0) : 0;
     s_fl_window = gx_texfmtlog_on > 1 ? (u32)gx_texfmtlog_on : 120u;
-    s_tex16 = plat_switch_int("tex16", 0) != 0;
     s_etc1 = plat_switch_int("texetc1", 0) != 0;
     s_texmip = plat_switch_int("texmip", 0) != 0;
     s_texbw = plat_switch_int("texbw", 0);
     if (s_etc1 || s_texmip) {
         PLOG_I("texbw switches: texetc1=%d texmip=%d", s_etc1, s_texmip);
     }
-    PLOG_I("tex16=%d (%s)", s_tex16, s_tex16 ? "RGB565 / RGBA5551 whatever the colours" : "exact: RGB8 / RGBA8 where the colours do not fit 16 bits");
     if (s_compact) {
         PLOG_I("texcompact: %d", s_compact);
     }

@@ -173,7 +173,7 @@ void gx_opts_init(void) {
     one_init(); /* switch gxone (GX native step 2): on when the back end took it */
     gx_opt_dirty = gx_opt_one == 2 ? 2 : 1; /* gxone=2 adds the dirty build's checks (verify_dirty) */
     gx_opt_immfl = gx_opt_one == 1 ? plat_gpu_immfl_active() : 0; /* gximmfl: the back end took it (gxchunk on) */
-    gx_opt_fifo = plat_switch_int("gxfifo", 0);
+    gx_opt_fifo = plat_switch_int("gxfifo", plat_path_sp());
     if (gx_opt_fifo < 0 || gx_opt_fifo > 2) {
         gx_opt_fifo = 0;
     }

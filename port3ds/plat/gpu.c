@@ -9591,7 +9591,7 @@ static void gpu_reset_log(int level, const char* text, void* user) {
 /* gpuplace (memplace.c, before packing): the renderer's placements that register late are budgeted now. The
  * frame list exists only with gxchunk; its size is oh_init's (2 x gxonehopkb). */
 void plat_gpu_place_manifest(void) {
-    if (plat_switch_int("gxchunk", 0) != 0) {
+    if (plat_switch_int("gxchunk", plat_path_sp()) != 0) {
         u32 kb = (u32)plat_switch_int("gxonehopkb", 512);
         if (kb < 64 || kb > 4096) {
             kb = 512;
@@ -9862,7 +9862,7 @@ void plat_gpu_init(void) {
     if (s_onehop < 0 || s_onehop > 2) {
         s_onehop = 0;
     }
-    s_one = plat_switch_int("gxone", 0);
+    s_one = plat_switch_int("gxone", plat_path_sp());
     if (s_one < 0 || s_one > 2) {
         s_one = 0;
     }
@@ -9873,7 +9873,7 @@ void plat_gpu_init(void) {
             s_one = 0;
         }
     }
-    s_chunk = plat_switch_int("gxchunk", 0);
+    s_chunk = plat_switch_int("gxchunk", plat_path_sp());
     if (s_chunk < 0 || s_chunk > 2) {
         s_chunk = 0;
     }
@@ -9909,7 +9909,7 @@ void plat_gpu_init(void) {
         PLOG_W("gxone: off (gxonehop could not start)");
         s_one = 0;
     }
-    s_immfl = plat_switch_int("gximmfl", 0);
+    s_immfl = plat_switch_int("gximmfl", plat_path_sp());
     if (s_immfl < 0 || s_immfl > 2) {
         s_immfl = 0;
     }
@@ -9953,7 +9953,7 @@ void plat_gpu_init(void) {
         PLOG_I("gximmfl=%d: immediate draws straight into the frame list%s", s_immfl,
                s_immfl == 2 ? ", their words compared with the old path's through the register model" : "");
     }
-    s_ns = plat_switch_int("gxsubmit", 0); /* temporary A/B switch (docs/PORT_3DS_SWITCHES.md) */
+    s_ns = plat_switch_int("gxsubmit", plat_path_sp()); /* temporary A/B switch (docs/PORT_3DS_SWITCHES.md) */
     if (s_ns < 0 || s_ns > 2) {
         s_ns = 0;
     }

@@ -37,7 +37,7 @@ static s32 s_hitfast = -1;
 static u32 s_hf_calls, s_hf_differ;
 static s32 hitfastMode(void) {
     if (s_hitfast < 0) {
-        s32 m = plat_switch_int("hitfast", 0);
+        s32 m = plat_switch_int("hitfast", plat_path_sp());
         s_hitfast = (m < 0 || m > 2) ? 0 : m;
         if (s_hitfast != 0) {
             PLOG_I("hitfast=%d: collision rays skip entries and triangles that cannot be hit%s", (int)s_hitfast,

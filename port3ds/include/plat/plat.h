@@ -70,6 +70,10 @@ void plat_mathcount_frame(const char* map);
 int plat_switch_has(const char* word);
 int plat_switch_value(const char* key, char* out, size_t n);
 int plat_switch_int(const char* key, int fallback);
+/* 1 = the SP render path is the default (gxone, gxchunk, gximmfl, nmap, nanim, nspr, gxfifo, nmapfast, npcmemo, hitfast,
+ * gxsubmit, gxsplit); 0 only with the internal switch gxpath=d, which brings back the old D path for comparison. A switch
+ * of the same name still overrides its own default. */
+int plat_path_sp(void);
 /* Makes later lookups of `key` read `value` (the text "key=value " goes in front of the switch text; the first match wins).
  * Game thread only; for the live changes below, after the owner of the cached value has been told. */
 void plat_switch_override(const char* key, const char* value);

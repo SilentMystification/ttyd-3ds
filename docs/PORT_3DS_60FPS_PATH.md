@@ -1597,3 +1597,20 @@ frame end 1.0 ms; idle 1.7 ms. Nothing in the map-part chain is above 1.7 ms, an
 (CORESPLIT S9). The game waits at `GXDrawDone` for core 2, so each ms of core 2 work is a ms of frame time until the 4.7 ms wait is gone.
 The ordered next cuts: `gxcall` after the console probe, class records for non-map draws (stage 4), stage 9. Manifest: `console_session/core2cut.json`
 (SP, `plmap=1`, `plmap=1 gxonelist=1 resmode=4`; `plmap=1` has not run on the console yet).
+
+## plmap on the console (2026-12-03, build #1143, spvsd now plain code)
+
+`vsync=0`. fps / core 0 work / GPU busy / core 2 (`gxthread split` busy), ms.
+
+| Scene | Config | fps | core 0 | GPU | core 2 |
+|---|---|---|---|---|---|
+| gor_01 | default | 32.7 | 22.1 | 27.2 | 26.0 |
+| gor_01 | `plmap=1` | 33.1 | 20.6 | 27.0 | 25.6 |
+| gor_01 | `plmap=1 gxonelist=1 resmode=4` | 34.3 | 23.0 | 22.7 | 24.0 |
+| pik_00 | default | 29.2 | 27.0 | 29.6 | 25.5 |
+| pik_00 | `plmap=1` | 29.6 | 25.6 | 29.2 | 26.0 |
+| pik_00 | `plmap=1 gxonelist=1 resmode=4` | 29.0 | 26.0 | 25.9 | 26.6 |
+
+`plmap=1` moves core 2 by under 0.5 ms (as the Azahar profile predicted). Core 2 (24-27 ms) limits both scenes. The
+`gpuprobe probe=cmdlist,thru` run crashed at its first case (CPU write to read-only VRAM; no free QTM in probe mode);
+branch `probefix`.

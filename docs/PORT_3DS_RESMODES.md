@@ -2,7 +2,7 @@
 
 Branch `resmodes`, 2026-12-01. Replaces the A/B switch `efbnative`.
 
-## The four modes
+## The five modes
 
 | Value | Name | EFB rendered | Shape on the 400x240 top screen | Use |
 |---|---|---|---|---|
@@ -10,6 +10,7 @@ Branch `resmodes`, 2026-12-01. Replaces the A/B switch `efbnative`.
 | 1 | GC Wide | 800x480 | fills the screen (5:3), Hor+ | wide picture, 2x supersampled |
 | 2 | 3DS Native | 304x240 | 4:3, black bars, one EFB pixel per screen pixel | performance |
 | 3 | 3DS Wide | 400x240 | fills the screen, Hor+ | performance, wide |
+| 4 | Performance | 400x304 (0.6575 on x, 0.633 on y) | 4:3, 304x240, black bars, framing as GC Native | the 60 fps mode (stage 11 `efbscale`, branch `efb400`) |
 
 Where: Options, the platform's **Settings** tab (the general tab: Reboot Game, Debug mode, language and import live
 there) and again on the game's **Display** tab (same key). Stored as `resmode` in `sdmc:/3ds/ttyd/options.txt`.

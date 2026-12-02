@@ -103,12 +103,12 @@ CONFIGS["B"] = "gxsplit=0"
 for _k in _SP_FIRST:
     CONFIGS[_k] = ("gxpath=d " + CONFIGS[_k]).strip()
 # Resolution modes (Options "Resolution", switch resmode; docs/PORT_3DS_SWITCHES.md): R0 GC Native 608x480 (= D),
-# R1 GC Wide 800x480, R2 3DS Native 304x240, R3 3DS Wide 400x240; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit;
+# R1 GC Wide 800x480, R2 3DS Native 304x240, R3 3DS Wide 400x240, R4 Performance 400x304; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit;
 # docs/PORT_3DS_60FPS_PATH.md, "B"). Every other config runs resmode=0 (run_switches).
-for _r in range(4):
+for _r in range(5):
     CONFIGS[f"R{_r}"] = f"resmode={_r}"
 _B = CONFIGS["B"]
-for _r in range(4):
+for _r in range(5):
     CONFIGS[f"BR{_r}"] = _B + f" resmode={_r}"
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 # The old C3-based names (C3 was gxthread=2 gxpipeline=1, deleted with batch R2). They now mean the D-based configs.

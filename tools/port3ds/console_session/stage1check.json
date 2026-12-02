@@ -1,0 +1,58 @@
+{
+ "format": 1,
+ "note": "2026-12-03: first console run of the stage-1 defaults (SP + winners) and the Performance mode (resmode=4); D path for reference.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "E0": "vsync=0",
+  "E4": "vsync=0 resmode=4",
+  "S1": "vsync=0",
+  "S1R4": "vsync=0 resmode=4",
+  "S1D": "vsync=0 gxpath=d"
+ },
+ "steps": [
+  {
+   "id": "EB4",
+   "phase": "N",
+   "title": "efbscale: GC Native vs Performance (400x304) in gor_01, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "S1",
+    "S1R4",
+    "S1D"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

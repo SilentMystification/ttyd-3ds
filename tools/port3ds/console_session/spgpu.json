@@ -1,0 +1,85 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. Switch spgpu (SP frame structure, docs/PORT_3DS_GPUCOST.md \"SP draw-less chunks and draw count (2026-12-03)\"): the EFB clear of a native frame as a memory fill instead of the clear-quad list, and buffer 0's offset word alone when a draw changes the stream and keeps the layout. gor_01, vsync=0, 2 windows. Step T1: SP default (SGA), spgpu=1 (SGB), spgpu=1 gxonelist=1 (SGC). Step T2: the same three with gpuprof=32 (pass tables: the rt 0x0 draw-less chunks should lose the clear quad's list; the 660-draw map chunk now reports its real depth and texture state; entry split, GPU idle). Read: gpu and fps of the gxthread / pace lines, the 'spgpu=1, 300 frames' line (fills, quads, layout offset words against blocks), the 'gpuprof: pass' lines. The release (LTO) CIA is used: build/3ds/game/ttyd.cia. Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/spgpu.json --ip $N3DS_IP --owner-go.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 3,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_configs": {
+    "SGA": "vsync=0",
+    "SGB": "vsync=0 spgpu=1",
+    "SGC": "vsync=0 spgpu=1 gxonelist=1"
+  },
+  "steps": [
+    {
+      "id": "S0",
+      "phase": "S",
+      "title": "install the release CIA (Debug mode on)",
+      "cia": "release",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=S0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "T1",
+      "phase": "A",
+      "title": "gor_01: SP default, spgpu=1, spgpu=1 gxonelist=1",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "SGA",
+        "SGB",
+        "SGC"
+      ],
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ]
+    },
+    {
+      "id": "T2",
+      "phase": "A",
+      "title": "gor_01: the same three with gpuprof=32",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "SGA",
+        "SGB",
+        "SGC"
+      ],
+      "extra": "gpuprof=32",
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ]
+    }
+  ],
+  "after_warp": 240
+}

@@ -500,6 +500,13 @@ static int s_gxstereo;
  * after draws), 2 as 1 and the record is cut once in the middle (streaming: the first half goes to the GPU while the
  * recording side writes the second). Needs gxsubmit=1 and gxcall=0. */
 static int s_onelist;
+/* switch spgpu (SP frame structure, docs/PORT_3DS_GPUCOST.md "SP draw-less chunks and draw count"): 1 turns on, in the
+ * native frame, (a) a full-region clear of the EFB as a memory fill (GX_MemoryFill, no clear quad list), (b) buffer 0's
+ * offset word alone when only the stream changes and the layout stays (no attribute-buffer block). 0 off. */
+static int s_spgpu;
+static struct {
+    u32 layoff, layblk, fills, quads; /* offset-only layout writes, layout blocks, clears as memory fills, clears as quads */
+} s_spg;
 static u32 s_ol_total, s_ol_pre; /* words of the last frame's lists; words of this frame's records already submitted */
 static int s_ol_cut;             /* this frame was cut */
 /* native submit: the GPU's idle time between queues (cumulative; render thread writes, plat_gpu_stats reads) */
@@ -4674,6 +4681,23 @@ static void oh_unif_flush(void) {
 }
 
 static GPU_CULLMODE vsh_cull(u32 cull);
+/* The attribute setup for `stream` and `layout` (the caller knows the GPU does not hold it): citro3d's block, or with
+ * spgpu the one word that differs when only the stream changed. */
+static void oh_lay(const void* stream, u32 layout) {
+    if (s_spgpu && s_om.lay_valid && layout == s_om.v_layout && stream != NULL) {
+        u32 pa = osConvertVirtToPhys(stream);
+        if (pa != 0 && pa >= s_oh_base && ((pa - s_oh_base) & 15u) == 0) {
+            Record* r = oh_rec();
+            r->now = (u32)(enc_write(r->ow + r->now, GPUREG_ATTRIBBUFFER0_OFFSET, pa - s_oh_base) - r->ow);
+            s_spg.layoff++;
+            return;
+        }
+    }
+    u32 k[DK_LAY] = {(u32)(uintptr_t)stream, layout};
+    oh_block(DC_LAY, k);
+    s_spg.layblk++;
+}
+
 static void oh_draw(const void* stream, u32 layout, u32 scales, u32 cull, const u16* idx, u32 count, int drawp, int merged) {
     if (!s_last_state_valid || count < 3) {
         s_ost.skipped++;
@@ -4719,8 +4743,7 @@ static void oh_draw(const void* stream, u32 layout, u32 scales, u32 cull, const 
     u32* packet = NULL;
     if (!s_om.scissor_empty) {
         if (!s_om.lay_valid || stream != s_om.v_stream || layout != s_om.v_layout) {
-            u32 k[DK_LAY] = {(u32)(uintptr_t)stream, layout};
-            oh_block(DC_LAY, k);
+            oh_lay(stream, layout);
             s_om.lay_valid = 1;
             s_om.v_stream = stream;
             s_om.v_layout = layout;
@@ -5752,8 +5775,19 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
             u32 pre = (u32)h->lay_n + h->sc_n + 2u; /* the first draw packet's offset in the chunk */
             u32* p = w;
             if (!s_om.lay_valid || s_om.v_stream != d[0].stream || s_om.v_layout != d[0].layout) {
-                memcpy(p, src, h->lay_n * 4u);
-                p += h->lay_n;
+                u32 pa = s_spgpu && s_om.lay_valid && s_om.v_layout == d[0].layout && d[0].stream != NULL
+                             ? osConvertVirtToPhys(d[0].stream)
+                             : 0;
+                if (pa != 0 && pa >= s_oh_base && ((pa - s_oh_base) & 15u) == 0) {
+                    /* spgpu: the same layout on another stream: buffer 0's offset is the one word that differs */
+                    p = enc_write(p, GPUREG_ATTRIBBUFFER0_OFFSET, pa - s_oh_base);
+                    s_spg.layoff++;
+                    s_ckhst.words += h->lay_n - 2u;
+                } else {
+                    memcpy(p, src, h->lay_n * 4u);
+                    p += h->lay_n;
+                    s_spg.layblk++;
+                }
             } else {
                 s_ckhst.lay++;
                 s_ckhst.words += h->lay_n;
@@ -5963,8 +5997,7 @@ void plat_gpu_imm_end(const void* stream, uint32_t layout, uint32_t scales, uint
     u32* packet = NULL;
     if (!s_om.scissor_empty) {
         if (!s_om.lay_valid || stream != s_om.v_stream || layout != s_om.v_layout) {
-            u32 k[DK_LAY] = {(u32)(uintptr_t)stream, layout};
-            oh_block(DC_LAY, k);
+            oh_lay(stream, layout);
             s_om.lay_valid = 1;
             s_om.v_stream = stream;
             s_om.v_layout = layout;
@@ -6751,7 +6784,8 @@ static gxCmdQueue_s* hl_queue(void) { return s_hl_q != NULL ? s_hl_q : (gxCmdQue
 typedef struct {
     u32 draws, verts;
     u16 rt_w, rt_h, tw, th;
-    u8 tfmt, tvram, ntex, nblend, ndepth, ndzw, prim, tchg, rt_chg, pad;
+    u8 tfmt, tvram, prim, pad;
+    u16 ntex, nblend, ndepth, ndzw, tchg, rt_chg; /* u16: a native frame's map chunk holds 660 draws; u8 counters stuck at 255 made its majority tests read 0 */
     u32 us; /* GPU time, filled when the frame is finalized */
 } GpChunk;
 static GpChunk s_gp_ring[HL_RING], s_gp_acc;
@@ -6796,12 +6830,12 @@ static void gp_draw(void) {
         a->rt_h = (u16)rt_h;
         s_gp_first_rt = s_gp_reg.caddr;
     } else if (s_gp_reg.caddr != s_gp_first_rt || rt_w != a->rt_w || rt_h != a->rt_h) {
-        if (a->rt_chg < 255) {
+        if (a->rt_chg < 65535) {
             a->rt_chg++;
         }
     }
     if (s_gp_reg.texen & 1u) {
-        if (a->ntex < 255) {
+        if (a->ntex < 65535) {
             a->ntex++;
         }
         u32 tw = (s_gp_reg.tdim >> 16) & 0x7FFu, th = s_gp_reg.tdim & 0x7FFu;
@@ -6811,19 +6845,19 @@ static void gp_draw(void) {
             a->tfmt = (u8)(s_gp_reg.ttype & 0xFu);
             a->tvram = (u8)(s_gp_reg.taddr >= 0x03000000u && s_gp_reg.taddr < 0x030C0000u);
         }
-        if (s_gp_reg.taddr != s_gp_last_taddr && a->tchg < 255) {
+        if (s_gp_reg.taddr != s_gp_last_taddr && a->tchg < 65535) {
             a->tchg++;
         }
         s_gp_last_taddr = s_gp_reg.taddr;
     }
     u32 sc = (s_gp_reg.blendf >> 16) & 0xFu, dc = (s_gp_reg.blendf >> 20) & 0xFu;
-    if ((s_gp_reg.colop & 0x100u) && !(sc == 1 && dc == 0) && a->nblend < 255) {
+    if ((s_gp_reg.colop & 0x100u) && !(sc == 1 && dc == 0) && a->nblend < 65535) {
         a->nblend++;
     }
-    if ((s_gp_reg.dmask & 1u) && a->ndepth < 255) {
+    if ((s_gp_reg.dmask & 1u) && a->ndepth < 65535) {
         a->ndepth++;
     }
-    if ((s_gp_reg.dmask & 0x1000u) && a->ndzw < 255) {
+    if ((s_gp_reg.dmask & 0x1000u) && a->ndzw < 65535) {
         a->ndzw++;
     }
 }
@@ -7620,9 +7654,15 @@ static u32 s_ns_nbw;      /* words of each */
 static int s_ns_prev_old; /* the last record took citro3d's path (its lists may use the whole command buffer) */
 static u32* s_ns_scr;     /* capture scratch (CPU only) */
 typedef struct {
-    const u32* w;
+    const u32* w; /* NULL: a memory fill (spgpu), n is its index in s_ns_fill */
     u32 n;
 } NsEnt;
+typedef struct {
+    u32 color, depth; /* the fill values (the colour as the RGBA8 target holds it, the 24-bit depth) */
+    int do_color, do_depth;
+    u8 *c0, *c1, *d0, *d1; /* the colour and depth rows to fill */
+} NsFill;
+static NsFill s_ns_fill[NS_QMAX];
 static NsEnt s_ns_ent[NS_QMAX]; /* the native frame's lists in queue order */
 static u32 s_ns_nent, s_ns_pos, s_ns_ndraw, s_ns_nclear, s_ns_lists;
 static volatile int s_ns_swap;
@@ -7868,6 +7908,73 @@ static void ns_ent(NsB* b, const u32* w, u32 n) {
     s_ns_ent[s_ns_nent++] = (NsEnt){w, n};
 }
 /* the block words since the last list end become a list (citro3d's split end; the framebuffer flush when it drew) */
+static void ns_close(NsB* b);
+/* spgpu: a clear of the whole EFB window with colour and depth values the quad would write exactly, as a memory fill
+ * (GX_MemoryFill on the GX queue, between two lists) instead of the clear quad's list (a 480 x 800 pixel quad with the
+ * colour and depth writes, and its list end). 1: done. 0: the quad stays (a partial clear, a depth the quad would round,
+ * no packed D24 EFB). The quad's state words are not needed after it: the draws after a clear send their classes
+ * again (oh_after_c3d marks them lost), and the head block that follows carries the framebuffer invalidate. */
+static int ns_clear_fill(NsB* b, const u32* d) {
+    if (!s_spgpu || !s_efbpack || !s_depth24 || s_vfixed.efb_color == NULL || s_vfixed.efb_depth == NULL) {
+        return 0;
+    }
+    int x = (int)(d[0] & 0xFFFFu), y = (int)(d[0] >> 16), w = (int)(d[1] & 0xFFFFu), h = (int)(d[1] >> 16);
+    u32 depth = d[3] & 0xFFFFFFu;
+    int cc = (d[3] >> 24) & 1, cd = (d[3] >> 25) & 1;
+    if (cd && depth != 0xFFFFFFu && depth != 0) {
+        return 0; /* the quad's depth goes through float: only the two ends are exact */
+    }
+    /* the quad's rectangle, as draw_rect_quad makes it */
+    float fx = (float)x, fw = (float)w;
+    if (s_wide_pad > 0.0f && x == 0 && w >= 608) {
+        fx = -s_wide_pad;
+        fw = (float)w + 2.0f * s_wide_pad;
+    } else if (x + w > (int)((float)s_clip_y1 / s_nk_x) - EFB_X_OFFSET) {
+        int wmax = (int)((float)s_clip_y1 / s_nk_x) - EFB_X_OFFSET - x;
+        if (wmax <= 0) {
+            return 0;
+        }
+        w = wmax;
+        fw = (float)w;
+    }
+    float tx, ty, tw, th;
+    efb_to_target_rect(fx, (float)y, fw, (float)h, &tx, &ty, &tw, &th);
+    /* every column of the shown region, and whole tile rows (8 pixel rows) so that the rows are one run of memory; the
+     * columns of the target beyond the region are never shown or sampled */
+    if (tx > 0.0f || tx + tw < (float)REGION_W || ty < (float)EFB_WIN_Y0 || ty + th > (float)EFB_WIN_Y1 ||
+        ty != (float)(int)ty || th != (float)(int)th || ((int)ty & 7) != 0 || ((int)th & 7) != 0 || th < 8.0f) {
+        return 0;
+    }
+    if (!cc && !cd) {
+        return 1; /* writes nothing */
+    }
+    if (!b->ok || s_ns_nent >= NS_QMAX - 32u) {
+        return 0;
+    }
+    /* viewport rows [ty, ty + th) are memory rows [TARGET_H - ty - th, TARGET_H - ty); the packed targets hold the rows
+     * [s_win_m0, s_win_m0 + s_win_rows) from their base (efb_pack_create) */
+    u32 mr0 = (u32)TARGET_H - (u32)(ty + th), mr1 = (u32)TARGET_H - (u32)ty;
+    if (mr0 < s_win_m0 || mr1 > s_win_m0 + s_win_rows) {
+        return 0;
+    }
+    ns_close(b); /* what the record put before the clear is a list of its own, with the framebuffer flush when it drew */
+    if (!b->ok) {
+        return 1;
+    }
+    const u32 crow = (u32)TARGET_W * 4u, drow = (u32)TARGET_W * 3u;
+    NsFill* f = &s_ns_fill[s_ns_nent];
+    f->do_color = cc;
+    f->do_depth = cd;
+    f->color = __builtin_bswap32(d[2]); /* the clear colour is 0xAABBGGRR, an RGBA8 pixel holds R in the top byte */
+    f->depth = depth;
+    f->c0 = (u8*)s_vfixed.efb_color + (mr0 - s_win_m0) * crow;
+    f->c1 = (u8*)s_vfixed.efb_color + (mr1 - s_win_m0) * crow;
+    f->d0 = (u8*)s_vfixed.efb_depth + (mr0 - s_win_m0) * drow;
+    f->d1 = (u8*)s_vfixed.efb_depth + (mr1 - s_win_m0) * drow;
+    s_ns_ent[s_ns_nent] = (NsEnt){NULL, s_ns_nent};
+    s_ns_nent++;
+    return 1;
+}
 static void ns_close(NsB* b) {
     if (!b->ok || s_ns_pos == b->seg0) {
         return;
@@ -7967,6 +8074,12 @@ static int ns_build(Record* r, int idx) {
                 C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, false);
                 b.ab = 1;
             }
+            if (ns_clear_fill(&b, (const u32*)body)) {
+                s_ns_nclear++;
+                s_spg.fills++;
+                break;
+            }
+            s_spg.quads++;
             ns_flushpt(&b);
             if (s_onelist && b.drew) {
                 ns_fbflush(&b); /* what the list end before the clear wrote */
@@ -8138,6 +8251,19 @@ static int ns_frame(Record* r, u64 tw) {
     ns_hl_begin(r);
     for (u32 i = 0; i < s_ns_nent; i++) {
         u32 e = s_nq.numEntries;
+        if (s_ns_ent[i].w == NULL) { /* spgpu: the EFB clear as a memory fill (the colour engine and the depth engine) */
+            const NsFill* f = &s_ns_fill[s_ns_ent[i].n];
+            u32 *c0 = (u32*)f->c0, *c1 = (u32*)f->c1, *d0 = (u32*)f->d0, *d1 = (u32*)f->d1;
+            const u16 ctl_c = GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, ctl_d = GX_FILL_TRIGGER | GX_FILL_24BIT_DEPTH;
+            if (f->do_color && f->do_depth) {
+                GX_MemoryFill(c0, f->color, c1, ctl_c, d0, f->depth, d1, ctl_d);
+            } else if (f->do_color) {
+                GX_MemoryFill(c0, f->color, c1, ctl_c, NULL, 0, NULL, 0);
+            } else {
+                GX_MemoryFill(d0, f->depth, d1, ctl_d, NULL, 0, NULL, 0);
+            }
+            continue;
+        }
         GX_ProcessCommandList((u32*)s_ns_ent[i].w, s_ns_ent[i].n * 4u, 0); /* cleaned above with the heap */
         ns_hl_push(e, s_ns_ent[i].w, s_ns_ent[i].n, i + 1 == s_ns_nent);
     }
@@ -8328,6 +8454,13 @@ static void ns_log(void) {
            (unsigned long)(s_nss.native + s_nss.segs ? s_ns_lists / (s_nss.native + s_nss.segs) : 0),
            (unsigned long)s_ns_gpu_us);
     s_ns_lists = 0;
+    if (s_spgpu) {
+        PLOG_I("spgpu=%d, 300 frames: EFB clears as memory fills %lu, as quads %lu; attribute layouts as one offset word %lu, as "
+               "citro3d's block %lu (per frame %lu, %lu)",
+               s_spgpu, (unsigned long)s_spg.fills, (unsigned long)s_spg.quads, (unsigned long)s_spg.layoff,
+               (unsigned long)s_spg.layblk, (unsigned long)(s_spg.layoff / 300u), (unsigned long)(s_spg.layblk / 300u));
+        memset(&s_spg, 0, sizeof(s_spg));
+    }
     if (s_ns == 2) {
         PLOG_I("gxsubmit=2 verify: frames %lu, checks %lu, differ %lu, event counts differ %lu, one-sided %lu, list "
                "overflow %lu (totals)",
@@ -10103,6 +10236,18 @@ void plat_gpu_init(void) {
                    s_ns, s_ns == 1 ? "submitted without citro3d" : "built beside citro3d's and compared (register model)",
                    (unsigned long)(s_ns_nbw * 4u >> 10), (unsigned long)NS_QMAX);
         }
+    }
+    s_spgpu = plat_switch_int("spgpu", 0);
+    if (s_spgpu && (s_ns != 1 || s_call || s_chunk == 2 || s_onehop != 1)) {
+        PLOG_W("spgpu=%d: off (it needs gxsubmit=1, gxonehop=1, gxcall=0 and no gxchunk=2 verify)", s_spgpu);
+        s_spgpu = 0;
+    }
+    if (s_spgpu && s_chunk) {
+        s_ckheld = 1; /* the batch chunks' heads send the layout, scale rows and cull word only where they change */
+    }
+    if (s_spgpu) {
+        PLOG_I("spgpu=%d: the EFB clear of a native frame as a memory fill when the quad would cover the whole window with "
+               "exact values; only buffer 0's offset word when a draw changes the stream and keeps the layout", s_spgpu);
     }
     s_onelist = plat_switch_int("gxonelist", 0);
     if (s_onelist < 0 || s_onelist > 2) {

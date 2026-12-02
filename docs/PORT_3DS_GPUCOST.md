@@ -335,3 +335,72 @@ The registers it reads were right (the PICA register shadow of the words, not GX
 Console: `console_session/spgpu.json` (`SGA` default, `SGB` `spgpu=1`, `SGC` `spgpu=1 gxonelist=1`, each with `vsync=0`, step T2 with
 `gpuprof=32`). Check in the log: the `spgpu=1, 300 frames` line (fills, quads, offset words, blocks) and the `gpuprof: pass rt 0x0` line
 (should show 1 chunk per frame, the present, instead of 2).
+
+## 10. Native map GPU cost (2026-12-03)
+
+Switch `mapgpu` (default 0; branch `mapgpu`, `plat/gpu.c`, chunk store). Console numbers: none yet (the console is the
+owner's; manifest `tools/port3ds/console_session/mapgpu.json`, configs M0 SP, M1 `mapgpu=1`, M2 `mapgpu=1 gxonelist=1`,
+M3 `mapgpu=1 mapgputier=1`). Everything below is Azahar: counts, not time.
+
+### 10.1 What the native map draws are (gor_01, steady frame ~560, Azahar, `seed=1`, SP default)
+
+The map's draws are batch chunks of `gxchunk` (one chunk per gxbatch batch: one draw, rarely two).
+
+| Item | Value |
+|---|---|
+| chunk uses per frame / draws | 242 / 243 (the whole frame: 707 draw triggers; the rest is sprites, objects, UI) |
+| chunks in the store | 464 chunks, 466 packets, 60 297 indices, 39 019 vertices (index ranges), 54 424 of 65 536 words |
+| indices per frame | 39 549 (u16, `C3D_UNSIGNED_SHORT`) |
+| vertex formats | layout `00001c4b`: stride 28, s16 position (4 x s16), 1 texture slot, float normal (399 draws, 31 680 vertices); layout `00001841`: stride 24, s16 position, no slot, normal (67 draws, 7 339 vertices) |
+| where the data lives (default) | vertices in the gx_vsh stream segments, indices in the 512 KB batch index pool or in-place index segments: all linear FCRAM (VRAM 0, QTM 0) |
+| attribute-buffer block per use | the whole chunk word block is copied: one layout block (about 40 words incl. fixed attributes) per use, every use has its own `ATTRIBBUFFER0_OFFSET` and `INDEXBUFFER_CONFIG` |
+| whole frame, SP default (list dump of record 561) | 74 204 words, 21 964 commands, 50 029 parameter writes; attribute-buffer block 271 uses (about 205-270 redundant per register); fixed-attribute sets 541; `FACECULLING_CONFIG` 478 (199 redundant); uniform data 10 870 words |
+
+### 10.2 What `mapgpu=1` does
+
+1. Layout block, cull word and scale rows of a chunk's first draw go out only when the GPU does not hold them (the
+   `gxckheld` logic, always on with mapgpu).
+2. Map arena: a chunk is built from copies of what its draws read, in one arena of two halves (`mapgpukb` KB each; default 256
+   in QTM on the console, 1536 in linear memory; linear in an emulator because Azahar's GPU cannot read QTM; `mapgputier=1`
+   forces linear, `mapgputier=2` asks for QTM). Per draw: the vertices its indices reach, and the indices made absolute for the
+   arena (`index - first vertex + vertex index of the copy`). The arena has one `ATTRIBBUFFERS_LOC` (its base) and one
+   `ATTRIBBUFFER0_OFFSET` (0), so the attribute block (citro3d's words, `ATTRIBBUFFERS_LOC` and the buffer 0 offset patched)
+   is sent when the layout changes, never for a change of stream. A draw changes `INDEXBUFFER_CONFIG` and `NUMVERTICES` only.
+   `GPUREG_VERTEX_OFFSET` is not used: the PICA does not add it to indexed draws.
+3. A store reset (the chunk store is full) flips the arena half; the other half is taken only when its last use is 3 presented
+   frames old (else the build waits: `waits`). A chunk the arena has no room for is built on the streams as before.
+4. Draws of one chunk with the same layout and scale rows whose indices follow each other in memory are one packet (members
+   keep their word offsets; a partial call patches the count from `gc`).
+5. A build copies and then checks every copied vertex against its stream (`mapgpu verify` log line on a difference; zero in
+   all runs).
+Not done: VRAM (the CPU cannot write it; it would need a staging copy and a fence per chunk, and the VRAM left after the
+render targets already belongs to the texture tier). QTM: reserved at boot from the texture tier's QTM pool (the pool shrinks by
+2 x `mapgpukb`), so the default 256 KB per half holds about a fifth of gor_01's map; the rest stays on the streams. No cross-chunk
+merge: only 606 of 45 122 chunk uses wrote no word since the previous chunk's packet (1.3 %), and none of 466 packets had
+two mergeable draws.
+
+### 10.3 Result (Azahar, same frame 560 of gor_01, list dump, `gpu_list_diff.py`)
+
+| | SP | `mapgpu=1` | change |
+|---|---|---|---|
+| words | 74 204 | 56 520 | -17 684 (-24 %) |
+| commands | 21 964 | 19 389 | -2 575 |
+| parameter writes | 50 029 | 35 720 | -14 309 |
+| redundant writes | 27 640 | 18 835 | -8 805 |
+| attribute-buffer block uses | 271 | 70 | -201 (redundant: 270 -> 39 for `ATTRIBBUFFERS_LOC`) |
+| fixed-attribute sets (`FIXEDATTRIB_INDEX`) | 541 | 132 | -409 |
+| uniform data words (`VSH_FLOATUNIFORM_DATA`) | 10 870 | 7 194 | -3 676 (the scale rows of held chunk heads) |
+| `FACECULLING_CONFIG` | 478 | 321 | -157 |
+| draw triggers | 707 | 707 | 0 (no merge happened) |
+| arena (linear in Azahar) | - | 1 163 of 1 535 KB per half used | all 242 uses read it |
+
+Draw-by-draw, every draw still differs in `ATTRIBBUFFER0_OFFSET` and 468 in `INDEXBUFFER_CONFIG` (the non-map draws still use
+their own streams). Per frame the map sends 40 layout blocks (2 644 words, 94 fixed-attribute sets), 0 scale-row words and 169
+cull words.
+
+Identity: `determ_ab.py --scenes gor_01 --count 6` with `--a "seed=1" --b "mapgpu=1 seed=1"`: 6 of 6 shots identical.
+pik_00: run A only; the B run was refused by the permission check twice, so pik_00 is not checked.
+
+Open (console): whether fewer words and attribute-block writes move the 35 ms GPU frame. Section 2 says words alone did not
+move it; the arena in QTM is the part that can (vertex and index reads from QTM instead of linear FCRAM), but at 256 KB per
+half it covers little of the map. M3 (linear arena) against M1 (QTM arena) splits the two effects.

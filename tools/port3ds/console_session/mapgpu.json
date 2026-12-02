@@ -1,0 +1,59 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. mapgpu (native map GPU cost, docs/PORT_3DS_GPUCOST.md section 9): SP against SP mapgpu=1 (map arena in QTM, layout blocks held, draws merged), against mapgpu=1 gxonelist=1, and against mapgpu=1 mapgputier=1 (arena in linear memory, to split the tier from the word cuts) in gor_01 and pik_00, vsync=0, two windows each. The deciders are the GPU busy ms per frame and the real fps in the gxthread lines, and the mapgpu lines (draws, layout blocks sent, arena fill). Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "M0": "vsync=0",
+  "M1": "vsync=0 mapgpu=1",
+  "M2": "vsync=0 mapgpu=1 gxonelist=1",
+  "M3": "vsync=0 mapgpu=1 mapgputier=1"
+ },
+ "steps": [
+  {
+   "id": "MGP",
+   "phase": "N",
+   "title": "mapgpu: SP against mapgpu=1, mapgpu=1 gxonelist=1, mapgpu=1 in linear memory; gor_01 and pik_00, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "M0",
+    "M1",
+    "M2",
+    "M3"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "mapgpu verify"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

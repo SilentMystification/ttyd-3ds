@@ -441,6 +441,18 @@ void plat_memplace_init(void) {
     s_qtmgpu = plat_switch_has("qtmgpu") || s_policy || s_texqtm;
     parse_place_switch();
 
+    /* mapgpu (gpu.c): the arena's QTM, budgeted before the texture pool takes what is left; the late register of the
+     * same name adopts it. No QTM in an emulator (its GPU cannot read it) or with mapgputier=1. */
+    if (plat_switch_int("mapgpu", 0) == 1 && plat_switch_int("mapgputier", 0) != 1 && s_qtm) {
+        s64 v = 0, lv = -1;
+        int emu = (R_SUCCEEDED(svcGetSystemInfo(&v, 0x20000, 0)) && v == 1) ||
+                  (R_SUCCEEDED(svcGetSystemInfo(&lv, 0x10000, 0)) && lv == 0);
+        int kb = plat_switch_int("mapgpukb", 256);
+        if (!emu && kb >= 64 && kb <= 4096) {
+            plat_place_reserve("map arena", 2u * ((u32)kb << 10), 16, PLAT_PREFS(PLAT_TIER_QTM, PLAT_TIER_LINEAR), PLAT_PF_GPU_READ);
+        }
+    }
+
     /* Pack by priority (registration order among equals) into the tiers. */
     int order[MAX_PLACE];
     for (int i = 0; i < s_count; i++) {

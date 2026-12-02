@@ -546,3 +546,13 @@ What else is needed:
 2. Order: stage 0 probes, stage 1 winners to plain code, then stage 2 (GPU parity of SP with D) before stages 3-5.
 3. Stage 1 go: tex16, vramtable, texqtm, gxsplitref, gxmacro, nmapcov=2, npaper become plain code; their switches are deleted; SP becomes the default path. vshslim stays a switch.
 4. Approved: VRAM copy slots lend to textures (stage 7); 2D UI CPU-placed runs (stage 10); a console test of the render thread on core 1; ETC1 dropped for now.
+
+## Stage 3 status (2026-12-03, branch `plmap`, Azahar LTO)
+
+Built (switch `plmap`, ledger row in PORT_3DS_SWITCHES.md): the fused item event only. `PlItem` (port3ds/include/port3ds/plist.h), `pl_draw` (gx_plist.c), a state event with flag F_PL (gx_split.c: game side `gx_split_pl`, words side `dec_pl`), the batch's open and close split into a game-side part and a words-side part (gx_dlcache.c `gx_dlcache_pl_begin/_done/_w`), `gx_ret_apply_q` (delta to `gx` with no marks), `plmap=2` (GX state compare against the GX path's calls). Map glue: display-list parts only (`nmapPlDraw`, mapdrv.c). Coverage gor_01: 242 of 245 native parts a frame (3 batches not learned); pik_00: 312 of 315 (about 2 batches refused for a scrolling texture matrix: the GX path finds another batch). Lit parts, TEV-callback parts and the nmap fallbacks keep the nmap path.
+
+Not built: the prebuilt absolute PICA blocks with ids, `pl_emit` (core 2 still runs ensure_state, vsh_state, route, uniform rows and the chunk draw per part), the capture sink and the lazy `pl_sync` (core 0 still applies the delta to `gx`, without marks), static uniform rows. The core 2 gain of the stage depends on these.
+
+Results (Az, same build, seed=1, windows 121..241 after the warp, ms per frame): gor_01 busy 17.2 -> 16.0, dec 16.9 -> 17.2; pik_00 busy 19.2 -> 17.7, dec 16.5 -> 17.7; ring 176 -> 156 KB and 254 -> 230 KB. About 5 us a part saved on core 0 (not the 18.8 -> 3 of the design); core 2 is 0.3 to 1.2 ms worse (the delta apply moved there, one bat_same_state compare more).
+Gates: `plmap=2 gxchunk=2` GX state checks 20515 / 18714 differ 0 (gor_01 / pik_00), gxchunk register compare differ 0; `determ_ab` 6 of 6 identical in gor_01 and pik_00.
+GPU note from the stage 2 diff (attribute-buffer rewrites per draw, redundant face-culling and uniform rows): not touched here; the chunk path is `plat_gpu_chunk_draw` (`gxckheld`).

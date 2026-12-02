@@ -27,7 +27,7 @@ static struct {
 } s_snap;
 
 void gx_nspr_init(void) {
-    int m = plat_switch_int("nspr", 0);
+    int m = plat_switch_int("nspr", plat_path_sp());
     if (m < 0 || m > 2) {
         m = 0;
     }

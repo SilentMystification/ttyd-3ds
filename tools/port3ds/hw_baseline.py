@@ -62,7 +62,7 @@ CONFIGS = {
     "kg1": "gxone=1 gxchunk=1 gpucore=1",      # K + render thread on core 1
     "parD": PAR,                               # D + job worker 1, map name index, mapDisp job
     "allD": f"gpucore=1 {PAR}",                # g1 + parD
-    "old": "gxdirect=0 texasync=0 texfast=0 tex16=1",
+    "old": "gxdirect=0 texasync=0 texfast=0",
     "noqtm": "noqtm",                          # QTM question 2 (PORT_3DS_QTM.md section 9)
     "recheap": "place=gx_record:heap",         # QTM question 3
     "vramtex": "vramtex=1 vramstats=60",       # QTM tests 5-7
@@ -95,8 +95,13 @@ CONFIGS["vshk120"] = "gxvshk=120"  # item 1.3: the stream hysteresis 90 frames l
 CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
 # core split S6 (docs/PORT_3DS_CORESPLIT.md, switch gxsplit): SP against B. B is the best native config (the "best" of
 # console_session/next.json); SP moves the GX words side to the gxback thread on core 2 (the split line: core-2 ms)
-CONFIGS["B"] = "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1"
-CONFIGS["SP"] = CONFIGS["B"] + " gxsplit=1"
+# Stage 1 (docs/PORT_3DS_PICA_RENDER_DESIGN.md, 2026-12-03): SP is the default path, so SP is "" and B is SP without the
+# gxsplit thread. Every config written above is relative to the old D path: it gets the internal switch gxpath=d below.
+_SP_FIRST = list(CONFIGS)
+CONFIGS["SP"] = ""
+CONFIGS["B"] = "gxsplit=0"
+for _k in _SP_FIRST:
+    CONFIGS[_k] = ("gxpath=d " + CONFIGS[_k]).strip()
 # Resolution modes (Options "Resolution", switch resmode; docs/PORT_3DS_SWITCHES.md): R0 GC Native 608x480 (= D),
 # R1 GC Wide 800x480, R2 3DS Native 304x240, R3 3DS Wide 400x240; on D, and on B (N + nmapfast npcmemo hitfast gxsubmit;
 # docs/PORT_3DS_60FPS_PATH.md, "B"). Every other config runs resmode=0 (run_switches).

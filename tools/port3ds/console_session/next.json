@@ -28,18 +28,18 @@
   },
   "extra_configs": {
     "vstrideold": "vstrideold=1",
-    "vramtable": "vramtable=1",
+    "vramtable": "",
     "nspr": "nspr=1",
     "sincos": "sincosfast=1",
-    "Knmap": "gxone=1 gxchunk=1 nmap=1",
-    "N": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1",
-    "Nmemo": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 npcmemo=1",
-    "KPS": "gxone=1 gxchunk=1 gxsubmit=1",
-    "Nfast": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1",
-    "Nhit": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 hitfast=1",
-    "best": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1",
-    "SP": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1",
-    "Kheld": "gxone=1 gxchunk=1 gxckheld=1"
+    "Knmap": "gxpath=d gxone=1 gxchunk=1 nmap=1",
+    "N": "gxpath=d gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1",
+    "Nmemo": "gxpath=d gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 npcmemo=1",
+    "KPS": "gxpath=d gxone=1 gxchunk=1 gxsubmit=1",
+    "Nfast": "gxpath=d gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1",
+    "Nhit": "gxpath=d gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 hitfast=1",
+    "best": "gxsplit=0",
+    "SP": "",
+    "Kheld": "gxpath=d gxone=1 gxchunk=1 gxckheld=1"
   },
   "steps": [
     {

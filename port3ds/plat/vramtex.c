@@ -151,7 +151,7 @@ static void vt_init(void) {
     s_stats_every = (u32)plat_switch_int("vramstats", 0);
     s_bw_every = (u32)plat_switch_int("texbw", 0);
     s_table_want = plat_vtable_wanted();
-    s_qtm_want = plat_switch_int("texqtm", 0) != 0;
+    s_qtm_want = 1;
     int vram_on = plat_switch_int("vramtex", 0) != 0 || s_table_want; /* vramtable=1 implies the tier */
     int on = vram_on || s_qtm_want;
     s_vram_pool = vram_on;

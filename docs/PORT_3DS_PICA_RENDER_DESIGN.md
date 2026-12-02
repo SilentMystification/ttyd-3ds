@@ -355,6 +355,8 @@ ablation bound is under 0.5 ms is not built.
 
 ### Stage 1: winners as plain code
 
+**Status (2026-12-03): done on branch `stage1`** (switch removals and the SP default: docs/PORT_3DS_SWITCHES.md, "Stage 1 status"; D path kept behind the internal `gxpath=d`).
+
 No new code. Follow `docs/PORT_3DS_SWITCHES.md` for each switch named in the table. Gate: `determ_ab` SP against the
 cleaned build 6 of 6; texture changes are class E. Console: one D and one SP row.
 Console rows behind it (core 0 work / GPU / fps): SPTQ 33.4 / 38.2 / 23.4; + `gxsplitref` 24.4 / 35.3 / 25.8;

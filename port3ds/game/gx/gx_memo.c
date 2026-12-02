@@ -72,7 +72,7 @@ static struct {
 static u8 s_want_desc[9][GX_VA_MAX_ATTR]; /* GXMEMO_LAYOUT: the vertex description after the calls, by texture count */
 
 static void memo_init(void) {
-    s_mode = plat_switch_int("npcmemo", 0);
+    s_mode = plat_switch_int("npcmemo", plat_path_sp());
     if (s_mode < 0 || s_mode > 2) {
         s_mode = 0;
     }

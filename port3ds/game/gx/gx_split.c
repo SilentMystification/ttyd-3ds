@@ -1246,7 +1246,7 @@ static struct {
 int gx_macro_enabled(void) {
     if (s_mac_on < 0) {
         s_mac_on = 0;
-        if (gx_split_mode != 0 && plat_switch_int("gxmacro", 0) > 0) {
+        if (gx_split_mode != 0) {
             if (gx_ret_on() > 0) {
                 s_mac_on = 1;
                 PLOG_I("gxmacro=1: GX macros (shadow volumes) as one event each");
@@ -1664,7 +1664,7 @@ void gx_split_ring_init(void) {
         return;
     }
     s_done = 1;
-    int m = plat_switch_int("gxsplit", 0);
+    int m = plat_switch_int("gxsplit", plat_path_sp());
     if (m != 1 && m != 2 && m != 3) {
         return;
     }
@@ -1705,8 +1705,8 @@ void gx_split_ring_init(void) {
         }
         const int sp = plat_switch_int("gxsplitspin", 4096);
         s_spin = sp < 0 ? 0 : (u32)sp;
-        const int rf = plat_switch_int("gxsplitref", 0);
-        s_ref_mode = rf == 1 ? 1 : rf == 2 && plat_debug() ? 2 : 0;
+        /* by reference is the plain path; gxsplitref=2 (Debug) adds the hash check */
+        s_ref_mode = plat_debug() && plat_switch_int("gxsplitref", 1) == 2 ? 2 : 1;
         if (s_ref_mode != 0) {
             PLOG_I("gxsplitref=%d: stable vertex arrays go by reference%s", s_ref_mode, s_ref_mode == 2 ? " (hash checked)" : "");
         }

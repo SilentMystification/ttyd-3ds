@@ -558,6 +558,10 @@ u32 gx_dlcache_open_tok(const void* const* lists, const u32* sizes, u32 n);
 /* gx_dlcache.c: draws batch `tok` as the n list calls would (open, every member, close); 0: not drawn */
 int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u32 n);
 int gx_dlcache_batches_on(void); /* gxbatch on and the cache enabled */
+/* plmap (plist.h, gx_dlcache.c): a batch drawn from an item's event. begin/done: game side; pl_w: words side */
+int gx_dlcache_pl_begin(u32 tok, const void* const* lists, const u32* sizes, u32 n, u32* tg);
+void gx_dlcache_pl_done(u32 tok);
+int gx_dlcache_pl_w(u32 tok, u32 tg, u32 vtxv);
 int gx_dlcache_tok_valid(u32 tok, const void* const* lists, const u32* sizes, u32 n); /* nmap=2: tok still names the lists' live batch */
 /* gxsdl (gx_state.c): applies the pre-decoded state calls at the start of a list, returns the bytes covered */
 /* `hint` (or NULL): a u16 that keeps the entry's slot, so the next call of the same list skips the hash and the probe */
@@ -852,6 +856,9 @@ void gx_split_call_abort(void); /* the open call event dropped (the caller goes 
 void gx_split_nmap_ctx(void);
 void gx_split_nmap_cls(void* cls);
 void gx_split_nmap_after(int touched);
+typedef struct GxRetState GxRetState; /* port3ds/gx_ret.h */
+void gx_split_pl(const void* it, const GxRetState* st, u32 tok, u32 tg); /* plmap: an item's event (plist.h) */
+void gx_split_pl_stats(u32* items, u32* vsbad); /* words-side totals, then cleared (any thread; plain loads) */
 void gx_ret_w_ctx(void);
 void gx_ret_w_cls(void* cls);
 void gx_ret_w_after(int touched);

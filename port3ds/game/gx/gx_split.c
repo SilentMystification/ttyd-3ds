@@ -58,6 +58,7 @@
 #include "plat/plat.h"
 #include "plat/thread.h"
 #include "port3ds/gx_macro.h"
+#include "port3ds/plist.h"
 
 int gx_split_mode;
 int gx_verts_stable;
@@ -80,7 +81,7 @@ enum { EV_STATE = 1, EV_IMM, EV_COPYTEX, EV_COPYDISP, EV_CALL, EV_CALLNS, EV_VER
 #define RING_BYTES_THR (512u * 1024u) /* S5: one frame's events 129-318 KB (pik_00 the largest); one frame + margin */
 #define EV_LEN_MAX 0xFFF0u            /* the header's length field */
 #define SLOT_MAX 8192u                /* pipe slots of one immediate event; more takes the direct route */
-#define STATE_MAX_W (8u + GX_NWORDS + GX_NWORDS / 2u + 2u) /* header, every word, a run word for every other word */
+#define STATE_MAX_W (10u + GX_NWORDS + GX_NWORDS / 2u + 2u) /* header, every word, a run word for every other word */
 #define CTX_W 4u                                         /* pipe context: caller, in list, list, bytes */
 #define CALL_HDR_W (2u + CTX_W)                          /* header, fn, context */
 #define s_rw_copy ((u32)offsetof(GxState, copy_src) / 4u) /* the first word of the copy fields (sent with copy events) */
@@ -296,11 +297,12 @@ static u8 s_sp_attr[GX_VA_MAX_ATTR];
 static const u8* s_sp_base[GX_VA_MAX_ATTR];
 static u32 s_sp_n;
 /* game side: nmap steps not written yet (gx_split_nmap_*): flags for the next entry, the classes for the next state event */
-enum { F_AFTER0 = 1u, F_AFTER1 = 2u, F_CTX = 4u };
+enum { F_AFTER0 = 1u, F_AFTER1 = 2u, F_CTX = 4u, F_PL = 8u };
 static u32 s_pflags;
 static void* s_pcls;
 static void flush_pending(void);
 static u32 s_pcls_ver, s_pcls_xfv;
+static u32 s_pl_tok, s_pl_tg; /* plmap: the batch of the item the next state event carries (F_PL) */
 
 /* ---- Threaded hand-off ---- */
 
@@ -367,15 +369,16 @@ static void dec_check(int copy) {
 
 /* A state event: the words side's dirty bits, the versions, the state version, then the runs of words. */
 #define EV_STATE_HDR 8u
-static void dec_state(const u32* e, u32 n) {
+#define EV_PL_HDR 10u /* a state event with F_PL: the header words, then the batch token and its trust generation */
+static void dec_state(const u32* e, u32 n, u32 fl) {
     s_wdirty |= e[1];
     gx_split_w_xfv = e[2];
     s_w_vtxv = e[3];
     gx_split_w_vdv = (u64)e[5] << 32 | e[4];
     gx_split_w.version = e[6];
-    const u32 cls = e[7];
+    const u32 cls = (fl & F_PL) ? 0 : e[7]; /* with F_PL e[7] is the item (dec_pl) */
     u32* w = (u32*)&gx_split_w;
-    for (u32 i = EV_STATE_HDR; i < n;) {
+    for (u32 i = (fl & F_PL) ? EV_PL_HDR : EV_STATE_HDR; i < n;) {
         const u32 r = e[i++];
         if (r == 0) {
             break; /* the pad word */
@@ -420,6 +423,46 @@ static u32 vert_hash(const GxVertex* v, u32 n) {
 }
 
 static void dec_one_body(const u32* e, u32 kind);
+
+/* plmap (port3ds/plist.h): the item of a state event with F_PL, after the event's words. The item's delta goes into the
+ * words side's state with the version bumps and dirty classes the game side makes for it (gx_ret_apply_q), the item's
+ * classes are put in force (the context step ran before the event: F_CTX), its batch is opened and closed, then the
+ * after step. The same steps, in the same order, as the events of the GX path made. */
+static struct {
+    u32 items, vsbad;
+} s_pl_w;
+static void dec_pl(const u32* e) {
+    const PlItem* it = (const PlItem*)e[7];
+    u32 nw, dirty, fx;
+    const u32* dl = gx_ret_state_delta(it->st, &nw, &dirty, &fx);
+    int p = gx_bp_push(GBP_STATE);
+    if (gxrd_apply((u32*)&gx_split_w, dl, nw)) {
+        gx_split_w.version++;
+        if (fx & GX_RET_FX_XF) {
+            gx_split_w_xfv++;
+        }
+        if (fx & GX_RET_FX_VTX) {
+            s_w_vtxv++;
+        }
+        if (fx & GX_RET_FX_VDESC) {
+            gx_split_w_vdv++;
+        }
+        s_wdirty |= dirty;
+    }
+    gx_bp_pop(p);
+    p = gx_bp_push(GBP_NCLS);
+    gx_ret_w_cls((void*)it->cls);
+    gx_bp_pop(p);
+    if (gx_split_mode == 3) {
+        dec_check(0); /* inline: the words side holds what the game side holds, the item's delta applied on both */
+    }
+    s_pl_w.items++;
+    s_pl_w.vsbad += (u32)gx_dlcache_pl_w(e[8], e[9], s_w_vtxv);
+    p = gx_bp_push(GBP_NAFTER);
+    gx_ret_w_after(gx_ret_state_ctx(it->st));
+    gx_bp_pop(p);
+}
+
 static int s_mac_in_w; /* words side: inside a macro event: the replayed draws run without a state compare each (S11) */
 static void dec_one(const u32* e) {
     const u32 kind = e[0] >> 24, n = e[0] & 0xFFFFu, fl = e[0] >> 16 & 0xFFu;
@@ -446,8 +489,11 @@ static void dec_one(const u32* e) {
             return; /* gxsplitabl=32 (with 16; Debug, timing only): the state events are not decoded either */
         }
         const int p = gx_bp_push(GBP_STATE);
-        dec_state(e, n);
+        dec_state(e, n, fl);
         gx_bp_pop(p);
+        if (fl & F_PL) {
+            dec_pl(e);
+        }
         return;
     }
     if (__builtin_expect(gx_bp_on, 0)) {
@@ -828,7 +874,8 @@ static void state_event_i(int copy) {
         }
     }
     u32* e = ring_reserve(STATE_MAX_W);
-    SE se = {e, EV_STATE_HDR, 0, 0, 0};
+    const u32 hdr = (s_pflags & F_PL) ? EV_PL_HDR : EV_STATE_HDR;
+    SE se = {e, hdr, 0, 0, 0};
     for (u32 h = 0; h < 2u; h++) {
         for (u32 t = sm[h]; t != 0; t &= t - 1) {
             const u32 i = h * 32u + (u32)__builtin_ctz(t);
@@ -859,6 +906,10 @@ static void state_event_i(int copy) {
     e[5] = (u32)(vdv >> 32);
     e[6] = ver;
     e[7] = (u32)s_pcls;
+    if (hdr == EV_PL_HDR) {
+        e[8] = s_pl_tok;
+        e[9] = s_pl_tg;
+    }
     if (s_pcls != NULL) {
         if (s_pcls_ver != ver || s_pcls_xfv != xfv) {
             s_st.clslate++; /* GX state changed between gx_ret_classes and this event: the classes see it */
@@ -1069,6 +1120,31 @@ void gx_split_nmap_cls(void* cls) {
 }
 
 void gx_split_nmap_after(int touched) { s_pflags |= touched ? F_AFTER1 : F_AFTER0; }
+
+/* plmap: the item as one state event (the words the game's setters marked, the item, its batch) and the item's delta
+ * applied to `gx` here without marks: the words side applies the same delta from the event, so after it both sides
+ * hold the same words and the versions the event's successors carry equal the ones this side counts. */
+void gx_split_pl(const void* it, const GxRetState* st, u32 tok, u32 tg) {
+    s_pl_tok = tok;
+    s_pl_tg = tg;
+    s_pcls = (void*)it;
+    s_pcls_ver = gx.version;
+    s_pcls_xfv = gx_xf_version;
+    s_pflags |= F_PL;
+    state_event(0);
+    gx_ret_apply_q(st);
+    s_m_ver = gx.version;
+    s_m_xfv = gx_xf_version;
+    s_m_vtxv = gx_vtx_version;
+    s_m_vdv = gx_vdesc_ver;
+    ring_done(0); /* inline: decoded now, while `gx` holds what the words side will */
+}
+
+void gx_split_pl_stats(u32* items, u32* vsbad) {
+    *items = s_pl_w.items;
+    *vsbad = s_pl_w.vsbad;
+    s_pl_w.items = s_pl_w.vsbad = 0;
+}
 
 static u32 w_nop(const u32* a) {
     (void)a;

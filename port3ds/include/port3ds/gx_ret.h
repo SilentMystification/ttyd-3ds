@@ -72,6 +72,11 @@ void gx_ret_apply(const GxRetState* s);
  * (gxsplit's gx macro applies it to both sides' state itself). */
 const uint32_t* gx_ret_state_delta(const GxRetState* s, uint32_t* nw, uint32_t* dirty, uint32_t* fx);
 void gx_ret_draw_mesh(GxRetMesh* m);
+/* plmap (port3ds/plist.h): the delta applied to `gx` with no marks and no dirty bits (the words side applies the same
+ * delta itself from the item's event; the version counters go up as gx_ret_apply's do), and whether it writes a word
+ * of the class context. */
+void gx_ret_apply_q(const GxRetState* s);
+int gx_ret_state_ctx(const GxRetState* s);
 void gx_ret_count(int reason); /* GX_RET_R_NONE: drawn native */
 
 /* Class ids without looking at the GX state (stage 1b). Per native item:

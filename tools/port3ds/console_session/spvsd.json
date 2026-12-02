@@ -26,7 +26,9 @@
   "SV0": "vsync=0 vramstats=60",
   "SV1": "vsync=0 vramstats=60 spvsd=1",
   "SVD": "vsync=0 vramstats=60 gxpath=d",
-  "SVD2": "vsync=0 vramstats=60 gxpath=d spvsd=2"
+  "SVD2": "vsync=0 vramstats=60 gxpath=d spvsd=2",
+  "SVQ1": "vsync=0 vramstats=60 spvsd=1 gxonelist=1",
+  "SVQ1R4": "vsync=0 vramstats=60 spvsd=1 gxonelist=1 resmode=4"
  },
  "steps": [
   {
@@ -39,7 +41,9 @@
     "SV0",
     "SV1",
     "SVD",
-    "SVD2"
+    "SVD2",
+    "SVQ1",
+    "SVQ1R4"
    ],
    "windows": 2,
    "timeout_s": 180,

@@ -1,0 +1,53 @@
+{
+ "format": 1,
+ "note": "cmdlist/thru probe only (decides gxcall).",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "C0": "vsync=0",
+  "C1": "vsync=0 plmap=1",
+  "C2": "vsync=0 plmap=1 gxonelist=1 resmode=4"
+ },
+ "steps": [
+  {
+   "id": "CMD",
+   "phase": "A",
+   "title": "gpuprobe cmdlist and thru cases (decides gxcall)",
+   "kind": "probe",
+   "tag": false,
+   "switches": "gpuprobe probe=cmdlist,thru livelog",
+   "until": "GPUPROBE DONE",
+   "timeout_s": 300,
+   "expect": [
+    "GPUPROBE DONE"
+   ],
+   "retries": 1,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "the GPU did not finish a frame"
+   ],
+   "collect": [
+    "gpuprobe.txt"
+   ]
+  }
+ ]
+}

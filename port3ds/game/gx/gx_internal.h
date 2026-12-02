@@ -807,6 +807,33 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, const u16* t16, u32 n, const
 /* c2cut conv bit: a plan with index steps only reads u16 tuples; the same bytes as gx_imm_convert_plan of the widened slots */
 int gx_imm_plan_idx16(void* plan);
 void gx_imm_convert_plan16(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8]);
+
+/* c2par (switch, docs/PORT_3DS_60FPS_PATH.md "Core 2 split"): the vertex conversion of a baked mesh as a job for a worker. */
+enum { IS_SKIP, IS_COMP, IS_COMP_IDX, IS_CLR, IS_CLR_IDX };
+typedef struct {
+    u8 op;
+    u8 type;  /* GXCompType, or the colour format */
+    u8 n;     /* components (IS_COMP*), slots skipped (IS_SKIP) */
+    u8 idx16; /* the index is u16 */
+    s16 dst;  /* byte offset in the vertex */
+    u8 rgb;   /* colour: alpha forced to 255 */
+    u8 so;    /* the step's first slot in a vertex */
+    f32 sc;
+    const u8* base;
+    u32 stride;
+} ImmStep;
+#define C2P_MAXSTEPS 12
+typedef struct GxConvJob {
+    u8 ns, vs, nf;
+    u32 stride, n;
+    const u16* t;
+    u8* out;
+    u8 fw[16];
+    u32 fv[16];
+    ImmStep st[C2P_MAXSTEPS];
+} GxConvJob;
+int gx_imm_conv16_job(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8], GxConvJob* j);
+void gx_conv16_job_run(const GxConvJob* j); /* pure; any thread */
 void gx_imm_conv16_check(void* plan, const u16* t, u32 n, const u8* got); /* c2cut verify */
 void gx_c2_log(void);
 int gx_pipe_native_begin(const void* ident);
@@ -1015,4 +1042,17 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
                         u32* cull);
 void gx_draw_batch_end(void* group, u32 n, u32 verts, u32 idx);
 
+#endif
+
+/* c2par (gx_c2par.c): the conversion worker. gx_split.c side: the decode thread's ring position, the republish after a job. */
+#ifndef GX_C2PAR_DECL
+#define GX_C2PAR_DECL
+extern int gx_c2par; /* switch c2par: 0 off, 1 worker, 2 verify (Debug) */
+void gx_c2par_init(void);
+int gx_c2par_conv16(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8]); /* 1: queued, out is written later */
+void gx_c2par_barrier(void);
+u32 gx_c2par_floor(u32 dec);
+void gx_c2par_stats(u32 frames, char* out, u32 cap);
+u32 gx_split_dec_pos(void);
+void gx_split_rd_changed(void);
 #endif

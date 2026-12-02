@@ -69,10 +69,10 @@ static const char* const k_hud_names[] = {"off", "FPS only", "full", NULL};
 static const char* const k_texfilter_names[] = {"game", "linear", "mip", "nearest", NULL};
 static const char* const k_quality_names[] = {"auto", "high", "fast", NULL};
 /* Index = PLAT_OPT_RES_* (plat/options.h); the platform reads it at boot (plat_gpu_init). */
-static const char* const k_res_names[] = {"GC Native", "GC Wide", "3DS Native", "3DS Wide", NULL};
+static const char* const k_res_names[] = {"GC Native", "GC Wide", "3DS Native", "3DS Wide", "Performance", NULL};
 #define RES_HELP                                                                                                  \
     "GC Native: 608x480, 4:3. GC Wide: 800x480, wider view. 3DS Native: 304x240, 4:3, faster. 3DS Wide: 400x240, " \
-    "wider view, faster. Applies after Reboot Game."
+    "wider view, faster. Performance: 4:3 at 400x304, for 60 fps. Applies after Reboot Game."
 #ifdef VERSION_G8MP01
 /* 0: the 3DS system language (os_region.c), 1..5: OS_LANG_ENGLISH..OS_LANG_ITALIAN + 1 */
 static const char* const k_lang_names[] = {"System", "English", "Deutsch", "Francais", "Espanol", "Italiano", NULL};

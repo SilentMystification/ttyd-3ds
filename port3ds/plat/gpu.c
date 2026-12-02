@@ -42,11 +42,13 @@
 /* The EFB target is TARGET_H rows (switch efb608: 608, else 1024), sampled as a texture through a VIEW_H = 1024 row view
  * at the colour buffer's address (the PICA samples only power-of-two sizes). Viewport pixel y of the target is memory
  * row TARGET_H - 1 - y, so texel v = (y + VIEW_V0) / VIEW_H with VIEW_V0 = VIEW_H - TARGET_H. */
-/* Resolution mode (Options, Settings tab "Resolution"; switch resmode=0..3 overrides it; read once at boot,
+/* Resolution mode (Options, Settings tab "Resolution"; switch resmode=0..4 overrides it; read once at boot,
  * include/plat/options.h PLAT_OPT_RES_*): 0 GC Native (the GC resolution above, pillarboxed), 1 GC Wide (the whole
  * 800x480 region: 96 more EFB columns on each side, the top screen filled), 2 3DS Native (the EFB rendered at half size
  * on both axes: 304x240 for TTYD, one top-screen pixel per EFB pixel, pillarboxed), 3 3DS Wide (400x240, the top screen
- * filled). Every size below is the scaled one; efb_to_target_rect scales the game's EFB coordinates (s_nk_x for x,
+ * filled). 4 Performance (the 60 fps mode: the 4:3 picture
+ * in a 400x304 EFB region, 0.6575 on x and 304/480 on y, the target 512 wide x 528 rows with the view 1024 rows, framing
+ * as 0). Every size below is the scaled one; efb_to_target_rect scales the game's EFB coordinates (s_nk_x for x,
  * s_nk_y for y), so viewport, scissor, copy source rectangles and peeks need no other change. Copy targets keep the
  * game's size: the copy quad samples the smaller EFB with the linear filter.
  * Wide modes (s_wide_pad > 0): the GX layer (gx_state.c gx_wide_update) widens a full-width perspective viewport by
@@ -9647,7 +9649,7 @@ void plat_gpu_init(void) {
     if (s_resmode < 0) {
         s_resmode = plat_opt_get(PLAT_OPT_KEY_RESMODE, PLAT_OPT_RES_GC);
     }
-    if (s_resmode < 0 || s_resmode > 3 || (s_resmode && s_efb608)) {
+    if (s_resmode < 0 || s_resmode > 4 || (s_resmode && s_efb608)) {
         if (s_resmode) {
             PLOG_W("resmode=%d: GC Native (%s)", s_resmode, s_efb608 ? "efb608 is set" : "out of range");
         }
@@ -9655,12 +9657,13 @@ void plat_gpu_init(void) {
     }
     const int half = s_resmode == PLAT_OPT_RES_3DS || s_resmode == PLAT_OPT_RES_3DS_WIDE;
     const int wide = s_resmode == PLAT_OPT_RES_GC_WIDE || s_resmode == PLAT_OPT_RES_3DS_WIDE;
+    const int fast = s_resmode == PLAT_OPT_RES_FAST;
     s_wide_pad = wide ? 96.0f : 0.0f;
-    s_nk_x = half ? 0.5f : 1.0f; /* EFB x, the target's rows */
-    s_nk_y = half ? 0.5f : 1.0f; /* EFB y, the target's columns */
-    s_target_w = (int)(512 * s_nk_y);
-    s_region_w = (int)(480 * s_nk_y);
-    s_view_h = s_efb608 ? 1024 : (int)(1024 * s_nk_x);
+    s_nk_x = half ? 0.5f : fast ? 0.6575f : 1.0f; /* EFB x, the target's rows (fast: 800 -> 526, 608 -> 400) */
+    s_nk_y = half ? 0.5f : fast ? 304.0f / 480.0f : 1.0f; /* EFB y, the target's columns (480 -> 304) */
+    s_target_w = fast ? 512 : (int)(512 * s_nk_y); /* a sampled target is a power of two wide: 304 columns in 512 */
+    s_region_w = fast ? 304 : (int)(480 * s_nk_y);
+    s_view_h = s_efb608 ? 1024 : fast ? 1024 : (int)(1024 * s_nk_x);
     if (wide) { /* the whole region: EFB x -96..703 */
         s_win_y0 = 0;
         s_win_y1 = (int)(800 * s_nk_x);
@@ -9668,8 +9671,8 @@ void plat_gpu_init(void) {
         s_win_y0 = (int)((96 * s_nk_x - 1) / 8) * 8;
         s_win_y1 = ((int)(704 * s_nk_x + 1 + 7) / 8) * 8;
     }
-    s_target_h = s_efb608 ? 608 : (int)(1024 * s_nk_x);
-    s_region_h = s_efb608 ? 608 : (int)(800 * s_nk_x);
+    s_target_h = s_efb608 ? 608 : fast ? 528 : (int)(1024 * s_nk_x); /* fast: 526 rows rounded up to a tile */
+    s_region_h = s_efb608 ? 608 : fast ? 526 : (int)(800 * s_nk_x);
     s_efb_xoff = s_efb608 ? 0 : 96;
     s_clip_y1 = s_region_h;
     s_efbpack = s_efb608 ? 0 : plat_switch_int("efbpack", 0);
@@ -10038,7 +10041,7 @@ void plat_gpu_init(void) {
     }
     PLOG_I("gpu: EFB %dx%d (rotated), render thread %s %d, rot %d, draw merge %d", TARGET_W, TARGET_H,
            s_threaded ? "on core" : "off", core, s_rot, s_merge);
-    static const char* const k_res_names[] = {"GC Native", "GC Wide", "3DS Native", "3DS Wide"};
+    static const char* const k_res_names[] = {"GC Native", "GC Wide", "3DS Native", "3DS Wide", "Performance"};
     PLOG_I("gpu: resmode=%d (%s): game EFB 608x480 rendered at %dx%d, %d EFB columns added on each side", s_resmode,
            k_res_names[s_resmode], (int)((608 + 2 * s_wide_pad) * s_nk_x), (int)(480 * s_nk_y), (int)s_wide_pad);
     if (plat_switch_has("gputest")) {

@@ -474,7 +474,14 @@ above 0.5 ms.
 
 ### Stage 11: `efbscale`
 
-Section 8. The owner decides.
+Section 8. The owner decided (2026-12-03): the 60 fps mode may render at 400x304; 608x480 stays the 30 fps mode.
+
+Status: built as a resolution mode, not a switch (branch `efb400`): `resmode=4` "Performance" (Options "Resolution").
+The GC Native picture (4:3, bars, same framing) is drawn into a 400x304 EFB region: 0.6575 on EFB x, 304/480 on EFB y,
+through the existing `s_nk_x` / `s_nk_y` scale of `efb_to_target_rect` (viewport, scissor, copy rectangles and peeks).
+The target is 512 wide (a sampled target is a power of two; 304 columns used) and 528 rows, viewed through 1024 rows.
+Copies keep the game size and sample the smaller EFB with the linear filter. Console GPU ms: not measured
+(`console_session/efb400.json`, owner-gated).
 
 ## 7. Risks
 

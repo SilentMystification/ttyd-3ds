@@ -176,7 +176,6 @@
    "scenes": "gor_01",
    "configs": [
     "ABL0",
-    "ABLsh",
     "ABLnpc",
     "ABLmapfb",
     "ABLmap",

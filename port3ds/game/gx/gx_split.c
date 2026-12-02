@@ -507,6 +507,11 @@ static void dec_one_body(const u32* e, u32 kind) {
         break;
     case EV_CALL:
     case EV_CALLNS:
+        if (__builtin_expect(e[1] - 0x00100000u >= 0x07F00000u, 0)) {
+            /* a call event whose function is outside the program's code: a stream fault, a log line instead of a jump */
+            plat_fatal("gxsplit: call event fn %08lx at ring %lu (frame %lu)", (unsigned long)e[1],
+                       (unsigned long)(e - s_ring), (unsigned long)gx_perf_frame_no());
+        }
         dec_ctx(e + 2);
         s_k = (int)((GxSplitFn)e[1])(e + CALL_HDR_W);
         break;

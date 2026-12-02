@@ -11,7 +11,7 @@
  *     same frame can be compared with tools/port3ds/gpu_cmd_diff.py.
  * Files, in sdmc:/3ds/ttyd/gpuhang/: <tag>_f<frame>_r<seq>.bin (the raw words, little-endian) and
  * <tag>_f<frame>_r<seq>.txt (key=value lines: seq, frame, words, command buffer address, vertex and index
- * arena ranges, linear heap and VRAM ranges, the render phase). tag is "hang" or "dump".
+ * arena ranges, linear heap and VRAM ranges, the render phase). tag is "hang" or "dump_sp" / "dump_d" (path; switch gpudumptag=NAME appends _NAME).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -365,7 +365,8 @@ void plat_gpudump_init(void) {
                s_target_frame >= 0 ? "game frame of gpudump only" : "every frame");
     }
     if (s_target_frame >= 0) {
-        PLOG_I("gpudump: command lists of game frame %d go to gpuhang/dump_f%d_r*", s_target_frame, s_target_frame);
+        PLOG_I("gpudump: command lists of game frame %d go to gpuhang/dump_%s_f%d_r*", s_target_frame,
+                plat_path_sp() ? "sp" : "d", s_target_frame);
     }
 }
 
@@ -604,7 +605,13 @@ static void dump_note(u32 seq, u32 frame, const u32* addr, u32 words, const void
          * crash path then counted as a GPU hang at this record. */
         u64 t0 = svcGetSystemTick();
         plat_wd_hold(1);
-        write_files("dump", &n, NULL);
+        /* the file names carry the path (and gpudumptag=NAME), so an SP and a D run do not overwrite each other */
+        char dtag[40], extra[16];
+        if (!plat_switch_value("gpudumptag", extra, sizeof(extra))) {
+            extra[0] = 0;
+        }
+        snprintf(dtag, sizeof(dtag), "dump_%s%s%s", plat_path_sp() ? "sp" : "d", extra[0] ? "_" : "", extra);
+        write_files(dtag, &n, NULL);
         plat_wd_hold(0);
         PLOG_I("gpudump: the dump of record %lu took %lu ms on the render thread", (unsigned long)seq,
                (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u)));

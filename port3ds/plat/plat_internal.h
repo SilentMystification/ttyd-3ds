@@ -100,6 +100,7 @@ void* plat_vtable_ct_alloc(uint32_t bytes);            /* copy target memory (a 
 int plat_vtable_ct_free(const void* p);                /* 1 when p was a table slot */
 int plat_vtable_tier(int i, void** base, uint32_t* bytes); /* texture tier block i (0..PLAT_VT_TIER_MAX-1), 0 when absent */
 int plat_vtable_ct_stats(char* buf, int cap);          /* one line: slots in use, peaks, refusals */
+void plat_vt_note_use(const void* tex);                 /* vramtex.c: switch spvsd=1: a draw that never calls C3D_TexBind uses this texture */
 void plat_vt_note_target(const void* tex);             /* vramtex.c: this C3D_Tex is a copy target that got no VRAM (stays out of the census) */
 void plat_gpu_ct_live(uint32_t* vram_n, uint32_t* vram_bytes, uint32_t* lin_n, uint32_t* lin_bytes); /* gpu.c: live copy targets */
 uint32_t plat_gpu_submit_seq(void);             /* gpu.c: the last record handed to the render thread */

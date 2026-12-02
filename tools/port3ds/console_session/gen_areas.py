@@ -19,7 +19,7 @@ import discfind  # noqa: E402
 import map_sweep  # noqa: E402
 from gx_perf_ab import AREAS, SCENES  # noqa: E402
 
-BEST = ("gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1")
+BEST = "gxsplit=0"  # stage 1: the best native config is the default; B is it without the gxback thread
 DEFAULTS = {"timeout_s": 300, "poll_s": 5, "log_poll_s": 10, "push_timeout_s": 120, "start_timeout_s": 60,
             "reboot_wait_s": 90, "fallback_settle_s": 15, "retries": 0, "tag": True,
             "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq"]}

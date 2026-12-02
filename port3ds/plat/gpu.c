@@ -320,6 +320,7 @@ static u32 s_tex_seen[MAX_TEX / 32]; /* slots that held a texture before (under 
 /* Bound to texture units the draw does not use: citro3d's C3D_TexBind
  * cannot take NULL (it reads the texture's type). 8x8 opaque white. */
 static C3D_Tex s_blank_tex;
+static int s_spvsd; /* switch spvsd (Debug): 1 = the SP path's texture blocks count as binds for the texture tier (vramtex.c) */
 static LightLock s_tex_lock;
 static u32 s_frame_counter;
 static PlatGpuState s_last_state;
@@ -4614,6 +4615,9 @@ static void oh_tex_prepare(const PlatGpuState* st, C3D_Tex out[3]) {
         }
         C3D_Tex* t = &out[u];
         *t = s_tex[tu->handle].tex;
+        if (s_spvsd == 1) {
+            plat_vt_note_use(&s_tex[tu->handle].tex);
+        }
         C3D_TexSetFilter(t, tu->mag_linear ? GPU_LINEAR : GPU_NEAREST, tu->min_linear ? GPU_LINEAR : GPU_NEAREST);
         C3D_TexSetFilterMipmap(t, tu->mip_linear && t->maxLevel != 0 ? GPU_LINEAR : GPU_NEAREST);
         C3D_TexSetLodBias(t, tu->lod_bias);
@@ -10394,6 +10398,7 @@ void plat_gpu_init(void) {
     }
     s_uloc_lit = shaderInstanceGetUniformLocation(s_prog.vertexShader, "lit");
     s_vshslim = plat_switch_int("vshslim", 0) != 0;
+    s_spvsd = plat_switch_int("spvsd", 0);
     for (int u = 0; u < 3; u++) {
         static const char* const tgn[3] = {"tg0", "tg1", "tg2"};
         s_uloc_tg[u] = shaderInstanceGetUniformLocation(s_prog.vertexShader, tgn[u]);

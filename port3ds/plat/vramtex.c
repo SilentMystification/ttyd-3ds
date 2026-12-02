@@ -99,6 +99,7 @@ void __real_C3D_TexBind(int unitId, C3D_Tex* tex);
 void __real_C3D_TexDelete(C3D_Tex* tex);
 void __real_C3D_FrameEnd(u8 flags);
 
+static int s_nopromo;  /* switch spvsd=2: the tier promotes nothing (every texture stays in linear FCRAM) */
 static int s_mode = -1; /* 0 off, 1 census only, 2 tier on */
 static LightLock s_lock;
 static VtEnt* s_ent;
@@ -148,6 +149,7 @@ static const char* const k_fmt[VT_FORMATS] = {"RGBA8", "RGB8", "RGBA5551", "RGB5
 
 static void vt_init(void) {
     LightLock_Init(&s_lock);
+    s_nopromo = plat_switch_int("spvsd", 0) == 2;
     s_stats_every = (u32)plat_switch_int("vramstats", 0);
     s_bw_every = (u32)plat_switch_int("texbw", 0);
     s_table_want = plat_vtable_wanted();
@@ -733,7 +735,7 @@ static void vt_frame(void) {
         }
         e->heat = e->heat - (e->heat >> 3) + ((u32)e->frame_binds << 5);
         e->frame_binds = 0;
-        if (s_mode != 2 || e->vram != NULL || e->bytes > s_cap || e->bytes < 16) {
+        if (s_mode != 2 || s_nopromo || e->vram != NULL || e->bytes > s_cap || e->bytes < 16) {
             continue;
         }
         if (s_wide) {
@@ -847,6 +849,16 @@ void __wrap_C3D_TexBind(int unitId, C3D_Tex* tex) {
         LightLock_Unlock(&s_lock);
     }
     __real_C3D_TexBind(unitId, tex);
+}
+
+/* switch spvsd=1 (gpu.c oh_tex_prepare): a draw whose texture block is encoded as register words (the SP path) never calls
+ * C3D_TexBind, so the tier saw no binds and promoted nothing; this counts the draw's texture as a bind. */
+void plat_vt_note_use(const void* tex) {
+    if (vt_on() == 2 && tex != NULL) {
+        LightLock_Lock(&s_lock);
+        vt_use(-1, (C3D_Tex*)tex);
+        LightLock_Unlock(&s_lock);
+    }
 }
 
 void __wrap_C3D_TexDelete(C3D_Tex* tex) {

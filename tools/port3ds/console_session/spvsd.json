@@ -1,0 +1,58 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. spvsd (docs/PORT_3DS_GPUCOST.md, section 11): SP default (SV0), SP with spvsd=1 (the SP texture blocks count as binds for the texture tier: textures promoted to VRAM/QTM like D), D (SVD) and D with spvsd=2 (the tier promotes nothing) in gor_01, vsync=0, two windows each. All with vramstats=60 (textier lines: live and bound KB by place, promoted). Deciders: GPU ms in the gxthread lines (SP 35 / D 22.7 known) and the textier line (VRAM/QTM/linear live KB). Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "SV0": "vsync=0 vramstats=60",
+  "SV1": "vsync=0 vramstats=60 spvsd=1",
+  "SVD": "vsync=0 vramstats=60 gxpath=d",
+  "SVD2": "vsync=0 vramstats=60 gxpath=d spvsd=2"
+ },
+ "steps": [
+  {
+   "id": "SVD",
+   "phase": "N",
+   "title": "spvsd: SP, SP spvsd=1, D, D spvsd=2 in gor_01, vsync=0, texture tier census",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "SV0",
+    "SV1",
+    "SVD",
+    "SVD2"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 45,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

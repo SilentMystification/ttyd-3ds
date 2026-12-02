@@ -404,3 +404,91 @@ pik_00: run A only; the B run was refused by the permission check twice, so pik_
 Open (console): whether fewer words and attribute-block writes move the 35 ms GPU frame. Section 2 says words alone did not
 move it; the arena in QTM is the part that can (vertex and index reads from QTM instead of linear FCRAM), but at 256 KB per
 half it covers little of the map. M3 (linear arena) against M1 (QTM arena) splits the two effects.
+
+## 11. SP vs D per-draw GPU state (2026-12-03)
+
+Branch `spvsd`. Azahar only (5 runs); every console number below is from older logs. Question: why is the SP GPU time 35 ms and
+D's 22.7 ms in gor_01 when vertex counts, draw counts and word cuts do not explain it.
+
+### 11.1 Method
+
+- `plat/gpudump.c`: the dump file name now carries the path: `dump_sp_f560_r561.bin` / `dump_d_f560_r561.bin`, and switch
+  `gpudumptag=NAME` appends `_NAME` (an SP and a D dump no longer overwrite each other).
+- `tools/port3ds/gpu_draw_state.py sp.bin d.bin --names SP D`: for every draw trigger the shadow register file is cut into
+  groups (vsh, attr, mem, tex, texsz, prim, frag, target, tev), counts of draws per distinct value (with their vertices) for
+  each dump, and with equal draw counts the number of draws where a group differs. The `mem` group classifies the vertex buffer,
+  the index buffer and each texture unit as VRAM (0x18..), linear heap (0x20..) or other (0x1F.. = QTM).
+- Dumps: `map=gor_01 story=30 determ seed=1 gpudump=560` (game frame 560, record 561), SP default and `gxpath=d`; both 707 draws,
+  56 916 vertices.
+
+### 11.2 Result: the register state of every draw is the same except where the memory is
+
+| Group | Draws that differ SP vs D (of 707) | Content (equal on both paths) |
+|---|---|---|
+| vsh (entry, bools `001D`, outputs, input count 6) | 0 | one program, one bool set on all draws; the shader path for every draw on both paths |
+| attr (loader count, formats, fixed attributes, stride) | 0 | 1 loader per draw; 5 layouts: 239 draws f32 stride 52 (3 417 vertices), 222 draws s16 pos + 1 slot stride 28 (36 657 v), 219 draws stride 16 (13 698 v), 24 draws stride 24, 3 draws stride 12 |
+| tex (3 units on every draw, formats, sizes, filter/wrap) | 0 | units 1 and 2 are the 8x8 blank texture; unit 0 RGB565 / RGB5A1 / LA8 / RGBA8, 37 distinct sets |
+| prim / index format | 0 | triangles, u16 indices on every draw |
+| frag (early depth, colour/depth mask, alpha test, blend, logic op, stencil, cull) | 0 | 14 distinct sets |
+| target (viewport, scissor, framebuffer dim) | 0 | one set |
+| tev | 0 | 6 distinct sets |
+| **mem (where unit 0's texture lives)** | **202** | see 11.3 |
+| addresses of vertex and index buffer | all (address values only) | both in linear FCRAM on both paths |
+
+Registers that differ only in count (not in state): SP sends 74 256 words against D's 56 254 (+18 002), 21 970 against 19 324
+commands, 6 lists against 1, uniform data +3 676 words, attribute-buffer block 272 against 67 uses (211 of them redundant),
+fixed-attribute sets 541 against 129. Section 2 and the `mapgpu`, `gxckheld` and `gxonelist` runs show this is worth about 0-1.4 ms.
+
+Vertex shader configuration summary (both paths): shader path (`vsh` true, the CPU path's 6-instruction branch is not used by any
+of the 707 draws), bools `lit`, `tg0..tg2` per the dump value `001D`, 1 attribute loader, float uniform rows differ per draw. The
+vertex shader is the same on SP and D, so vertex cost, outputs and input formats cannot be the 12 ms.
+
+### 11.3 The one real difference: unit 0 texture placement
+
+| Unit 0 texture of the draw | D | SP | SP with `spvsd=1` |
+|---|---|---|---|
+| VRAM | 418 draws, 33 450 vertices | 350 draws, 26 238 v | 414 draws, 35 160 v |
+| QTM (0x1F..) | 121 draws, 21 567 v | 0 | 118 draws, 20 298 v |
+| linear FCRAM | 168 draws, **1 899 v** | 357 draws, **30 678 v** | 175 draws, 1 458 v |
+| distinct textures (not 8x8): linear / QTM / VRAM | 106 / 56 / 23 (2 026 / 861 / 750 KB) | 170 / 0 / 15 (3 494 / 0 / 144 KB; the 15 are copy targets) | 127 / 35 / 23 (2 030 / 858 / 750 KB) |
+
+Draw by draw (SP against D): 337 draws VRAM in both, 168 linear in both, 108 draws (19 233 v) QTM in D and linear in SP, 81 draws
+(9 546 v) VRAM in D and linear in SP, 13 draws the other way. So in SP more than half of the frame's vertices (30.7 K of 56.9 K)
+draw from textures the GPU reads over the FCRAM bus; in D 3 %.
+
+Cause (code): the texture tier (`plat/vramtex.c`) ranks textures by binds counted in the `C3D_TexBind` wrapper. SP (gxone, gxchunk)
+encodes the texture block as register words (`oh_tex_prepare`, `plat/gpu.c`) and never calls `C3D_TexBind`, so the tier sees almost
+no binds (only the draws that still go through `tex_prepare`) and promotes nothing. The comment at `s_bwg` in gpu.c already says the
+counters "miss the draws a pica_enc block binds". Console evidence that the tier is worth the gap: SP runs of
+`next_1203` QT.gor_01 (GPU ms, frame 661): default 33.3, `vramtable=1` 31.9, `+texqtm=1` 30.7, `+place=gx_record:heap` 27.4,
+`tex16=1 vramtable=1` 25.4; in those runs the tier held only 27 VRAM + 17 QTM textures (1.1 MB) and `bound per frame` read 0 KB.
+Caveat: those console runs were build #1106 (the QTM pool then not default); the gap SP 35 / D 22.7 is from the HEAD console runs
+you ran.
+
+### 11.4 Ranked hypothesis of the 12 ms, and the console test of each
+
+| Rank | Hypothesis | Est. | Console test |
+|---|---|---|---|
+| 1 | **SP textures stay in linear FCRAM because the tier gets no binds** (11.3). Texture reads from FCRAM cost the GPU bus time that VRAM/QTM do not | 5 to 9 ms (SP runs with a thin tier gained 2.6 to 5.9 ms already; a full tier in D is 1.9 MB of 3.9 MB sampled) | `spvsd=1` (SP, tier counts SP binds) against SP default: expect a textier line with VRAM about 1088 KB and QTM about 1006 KB (in Azahar at frame 120: 38 + 51 textures, linear bound 463 KB) and the GPU ms down. Cross check on D: `gxpath=d spvsd=2` (no promotion) should rise toward SP |
+| 2 | **FCRAM bus contention from the CPU side**: SP runs the words side on core 2 and the render thread beside the GPU (gxsplit, gxone block copies, retained mesh arena reads); D does the work earlier and idle bus. GPU busy rises while the CPUs write | 1.5 to 3 ms (section 3 rank 4: gxsplit adds 1.5-3) | `gxsplit=0` against default, with `spvsd=1` on both |
+| 3 | Command list shape: 6 lists, 9 finalizes, 6 flushes against 1 list in D; GSP round trips between lists | about 1.4 (measured: `gxonelist=1`) | already measured; not decisive |
+| 4 | Attribute-buffer block, fixed attributes and uniform word volume | 0 to 0.5 (measured ~0 with gxckheld and mapgpu) | none further |
+| 5 | Vertex shader, formats, outputs, depth/blend/alpha/cull, texture formats, sizes, filters, primitive type, index format, viewport and scissor | 0 (register state is identical on all 707 draws) | none |
+
+### 11.5 Switches and manifest
+
+- `spvsd=1` (Debug, default 0; `gpu.c` `oh_tex_prepare`, `vramtex.c` `plat_vt_note_use`): every texture block the SP path encodes
+  counts as a bind for the tier. No pixel can change: only the data pointer of a promoted texture moves (the existing epoch bump
+  makes the blocks encode again).
+- `spvsd=2` (`vramtex.c`): the tier promotes nothing (all textures in linear), for a D run that shows what the tier is worth.
+- `tools/port3ds/console_session/spvsd.json` (owner-gated, not run): SV0 SP, SV1 `spvsd=1`, SVD `gxpath=d`, SVD2 `gxpath=d spvsd=2`;
+  gor_01, `vsync=0 vramstats=60`, 2 windows each (`session.py plan` shows 4 steps, 3 min). Decider: `gxthread ... gpu` ms and the
+  `textier:` line.
+- Both switches follow the switch lifecycle: when the test is done, `spvsd=1` becomes plain code (bind counting in `oh_tex_prepare`)
+  and both are removed.
+
+### 11.6 Identity (Azahar, `determ`, shots 185-190, gor_01)
+
+`determ_ab.py --scenes gor_01 --count 6 --a "seed=1" --b "spvsd=1 seed=1"`: 6 of 6 identical.
+
+Azahar runs used: 5 (SP dump, D dump, SP `spvsd=1` dump with `vramstats`, identity A and B).

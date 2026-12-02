@@ -54,6 +54,9 @@ enum {
     NOBJ_F_COUNT
 };
 void nobj_note_fallback(int reason);
+/* Why a paper fallback (NOBJ_F_PAPER) was taken: a mask of NOBJ_P_*; counted per mask in the nobj line (paperwhy). */
+enum { NOBJ_P_TYPE = 1, NOBJ_P_PERA = 2, NOBJ_P_OVERLAY = 4, NOBJ_P_DATA = 8, NOBJ_P_MASKS = 16 };
+void nobj_note_paper(unsigned mask);
 
 /* why a mesh was not baked */
 enum { NOBJ_W_SHAPE = 1, NOBJ_W_SIZE = 2, NOBJ_W_MEM = 3 };

@@ -37,6 +37,7 @@
   "SPTQM": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 gxmacro=1",
   "SPTQMC": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 gxmacro=1 nmapcov=2",
   "SPTQR": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 gxsplitref=1",
+  "SPTQRP": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 texqtm=1 gxsplitref=1 npaper=1",
   "ABL0": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1",
   "ABLsh": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 ablate=cb_shadow",
   "ABLnpc": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 ablate=cb_npc",
@@ -143,7 +144,8 @@
     "SPTQS",
     "SPTQM",
     "SPTQMC",
-    "SPTQR"
+    "SPTQR",
+    "SPTQRP"
    ],
    "windows": 2,
    "timeout_s": 180,

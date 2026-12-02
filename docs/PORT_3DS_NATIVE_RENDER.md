@@ -144,6 +144,10 @@ Switch `nanim` (default 0; 2 verify). Needs `gximmfl` (so `gxone=1`, `gxchunk`, 
 - **`nanim=2`.** Per shape draw: the bake's mesh and the GX path's fans (rebuilt from the file's tables now) both converted from the current arrays through the same plan; the GX triangle list (emit_tris per fan) and the baked one compared corner by corner (every converted byte: position, slots, normal, colour) and the attribute-to-slot map; then the draw goes through GX (the picture is the reference). Lines: `nobj verify: ... triangle vertices differ` (at most 8), totals in the nobj line. The register-file part of the identity rule is by construction (same blocks and ids; the frame-list words of the native draws go through `plat_gpu_imm_end`, which `gximmfl=2` already compares against the per-draw path through `pica_model`); a GX-vs-native register-file compare in a side buffer is not built.
 - **Host test.** `tools/port3ds/nanim_test/build.sh && build/nanim_test/nanim_test`: decodes both draws to ordered triangle lists over synthetic attribute arrays: fan sets like character shape draws (3-6 slots, shared corners, seams, degenerate fans, long fans), strips, triangles, quads, and the refusals. All pass.
 
+### Paper poses (2026-12-02, switch `npaper=1`)
+
+The `nobj paperwhy` line splits the paper fallback by test (type, pera, overlay, data). In gor_01 every refused draw (158-173 a frame) had only the PERA (paper-turn) flag: the type flag, the overlay flag and the pose-data test never fired. PERA changes the modeling matrix (CPU side, loaded as GX state before the draw), not the arrays, so `npaper=1` lets those draws take the native route unchanged: no per-draw uniform or extra mesh was needed. Type and overlay poses still fall back (not seen in gor_01; their texture state is the game's GX calls and would work the same way, not measured).
+
 ## Step 5 as built: `nspr` sprite runs (2026-11-30, branch nspr)
 
 Switch `nspr` (default 0; 2 verify). Needs `gxthread=0` (else one `nspr=N: off` warning); works on the defaults (D) and on K/I.

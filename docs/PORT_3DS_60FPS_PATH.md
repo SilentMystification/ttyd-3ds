@@ -1407,3 +1407,14 @@ Azahar LTO build 9c573671, gor_01, SP + `tex16=1 vramtable=1 seed=1`, windows en
 | B `gxsplitref=1` | 20.5 | 20.1 | 187 | 182 |
 
 Core 0 -4.6 ms (-18 %), core 2 -1.9 ms. `determ_ab.py` gor_01 shots 185-190: 6 of 6 identical. Console A/B: config `SPTQR` in `tools/port3ds/console_session/next_after_1202.json`.
+
+## Paper poses native (2026-12-02)
+
+Branch `npaper`. The `nobj paperwhy` line (appended to the `nobj` stats) counts `NOBJ_F_PAPER` by failing test. Azahar LTO, gor_01, SP + tex16 + vramtable + gxsplitref + seed=1:
+
+| | paper fallbacks / frame | native draws / frame | busy (core 0) | dec (core 2) | ring KB |
+|---|---|---|---|---|---|
+| A (SP) | 158-173, all `pera` only (type 0, overlay 0, data 0) | 46 | 20.2 | 19.5 | 187 |
+| B (`npaper=1`) | 0 | 219 | 20.0 | 17.7 | 186 |
+
+`npaper=1` lets PERA poses draw natively: the flag only turns the modeling matrix, so the existing nanim draw is correct as it is. `determ_ab.py` gor_01 shots 185-190: 6 of 6 identical. `nanim=2` verify was not run (run budget of 5: census 1, determ 2, perf 2). Result: core 0 -0.2 ms (within noise), core 2 -1.8 ms, fence wait -1.0 ms. So the earlier guess was right that the NPC cost on core 0 is the game's per-draw code (setters, state diff, pose evaluation), not the fan loops; the native route removes the immediate events but not that code. The ring KB did not move (mesh tuples replace the immediate slots). Next: `npcref=1` (commit 6fd6fe89) on top, now that paper draws reach nanim, and a cut of the per-draw setter work. Console: `SPTQRP`.

@@ -6438,6 +6438,7 @@ static s32 s_nanim_block;           /* animPoseDrawShape is running */
 static u16* s_nanim_t;              /* tuple and count scratch (bake, verify) */
 static u16* s_nanim_c;
 static u32 s_nanim_tcap, s_nanim_ccap;
+static s32 s_npaper = -1; /* switch npaper (0 off): paper-turn poses take the native route */
 static const u8 s_nanim_ident = 0; /* the route's name for every native draw */
 
 static void nanimFreeFile(NanimFile* f) {
@@ -6575,10 +6576,23 @@ static __attribute__((noinline)) BOOL nanimDrawBody(const AnimationPoseData* dat
         return FALSE;
     }
     AnimationPose* pose = wp->curPose;
-    if (pose->typeFlags != 0 || (pose->flags & (ANIM_POSE_FLAG_PERA | ANIM_POSE_FLAG_TEX_OVERLAY)) ||
-        data != animPoseGetBaseData(pose)) {
-        nobj_note_fallback(NOBJ_F_PAPER);
-        return FALSE;
+    {
+        const unsigned why = (pose->typeFlags != 0 ? NOBJ_P_TYPE : 0u) | ((pose->flags & ANIM_POSE_FLAG_PERA) ? NOBJ_P_PERA : 0u) |
+                             ((pose->flags & ANIM_POSE_FLAG_TEX_OVERLAY) ? NOBJ_P_OVERLAY : 0u) |
+                             (data != animPoseGetBaseData(pose) ? NOBJ_P_DATA : 0u);
+        /* npaper: a paper-turn pose (PERA) only changes the modeling matrix the game loads before the draw, never the
+         * vertex arrays, so its shape draws take the native route like any other pose. The other tests stay. */
+        if (s_npaper < 0) {
+            s_npaper = plat_switch_int("npaper", 0) != 0;
+            if (s_npaper != 0) {
+                PLOG_I("npaper=1: paper-turn poses drawn as retained objects");
+            }
+        }
+        if ((why & ~(s_npaper != 0 ? (unsigned)NOBJ_P_PERA : 0u)) != 0) {
+            nobj_note_fallback(NOBJ_F_PAPER);
+            nobj_note_paper(why);
+            return FALSE;
+        }
     }
     if (pose->gxCallback != NULL) {
         nobj_note_fallback(NOBJ_F_GXFUNC);

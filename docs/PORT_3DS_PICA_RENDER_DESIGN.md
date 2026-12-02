@@ -386,6 +386,8 @@ Work, in this order, each a console A/B of two rows:
 5. GPU time is `C3D_GetDrawingTime` on one path and `s_ns_gpu_us` on the other (`gpu.c` near line 8913). Check that both
    time the same span.
 
+Status 2026-12-03 (branch `gpuparity`): built `gxonelist=1` and `=2` (item 1), the idle / starved / flush counters (`gxthread   gpu idle per frame`, `gpuprof: GX entries`), `tools/port3ds/gpu_list_diff.py` and `console_session/stage2.json` (S2A to S2E). Not run on the console. Findings from code and Azahar: the native submit builds the whole queue before it runs it, so no list waits for core 2 inside a frame; the GPU idle it can have is between queues and per GX entry, which the new counters separate. List diff SP against D (GPUCOST.md section 8): SP sends +43 % words, mostly uniform rows, the attribute-buffer block 4 times as often (nearly all redundant) and fixed attributes; the console ablation puts 23.7 ms of the SP GPU frame in the map, so the native map parts are the next target. Identity: determ gor_01 and battle 6 of 6 for `gxonelist=1`.
+
 Gate: pixels identical (class D). Expected: SP GPU equals D GPU within 1 ms. If the cause is not found, `pl_emit` of
 stage 3 is the fresh writer: build it list-for-list like the D path and measure it against D before the map goes on it.
 

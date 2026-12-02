@@ -433,6 +433,11 @@ typedef struct {
     /* cumulative since boot (wrap-safe: take differences), plat_gpu_stats only: us the game thread waited in submit()
      * for the render thread (wait_idle) and for the GPU (gpu_fence_wait); sum of the GPU drawing time of the presents */
     uint32_t submit_idle_us, submit_fence_us, gpu_sum_us;
+    /* cumulative since boot, native submit (gxsubmit) only, wrap-safe: us the GPU sat idle between the end of the last queue
+     * and the start of the next (gpu_idle_us), of it the part before the record reached the render thread (gpu_late_us:
+     * the recording side was not done: starvation) and the render thread's cache flush of the linear heap
+     * (gpu_flush_us); GX entries and queue runs started */
+    uint32_t gpu_idle_us, gpu_late_us, gpu_flush_us, gpu_ents, gpu_runs;
 } PlatGpuStats;
 void plat_gpu_stats(PlatGpuStats* out);
 uint32_t plat_gpu_present_count(void); /* frames presented so far (the shot number) */

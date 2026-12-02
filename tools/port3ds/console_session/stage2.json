@@ -1,0 +1,29 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. Stage 2 of docs/PORT_3DS_PICA_RENDER_DESIGN.md (GPU parity of the SP path with D). gor_01, vsync=0, 2 windows. Step T1: four timing configs (S2A SP default, S2B gxonelist=1 one command list per frame, S2C gxonelist=2 the same, cut once in the middle of the frame's words so the first half runs on the GPU while the recording side writes the second, S2D the D path). Step T2: the same four with gpuprof=32 (pass tables, and the entry split: lists over / up to 128 words, transfers, GPU idle before the run, record late, heap flush; the gxthread 'gpu idle per frame' line carries the same without gpuprof). Step T3: gxonelist=1 with gxckheld=1 gxstereo=1 (design stage 2 item 2). Read: gpu and fps of the gxthread / pace lines, the 'gxthread   gpu idle per frame' line, the 'gpuprof: GX entries' line. On the native path gpuprof's entries are the native lists, so with gxonelist=1 the chunk table has one big chunk. The release (LTO) CIA is used: build/3ds/game/ttyd.cia. Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/stage2.json --ip $N3DS_IP --owner-go.",
+ "defaults": {"timeout_s": 300, "poll_s": 5, "log_poll_s": 3, "push_timeout_s": 120, "start_timeout_s": 60, "reboot_wait_s": 90,
+              "fallback_settle_s": 15, "retries": 1, "tag": true, "fail_on": ["\\[CRASH\\]"]},
+ "cias": {"dev": "build/3ds/game-dev/ttyd.cia", "release": "build/3ds/game/ttyd.cia"},
+ "vars": {},
+ "extra_configs": {
+  "S2A": "vsync=0",
+  "S2B": "vsync=0 gxonelist=1",
+  "S2C": "vsync=0 gxonelist=2",
+  "S2D": "vsync=0 gxpath=d",
+  "S2E": "vsync=0 gxonelist=1 gxckheld=1 gxstereo=1"
+ },
+ "steps": [
+  {"id": "S0", "phase": "S", "title": "install the release CIA (Debug mode on)", "cia": "release", "switches": "devupdate fastboot livelog",
+   "until": "switches", "timeout_s": 240, "expect": ["hwb=S0"], "retries": 2},
+  {"id": "T1", "phase": "A", "title": "gor_01: SP default, gxonelist=1, gxonelist=2, D", "type": "baseline", "scenes": "gor_01",
+   "configs": ["S2A", "S2B", "S2C", "S2D"], "settle": 900, "windows": 2, "timeout_s": 300, "retries": 0,
+   "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq"]},
+  {"id": "T2", "phase": "A", "title": "gor_01: the same four with gpuprof=32", "type": "baseline", "scenes": "gor_01",
+   "configs": ["S2A", "S2B", "S2C", "S2D"], "extra": "gpuprof=32", "settle": 900, "windows": 2, "timeout_s": 300, "retries": 0,
+   "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq"]},
+  {"id": "T3", "phase": "A", "title": "gor_01: gxonelist=1 with gxckheld=1 gxstereo=1", "type": "baseline", "scenes": "gor_01",
+   "configs": ["S2E"], "settle": 900, "windows": 2, "timeout_s": 300, "retries": 0,
+   "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq"]}
+ ],
+ "after_warp": 240
+}

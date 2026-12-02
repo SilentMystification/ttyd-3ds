@@ -235,3 +235,41 @@ with `vshslim` off and on.
 
 `vshslim=2` (verify mode) is not implemented: the dead-unit test compares uniform rows to constants, so there is nothing
 to verify against a CPU reference.
+
+## 8. SP vs D list diff (stage 2, 2026-12-03, Azahar)
+
+Tool: `tools/port3ds/gpu_list_diff.py d.bin sp.bin` (counts per register, redundant writes, draw-by-draw register state).
+Dumps: `gpudump=588` (game frame 588 = 188 frames after the warp), scene `battle` (map gon_02 with a battle; 248 draws),
+`determ seed=1`, Azahar. D = `gxpath=d`; SP1 = SP with `gxonelist=1` (frame 589). The default SP dump of frame 588 was
+overwritten by the D run (same file name: one run too few); SP1 differs from default SP only in list ends and flushes
+(gor_01 frame 346 against 345: lists 4 -> 1, FINALIZE 5 -> 1, flush 4 -> 2, invalidate 6 -> 4, early-depth clear 4 -> 2),
+so the register counts below are those of SP.
+
+Totals: D 22 362 words, SP 31 940 (+9 578, +43 %); commands 7 261 / 8 713; parameter writes 14 549 / 22 252; draws 248 /
+248 (equal: no merge difference); redundant writes (same value as the register held) 7 740 / 12 517 (+4 777).
+
+Extra writes of SP against D, ranked (parameter writes):
+
+| # | Register group | D | SP | extra | Note |
+|---|---|---|---|---|---|
+| 1 | `VSH_FLOATUNIFORM_DATA` | 2 978 | 4 874 | +1 896 | uniform rows (matrices, light, scale rows) |
+| 2 | attribute buffer block `ATTRIBBUFFERS_LOC` .. `ATTRIBBUFFER11_*` (about 40 registers) | 35 uses | 142 uses | +107 uses, about 4 300 writes | 141 of 142 uses redundant on SP (D: 34 of 35) |
+| 3 | `FIXEDATTRIB_INDEX` + `_DATA0..2` | 70 + 3 x 108 | 296 + 3 x 334 | +226 x 4 | fixed attribute colour per draw |
+| 4 | `FACECULLING_CONFIG` | 73 | 185 | +112 | 118 redundant on SP (D: 14) |
+| 5 | list ends (default SP) | 1 list | 4 lists | +3 FINALIZE, +3 flush, +4 invalidate, +3 early-depth clear | `gxonelist=1` removes these |
+
+Draw-by-draw state: every draw differs in `ATTRIBBUFFER0_OFFSET` and `INDEXBUFFER_CONFIG` (retained mesh arena against D's
+per-frame ring: expected, address-like). Real state differences at a few draws: `NUMVERTICES` 48, `TEXUNIT0_DIM` 40,
+`TEXUNIT0_TYPE` 15, `FRAGOP_ALPHA_TEST` 10, `FACECULLING_CONFIG` 8 (draw order differs in part, so some are alignment).
+
+Reading: SP sends the attribute-buffer block 4 times as often as D, nearly all redundant (`gxckheld` removes 199 layout
+blocks on gor_01: console showed no GPU change). Redundant writes are not cheap to say "free": the console ablation says the
+map is 23.7 ms of the 38 ms SP GPU frame, so the first check is the native map parts: their attribute-buffer layout and
+fixed-attribute writes per part (+107 and +226 uses) and the uniform rows (+1 896). Words alone did not move the GPU
+(section 2), so the next step is a console row with the map's layout block sent once per run, and the pass table of the map
+chunks (`gpuprof=32`, stage2.json T2).
+
+Command-list count and GPU idle: `gxsubmit` builds the whole queue before it runs it, so a list can never wait for core 2
+inside a frame; the idle the GPU can have is between two queues (the gap before the run) and between two entries (GSP round
+trip). Both are logged now: `gxthread   gpu idle per frame` (before the run, record late = starvation, render thread work,
+heap flush, GX entries) and the `gpuprof: GX entries` line (lists over / up to 128 words with ms each, transfers, idle).

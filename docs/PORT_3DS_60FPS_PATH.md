@@ -1554,3 +1554,23 @@ gor_01 unless named, `vsync=0`. fps / core 0 work / GPU busy (ms).
 Reading: command words (-24 %), attribute-block writes (-75 %), clears, and QTM vs linear placement of the map arena move the
 SP GPU time by under 1 ms. `gxonelist=1` gives a steady -1.3 ms. The SP-vs-D gap (35 vs 22.7 ms) is in the per-draw or
 per-vertex GPU work; branch `spvsd` compares the per-draw state.
+
+## spvsd on the console: SP passes 30 fps (2026-12-03, build #1138)
+
+Cause of the SP-vs-D GPU gap (branch `spvsd`, docs/PORT_3DS_GPUCOST.md section 11): the VRAM/QTM texture tier ranks
+textures by `C3D_TexBind`; the SP path writes texture blocks as register words and never called it, so on SP the tier
+promoted almost nothing and most textures stayed in FCRAM. `spvsd=1` counts the SP texture blocks as binds.
+
+gor_01, `vsync=0`:
+
+| Config | fps | core 0 work | GPU busy | tier at frame 120 |
+|---|---|---|---|---|
+| SP default | 26.0 | 21.2 | 35.0 | VRAM 136 KB, QTM 0 |
+| SP `spvsd=1` | 33.0 | 22.1 | 26.7 | VRAM 1407 KB (full), QTM 36 KB |
+| SP `spvsd=1 gxonelist=1` | 32.4 | 23.4 | 25.4 | as above |
+| SP `spvsd=1 gxonelist=1 resmode=4` | 33.6 | 22.7 | 22.5 | VRAM 1444 of 2240 KB |
+| D (`gxpath=d`) | 23.1 | 42.6 | 23.0 | VRAM 1138 KB, QTM 224 KB |
+| D `spvsd=2` (no promotion) | 22.7 | 43.5 | 27.6 | none |
+
+Now core 2 limits: frame 29.8 ms, core 2 (gxsplit decode) busy 24.8 ms, core 0 work 22.7 ms + 4.7 ms waiting, GPU waits
+3.8 ms for the record. Next: branch `core2cut` (spvsd plain code; stage 3 part 2, prebuilt blocks + `pl_emit`).

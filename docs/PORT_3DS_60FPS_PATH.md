@@ -1449,3 +1449,35 @@ Branch `npcsplit`. Question: with `npaper=1` the NPC draws are native, yet `cb_n
 **Fix.** Largest stage = the material block, 2.3 ms for about 173 paper draws (13 us per draw). Most NPCs share few materials and the same lights, so: memoise the whole material state per (material id, pose flags, light key, texture-animation key) and apply it as one pre-built GX event (a "material delta") only when the key changes from the last draw; this is the S12 note "light for paper lights, texture key" at about 1 ms each, now with a measured 2.3 ms target. Estimated gain 1.5 to 2 ms of core 0 (stays on core 0: the setters are GX state calls, not parallel work). Second: compute the node and view matrices of all NPCs once per frame on a worker (job, identical results; the matrix block bound is about 1.7 ms on core 0, realistic gain about 1 ms). The pose job gives nothing. Decide the matrix job only after the console `ABLnrmtx` and `ABLnmtx` numbers. No existing plan in GAMEPAR covers the material memo.
 
 **Console.** Step ABL in `tools/port3ds/console_session/next_after_1202.json`: configs `ABLn0` (SP with gxsplitref and npaper), `ABLncb`, `ABLnpose`, `ABLnmtx`, `ABLnrmtx`, `ABLnmat`, `ABLnnat`, `ABLndisp` (SP + vsync=0 + the key). `session.py plan` accepts the manifest.
+
+## Core 2 abort with ablate=cb_shadow (2026-12-03)
+
+**Dump.** `crash_dump_00000025.dmp` (build 1106): ARM11 core 2, prefetch abort, `pc=08000000`, `lr=0`, `cpsr=60000193`,
+fault status "Translation - Section", `far=0a133cc0`. The dump has no stack and no ELF of build 1106 was kept, so no
+symbol lookup was possible.
+
+**Reading.** `cpsr` mode `0x13` is SVC: the abort is in kernel mode, not in game code. A jump from the game (a wrong
+function pointer in `gxback`, the render thread or a job worker) would show user mode (`0x10`) and run our crash handler,
+which writes `crash.txt`. It did not run. `sp=ff57bf48`, `r2=fffe30c8` and `r8=ffff9000` are kernel addresses. So the
+kernel itself branched to an unmapped address, and no thread of ours was on the CPU at that moment. The only thing in our
+control that can damage kernel memory without a user-mode fault is a wrong address given to the GPU or DMA engine (a
+memory fill, texture copy, display transfer or command list). The kernel then sees a broken object or vtable and the
+core stops, with no log from us. This is a hypothesis; it was not proven.
+
+**Why cb_shadow could reach it.** `shadowDisp` also begins and ends the projected and depth shadow textures (offscreen
+render, copy to texture). With it left out, a copy or render target that other code expects is never made. The code reading
+that result still runs. This path was not followed to a certain cause. The stream side was read (event kinds, `EV_CALL`
+function pointers); no path was found that makes a function pointer null or `0x08000000` there, and Azahar runs the same
+config without a fault.
+
+**Guards added (always on).**
+- `plat/gpudump.c`: the four GX wraps (`GX_ProcessCommandList`, `GX_DisplayTransfer`, `GX_TextureCopy`, `GX_MemoryFill`)
+  check every address with `osConvertVirtToPhys`. A call with an address that is not linear or VRAM memory is dropped.
+  It is written at once, with the ring of the last 32 GX calls, to `gxfault.txt` (fsync) and to the log (first 8).
+- `game/gx/gx_split.c`: an `EV_CALL` event whose function is outside `0x00100000..0x08000000` ends in `plat_fatal`
+  with the ring position and frame number (crash.txt), not in a jump.
+
+**Next console run.** If the console stops again and `gxfault.txt` exists after a restart, the bad call is in it. If there
+is no `gxfault.txt` and no crash.txt, the cause is not a bad GX address; then run `ablate=cb_shadow` with `gpudump` and
+`gpudrawskip` to find which draw or copy of the frame leaves the kernel state wrong, and keep the Luma dump with its ELF
+(`build/elfs/`).

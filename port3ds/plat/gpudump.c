@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <3ds.h>
 
@@ -415,9 +416,42 @@ static AccList s_acc[ACC_MAX];
 static u32 s_acc_n;
 static const u32* s_acc_drop;
 
+static void gxr_dump(FILE* f);
+
+/* Guard (always on): every address a GX call gives the GPU must map to physical memory (linear heap or VRAM).
+ * An address that does not (null, a stale or garbage pointer) makes the GPU/DMA write or read outside the buffer; on
+ * the console that can corrupt kernel memory, and the kernel then stops the core (build 1106, ablate=cb_shadow:
+ * prefetch abort at 08000000 on core 2, no crash.txt). A bad call is dropped, written at once to gxfault.txt with the
+ * ring of the last calls, and the game goes on. */
+static u32 s_gx_faults;
+static int gx_addr_bad(const void* p) { return p == NULL || osConvertVirtToPhys(p) == 0; }
+static int gx_fault(const char* what, const u32* a, u32 na) {
+    u32 n = __atomic_fetch_add(&s_gx_faults, 1, __ATOMIC_RELAXED);
+    if (n < 8) {
+        FILE* f = fopen("gxfault.txt", "a");
+        if (f != NULL) {
+            fprintf(f, "gx fault %u: %s dropped, rec=%lu args:", (unsigned)n, what, (unsigned long)plat_gpu_submit_seq());
+            for (u32 i = 0; i < na; i++) {
+                fprintf(f, " %08lx", (unsigned long)a[i]);
+            }
+            fputc('\n', f);
+            gxr_dump(f);
+            fflush(f);
+            fsync(fileno(f));
+            fclose(f);
+        }
+        PLOG_E("gx fault %u: %s dropped (address not in GPU-visible memory), see gxfault.txt", (unsigned)n, what);
+    }
+    return 0;
+}
+
 Result __wrap_GX_ProcessCommandList(u32* buf0a, u32 buf0s, u8 flags) {
     u32 a[3] = {(u32)(uintptr_t)buf0a, buf0s, flags};
     gxr_put(GXK_LIST, a, 3);
+    if (gx_addr_bad(buf0a) || buf0s == 0) {
+        gx_fault("ProcessCommandList", a, 3);
+        return 0;
+    }
     if (plat_gpudump_list_hook != NULL) {
         plat_gpudump_list_hook(buf0a, buf0s);
     }
@@ -434,11 +468,19 @@ Result __wrap_GX_ProcessCommandList(u32* buf0a, u32 buf0s, u8 flags) {
 Result __wrap_GX_DisplayTransfer(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 flags) {
     u32 a[5] = {(u32)(uintptr_t)inadr, indim, (u32)(uintptr_t)outadr, outdim, flags};
     gxr_put(GXK_DISPLAY, a, 5);
+    if (gx_addr_bad(inadr) || gx_addr_bad(outadr)) {
+        gx_fault("DisplayTransfer", a, 5);
+        return 0;
+    }
     return __real_GX_DisplayTransfer(inadr, indim, outadr, outdim, flags);
 }
 Result __wrap_GX_TextureCopy(u32* inadr, u32 indim, u32* outadr, u32 outdim, u32 size, u32 flags) {
     u32 a[6] = {(u32)(uintptr_t)inadr, indim, (u32)(uintptr_t)outadr, outdim, size, flags};
     gxr_put(GXK_TEXCOPY, a, 6);
+    if (gx_addr_bad(inadr) || gx_addr_bad(outadr)) {
+        gx_fault("TextureCopy", a, 6);
+        return 0;
+    }
     return __real_GX_TextureCopy(inadr, indim, outadr, outdim, size, flags);
 }
 Result __wrap_GX_MemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32* buf1a, u32 buf1v, u32* buf1e,
@@ -446,6 +488,10 @@ Result __wrap_GX_MemoryFill(u32* buf0a, u32 buf0v, u32* buf0e, u16 control0, u32
     u32 a[8] = {(u32)(uintptr_t)buf0a, buf0v, (u32)(uintptr_t)buf0e, control0,
                 (u32)(uintptr_t)buf1a, buf1v, (u32)(uintptr_t)buf1e, control1};
     gxr_put(GXK_FILL, a, 8);
+    if (gx_addr_bad(buf0a) || gx_addr_bad(buf0e) || (buf1a != NULL && (gx_addr_bad(buf1a) || gx_addr_bad(buf1e)))) {
+        gx_fault("MemoryFill", a, 8);
+        return 0;
+    }
     return __real_GX_MemoryFill(buf0a, buf0v, buf0e, control0, buf1a, buf1v, buf1e, control1);
 }
 

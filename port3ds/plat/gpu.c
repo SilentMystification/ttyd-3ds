@@ -5433,6 +5433,9 @@ typedef struct {
     u16 nd, d0;
     u32 callw; /* gxcall: the words a call fetches (16-byte padded, then the return) */
     u16 lay_n, sc_n; /* gxckheld: the first draw's layout block and scale-row words (the cull word and packet follow) */
+    u8 arena, half;  /* mapgpu: the chunk's vertices and indices are copies in the map arena's half (0: the stream's own) */
+    u16 nlay, nfix, nfix0; /* the layout blocks in the chunk, the fixed attributes they set, those of the first block (counters) */
+    u32 layw, scw;   /* the words of those blocks, of the scale rows (mapgpu counters) */
 } CkHdr;
 typedef struct {
     u16 end, cnt;  /* words up to the end of this draw's packet; the offset of its count word */
@@ -5440,6 +5443,7 @@ typedef struct {
     const void* stream;
     u32 layout, scales;
     const u16* idx;
+    u32 gc; /* mapgpu: the indices of this draw's packet up to this member (draws merged into one packet share `end`, `cnt`) */
 } CkDraw;
 static struct {
     u32* mem;
@@ -5477,6 +5481,33 @@ uint32_t plat_gpu_words_now(void) { return s_rec[s_cur].now + s_rec[s_cur].used 
 /* n less its remainder mod 3 (whole triangles), without a divide */
 static inline u32 trim3(u32 n) { return (u32)(((u64)n * 0xAAAAAAABull) >> 33) * 3u; }
 
+#define MA_LAYS 24
+typedef struct {
+    u32 layout, n;
+    u32 w[OH_CAPW];
+} MaLay;
+static struct {
+    int on;
+    u8* mem[2];
+    u32 phys[2];
+    u32 cap;  /* usable bytes of a half (its last 256 bytes are the GPU's read-ahead) */
+    u32 half, used, region;
+    u32 last_use[2];
+    u8 busy[2];
+    u8 key[2]; /* the addresses are the halves' stream keys (s_om.v_stream) */
+    MaLay lay[2][MA_LAYS];
+    u32 nlay[2];
+    char tier[12];
+} s_ma;
+static struct {
+    u32 uses, draws, idx, lay_blocks, lay_words, fix, scale_words, cull_words; /* per use, what is sent */
+    u32 built, arena_chunks, full, nolay, patchfail, waits, merged, vcheck, vbad, vbad_logged, copied_v, copied_i;
+    u32 cdraws, cidx, cverts, creg[3]; /* chunks in the store: draws, indices, vertices (index ranges), stream region (linear, VRAM, QTM) */
+    u32 lay_hist[8], lay_hist_n[8], lay_hist_v[8], lay_hist_d[8];
+    u32 lay_hist_cnt;
+} s_mst;
+static int s_ma_wanted; /* switch mapgpu was 1 (the arena may still be off: no memory) */
+
 /* 0: the store cannot start again yet (gxcall: the other half was called in the last 3 presented frames) */
 static int ck_reset(void) {
     if (s_call) {
@@ -5490,6 +5521,23 @@ static int ck_reset(void) {
         s_ck.hep[nh]++;
         s_ck.mem = s_ck.mem0 + nh * s_ck.cap;
         s_ck.phys = osConvertVirtToPhys(s_ck.mem);
+    }
+    if (s_ma.on) {
+        /* mapgpu: the other half of the arena, when the GPU is done with it (every chunk of this half dies here) */
+        u32 nh = s_ma.half ^ 1u;
+        if (s_ma.busy[nh] && plat_gpu_present_count() - s_ma.last_use[nh] < 3u) {
+            s_ckst.waits++;
+            s_mst.waits++;
+            return 0;
+        }
+        s_ma.half = nh;
+        s_ma.busy[nh] = 0;
+        s_ma.used = 0;
+        s_mst.cdraws = s_mst.cidx = s_mst.cverts = 0;
+        s_mst.creg[0] = s_mst.creg[1] = s_mst.creg[2] = 0;
+        memset(s_mst.lay_hist_d, 0, sizeof(s_mst.lay_hist_d));
+        memset(s_mst.lay_hist_v, 0, sizeof(s_mst.lay_hist_v));
+        memset(s_mst.lay_hist_n, 0, sizeof(s_mst.lay_hist_n));
     }
     s_ck.used = s_ck.hused = s_ck.dused = 0;
     s_ck.gen = (s_ck.gen + 1) & 0xFFFFu;
@@ -5528,14 +5576,135 @@ static u32* ck_packet(u32* w, const u16* idx, u32 count) {
     return w + s_tpl_n;
 }
 
+/* ---- switch mapgpu: the map arena (docs/PORT_3DS_GPUCOST.md, "Native map GPU cost") ----
+ * A batch chunk's draws read their vertices and indices from the stream segments and the index pool (linear memory,
+ * one ATTRIBBUFFER0_OFFSET per stream, one INDEXBUFFER_CONFIG per draw). With mapgpu=1 a chunk is built from copies
+ * of what its draws read, in one arena: per draw the vertices its indices reach (a range) and the indices less the
+ * range's first vertex. The arena has one ATTRIBBUFFERS_LOC (its base) and one ATTRIBBUFFER0_OFFSET (0), so the
+ * attribute-buffer block (citro3d's words for a layout, patched for the arena) is sent when the layout changes, never
+ * for a change of stream; a draw changes only INDEXBUFFER_CONFIG and NUMVERTICES (its indices are made for the arena:
+ * the vertex index in the arena, no GPUREG_VERTEX_OFFSET: the hardware does not add it to indexed draws). The arena is two halves in a placement ("map arena": QTM on the console when
+ * it has room, else linear memory; linear in an emulator, whose GPU cannot read QTM). A store reset flips the half
+ * (every chunk dies with it) and waits until the GPU is done with the half it takes (3 presented frames after its last
+ * use). A chunk the arena has no room for is built as before. Draws of one chunk with the same layout and scale rows
+ * whose index ranges follow each other in memory are one packet (the members keep their `end` and `cnt`; the count
+ * of a partial call is patched from `gc`). */
+static inline u32 ma_region(const void* p) {
+    u32 pa = osConvertVirtToPhys(p);
+    return pa >= 0x18000000u && pa < 0x18600000u ? 1u : (pa >= 0x1F000000u && pa < 0x1F400000u ? 2u : 0u);
+}
+
+/* citro3d's attribute-buffer block scanned: fixed attributes set */
+static u32 ma_count_fix(const u32* w, u32 n) {
+    u32 c = 0;
+    for (u32 p = 0; p + 1 < n;) {
+        u32 h = w[p + 1];
+        c += (h & 0xFFFFu) == GPUREG_FIXEDATTRIB_INDEX;
+        p += (2u + ((h >> 20) & 0x7FFu) + 1u) & ~1u;
+    }
+    return c;
+}
+
+/* The layout block for the arena half: the words of a block captured for a real stream, with ATTRIBBUFFERS_LOC
+ * (written once, base >> 3) and the offset of buffer 0 (the first parameter of the incremental run at
+ * ATTRIBBUFFER0_OFFSET) patched. NULL: not made yet (lw == NULL) or the block is not in the expected shape. */
+static const u32* ma_lay(u32 half, u32 layout, const u32* lw, u32 ln, u32* out_n) {
+    for (u32 i = 0; i < s_ma.nlay[half]; i++) {
+        if (s_ma.lay[half][i].layout == layout) {
+            *out_n = s_ma.lay[half][i].n;
+            return s_ma.lay[half][i].w;
+        }
+    }
+    if (lw == NULL || s_ma.nlay[half] >= MA_LAYS || ln > OH_CAPW) {
+        return NULL;
+    }
+    MaLay* m = &s_ma.lay[half][s_ma.nlay[half]];
+    memcpy(m->w, lw, ln * 4);
+    int loc = 0, off = 0;
+    for (u32 p = 0; p + 1 < ln;) {
+        u32 h = m->w[p + 1];
+        u32 reg = h & 0xFFFFu;
+        if (reg == GPUREG_ATTRIBBUFFERS_LOC && !loc) {
+            if ((m->w[p] & 0x0FFFFFFFu) != ((s_oh_base >> 3) & 0x0FFFFFFFu)) {
+                s_mst.patchfail++;
+                return NULL;
+            }
+            m->w[p] = (m->w[p] & ~0x0FFFFFFFu) | ((s_ma.phys[half] >> 3) & 0x0FFFFFFFu);
+            loc = 1;
+        } else if (reg == GPUREG_ATTRIBBUFFER0_OFFSET && !off && (h >> 31) != 0) {
+            m->w[p] = 0;
+            off = 1;
+        }
+        p += (2u + ((h >> 20) & 0x7FFu) + 1u) & ~1u;
+    }
+    if (!loc || !off) {
+        s_mst.patchfail++;
+        return NULL;
+    }
+    m->layout = layout;
+    m->n = ln;
+    *out_n = ln;
+    s_ma.nlay[half]++;
+    return m->w;
+}
+
+/* C3D_DrawElements' packet for u16 triangles at byte offset ioff of the arena */
+static u32* ck_packet_a(u32* w, u32 ioff, u32 count) {
+    memcpy(w, s_tpl, s_tpl_n * 4);
+    w[s_tpl_idx] = ioff | (u32)C3D_UNSIGNED_SHORT << 31;
+    w[s_tpl_cnt] = count;
+    return w + s_tpl_n;
+}
+
+/* The arena's room for the draws as the build will place them (groups i..j-1 in one packet: mrg[j]), 1 when they fit
+ * and every vertex index stays under 65536; vmin and vmax per draw */
+static int ma_plan(const PlatGpuChunkDraw* d, u32 n, const u32* c, const u32* mrg, u32* vmin, u32* vmax) {
+    u32 used = s_ma.used;
+    for (u32 i = 0; i < n; i++) {
+        u32 lo = 0xFFFFu, hi = 0;
+        for (u32 k = 0; k < c[i]; k++) {
+            u32 x = d[i].idx[k];
+            lo = x < lo ? x : lo;
+            hi = x > hi ? x : hi;
+        }
+        vmin[i] = lo;
+        vmax[i] = hi;
+    }
+    for (u32 i = 0; i < n;) {
+        u32 j = i + 1, lo = vmin[i], hi = vmax[i], ct = c[i];
+        while (j < n && mrg[j]) {
+            lo = vmin[j] < lo ? vmin[j] : lo;
+            hi = vmax[j] > hi ? vmax[j] : hi;
+            ct += c[j];
+            j++;
+        }
+        u32 stride = PLAT_VSH_STRIDE(d[i].layout);
+        u32 voff = ((used + stride - 1u) / stride) * stride;
+        u32 nv = hi - lo + 1u;
+        if (voff / stride + nv > 0xFFFFu) {
+            s_mst.full++;
+            return 0;
+        }
+        used = ((voff + nv * stride + 15u) & ~15u) + ct * 2u;
+        if (used + 64u > s_ma.cap) {
+            s_mst.full++;
+            return 0;
+        }
+        i = j;
+    }
+    return 1;
+}
+
 uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cull) {
     PLAT_OWNER("plat_gpu_chunk_build");
     if (!s_chunk || n == 0 || n > CK_MAX_DRAWS) {
         s_ckst.never++;
         return PLAT_GPU_CHUNK_NEVER;
     }
+    u32 cn[CK_MAX_DRAWS];
     for (u32 i = 0; i < n; i++) {
         u32 c = trim3(d[i].nidx);
+        cn[i] = c;
         const u8* lo = (const u8*)d[i].idx;
         if (d[i].stream == NULL || lo == NULL || c < 3 || PLAT_VSH_STRIDE(d[i].layout) == 0 ||
             !ixpool_ok(d[i].idx, c) ||
@@ -5555,27 +5724,73 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
             return PLAT_GPU_CHUNK_NEVER;
         }
     }
+    /* mapgpu: the arena, when every layout of the chunk has its block and the arena has room */
+    u32 vmin[CK_MAX_DRAWS] = {0}, vmax[CK_MAX_DRAWS] = {0}, mrg[CK_MAX_DRAWS] = {0};
+    int ar = 0;
+    const u32 used0 = s_ma.used;
+    for (u32 i = 1; i < n && s_ma_wanted; i++) {
+        mrg[i] = d[i].layout == d[i - 1].layout && d[i].scales == d[i - 1].scales && d[i].stream == d[i - 1].stream &&
+                 cn[i - 1] == d[i - 1].nidx && d[i].idx == d[i - 1].idx + cn[i - 1];
+    }
+    if (s_ma.on) {
+        ar = ma_plan(d, n, cn, mrg, vmin, vmax);
+        for (u32 i = 0; i < n && ar; i++) {
+            u32 ln;
+            if (ma_lay(s_ma.half, d[i].layout, NULL, 0, &ln) == NULL) {
+                const u32* lw = ck_lay(d[i].stream, d[i].layout, &ln);
+                if (lw == NULL) {
+                    s_ckst.notnow++;
+                    s_mst.nolay++;
+                    return 0; /* the attribute setup is captured first (per-draw path), then the chunk is built */
+                }
+                if (ma_lay(s_ma.half, d[i].layout, lw, ln, &ln) == NULL) {
+                    ar = 0;
+                }
+            }
+        }
+        if (ar == 0 && s_mst.patchfail != 0 && s_mst.patchfail < 3) {
+            PLOG_W("mapgpu: a layout block is not in the expected shape (ATTRIBBUFFERS_LOC, ATTRIBBUFFER0_OFFSET): "
+                   "chunks stay on the streams");
+        }
+    }
     u32* w0 = s_ck.mem + s_ck.used;
     u32* w = w0;
     CkDraw* cd = s_ck.d + s_ck.dused;
-    u32 cum = 0, lay_n = 0, sc_n = 0;
-    for (u32 i = 0; i < n; i++) {
-        if (i == 0 || d[i].stream != d[i - 1].stream || d[i].layout != d[i - 1].layout) {
+    u32 cum = 0, lay_n = 0, sc_n = 0, nlay = 0, nfix = 0, nfix0 = 0, layw = 0, scw = 0;
+    u32 prev_layout = 0xFFFFFFFFu;
+    const void* prev_stream = NULL;
+    for (u32 i = 0; i < n;) {
+        u32 j = i + 1; /* the group i..j-1 is one packet */
+        u32 ctot = cn[i];
+        while (j < n && mrg[j]) {
+            ctot += cn[j];
+            j++;
+        }
+        const void* key = ar ? (const void*)&s_ma.key[s_ma.half] : d[i].stream;
+        if (i == 0 || key != prev_stream || d[i].layout != prev_layout) {
             u32 ln;
-            const u32* lw = ck_lay(d[i].stream, d[i].layout, &ln);
+            const u32* lw = ar ? ma_lay(s_ma.half, d[i].layout, NULL, 0, &ln) : ck_lay(d[i].stream, d[i].layout, &ln);
             if (lw == NULL) {
                 s_ckst.notnow++;
                 return 0; /* the attribute setup is captured first (per-draw path), then the chunk is built */
             }
             memcpy(w, lw, ln * 4);
             w += ln;
+            nlay++;
+            layw += ln;
+            u32 fx = ma_count_fix(lw, ln);
+            nfix += fx;
             if (i == 0) {
                 lay_n = ln;
+                nfix0 = fx;
             }
+            prev_layout = d[i].layout;
+            prev_stream = key;
         }
         if (i == 0 || d[i].scales != d[i - 1].scales) {
             u32* ws = w;
             w = ck_scales(w, d[i].scales);
+            scw += (u32)(w - ws);
             if (i == 0) {
                 sc_n = (u32)(w - ws);
             }
@@ -5583,11 +5798,81 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
         if (i == 0) {
             w = enc_write(w, GPUREG_FACECULLING_CONFIG, (u32)vsh_cull(cull) & 3);
         }
-        u32 c = trim3(d[i].nidx);
-        cum += c;
         u32 at = (u32)(w - w0);
-        w = ck_packet(w, d[i].idx, c);
-        cd[i] = (CkDraw){(u16)(w - w0), (u16)(at + s_tpl_cnt), c, cum, d[i].stream, d[i].layout, d[i].scales, d[i].idx};
+        const void* skey = d[i].stream;
+        if (ar) {
+            /* copy the vertices the group's indices reach and the indices less the first vertex */
+            u32 lo = vmin[i], hi = vmax[i];
+            for (u32 k = i + 1; k < j; k++) {
+                lo = vmin[k] < lo ? vmin[k] : lo;
+                hi = vmax[k] > hi ? vmax[k] : hi;
+            }
+            u32 stride = PLAT_VSH_STRIDE(d[i].layout);
+            u32 nv = hi - lo + 1u;
+            u32 voff = ((s_ma.used + stride - 1u) / stride) * stride; /* a multiple of the stride: a whole vertex index */
+            u32 vo = voff / stride;
+            u8* dst = s_ma.mem[s_ma.half];
+            const u8* src = (const u8*)d[i].stream + lo * stride;
+            memcpy(dst + voff, src, nv * stride);
+            u32 ioff = (voff + nv * stride + 15u) & ~15u;
+            u16* di = (u16*)(dst + ioff);
+            const u16* si = d[i].idx;
+            for (u32 k = 0; k < ctot; k++) {
+                di[k] = (u16)(si[k] - lo + vo);
+            }
+            s_ma.used = ioff + ctot * 2u;
+            s_mst.copied_v += nv;
+            s_mst.copied_i += ctot;
+            /* verify the copy: every index reaches the same vertex bytes */
+            for (u32 k = 0; k < ctot; k++) {
+                s_mst.vcheck++;
+                s_mst.vbad += memcmp((const u8*)d[i].stream + (u32)si[k] * stride, dst + (u32)di[k] * stride, stride) != 0;
+            }
+            if (s_mst.vbad != 0 && s_mst.vbad_logged++ < 4) {
+                PLOG_E("mapgpu verify: a copied vertex differs from its stream (%lu of %lu checks, layout %08lx)",
+                       (unsigned long)s_mst.vbad, (unsigned long)s_mst.vcheck, (unsigned long)d[i].layout);
+            }
+            w = ck_packet_a(w, ioff, ctot);
+            skey = key;
+        } else {
+            w = ck_packet(w, d[i].idx, ctot);
+        }
+        u32 gc = 0;
+        for (u32 k = i; k < j; k++) {
+            gc += cn[k];
+            cum += cn[k];
+            cd[k] = (CkDraw){(u16)(w - w0), (u16)(at + s_tpl_cnt), cn[k], cum, skey, d[k].layout, d[k].scales, d[k].idx, gc};
+        }
+        s_mst.merged += j - i - 1;
+        /* the chunk store's census (chunks as they stand): draws, indices, vertices of the index ranges, where the stream is */
+        {
+            u32 lo = 0xFFFFu, hi = 0;
+            for (u32 k = i; k < j; k++) {
+                for (u32 q = 0; q < cn[k]; q++) {
+                    u32 x = d[k].idx[q];
+                    lo = x < lo ? x : lo;
+                    hi = x > hi ? x : hi;
+                }
+            }
+            u32 nvc = hi - lo + 1u;
+            s_mst.cdraws += 1;
+            s_mst.cidx += ctot;
+            s_mst.cverts += nvc;
+            s_mst.creg[ma_region(d[i].stream)] += nvc;
+            u32 lay = d[i].layout, h;
+            for (h = 0; h < s_mst.lay_hist_cnt && s_mst.lay_hist[h] != lay; h++) {
+            }
+            if (h == s_mst.lay_hist_cnt && h < 8) {
+                s_mst.lay_hist[h] = lay;
+                s_mst.lay_hist_cnt++;
+            }
+            if (h < 8) {
+                s_mst.lay_hist_d[h] += 1;
+                s_mst.lay_hist_v[h] += nvc;
+                s_mst.lay_hist_n[h] += ctot;
+            }
+        }
+        i = j;
     }
     u32 nw = (u32)(w - w0);
     if (nw & 3u) { /* 16-byte padding: a write with byte mask 0 (does nothing) */
@@ -5596,7 +5881,16 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
         nw += 2;
     }
     CkHdr* h = &s_ck.h[s_ck.hused];
-    *h = (CkHdr){s_ck.used, cull, (u16)n, (u16)s_ck.dused, 0, (u16)lay_n, (u16)sc_n};
+    *h = (CkHdr){s_ck.used, cull, (u16)n, (u16)s_ck.dused, 0, (u16)lay_n, (u16)sc_n, (u8)ar, (u8)s_ma.half,
+                 (u16)nlay, (u16)nfix, (u16)nfix0, layw, scw};
+    if (ar) {
+        s_ma.busy[s_ma.half] = 1;
+        s_ma.last_use[s_ma.half] = plat_gpu_present_count();
+        s_mst.arena_chunks++;
+        if (s_ma.region == 0) {
+            plat_gpu_clean(s_ma.mem[s_ma.half] + used0, s_ma.used - used0); /* outside linear memory nothing flushes it before the draw */
+        }
+    }
     s_ck.used += nw;
     if (s_call) {
         u32 rw = pica_enc_ret(w); /* gxcall: the return; a copy writes only the words up to the last packet */
@@ -5605,6 +5899,7 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
     }
     s_ck.dused += n;
     s_ckst.built++;
+    s_mst.built++;
     return s_ck.gen << 16 | ++s_ck.hused;
 }
 
@@ -5667,10 +5962,14 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
     const CkHdr* h = &s_ck.h[hi];
     last = trim3(last);
     const CkDraw* d = s_ck.d + h->d0;
-    if (h->cull != cull || nd == 0 || nd > h->nd || last < 3 || last > d[nd - 1].nidx) {
+    if (h->cull != cull || nd == 0 || nd > h->nd || last < 3 || last > d[nd - 1].nidx ||
+        (h->arena && h->half != s_ma.half)) {
         s_ckst.stale++;
         return 0;
     }
+    /* the count word of the packet the last draw is in: the indices of its group up to this member, less what is cut */
+    const u32 lastcnt = d[nd - 1].gc - (d[nd - 1].nidx - last);
+    const int cut = nd != h->nd || last != d[nd - 1].nidx;
     u32 nw = d[nd - 1].end;
     /* plat_gpu_vsh_drawp's room checks, once for the whole chunk */
     Record* r = oh_rec();
@@ -5716,6 +6015,7 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
         CkReg* g = s_chunk == 2 ? ck_ref(r, d, nd, last, cull, a0) : NULL;
         int call = s_call && nd == h->nd && last == d[nd - 1].nidx && r->ncall < CK_CALLS;
         u32 wn = nw; /* the words written into the frame list */
+        u32 m_lay = h->nlay, m_layw = h->layw, m_fix = h->nfix, m_sc = h->scw, m_cull = 2; /* mapgpu counters: what is sent */
         if (s_ckheld && !call && d[0].scales != s_om.v_scales) {
             /* gxckheld: the first draw's scale rows as oh_draw sends them: only the rows whose values change */
             vsh_scales_rows(&s_vg, d[0].scales);
@@ -5757,6 +6057,9 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
             } else {
                 s_ckhst.lay++;
                 s_ckhst.words += h->lay_n;
+                m_lay--;
+                m_layw -= h->lay_n;
+                m_fix -= h->nfix0;
             }
             if (cull != s_om.v_cull) {
                 p[0] = src[h->lay_n + h->sc_n];
@@ -5765,13 +6068,15 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
             } else {
                 s_ckhst.cull++;
                 s_ckhst.words += 2;
+                m_cull = 0;
             }
+            m_sc -= h->sc_n;
             s_ckhst.words += h->sc_n;
             s_ckhst.uses++;
             u32 x = (u32)(p - w); /* the head's words written */
             memcpy(p, src + pre, (nw - pre) * 4u);
-            if (last != d[nd - 1].nidx) {
-                p[d[nd - 1].cnt - pre] = last; /* the batch was called in part */
+            if (cut) {
+                p[d[nd - 1].cnt - pre] = lastcnt; /* the batch was called in part */
             }
             if (g != NULL) {
                 for (u32 j = 0; j < nd; j++) {
@@ -5782,8 +6087,8 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
             r->now += wn;
         } else {
             memcpy(w, s_ck.mem + h->off, nw * 4);
-            if (last != d[nd - 1].nidx) {
-                w[d[nd - 1].cnt] = last; /* the batch was called in part */
+            if (cut) {
+                w[d[nd - 1].cnt] = lastcnt; /* the batch was called in part */
             }
             if (g != NULL) {
                 for (u32 j = 0; j < nd; j++) {
@@ -5792,6 +6097,17 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
             }
             r->now += nw;
             s_ckst.callcopy += s_call != 0;
+        }
+        s_mst.uses++;
+        s_mst.draws += nd;
+        s_mst.idx += (nd > 1 ? d[nd - 2].cum : 0) + last;
+        s_mst.lay_blocks += m_lay;
+        s_mst.lay_words += m_layw;
+        s_mst.fix += m_fix;
+        s_mst.scale_words += m_sc;
+        s_mst.cull_words += m_cull;
+        if (h->arena) {
+            s_ma.last_use[h->half] = plat_gpu_present_count();
         }
         s_om.chunk_draws += nd;
         s_ost.draws += nd;
@@ -6374,6 +6690,31 @@ static void ck_log(u32 f) {
            (unsigned long)s_frame_counter, (unsigned long)(s_ckst.subs / f), (unsigned long)(s_ckst.splits / f),
            (unsigned long)(s_ckst.subcopy / f), (unsigned long)s_ckst.vchecks, (unsigned long)s_ckst.vdiffer,
            (unsigned long)s_ckst.vone, (unsigned long)s_ckst.vunres, (unsigned long)s_ckst.vover);
+    if (s_ma_wanted) {
+        PLOG_I("mapgpu frame %lu: per frame chunk uses %lu, draws %lu, indices %lu; sent: layout blocks %lu (%lu words, %lu fixed "
+               "attribute sets), scale-row words %lu, cull words %lu",
+               (unsigned long)s_frame_counter, (unsigned long)(s_mst.uses / f), (unsigned long)(s_mst.draws / f),
+               (unsigned long)(s_mst.idx / f), (unsigned long)(s_mst.lay_blocks / f), (unsigned long)(s_mst.lay_words / f),
+               (unsigned long)(s_mst.fix / f), (unsigned long)(s_mst.scale_words / f), (unsigned long)(s_mst.cull_words / f));
+        PLOG_I("mapgpu store: %lu chunks, %lu draws (packets), %lu indices, %lu vertices (index ranges; in linear %lu, VRAM %lu, "
+               "QTM %lu); u16 indices; merged draws %lu; arena %s %lu of %lu KB (half %lu, chunks in it %lu), full %lu, "
+               "no layout yet %lu, waits %lu, patch fails %lu, copied vertices %lu indices %lu, verify %lu checks %lu bad",
+               (unsigned long)s_ck.hused, (unsigned long)s_mst.cdraws, (unsigned long)s_mst.cidx, (unsigned long)s_mst.cverts,
+               (unsigned long)s_mst.creg[0], (unsigned long)s_mst.creg[1], (unsigned long)s_mst.creg[2],
+               (unsigned long)s_mst.merged, s_ma.on ? s_ma.tier : "off", (unsigned long)(s_ma.used >> 10),
+               (unsigned long)(s_ma.cap >> 10), (unsigned long)s_ma.half, (unsigned long)s_mst.arena_chunks,
+               (unsigned long)s_mst.full, (unsigned long)s_mst.nolay, (unsigned long)s_mst.waits,
+               (unsigned long)s_mst.patchfail, (unsigned long)s_mst.copied_v, (unsigned long)s_mst.copied_i,
+               (unsigned long)s_mst.vcheck, (unsigned long)s_mst.vbad);
+        for (u32 i = 0; i < s_mst.lay_hist_cnt && i < 8; i++) {
+            u32 l = s_mst.lay_hist[i];
+            PLOG_I("mapgpu layout %08lx: stride %lu, position %s, slots %lu, normal %lu: %lu draws, %lu indices, %lu vertices in the store",
+                   (unsigned long)l, (unsigned long)PLAT_VSH_STRIDE(l), (l & PLAT_VSH_POS_S16) ? "s16" : "f32",
+                   (unsigned long)PLAT_VSH_NSLOTS(l), (unsigned long)((l & PLAT_VSH_NRM) ? 1 : 0),
+                   (unsigned long)s_mst.lay_hist_d[i], (unsigned long)s_mst.lay_hist_n[i], (unsigned long)s_mst.lay_hist_v[i]);
+        }
+        s_mst.uses = s_mst.draws = s_mst.idx = s_mst.lay_blocks = s_mst.lay_words = s_mst.fix = s_mst.scale_words = s_mst.cull_words = 0;
+    }
     if (s_ckheld) {
         PLOG_I("gxckheld frame %lu: per frame chunk uses %lu, layout blocks held %lu, cull words held %lu, scale rows "
                "sent %lu, head words not sent %lu (scale rows counted whole)",
@@ -6400,6 +6741,14 @@ static void ck_log(u32 f) {
     u32 logged = s_ckst.logged;
     memset(&s_ckst, 0, sizeof(s_ckst)); /* the render thread's counters: racy, for the log only */
     s_ckst.logged = logged;
+}
+
+/* 1 in an emulator (as calib_mode.c): its GPU cannot read QTM */
+static int gpu_on_emulator(void) {
+    s64 v = 0, lv = -1;
+    int citra = R_SUCCEEDED(svcGetSystemInfo(&v, 0x20000, 0)) && v == 1;
+    int lq = R_SUCCEEDED(svcGetSystemInfo(&lv, 0x10000, 0));
+    return citra || (lq && lv == 0);
 }
 
 /* Start-up, after oh_init (the frame list): the chunk store, the scale rows, gxchunk=2's buffers. */
@@ -6445,6 +6794,44 @@ static int ck_init(void) {
         } else {
             s_ck.cap >>= 1; /* two halves */
             s_ck.phys = osConvertVirtToPhys(s_ck.mem);
+        }
+    }
+    if (s_ma_wanted) {
+        /* mapgpu: the arena (two halves), QTM on the console when the boot reservation (memplace.c) found room */
+        int tsw = plat_switch_int("mapgputier", 0); /* 0 auto (QTM, then linear), 1 linear, 2 QTM (then linear) */
+        int emu = gpu_on_emulator();
+        int ql = tsw != 1 && !emu;
+        int kbm = plat_switch_int("mapgpukb", ql ? 256 : 1024);
+        if (kbm < 64 || kbm > 4096) {
+            kbm = ql ? 256 : 1024;
+        }
+        u32 half = (u32)kbm << 10;
+        int ah = plat_place_register("map arena", 2u * half, 16, ql ? PLAT_PREFS(PLAT_TIER_QTM, PLAT_TIER_LINEAR) : PLAT_PREFS(PLAT_TIER_LINEAR),
+                                     PLAT_PF_GPU_READ);
+        u8* base = ah >= 0 ? plat_place_alloc(ah, 2u * half, 16) : NULL;
+        const char* atier = "none";
+        if (ah >= 0) {
+            plat_place_info(ah, NULL, NULL, NULL, &atier);
+        }
+        if (base == NULL || (strcmp(atier, "LINEAR") != 0 && strcmp(atier, "QTM") != 0)) {
+            PLOG_W("mapgpu: no memory for the map arena (%s): chunks stay on the streams, the layout and cull words are still held", atier);
+        } else {
+            s_ma.mem[0] = base;
+            s_ma.mem[1] = base + half;
+            s_ma.phys[0] = osConvertVirtToPhys(s_ma.mem[0]);
+            s_ma.phys[1] = osConvertVirtToPhys(s_ma.mem[1]);
+            s_ma.cap = half - 256u;
+            s_ma.region = strcmp(atier, "LINEAR") == 0 ? 0u : 1u;
+            snprintf(s_ma.tier, sizeof(s_ma.tier), "%s", atier);
+            memset(base, 0, 2u * half);
+            if (s_ma.phys[0] == 0 || s_ma.phys[1] == 0 || (s_ma.phys[0] & 15u) != 0 || (s_ma.phys[1] & 15u) != 0) {
+                PLOG_W("mapgpu: the arena has no physical address: off");
+            } else {
+                s_ma.on = 1;
+                plat_gpu_clean(base, 2u * half);
+                PLOG_I("mapgpu=1: map arena 2 x %lu KB in %s (switch mapgputier=%d%s), layout blocks held, draws merged", (unsigned long)(half >> 10),
+                       atier, tsw, emu ? ", emulator: QTM not used" : "");
+            }
         }
     }
     s_ck_vu.direct = 1;
@@ -10001,6 +10388,17 @@ void plat_gpu_init(void) {
         s_chunk = 2; /* the verify: gxchunk=2's register-file compare, the calls expanded on the CPU */
     }
     s_ckheld = plat_switch_int("gxckheld", 0) == 1 && s_chunk; /* temporary A/B (docs/PORT_3DS_KSLOW.md) */
+    s_ma_wanted = plat_switch_int("mapgpu", 0) == 1 && s_chunk == 1 && s_one == 1;
+    if (plat_switch_int("mapgpu", 0) != 0 && !s_ma_wanted) {
+        PLOG_W("mapgpu: off (it needs gxone=1 and gxchunk=1)");
+    }
+    if (s_ma_wanted && s_call) {
+        PLOG_W("mapgpu: off (not with gxcall)");
+        s_ma_wanted = 0;
+    }
+    if (s_ma_wanted) {
+        s_ckheld = 1; /* the chunk's head (layout block, cull word) is sent only when the GPU does not hold it */
+    }
     if (s_onehop) {
         s_direct = 1; /* gxonehop implies gxdirect=1 (its verify mode is gxonehop=2) */
     }

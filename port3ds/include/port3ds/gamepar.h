@@ -113,6 +113,13 @@ extern int port_abl_shvol; /* ablate=shvol (1) / shvols (2): S11 bound of the cy
  * (same as cb:<hex>, but by name, so the key is the same in every build; docs/PORT_3DS_60FPS_PATH.md, ablation check of the census) */
 enum { ABLCB_SHADOW = 1, ABLCB_NPC = 2, ABLCB_MAP = 4, ABLCB_MARIO = 8, ABLCB_PARTY = 16, ABLCB_MOBJ = 32, ABLCB_WIN = 64, ABLCB_ICON = 128 };
 extern unsigned port_abl_cbm;
+/* ablate=npc_pose|npc_mtx|npc_rmtx|npc_mat|npc_nat|npc_disp: inside npcDisp (field NPC draw callback) only: animPoseMain left out
+ * (npc_pose), mtx_setup left out and the last matrix reused (npc_mtx), the renderProc matrix block (npc_rmtx), the material
+ * block (npc_mat), vertex emission (npc_nat), the whole dispProc walk with everything before it kept (npc_disp). The pc_ bits
+ * are set only while npcDisp runs. docs/PORT_3DS_60FPS_PATH.md, "NPC core-0 split". */
+enum { NPCA_POSE = 1, NPCA_MTX = 2 };
+extern unsigned port_abl_npc;  /* NPCA_ bits */
+extern int port_abl_npc_pc;    /* PCA_ bits applied during npcDisp */
 extern int port_abl_nmapgx; /* ablate=nmapfmt|nmapdyn|nmapgx: nmap fallback parts (format 1, dyn 2) are not drawn */
 #include "port3ds/posecost.h"
 extern int port_abl_on; /* -1 unread, 0 off, 1 on */

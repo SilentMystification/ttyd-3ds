@@ -1418,3 +1418,34 @@ Branch `npaper`. The `nobj paperwhy` line (appended to the `nobj` stats) counts 
 | B (`npaper=1`) | 0 | 219 | 20.0 | 17.7 | 186 |
 
 `npaper=1` lets PERA poses draw natively: the flag only turns the modeling matrix, so the existing nanim draw is correct as it is. `determ_ab.py` gor_01 shots 185-190: 6 of 6 identical. `nanim=2` verify was not run (run budget of 5: census 1, determ 2, perf 2). Result: core 0 -0.2 ms (within noise), core 2 -1.8 ms, fence wait -1.0 ms. So the earlier guess was right that the NPC cost on core 0 is the game's per-draw code (setters, state diff, pose evaluation), not the fan loops; the native route removes the immediate events but not that code. The ring KB did not move (mesh tuples replace the immediate slots). Next: `npcref=1` (commit 6fd6fe89) on top, now that paper draws reach nanim, and a cut of the per-draw setter work. Console: `SPTQRP`.
+
+## NPC core-0 split (2026-12-02)
+
+Branch `npcsplit`. Question: with `npaper=1` the NPC draws are native, yet `cb_npc` still bounds the NPC cost. Which stage holds it?
+
+**Stages per NPC per frame** (`npcDisp`, `src/driver/npcdrv.c`; one callback per render mode, mode 0 does the setup):
+1. Visibility: done before the callback (npcMain/dispEntry registers only visible NPCs). Not in the callback.
+2. `mtx_setup`: model matrix (billboard angle, scale, rotation, translation; 2 `angleABf`, up to 3 `MTXRotRad`). Runs in every mode.
+3. Dim colour and `npcLuigiPoseFlip` (cheap, mode 0).
+4. `animPoseMain`: pose evaluation. Done in the draw callback (mode 0), not in the update. Only drawing reads its output arrays (NPC game state does not), so it is movable; `animprejob=1` (docs/PORT_3DS_GAMEPAR.md, step 6) already runs it on worker 0 for a key hit.
+5. `animPoseDrawMtx` -> `dispProc` -> per shape draw `renderProc`: node matrix push, matrix block (view concat, inverse-transpose, two GXLoad), material block (light, texture, blend and fog, TEV setters), vertex layout, then nanim (native) or the fan loops.
+
+**New Debug-only ablation keys** (`port3ds/game/ablate.c`; they act only inside `npcDisp`; game state is unchanged): `npc_pose` (no `animPoseMain`), `npc_mtx` (no `mtx_setup`, last matrix reused), `npc_rmtx` (renderProc matrix block, `pc_mtx` bit), `npc_mat` (material block, `pc_mat`), `npc_nat` (vertex emission, `pc_nat`), `npc_disp` (the whole `dispProc` walk; stages 2 to 4 still run).
+
+**Measured** (Azahar LTO, gor_01, SP + tex16 + vramtable + gxsplitref + npaper + seed=1, windows 121..241, one run each; 5 runs in total):
+
+| Config | core 0 busy ms | delta | core 2 dec ms | ring KB |
+|---|---|---|---|---|
+| A | 20.0 | - | 17.6 | 186 |
+| `cb_npc` (whole callback) | 14.8 | -5.2 | 12.9 | 118 |
+| `npc_disp` (setup and pose kept, draw walk out) | 15.3 | -4.7 | 13.1 | 118 |
+| `npc_mat` (material block out) | 17.7 | -2.3 | 15.8 | 181 |
+| `npc_pose` | 19.9 | -0.1 | 17.5 | 186 |
+
+(`npc_mtx`, `npc_rmtx`, `npc_nat` were built but not run: the run budget was 5. They are in the console step ABL.)
+
+**Split of the 5.2 ms.** Pose evaluation 0.1; matrix setup, dim colour, callback entry about 0.5 (`cb_npc` minus `npc_disp`); the draw walk 4.7, of which the material setters 2.3. The remaining 2.4 ms of the walk are the node push, matrix block, layout and nanim checks (earlier `posecnt` figures: matrix block 1.7 to 4.7 bound, node push about 1). The earlier 12 ms bound was mostly ring cost (ring 186 to 118 KB; core 2 dec -4.7); since `gxsplitref` and `npaper` the NPC bound on core 0 is 5.2 ms. Pose evaluation is not the problem, so a pose job (`animprejob`) can win at most 0.1 ms here.
+
+**Fix.** Largest stage = the material block, 2.3 ms for about 173 paper draws (13 us per draw). Most NPCs share few materials and the same lights, so: memoise the whole material state per (material id, pose flags, light key, texture-animation key) and apply it as one pre-built GX event (a "material delta") only when the key changes from the last draw; this is the S12 note "light for paper lights, texture key" at about 1 ms each, now with a measured 2.3 ms target. Estimated gain 1.5 to 2 ms of core 0 (stays on core 0: the setters are GX state calls, not parallel work). Second: compute the node and view matrices of all NPCs once per frame on a worker (job, identical results; the matrix block bound is about 1.7 ms on core 0, realistic gain about 1 ms). The pose job gives nothing. Decide the matrix job only after the console `ABLnrmtx` and `ABLnmtx` numbers. No existing plan in GAMEPAR covers the material memo.
+
+**Console.** Step ABL in `tools/port3ds/console_session/next_after_1202.json`: configs `ABLn0` (SP with gxsplitref and npaper), `ABLncb`, `ABLnpose`, `ABLnmtx`, `ABLnrmtx`, `ABLnmat`, `ABLnnat`, `ABLndisp` (SP + vsync=0 + the key). `session.py plan` accepts the manifest.

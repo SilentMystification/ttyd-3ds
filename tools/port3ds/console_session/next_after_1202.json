@@ -48,7 +48,15 @@
   "ABLui": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 ablate=cb_win,cb_icon",
   "ABLeff": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 ablate=eff",
   "ABLsort": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 ablate=dispSort",
-  "ABLall": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 ablate=cball"
+  "ABLall": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 ablate=cball",
+  "ABLn0": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 gxsplitref=1 npaper=1",
+  "ABLncb": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 gxsplitref=1 npaper=1 ablate=cb_npc",
+  "ABLnpose": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 gxsplitref=1 npaper=1 ablate=npc_pose",
+  "ABLnmtx": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 gxsplitref=1 npaper=1 ablate=npc_mtx",
+  "ABLnrmtx": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 gxsplitref=1 npaper=1 ablate=npc_rmtx",
+  "ABLnmat": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 gxsplitref=1 npaper=1 ablate=npc_mat",
+  "ABLnnat": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 gxsplitref=1 npaper=1 ablate=npc_nat",
+  "ABLndisp": "gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1 nmapfast=1 npcmemo=1 hitfast=1 gxsubmit=1 gxsplit=1 vsync=0 tex16=1 vramtable=1 gxsplitref=1 npaper=1 ablate=npc_disp"
  },
  "steps": [
   {
@@ -177,7 +185,15 @@
     "ABLui",
     "ABLeff",
     "ABLsort",
-    "ABLall"
+    "ABLall",
+    "ABLn0",
+    "ABLncb",
+    "ABLnpose",
+    "ABLnmtx",
+    "ABLnrmtx",
+    "ABLnmat",
+    "ABLnnat",
+    "ABLndisp"
    ],
    "windows": 2,
    "timeout_s": 180,

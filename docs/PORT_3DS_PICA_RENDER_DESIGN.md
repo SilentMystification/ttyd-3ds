@@ -39,7 +39,7 @@ is gone.
 | NPC (`npcDisp`, 13 calls) | `nanim` + `npaper`: 219 native draws; material and matrix blocks are GX setters | 927 | 219 | 5.2 (`cb_npc`): draw walk 4.7, of it material block 2.3; pose 0.1 | 4.7 |
 | Mario, party (`marioDisp`, `partyDisp`) | as NPC (`renderProc`) | 191 | about 25 | 1.2 (timer) | not measured |
 | mobj, items (`mobjDisp`) | as NPC | 277 | about 15 | 0.6 (timer); 4.8 with UI (old) | not measured |
-| Shadows (`shadowDisp`, 8 to 18 entries, 3 passes each) | GX; `gxmacro=1` is a stand-in | 753 (614 setters, 139 list calls) | about 70 | 2 to 3 est. (`shvol` 5.4 old, less 4.6 of `gxsplitref`; dev 1.9) | 2.9 est. (`shvol` 4.8 old less 1.9) |
+| Shadows (`shadowDisp`, 8 to 18 entries, 3 passes each) | GX; `gxmacro=1` is a stand-in | 753 (614 setters, 139 list calls) | about 70 | 2 to 3 est. (`shvol` 5.4 old, less 4.6 of `gxsplitref`; dev 1.9). Con: `gxmacro` -10.7 against `gxsplitref` -9.0, so about 1.7 beyond the ring copy | 2.9 est. (`shvol` 4.8 old less 1.9) |
 | 2D UI (`statusWinDisp`, `iconDisp`) | GX; `nspr` joins nothing | 934 (24 primitives) | 14 to 33 | 0.5 (timer) | about 1.3 est. (53 us a draw) |
 | Effects, bg, fades, env | GX (`gximmfl`) | about 60 | few | under 0.2 | under 0.3 |
 | `dispDraw` per-entry blend set-up | GX setters | 1,304 | 0 | 0.6 | in state decode |
@@ -86,31 +86,40 @@ The failed attempts all kept this shape:
 | F16VT + `vshslim=1` (vsB against vsA 24.8) | 42.7 | 0 | 23.2 | 43.3 |
 | SPT (SP + tex16 + vramtable) | 33.5 | 5.4 | 38.5 | 43.3 |
 | SPTQ (+ `texqtm`) | 33.9 | 5.2 | 38.5 | 43.2 |
+| SPTQ + `vshslim=1` (window average, from the planner) | 32.5 | - | 40.0 | 22.6 fps |
 | SPTQR (+ `gxsplitref`) | 24.1 | 7.8 | 35.1 | 38.8 |
 | SPTQRP (+ `npaper`) | 23.9 | 7.6 | 35.0 | 38.0 |
 | SPTQM (+ `gxmacro`) | 22.8 | 7.7 | 34.2 | 37.0 |
 | SPTQMC | 21.1 | 8.6 | 34.3 | 37.2 |
 
-Vertex cost probe (`VS1`, 30,000 vertices; the frame times are absolute, the empty frame is 0.00 ms):
+Vertex cost probe (`VS1`, 30,000 vertices). **The table is not usable as it stands (probe bug).** The slim rows and
+the "again" row return `lo` = `hi` (0 ns), and the `lo` of the lit row is the `hi` of the row before it, so the baseline
+frame of a row is not an empty frame. Only the first row has a true baseline (0.00 ms):
 
-| Shader path | Frame ms | ns / vertex | Instructions (GPUCOST 7.1) |
-|---|---|---|---|
-| unlit, 3 texture units | 5.17 | 172 | about 79 |
-| unlit, `vshslim`, 1 unit | 2.42 | 81 | about 43 |
-| unlit, `vshslim`, no unit | 1.52 | 51 | about 37 |
-| lit (1 light), 3 units | 9.17 | 306 | about 140 |
-| lit, `vshslim`, 1 unit | 6.44 | 215 | - |
-| lit, `vshslim`, no unit | 5.30 | 177 | - |
-| unlit, measured again last | 5.15 | 172 | - |
+| Shader path | `lo` ms | `hi` ms | Table ns / vertex | Usable |
+|---|---|---|---|---|
+| unlit, 3 texture units | 0.00 | 5.17 | 172 | yes |
+| lit (1 light), 3 units | 5.17 | 9.17 | 133.5 | no (baseline = the unlit frame) |
+| unlit, `vshslim`, 1 unit | 2.42 | 2.42 | 0 | no |
+| unlit, `vshslim`, no unit | 1.52 | 1.52 | 0 | no |
+| lit, `vshslim`, 1 unit | 1.53 | 6.44 | 164 | no |
+| lit, `vshslim`, no unit | 5.30 | 5.30 | 0 | no |
+| unlit, measured again last | 5.15 | 5.15 | 0 | no |
+
+If each `hi` is the true time of its 30,000-vertex frame, the rows read 172, 306, 81, 51, 215, 177 and 172 ns a vertex,
+which follows the instruction count (about 2 ns an instruction) and shows no order effect. This is a hypothesis until the
+probe is repaired (stage 0).
 
 Reading:
 
-1. Vertex cost follows the instruction count (about 2 ns an instruction). There is no order effect. The earlier "lit is
-   cheaper than unlit" row was a baseline error of the probe table (it subtracted the previous row). Lit costs 306 ns.
-2. `gxsplitref` gives 9.4 ms of core 0 on the console (Az said 4.6).
+1. Vertex cost: only "unlit 172 ns" is a fact. In the game, `vshslim=1` lowers the GPU on the D path by 1.6 to 1.7 ms
+   (24.7 -> 23.0), so the instruction count matters there. On the SP path the same switch raises the GPU by 1.8 ms
+   (38.2 -> 40.0). This is not explained. It is one more sign that the SP path's GPU time is not set by the draws
+   themselves (reading 4).
+2. `gxsplitref` gives 9.0 ms of core 0 on the console (33.4 -> 24.4; Az said 4.6). `gxmacro` gives 10.7 (-> 22.7).
 3. Core 0 work is 21 to 24 ms, but core 0 then waits 7.6 to 8.6 ms for core 2. Core 2 sets the CPU frame time on the
    console. Console core 2 is about 1.7 times Az (est. from busy + fences against Az `dec` 17.6); core 0 is about 1.2 times.
-4. GPU: the SP path costs 34 to 38.5 ms against 23.4 for the D path with the same textures. This gap (11 to 13 ms) is
+4. GPU: the SP path costs 34.2 to 38.3 ms against 23.2 for the D path with the same textures. This gap (11 to 15 ms) is
    larger than every other GPU item. `gpucostN_1202`: D 32.6, K 36.5, N 39.8; at 304x240 D 21.1, N 29.1. The gap is the
    same at low resolution, so it is not fill. The cause is not known.
 5. Fill: (32.6 - 21.1) / 0.75 = 15.3 ms at 608x480 with FCRAM textures. The first 32 draws of the frame cost 7.4 to 8.4 ms
@@ -118,8 +127,12 @@ Reading:
 6. `lists_4` in `tex1202`: 535 us for each extra command list (`lists_2`: 31 us). The two rows disagree. Run again.
 7. `texetc1=1 vramtable=1` made the console unreachable (`tex2_1202`, step DE1VT). Not analysed.
 
-The ablation rows `ABL*` were still running when this document was written (only `ABL0` existed: work 33.6, GPU 38.4).
-Read `build/console-session/next_1203` before stage 3 starts and correct the bounds of 1.1.
+The per-item ablations did not run. The first one (`ablate=cb_shadow`) made the console stop answering, with no log, and
+the session stopped there (only `ABL0` exists: work 33.6, GPU 38.4). So every per-owner bound of 1.1 is an Azahar
+number. The stop itself is a finding: a frame without `shadowDisp` is not safe on hardware (in Azahar it runs). A possible
+reason is GX state that `shadowDisp`'s constant set-ups leave for later draws; this is not analysed. Stage 5 must keep
+that state (the three set-up deltas are paid by `pl_sync`), and `cb_*` ablations need an Azahar `gpu_cmd_diff.py` rule
+check before the next console session.
 
 ## 2. The proposed boundary
 
@@ -313,7 +326,7 @@ ablation bound is under 0.5 ms is not built.
 | # | Stage | Switch | Core 0 | Core 2 | GPU | Effort |
 |---|---|---|---|---|---|---|
 | 0 | Probes and counters | none | - | - | - | small |
-| 1 | Measured winners become plain code | `tex16`, `vramtable`, `texqtm`, `vshslim`, `gxsplitref`, `npaper`, `nmapcov=2`, `gxmacro` | -9.4 Con (ringref), -1.3 (nmapcov), done | -1.9, -1.8 | -9.9 and -1.6, done | small |
+| 1 | Measured winners become plain code | `tex16`, `vramtable`, `texqtm`, `gxsplitref`, `gxmacro`, `nmapcov=2`, `npaper` (`vshslim` stays a switch) | Con: -9.0 (ringref) or -10.7 (gxmacro), -1.4 (nmapcov), done | Az -1.9, -1.8 | -10.2 (D path), done | small |
 | 2 | GPU parity of the SP path with the D path | `gxonelist` | 0 | 0 | -8 to -13 est. | medium |
 | 3 | Framework + map parts | `plmap` | -2.6 | -4 est. | 0 | large |
 | 4 | Character material records | `plchar` | -2.8 | -3.5 est. | 0 | large |
@@ -331,22 +344,34 @@ ablation bound is under 0.5 ms is not built.
   per us); `probe=lists` again (31 us against 535 us); new probe rows in `port3ds/plat/gpuprobe_mode.c`:
   `costvtx_idx_reuse` (30,000 indices over 10,000 vertices in strip order: is there a post-transform cache),
   `costvtx_lin` / `_vram` / `_qtm` (vertex buffer place), `costvtx_min` (a 17-instruction shader, the stage 6 bound).
-  Fix the `costvtx` table: every row against the empty frame.
+  Repair the `costvtx` rows first (`port3ds/plat/gpuprobe_mode.c`): every row measures its own empty frame and its own
+  30,000-vertex frame, three times, least kept; a row with `lo` = `hi` is an error, not "no difference".
+- Console: `vshslim` on SP again with `gpuprof=32` (38.2 against 40.0 is not explained).
+- Console ablations: not before the `cb_shadow` stop is understood (run `ablate=cb_shadow` in Azahar with `gpudump` and
+  check the lists with `tools/port3ds/gpu_cmd_diff.py`; then one console step with the supervisor, alone).
 - Console: `gpuprof=32` on SPTQR against F16VQ (pass tables; stage 2).
 - Azahar, 1 run: counter `vchg` in the `nobj` line (draws whose pose arrays changed since the last frame; a hash of the
   arrays, Debug only) for gor_01 walk and battle. Decides stage 9.
-- Read the `ABL*` rows of `next_1203` and replace the bounds of 1.1.
 
 ### Stage 1: winners as plain code
 
 No new code. Follow `docs/PORT_3DS_SWITCHES.md` for each switch named in the table. Gate: `determ_ab` SP against the
 cleaned build 6 of 6; texture changes are class E. Console: one D and one SP row.
+Console rows behind it (core 0 work / GPU / fps): SPTQ 33.4 / 38.2 / 23.4; + `gxsplitref` 24.4 / 35.3 / 25.8;
++ `gxsplitref npaper` 23.8 / 35.2 / 26.0; + `gxmacro` 22.7 / 34.2 / 26.8 (best fps); + `gxmacro nmapcov=2` 21.3 / 34.5 /
+26.8. `gxmacro` and `gxsplitref` were not run together on the console: run that row before both become plain code.
+`vshslim` wins on D (-1.7 ms GPU) and loses on SP (+1.8 ms): it stays a switch until stage 2 explains the SP path.
+With these switches SP is GPU-bound at about 34 ms (26.8 fps).
 
 ### Stage 2: GPU parity (the largest GPU item)
 
-Fact: same scene, same textures: D path 23.4 to 25.4 ms, SP path 34 to 38.5 ms. Known parts: K +3.9, N over K +3.3 (not
-fill: 8.0 at 304x240), SP over N +1.5 to +3. Not the cause, by measurement: word count (`gxckheld`), draw count, class
-block counts, vertex format.
+Fact: same scene, same textures: D path 23.2 ms, SP path 34.2 to 38.3 ms: about 11 ms more at best. Known parts: extra
+list ends and the K constant about +3 to +3.9, the native draws (`nmap`, `nanim`, `nspr`) about +3.3 to +4 (not fill: the
+N to D gap is 8.0 at 304x240), `gxsplit` +1.5 to +3. Not the cause, by measurement: word count (`gxckheld`), draw count,
+class block counts, vertex format. Two facts to explain on the way: `gxsplitref` and `gxmacro` lower the SP GPU time by 3
+to 4 ms though they change no PICA word (they only make core 2 faster), and `vshslim` raises it. Hypothesis: the measured
+SP GPU time contains waiting for list segments that core 2 has not written yet. If so, a part of the gap falls by itself
+when core 2 gets faster (stages 3 to 5) and when the frame is one list that is submitted complete (item 1).
 
 Work, in this order, each a console A/B of two rows:
 1. One command list per frame. Files: `port3ds/plat/gpu.c` (`oh_close`, `oh_event`, `ck_submit`, the `gxsubmit` section).
@@ -405,8 +430,11 @@ Gates: A, B, D. `gxmacro` is deleted when this wins.
 
 ### Stage 6: `vshent` (vertex shader entry points)
 
-Bound: 52,743 vertices per frame. At 81 ns (after `vshslim`) they cost 4.2 ms; a 17-instruction path costs about 35 ns:
--2.4 ms if every map vertex takes it. `vshslim` gave -1.6 ms of a predicted -3 to -4, so expect about half the bound.
+Bound: 52,743 vertices per frame at 172 ns (the one usable probe row) cost 9 ms. `vshslim` gave -1.7 ms on the D path.
+If the hypothesis of 1.3 holds (81 ns after `vshslim`, about 2 ns an instruction), the vertices cost 4.2 ms and a
+17-instruction path costs about 35 ns: -2.4 ms if every map vertex takes it; expect about half. **Build only after the
+repaired probe (`costvtx_min` against `costvtx_slim_tex1`) shows a difference above 20 ns a vertex, and after `vshslim`
+no longer loses on SP.**
 Design: one shader binary (`port3ds/shaders/gx.v.pica`), several `.proc` entry points, selected by one register write
 (`GPUREG_VSH_ENTRYPOINT`) that is part of the item's `rows` words: `main` (general), `main_t0` (unlit, unit 0 from slot
 v2 through its two rows, no post rows), `main_t0c` (same, constant colour), `main_lit1_t0`. The item picks the entry at
@@ -461,7 +489,9 @@ Section 8. The owner decides.
 | `texetc1` + `vramtable` console failure | ETC1 not usable | not needed if stage 7 fits the textures |
 | Lazy shadow and `gxsplit` fences (`GXF_RELEASE`, bbox, peek) | a stale `gx` at a fence | every fence calls `pl_sync` first; `gxsplit=3` |
 | Stages 3 and 4 are large and touch `gx_split.c`, `gpu.c`, `gx_state.c` | merge conflicts between agents | stage 3 lands first and alone; 4 and 5 only add driver glue and records |
-| Az under-reads ring and core-2 cost (9.4 ms real against 4.6) | wrong order of work | console A/B after every stage; decide from console rows |
+| Az under-reads ring and core-2 cost (9.0 ms real against 4.6) | wrong order of work | console A/B after every stage; decide from console rows |
+| No console bound per owner exists (the `cb_shadow` ablation stopped the console) | stages 3 to 5 are ordered by Azahar bounds only | each stage's own console A/B is its proof; no `cb_*` run on hardware before the Azahar list check |
+| The vertex probe is wrong | stage 6 could give nothing | stage 6 is gated on the repaired probe |
 
 ## 8. Honest ceiling for gor_01
 
@@ -469,13 +499,13 @@ Section 8. The owner decides.
 |---|---|---|---|
 | Core 0 | Con 21 to 24 work + 7.6 to 8.6 fence (Az 20.0) | Az about 9.5 to 10.5: 20.0 - 1.3 (nmapcov) - 2.6 (map) - 2.8 (NPC) - 0.9 (Mario, party, mobj) - 1.8 (shadows) - 1.0 (fence). Con about 12 to 14 | 3 to 5 ms standing; walking adds about 2 |
 | Core 2 | Az 17.6; Con about 30 est. | Az about 7.5 to 9: 17.6 - 4 (map) - 3.5 (characters) - 2 (shadows) - 1 (vertices, CALL). Con about 12 to 15 | 2 to 5 ms; less if the render thread stays on core 2 |
-| GPU | SP 34 to 38.5; D path 23.2 | 23.2 (D path with tex16, VRAM, QTM, vshslim) - 2 (entry points) - 2 (all textures fast) = about 17 to 20, if stage 2 reaches parity | none: 0 to -3 ms |
+| GPU | SP 34.2 (best row); D path 23.2 (tex16, VRAM, QTM), about 21.5 with `vshslim` | 21.5 - 2 (entry points, not proven) - 2 (all textures fast, est.) = about 17 to 20, if stage 2 reaches parity | none: 0 to -3 ms |
 
 What the estimates rest on: core 0 uses measured bounds and a 1.2 ratio from two console rows. Core 2 uses S8 and S9
 profiles and a 1.7 ratio from one indirect reading. The GPU sum assumes parity (not shown yet) and two estimates.
 
 The GPU at 608x480 is made of fill about 9 to 10 ms (7 to 9 layers at 3.85 ns a pixel with fast textures), vertices
-about 4 ms after `vshslim` (about 2 after stage 6) and about 6 to 7 ms of other work that is not broken down. 16.7 ms is
+4 to 9 ms (not known better until the probe is repaired) and a rest of 4 to 9 ms that is not broken down. 16.7 ms is
 not reached at this EFB size with the measures in this plan.
 
 What else is needed:

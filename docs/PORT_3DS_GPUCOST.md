@@ -273,3 +273,65 @@ Command-list count and GPU idle: `gxsubmit` builds the whole queue before it run
 inside a frame; the idle the GPU can have is between two queues (the gap before the run) and between two entries (GSP round
 trip). Both are logged now: `gxthread   gpu idle per frame` (before the run, record late = starvation, render thread work,
 heap flush, GX entries) and the `gpuprof: GX entries` line (lists over / up to 128 words with ms each, transfers, idle).
+
+## 9. SP draw-less chunks and draw count (2026-12-03)
+
+Azahar, build of branch `spgpu` (port3ds `e3bb94e6` + the changes below), gor_01 and `battle`, `determ seed=1`. The console numbers of
+the task (SP: 29.2 ms in the 512x1024 chunk, 5.3-6.0 ms in `rt 0x0` chunks) are the reference; nothing here is a console measurement.
+
+### 9.1 The two draw-less chunks
+
+`gpuprof=32` on Azahar (gor_01): a native frame is 6 GX lists and 1 transfer; the lists are, in order: the clear, the map and object
+runs (4 lists), the present. The two `rt 0x0 ... 0 draws/frame, 120 chunks` chunks are the **clear list** (head block, then
+`draw_rect_quad`) and the **present list** (`present_to`'s textured quad). Both are immediate-mode quads (`C3D_ImmDrawBegin`): they
+write no `DRAWARRAYS` / `DRAWELEMENTS` trigger, and gpuprof counts draws by those triggers, so a chunk of such a list has 0 draws
+and no render target. They are not a flush, a mark or a display transfer (the display transfer is a separate queue entry, counted as
+"other"). The clear quad is a full-window colour+depth fill by the shader pipeline (about 480 x 640 pixels with colour and depth writes,
+and a list end with framebuffer flush after it), the present quad samples the whole EFB.
+
+Fix, `spgpu=1` (gpu.c `ns_clear_fill`): a clear that covers every column of the shown region and whole tile rows, with depth 0 or
+0xFFFFFF (exact through the quad's float path) and the packed D24 EFB, goes to the GPU as `GX_MemoryFill` (colour and depth engines,
+the rows the quad covered) between two lists. No quad, no list of its own. The clear's state words are not needed afterwards (the
+draws after a clear send their classes again). Any other clear (partial, other depth, no efbpack) stays a quad. Azahar gor_01 and
+battle: 228-238 clears per 300 frames, all memory fills, 0 quads. The present quad stays (it scales and converts; `gxonelist=1` takes its
+list end away). Expected: the clear list's GPU time (fill of about 0.4 M pixels with two writes, plus its list end) is replaced by the
+fill engine's time; the console decides the size of the gain (column `SGB` against `SGA`).
+
+### 9.2 Draw count
+
+Azahar, frame 540: SP `gxonehop` 704 draws per frame (18 merged); D `gxdirect` 704 draws per frame. On Azahar SP and D draw the **same number
+of draws**; the 736 against 512 of the console tables are two runs at different places of the scene (gpuprof counts at the
+queue), not a path difference that the code can remove. What the SP path sends as its own draws: nobj 204 native draws (2180
+vertices, about 11 each), nspr 26 sprites in 26 draws (runs of 1, every one ended by a state change), the rest the map (nmap
+chunks, 241 chunk uses). The nobj draws differ in uniforms per draw, so no merge is possible without changing what they draw; nspr
+runs end by state, not by chunking. No draw count change was made.
+
+### 9.3 Attribute-buffer block
+
+Outside nmap (`oh_draw`, the gximmfl draw): 1.4 layout blocks per frame on gor_01 (420 per 300 frames), so there is nothing to remove
+there. The 142 uses of the list diff (section 8) are the batch chunks' heads (`gxchunk`, 241 uses per frame). `spgpu=1` makes the chunk
+heads use the `gxckheld` rule (layout, scale rows and cull word only where they change) and, when only the stream changes and the
+layout stays, writes `GPUREG_ATTRIBBUFFER0_OFFSET` alone instead of citro3d's block (buffer base, formats, 12 buffer slots, fixed
+attributes: about 40 registers). Azahar gor_01 per frame: 48.7 layout uses; with spgpu 2.3 are one offset word and 46 are blocks (the
+others change the layout); battle 19.3 uses, 1 offset word and 18 blocks. So the redundant block of section 8 is mostly the
+`gxckheld` part (same stream and layout), which the console already showed as no GPU change, and the layout-only-changes part
+spgpu adds is small. `FACECULLING_CONFIG`: every state class's pix block writes it (culling off, `pica_enc.c`) and the draw writes the
+cull mode again; that is a property of the block encoder shared with nmap, not changed here.
+
+### 9.4 gpuprof classifier
+
+The pass table read depth 0 / blend 0 / tex 0 for the map chunk because `GpChunk`'s counters (`ntex`, `nblend`, `ndepth`, ...)
+were `u8` and stopped at 255; the class test is `count * 2 > draws`, which a chunk of 660 draws can never satisfy. The counters are `u16`.
+The registers it reads were right (the PICA register shadow of the words, not GX state); shadow at the dump of gor_01 frame 420: 574 of
+679 draws textured with depth test and depth write on.
+
+### 9.5 Gates (Azahar, `determ seed=1`, shots 185-190)
+
+| Scene | A | B | Result |
+|---|---|---|---|
+| gor_01 | `seed=1` | `spgpu=1 seed=1` | 6 of 6 identical |
+| battle | `seed=1` | `spgpu=1 seed=1` | 6 of 6 identical |
+
+Console: `console_session/spgpu.json` (`SGA` default, `SGB` `spgpu=1`, `SGC` `spgpu=1 gxonelist=1`, each with `vsync=0`, step T2 with
+`gpuprof=32`). Check in the log: the `spgpu=1, 300 frames` line (fills, quads, offset words, blocks) and the `gpuprof: pass rt 0x0` line
+(should show 1 chunk per frame, the present, instead of 2).

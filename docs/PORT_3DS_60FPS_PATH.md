@@ -1534,3 +1534,23 @@ gor_01, `vsync=0`, no other switches unless named. GPU = busy time from the `gxt
 - The 400x304 EFB saves only 2.3 ms GPU: fill is not the main cost on SP.
 - gpuprof (with its own overhead): SP 736 draws / 56 K vertices plus two draw-less chunks per frame at 5.3-6.0 ms;
   D 512 draws / 61 K vertices. Branch `spgpu` investigates the draw-less chunks and the extra draws.
+
+## spgpu, plmap, mapgpu on the console (2026-12-03, builds #1131 and #1134)
+
+gor_01 unless named, `vsync=0`. fps / core 0 work / GPU busy (ms).
+
+| Config | fps | core 0 | GPU |
+|---|---|---|---|
+| SP default | 25.9-26.0 | 20.8 | 35.1-35.5 |
+| `spgpu=1` (clears as memory fills: 300/300) | 26.1 | 20.0 | 34.9 |
+| `spgpu=1 gxonelist=1` | 26.9 | 22.3 | 33.7 |
+| `plmap=1` | 26.2 | 19.9 | 34.8 |
+| `plmap=1`, pik_00 (default 26.0 / 25.1 / 34.8) | 26.0 | 24.2 | 34.4 |
+| `mapgpu=1` (arena in QTM) | 25.9 | 20.5 | 35.1 |
+| `mapgpu=1 gxonelist=1` | 26.8 | 23.8 | 33.8 |
+| `mapgpu=1 mapgputier=1` (arena linear) | 26.2 | 20.9 | 34.8 |
+| `mapgpu=1`, pik_00 (default 26.0 / 25.0 / 35.0) | 26.1 | 25.3 | 34.0 |
+
+Reading: command words (-24 %), attribute-block writes (-75 %), clears, and QTM vs linear placement of the map arena move the
+SP GPU time by under 1 ms. `gxonelist=1` gives a steady -1.3 ms. The SP-vs-D gap (35 vs 22.7 ms) is in the per-draw or
+per-vertex GPU work; branch `spvsd` compares the per-draw state.

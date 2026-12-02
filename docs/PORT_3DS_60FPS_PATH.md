@@ -1655,3 +1655,11 @@ Gates (Azahar, 5 runs in all, `seed=1`):
 
 The `gxbprof` owner lines are new: `gxbprof frame N owner NAME: us, events: stages above 20 us`, and `gxbprof imm caller PTR` lines (resolve the pointer with
 `tools/port3ds/elfsyms.py`). `determ_ab.py --only a|b` runs one side against the shots kept in `build/determ-ab`.
+
+## Console state after the gpuprobe runs (2026-12-03)
+
+The two `gpuprobe probe=cmdlist` runs (cmd_1203, cmd2_1203) left the GPU dead ("gfx restart failed"). After them every
+game start (builds #1147 5a49ef02 and 6bc689a9) stops at game frame 5: "gxsplit: the decode thread is stuck at 10650
+(waiting for 10654, written 10654)", gpu "rec 5 busy 1 done 3" — the GPU does not finish work. A restart of the app does
+not reset the GPU; the console needs a power cycle. The c2nonmap console A/B (c2n_1203) is therefore invalid and must run
+again. Probe runs with cases that can hang the GPU must be the LAST step of a console session.

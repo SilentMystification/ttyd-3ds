@@ -143,6 +143,7 @@ u32 gx_stat_draws, gx_stat_vertices, gx_stat_copies;
 u32 gx_stat_draws_done; /* draws of the frames already ended: gx_stat_draws_done + gx_stat_draws is monotonic */
 unsigned gx_stat_cpu_draws;
 int gx_bbox_active;
+int gx_c2cut; /* switch c2cut: bits C2_* (gx_internal.h) */
 int gx_opt_statever = 0, gx_opt_fogcache = 1, gx_opt_unlit = 1;
 static int s_vsh_emu; /* gxvshlit2/gxvshpost/gxvshpal = 2: vsh_emu_check (shader path) */
 
@@ -176,6 +177,14 @@ void gx_opts_init(void) {
     gx_opt_fifo = plat_switch_int("gxfifo", plat_path_sp());
     if (gx_opt_fifo < 0 || gx_opt_fifo > 2) {
         gx_opt_fifo = 0;
+    }
+    /* c2cut (TEMPORARY, docs/PORT_3DS_60FPS_PATH.md "Core 2 non-map cut"): 1 = every cut; else the bits (C2_*) */
+    gx_c2cut = plat_switch_int("c2cut", 0);
+    gx_c2cut = gx_c2cut == 1 ? C2_ALL : gx_c2cut & (C2_ALL | C2_VERIFY);
+    plat_gpu_set_c2rows((gx_c2cut & C2_ROWS) != 0);
+    if (gx_c2cut != 0) {
+        PLOG_I("c2cut=%d: rows %d, conv %d, verify %d", gx_c2cut, (gx_c2cut & C2_ROWS) != 0, (gx_c2cut & C2_CONV) != 0,
+               (gx_c2cut & C2_VERIFY) != 0);
     }
     gx_set_mode_update(); /* the setters' word (gx_set_mode.fifo) reads gxfifo and gxstatededup */
     PLOG_I("gx: statever %d fogcache %d unlit %d dirty %d one %d immfl %d fifo %d", gx_opt_statever, gx_opt_fogcache,
@@ -3050,6 +3059,9 @@ void gx_dirty_log(u32 frames) {
     if (gx_opt_one) {
         one_log(frames);
     }
+    if (gx_c2cut & C2_VERIFY) {
+        gx_c2_log();
+    }
     if (gx_opt_immfl == 2) {
         plat_gpu_immfl_note(s_ifv.checks, s_ifv.route, s_ifv.idx + s_ifv.skipped); /* totals, the gximmfl line */
     }
@@ -3524,6 +3536,33 @@ int gx_draw_indexed_old_g(void) {
            s_bref_on || s_dump;
 }
 
+/* switch c2cut, rows bit (docs/PORT_3DS_60FPS_PATH.md, "Core 2 non-map cut"): the uniform block of a non-map draw goes to the
+ * back end by its changed parts, as gx_draw_batch_begin sends it for a map part (nmapfast): the parts the ids since the
+ * last block sent name are compared; the finite scan and the whole-block compare of plat_gpu_vsh_const are not run again.
+ * c2cut bit 16 (verify): the rows of the delta are compared with the rows of the whole block (plat_gpu_vsh_const_verify). */
+static void vsh_const_out(void) {
+    if (gx_nmapfast && gx_opt_vshpal == 0) {
+        u32 cur = s_vsh_const_id, from = plat_gpu_vsh_const_id(), ch = PLAT_VSH_R_ALL;
+        if (from != 0 && cur >= from && cur - from <= 64u) {
+            ch = 0;
+            for (u32 k = from + 1; k <= cur; k++) {
+                ch |= s_vsh_cmask[k & 63u];
+            }
+        }
+        plat_gpu_vsh_const_d(&s_vsh_const, cur, from, ch, gx_nmapfast == 2 || (gx_c2cut & C2_VERIFY) != 0);
+    } else {
+        plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    }
+}
+
+/* The light and uniform blocks of an immediate or indexed draw before plat_gpu_imm_begin (which finds them in force). */
+static inline void imm_rows_early(void) {
+    if (s_vsh_lit) {
+        plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
+    }
+    vsh_const_out();
+}
+
 int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     if (n == 0) {
         return GXI_NONE;
@@ -3586,8 +3625,13 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
         u32 slot = a < 8 ? attr_slot[a] : 0xFF;
         scales |= (slot < 3 ? PLAT_VSH_UNIT(slot, 0) : PLAT_VSH_UNIT(3, 0)) << (8 + 8 * u);
     }
+    int bpi = gx_bp_push(GBP_IBEG);
+    if (gx_c2cut & C2_ROWS) {
+        imm_rows_early();
+    }
     u16* ix = plat_gpu_imm_begin(&s_vsh_const, s_vsh_const_id, s_vsh_lit ? &s_vsh_light : NULL, s_vsh_light_id,
                                  layout, nidx);
+    gx_bp_pop(bpi);
     if (ix != NULL) {
         gx_vsh_imm_emit(prim, first, n, ix);
         if (gx_opt_immfl == 2 && s_ifv_idx == NULL) {
@@ -3606,7 +3650,9 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
                 }
             }
         }
+        bpi = gx_bp_push(GBP_IEND);
         plat_gpu_imm_end(base, layout, scales, vsh_cull(), nidx);
+        gx_bp_pop(bpi);
     }
     gx_bp_pop(bp);
     gx_vsh_count_shader(n, nidx);
@@ -3621,7 +3667,8 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
  * same gx_vsh_route call with `ident` (once for the whole mesh: the first call of a group decides its path for the
  * frame, so the GX path's later calls per primitive agree). *why gets the eligibility bits when the draw stays on
  * the GX path. GXI_SHADER: drawn; GXI_NONE: nothing to draw; GXI_OLD / GXI_CPU: the caller draws through GX. */
-int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident, u32* why_out) {
+int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, const u16* t16, u32 n, const u16* idx, u32 nidx, const void* ident,
+                       u32* why_out) {
     *why_out = 0;
     if (!gx_vsh_on || gx_vsh_noted || GXW.vtx_desc[GX_VA_PNMTXIDX] != GX_NONE || gx_bbox_active || s_bref_on ||
         s_dump) {
@@ -3664,7 +3711,18 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
     u8* dst = gx_vsh_imm_dst();
     const uint64_t pc_tc = PC_T();
     int bp = gx_bp_push(GBP_CONV);
-    gx_imm_convert_plan(plan, sl, n, dst, attr_slot);
+    if (sl == NULL) {
+        /* c2cut conv bit: the tuples are read as they are (u16), the plan has index steps only (gx_nobj.c checked it) */
+        if (!gx_imm_plan_idx16(plan)) {
+            plat_fatal("c2cut: a u16 conversion for a plan with direct steps");
+        }
+        gx_imm_convert_plan16(plan, t16, n, dst, attr_slot);
+        if (gx_c2cut & C2_VERIFY) {
+            gx_imm_conv16_check(plan, t16, n, dst);
+        }
+    } else {
+        gx_imm_convert_plan(plan, sl, n, dst, attr_slot);
+    }
     gx_bp_pop(bp);
     PC_ADD(PC_CONV, pc_tc);
     bp = gx_bp_push(GBP_EMIT);
@@ -3676,14 +3734,23 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
         u32 slot = a < 8 ? attr_slot[a] : 0xFF;
         scales |= (slot < 3 ? PLAT_VSH_UNIT(slot, 0) : PLAT_VSH_UNIT(3, 0)) << (8 + 8 * u);
     }
+    int bpi = gx_bp_push(GBP_IBEG);
+    if (gx_c2cut & C2_ROWS) {
+        imm_rows_early();
+    }
     u16* ix = plat_gpu_imm_begin(&s_vsh_const, s_vsh_const_id, s_vsh_lit ? &s_vsh_light : NULL, s_vsh_light_id,
                                  layout, nidx);
+    gx_bp_pop(bpi);
     if (ix != NULL) {
+        bpi = gx_bp_push(GBP_IIDX);
         const u16 f = (u16)first;
         for (u32 i = 0; i < nidx; i++) {
             ix[i] = (u16)(idx[i] + f);
         }
+        gx_bp_pop(bpi);
+        bpi = gx_bp_push(GBP_IEND);
         plat_gpu_imm_end(base, layout, scales, vsh_cull(), nidx);
+        gx_bp_pop(bpi);
     }
     gx_bp_pop(bp);
     gx_vsh_count_shader(n, nidx);
@@ -3846,7 +3913,11 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
     if (s_vsh_lit) {
         plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
     }
-    plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    if (gx_c2cut & C2_ROWS) {
+        vsh_const_out();
+    } else {
+        plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    }
     gx_bp_pop(bp);
     bp = gx_bp_push(GBP_EMIT);
     if (s->lidx != NULL) {

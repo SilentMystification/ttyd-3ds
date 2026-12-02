@@ -579,3 +579,10 @@ uniform rebuilds change the block (a new matrix or texture rows), so the rows wo
 Without it, a words cache would copy about 44 words a draw, as the chunk copy does today. No stage is large enough alone to cut under the 0.5 ms rule.
 Next real cuts, in order: `gxcall` after the probe (the 42 K chunk words and the class blocks leave the list), class records for the non-map draws
 (stage 4: `ens` 1.5 ms, emit 3.3 ms), stage 9 (`conv` 1.0 ms).
+
+## Stage 4 status (2026-12-03, branch `c2nonmap`)
+
+`plchar` is not built. The owner table of `gxbprof` (60FPS_PATH, "Core 2 non-map cut") puts the non-map draws at 9.4 ms of 16.3 ms of core 2:
+nanim 5.6 ms (204 draws), shadows 2.4 ms, immediate 1.4 ms. `ens` for them is 1.4 ms, which is what a character material record removes. Cheaper cuts were
+built first under `c2cut` (delta uniform rows for non-map draws, u16 nanim conversion): -1.05 ms in Azahar, same pixels. The material records still
+need the game-side key of 2.6 in `animdrv.c`.

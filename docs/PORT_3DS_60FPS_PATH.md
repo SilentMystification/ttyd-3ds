@@ -1614,3 +1614,44 @@ The ordered next cuts: `gxcall` after the console probe, class records for non-m
 `plmap=1` moves core 2 by under 0.5 ms (as the Azahar profile predicted). Core 2 (24-27 ms) limits both scenes. The
 `gpuprobe probe=cmdlist,thru` run crashed at its first case (CPU write to read-only VRAM; no free QTM in probe mode);
 branch `probefix`.
+
+## Core 2 non-map cut (2026-12-03)
+
+Branch `c2nonmap`. Switch `c2cut` (default 0; 1 = all bits; bit 1 rows, bit 2 conv, bit 16 verify). Manifest `console_session/c2nonmap.json`
+(`""`, `c2cut=1`, `c2cut=1 gxonelist=1 resmode=4`; gor_01 and pik_00, vsync=0, 2 windows; not run on the console).
+
+Measured first. `gxbprof=60` now also sums the stage time by owner (the state events before a draw count to that draw) and lists the immediate
+draws by caller. Azahar, gor_01, SP default (`plmap` off), `seed=1`, window ending 541, net us per frame:
+
+| Owner | us | events | Main stages (us) |
+|---|---|---|---|
+| nanim (nobj native draw) | 5638 | 204 | emit 2124, ens 989, conv 957, fn1 (decode self) 701, route 369, vsh 265, state 221 |
+| macro (gxmacro shadows) | 2368 | 17 | rows 739, emit 563, fn6 (replay self) 424, vsh 245, route 186, ens 151 |
+| imm (nspr and others) | 1429 | 45 | emit 592, ens 299, imm 173, route 122, vsh 106, conv 75 |
+| call (map parts, batches, lists) | 5880 | 521 | chunk 1325, rows 997, vsh 929, ncls 646, route 444, nctx 410 |
+| disp (frame end) | 1034 | 1 | |
+| idle | 4204 | | not an owner |
+
+The non-map owners are 9.4 ms of the 16.3 ms of decode. The biggest part is the emit of the nanim draws (10 us a draw: the uniform block, then the
+packet). Each of them sent the whole block (`plat_gpu_vsh_const`: a 112-word finite scan, a 140-word copy, every row compared), while a map part
+sends only the parts the ids name (`nmapfast`).
+
+`c2cut=1` changes: (1) rows: immediate, nanim and list draws send the block by its changed parts (`vsh_const_out`, the code of `gx_draw_batch_begin`);
+`plat_gpu_vsh_const` returns on an equal id before the scan. (2) conv: a nanim mesh whose plan has index steps only is converted from its u16 tuples
+(`gx_imm_convert_plan16`); the widen pass and the 4-byte slot array are gone. The words written to the frame list do not change.
+
+Result (same build, `gxbprof=60`, net us a frame): total 20557 -> 19509 (-1.05 ms, 5 %); nanim 5638 -> 4991, macro 2368 -> 1870, imm 1429 -> 1313.
+nanim after: ibeg (`plat_gpu_imm_begin`) 706, iend (`plat_gpu_imm_end`) 669, ens 992, conv 917, fn1 601, route 368. The rest of the non-map time is
+the state build (`ens` 1.4 ms in all), the packet (`iend`) and the vertex gather (`conv`); the next cut is class records for those draws (stage 4).
+Identity: see the table below.
+
+Gates (Azahar, 5 runs in all, `seed=1`):
+
+| Check | Result |
+|---|---|
+| `determ_ab` gor_01, A `seed=1`, B `c2cut=1 seed=1` | 6 of 6 identical |
+| `determ_ab` battle (gon_02), B `c2cut=17` then `c2cut=19` (verify, rows then rows + conv) | 6 of 6 identical both; verify: 10937 u16 conversions compared, 0 differ; no `nmapfast verify` line (delta rows equal whole-block rows) |
+| `gxthreadstats` dec / busy A against B | not measured plain: the budget of 6 runs went to identity. In the profiled pair the raw busy is higher in B (42.9 against 41.6 ms) because B has 3 more stage charges a draw; the net sum, which takes the charge off, is 19.5 against 20.6 ms. Run `gx_perf_ab.py --a "" --b "c2cut=1"` for the plain pair, and the console manifest decides. |
+
+The `gxbprof` owner lines are new: `gxbprof frame N owner NAME: us, events: stages above 20 us`, and `gxbprof imm caller PTR` lines (resolve the pointer with
+`tools/port3ds/elfsyms.py`). `determ_ab.py --only a|b` runs one side against the shots kept in `build/determ-ab`.

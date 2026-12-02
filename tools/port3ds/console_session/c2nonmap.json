@@ -1,0 +1,56 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. c2nonmap (docs/PORT_3DS_60FPS_PATH.md, 'Core 2 non-map cut (2026-12-03)'): SP (c2cut=0), SP c2cut=1 (the non-map draws' cuts on core 2: see the doc), and SP c2cut=1 gxonelist=1 resmode=4, in gor_01 and pik_00, vsync=0, two windows each. Deciders: core 2 (gxthread split busy), core 0 busy, the frame-end fence, GPU ms and the real fps in the gxthread lines. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "C0": "vsync=0",
+  "C1": "vsync=0 c2cut=1",
+  "C2": "vsync=0 c2cut=1 gxonelist=1 resmode=4"
+ },
+ "steps": [
+  {
+   "id": "C2N",
+   "phase": "N",
+   "title": "c2nonmap: SP, SP c2cut=1, SP c2cut=1 gxonelist=1 resmode=4 in gor_01 and pik_00, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "C0",
+    "C1",
+    "C2"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 70,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

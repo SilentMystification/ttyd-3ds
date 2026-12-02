@@ -806,6 +806,142 @@ void gx_imm_convert_plan(void* plan, const PPCWGPipe* sl, u32 n, u8* out, u8 att
     imm_run(plan, gx_wp, sl, n, out, attr_slot);
 }
 
+/* ---- c2cut conv bit: a baked mesh's u16 tuples converted as they are ----
+ * A retained mesh's slots are indices (gx_nobj.c widens each u16 to a pipe slot only for imm_run to read its u16 or u8
+ * view). A plan with index steps only (IS_COMP_IDX, IS_CLR_IDX, IS_SKIP) reads the tuples directly: same loads of the
+ * index, same array reads, same bytes written, with no widen pass and no 4-byte slot array. */
+int gx_imm_plan_idx16(void* plan) {
+    const ImmPlan* pl = plan;
+    for (u32 k = 0; k < pl->ns; k++) {
+        const u8 op = pl->st[k].op;
+        if (op != IS_SKIP && op != IS_COMP_IDX && op != IS_CLR_IDX) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void gx_imm_convert_plan16(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8]) {
+    ImmPlan* pl = plan;
+    const GxState* g = gx_wp;
+    const u32 stride = s_imm_stride_c;
+    ImmStep* st = pl->st;
+    const u32 ns = pl->ns, vs = pl->vs;
+    for (u32 k = 0; k < ns; k++) {
+        u8 a = pl->idx_attr[k];
+        if (a != 0xFF) {
+            st[k].base = g->array_base[a];
+            st[k].stride = g->array_stride[a];
+        }
+    }
+    memcpy(attr_slot, pl->attr_slot, 8);
+    {
+        const u32 nf = pl->nfill;
+        const u8* fw = pl->fill_w;
+        const u32* fv = pl->fill_v;
+        u8* o = out;
+        for (u32 v = 0; v < n; v++, o += stride) {
+            for (u32 i = 0; i < nf; i++) {
+                __builtin_memcpy(o + fw[i] * 4u, &fv[i], 4);
+            }
+        }
+    }
+    for (u32 k = 0; k < ns; k++) {
+        const ImmStep* p = &st[k];
+        const u16* s0 = t + p->so;
+        u8* q0 = out + p->dst;
+        const int flt = p->type != GX_U8 && p->type != GX_S8 && p->type != GX_U16 && p->type != GX_S16;
+        const u8* base = p->base;
+        const u32 as = p->stride;
+        /* the index: the slot's u16 view, or its low byte (the u8 view of a little endian slot) */
+        const u32 imask = p->idx16 ? 0xFFFFu : 0xFFu;
+        if (p->op == IS_SKIP) {
+            continue;
+        }
+        if (p->op == IS_COMP_IDX) {
+            const u32 cn = p->n;
+            if (flt && cn == 3) {
+                for (u32 v = 0; v < n; v++, s0 += vs, q0 += stride) {
+                    const u8* a = base + (u32)(*s0 & imask) * as;
+                    u32 c0, c1, c2;
+                    __builtin_memcpy(&c0, a, 4);
+                    __builtin_memcpy(&c1, a + 4, 4);
+                    __builtin_memcpy(&c2, a + 8, 4);
+                    __builtin_memcpy(q0, &c0, 4);
+                    __builtin_memcpy(q0 + 4, &c1, 4);
+                    __builtin_memcpy(q0 + 8, &c2, 4);
+                }
+            } else if (flt && cn == 2) {
+                for (u32 v = 0; v < n; v++, s0 += vs, q0 += stride) {
+                    const u8* a = base + (u32)(*s0 & imask) * as;
+                    u32 c0, c1;
+                    __builtin_memcpy(&c0, a, 4);
+                    __builtin_memcpy(&c1, a + 4, 4);
+                    __builtin_memcpy(q0, &c0, 4);
+                    __builtin_memcpy(q0 + 4, &c1, 4);
+                }
+            } else {
+                for (u32 v = 0; v < n; v++, s0 += vs, q0 += stride) {
+                    const u32 i_ = *s0 & imask;
+                    const u8* a = base + i_ * as;
+                    for (u32 i = 0; i < cn; i++) {
+                        f32 c = mem_comp(a, p->type, p->sc, i);
+                        __builtin_memcpy(q0 + i * 4, &c, 4);
+                    }
+                }
+            }
+        } else if (p->type == GX_RGBA8 || p->type == GX_RGBX8 || p->type == GX_RGB8) {
+            const u32 force = p->rgb || p->type != GX_RGBA8 ? 0xFFu << 24 : 0u;
+            for (u32 v = 0; v < n; v++, s0 += vs, q0 += stride) {
+                u32 c;
+                __builtin_memcpy(&c, base + (u32)(*s0 & imask) * as, 4);
+                c |= force;
+                __builtin_memcpy(q0, &c, 4);
+            }
+        } else {
+            for (u32 v = 0; v < n; v++, s0 += vs, q0 += stride) {
+                put_color(q0, mem_color(base + (u32)(*s0 & imask) * as, p->type), p->rgb);
+            }
+        }
+    }
+}
+
+/* c2cut verify: the widened path's bytes against the u16 path's (counted; the first mismatches logged) */
+static struct {
+    u32 checks, bad;
+} s_c16;
+void gx_imm_conv16_check(void* plan, const u16* t, u32 n, const u8* got) {
+    static PPCWGPipe* wide;
+    static u8* ref;
+    static u32 cap;
+    const u32 vs = ((ImmPlan*)plan)->vs, stride = s_imm_stride_c;
+    if (n > cap) {
+        free(wide);
+        free(ref);
+        wide = malloc((size_t)n * vs * sizeof(PPCWGPipe));
+        ref = malloc((size_t)n * stride);
+        cap = wide != NULL && ref != NULL ? n : 0;
+        if (cap == 0) {
+            return;
+        }
+    }
+    u8 slot_b[8];
+    for (u32 i = 0; i < n * vs; i++) {
+        wide[i].u32 = t[i];
+    }
+    gx_imm_convert_plan(plan, wide, n, ref, slot_b);
+    s_c16.checks++;
+    if (memcmp(ref, got, (size_t)n * stride) != 0 && s_c16.bad++ < 8) {
+        PLOG_E("c2cut verify: the u16 conversion differs from the widened one (%lu vertices, frame %lu)", (unsigned long)n,
+               (unsigned long)gx_perf_frame_no());
+    }
+}
+void gx_c2_log(void) {
+    if (s_c16.checks != 0 || s_c16.bad != 0) {
+        PLOG_I("c2cut verify: %lu conversions compared, %lu differ", (unsigned long)s_c16.checks, (unsigned long)s_c16.bad);
+    }
+}
+
 /* ---- gxsplit S5 (gx_split.c): the array spans of an indexed draw, copied on the game side ---- */
 
 static u64 s_spx_ver = ~0ull;

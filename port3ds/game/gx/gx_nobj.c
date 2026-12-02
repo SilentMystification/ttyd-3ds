@@ -1,5 +1,6 @@
 /* Retained objects (port3ds/nobj.h; docs/PORT_3DS_NATIVE_RENDER.md): the draw, the verify and the counters.
  * Game thread only (gximmfl implies gxthread=0). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,6 +24,7 @@ static struct {
     u32 draws, verts, src_verts, idx; /* native draws, their unique vertices, the vertices GX would send, indices */
     u32 none;                         /* nothing to draw (empty target, cull all) */
     u32 fb[NOBJ_F_COUNT];             /* fallbacks by reason (draws) */
+    u32 pw[NOBJ_P_MASKS];             /* paper fallbacks by the mask of failing tests */
     u32 v_checks, v_bad, v_skipped;   /* verify */
 } s_ns;
 
@@ -32,6 +34,10 @@ void nobj_note_fallback(int reason) {
     if ((unsigned)reason < NOBJ_F_COUNT) {
         s_ns.fb[reason]++;
     }
+}
+
+void nobj_note_paper(unsigned mask) {
+    s_ns.pw[mask & (NOBJ_P_MASKS - 1)]++;
 }
 
 /* gxsplit (S5): the words side of a mesh draw. Args: format, unique vertices, indices, ident, slots per vertex, span
@@ -248,6 +254,9 @@ void gx_nobj_log(u32 frames) {
     for (int i = 0; i < NOBJ_F_COUNT; i++) {
         any |= s_ns.fb[i];
     }
+    for (int i = 0; i < NOBJ_P_MASKS; i++) {
+        any |= s_ns.pw[i];
+    }
     if (any == 0 || frames == 0) {
         return;
     }
@@ -266,6 +275,26 @@ void gx_nobj_log(u32 frames) {
            (unsigned long)(s_ns.fb[NOBJ_F_OLD] / f), (unsigned long)(s_ns.fb[NOBJ_F_CPU] / f),
            (unsigned long)(s_ns.fb[NOBJ_F_VERIFY] / f), (unsigned long)s_ns.v_checks, (unsigned long)s_ns.v_bad,
            (unsigned long)s_ns.v_skipped);
+    /* paperwhy: paper fallbacks per frame by the tests that failed (t type flag, p pera, o overlay, d data not base),
+     * non-zero masks only; the three totals count a test whatever else failed */
+    {
+        char b[160];
+        int n = 0;
+        u32 tt = 0, tp = 0, to = 0, td = 0;
+        for (u32 k = 1; k < NOBJ_P_MASKS; k++) {
+            tt += (k & NOBJ_P_TYPE) ? s_ns.pw[k] : 0;
+            tp += (k & NOBJ_P_PERA) ? s_ns.pw[k] : 0;
+            to += (k & NOBJ_P_OVERLAY) ? s_ns.pw[k] : 0;
+            td += (k & NOBJ_P_DATA) ? s_ns.pw[k] : 0;
+            if (s_ns.pw[k] != 0 && n < 120) {
+                n += snprintf(b + n, sizeof(b) - (u32)n, " %s%s%s%s=%lu", (k & NOBJ_P_TYPE) ? "t" : "",
+                              (k & NOBJ_P_PERA) ? "p" : "", (k & NOBJ_P_OVERLAY) ? "o" : "",
+                              (k & NOBJ_P_DATA) ? "d" : "", (unsigned long)(s_ns.pw[k] / f));
+            }
+        }
+        PLOG_I("nobj paperwhy per frame: type %lu pera %lu overlay %lu data %lu; by mask:%s", (unsigned long)(tt / f),
+               (unsigned long)(tp / f), (unsigned long)(to / f), (unsigned long)(td / f), n ? b : " none");
+    }
     u32 vc = s_ns.v_checks, vb = s_ns.v_bad, vs = s_ns.v_skipped;
     memset(&s_ns, 0, sizeof(s_ns));
     s_ns.v_checks = vc, s_ns.v_bad = vb, s_ns.v_skipped = vs;

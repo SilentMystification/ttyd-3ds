@@ -1574,3 +1574,26 @@ gor_01, `vsync=0`:
 
 Now core 2 limits: frame 29.8 ms, core 2 (gxsplit decode) busy 24.8 ms, core 0 work 22.7 ms + 4.7 ms waiting, GPU waits
 3.8 ms for the record. Next: branch `core2cut` (spvsd plain code; stage 3 part 2, prebuilt blocks + `pl_emit`).
+
+## Core 2 decode cut (2026-12-03)
+
+Branch `core2cut`. Part A: `spvsd` is plain code (the SP texture blocks count as binds for the VRAM/QTM tier; the switch and `spvsd=2` are deleted;
+`console_session/spvsd.json` removed). Azahar gor_01, shots 185 to 190: SP (`plmap=1`) and D (`gxpath=d`), both `seed=1`: 6 of 6 identical.
+
+Part B: stage 3 part 2 (`pl_emit`) was measured and not built. Azahar, gor_01, `plmap=1 gxbprof=60`, net us per frame, total 17.9 ms
+(the console is about 1.4 times this: 24.8 ms `gxthread split` busy):
+
+| Stage | us / calls | Stage | us / calls |
+|---|---|---|---|
+| emit (non-chunk draw packets, class blocks, rows) | 3329 / 722 | conv (immediate and nanim vertices) | 1023 / 249 |
+| idle (decode loop) | 1657 | ncls + nctx + nafter (map item classes) | 1089 / 245 |
+| chunk (prebuilt chunk draw, 42.4 K words) | 1316 / 241 | route | 1097 / 730 |
+| rows (uniform rows) | 1718 / 472 | state (EV_STATE decode) | 1230 / 954 |
+| vsh (uniform block rebuild) | 1525 / 536 | fn1 (nobj native draw) | 651 / 204 |
+| ens (state build, dirty) | 1462 / 259 | disp (frame end: submit, frame begin) | 1034 / 1 |
+
+By owner (estimate from calls): 245 map parts about 4.7 to 5 ms; the other 480 draws about 7.5 ms (emit, ens, conv, nobj, rest of vsh and rows);
+frame end 1.0 ms; idle 1.7 ms. Nothing in the map-part chain is above 1.7 ms, and each stage is already keyed by ids. The warm-skip bound is 1.9 ms
+(CORESPLIT S9). The game waits at `GXDrawDone` for core 2, so each ms of core 2 work is a ms of frame time until the 4.7 ms wait is gone.
+The ordered next cuts: `gxcall` after the console probe, class records for non-map draws (stage 4), stage 9. Manifest: `console_session/core2cut.json`
+(SP, `plmap=1`, `plmap=1 gxonelist=1 resmode=4`; `plmap=1` has not run on the console yet).

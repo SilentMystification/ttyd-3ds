@@ -484,7 +484,7 @@ you ran.
 - `tools/port3ds/console_session/spvsd.json` (owner-gated, not run): SV0 SP, SV1 `spvsd=1`, SVD `gxpath=d`, SVD2 `gxpath=d spvsd=2`;
   gor_01, `vsync=0 vramstats=60`, 2 windows each (`session.py plan` shows 4 steps, 3 min). Decider: `gxthread ... gpu` ms and the
   `textier:` line.
-- Both switches follow the switch lifecycle: when the test is done, `spvsd=1` becomes plain code (bind counting in `oh_tex_prepare`)
+- (Done 2026-12-03, branch core2cut: both switches deleted, bind counting is plain code.) Both switches follow the switch lifecycle: when the test is done, `spvsd=1` becomes plain code (bind counting in `oh_tex_prepare`)
   and both are removed.
 
 ### 11.6 Identity (Azahar, `determ`, shots 185-190, gor_01)

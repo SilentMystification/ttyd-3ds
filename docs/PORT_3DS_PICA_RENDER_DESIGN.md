@@ -558,3 +558,24 @@ Not built: the prebuilt absolute PICA blocks with ids, `pl_emit` (core 2 still r
 Results (Az, same build, seed=1, windows 121..241 after the warp, ms per frame): gor_01 busy 17.2 -> 16.0, dec 16.9 -> 17.2; pik_00 busy 19.2 -> 17.7, dec 16.5 -> 17.7; ring 176 -> 156 KB and 254 -> 230 KB. About 5 us a part saved on core 0 (not the 18.8 -> 3 of the design); core 2 is 0.3 to 1.2 ms worse (the delta apply moved there, one bat_same_state compare more).
 Gates: `plmap=2 gxchunk=2` GX state checks 20515 / 18714 differ 0 (gor_01 / pik_00), gxchunk register compare differ 0; `determ_ab` 6 of 6 identical in gor_01 and pik_00.
 GPU note from the stage 2 diff (attribute-buffer rewrites per draw, redundant face-culling and uniform rows): not touched here; the chunk path is `plat_gpu_chunk_draw` (`gxckheld`).
+
+## Stage 3 part 2 (2026-12-03, branch `core2cut`): measurement, `pl_emit` not built
+
+Measured first (Azahar LTO, gor_01, `plmap=1 gxbprof=60 gxthreadstats=60 seed=1`, window ending 541, net us per frame / calls, total 17.9 ms):
+emit 3329/722, chunk 1316/241 (42.4 K words), rows 1718/472, vsh 1525/536, ens 1462/259, state 1230/954, idle 1657, disp 1034/1,
+conv 1023/249, ncls 638/245, fn1 (nobj native draw) 651/204, route 1097/730, nctx 420/245, fn6 368/17, imm 159, ens0 + vsh0 + bend 135, nafter 31.
+Events: 1017 a frame (state 713, imm 45), ring 202 KB.
+
+Reading. About 245 map parts a frame go through `dec_pl`. Their share is about 4.7 to 5 ms of the 17.9 (est. from calls: chunk 1.3, ncls + nctx + nafter 1.1,
+rows 0.8, vsh 0.8, route 0.4, state 0.8). The other 480 draws (nobj, nanim, immediate, shadows) cost about 7.5 ms (emit 3.3, ens 1.5, conv 1.0,
+fn1 0.65, the rest of vsh, rows, route). That second group is stage 4 and 5 work, not stage 3.
+
+Why `pl_emit` was not built. Every stage of the map-part chain is already keyed by ids: the class records hold the TEV, TEX and PIX block ids
+(`gx_cls_install`, `oh_state_one` sends a block only when its id differs from the held id), `ens0` and `vsh0` cost under 0.1 us, the uniform rows are
+compared as bit patterns (`vunif_u`) and the chunk is one prebuilt block. What is left is data movement that the held GPU state decides: 463 of 536
+uniform rebuilds change the block (a new matrix or texture rows), so the rows words must still be written. The prior bound (CORESPLIT S9 and S10:
+`ablate=nmapw` 1.9 ms, `nmapvr` 1.4 ms of core 2) is the most a warm skip can gain. A skip needs a key that includes the back end's held state
+(`s_om`, `s_vg`), or blocks that are absolute and sent by CALL. CALL is `gxcall`, which waits for the console probe `gpuprobe probe=cmdlist,thru`.
+Without it, a words cache would copy about 44 words a draw, as the chunk copy does today. No stage is large enough alone to cut under the 0.5 ms rule.
+Next real cuts, in order: `gxcall` after the probe (the 42 K chunk words and the class blocks leave the list), class records for the non-map draws
+(stage 4: `ens` 1.5 ms, emit 3.3 ms), stage 9 (`conv` 1.0 ms).

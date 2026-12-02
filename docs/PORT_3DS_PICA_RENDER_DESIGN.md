@@ -530,3 +530,10 @@ What else is needed:
 5. **Render thread on core 1** (`gpucore=1`) as the SP default, if the console pair shows core 2 gains?
 6. **ETC1.** Drop it from the plan unless stage 7 leaves bound textures in linear memory?
 7. **Console time for stage 0** (about 10 min of probes, one `gpuprof` pair): go?
+
+## Owner decisions (2026-12-03)
+
+1. EFB size: the 60 fps mode may render at 400x304; 608x480 stays as a 30 fps mode.
+2. Order: stage 0 probes, stage 1 winners to plain code, then stage 2 (GPU parity of SP with D) before stages 3-5.
+3. Stage 1 go: tex16, vramtable, texqtm, gxsplitref, gxmacro, nmapcov=2, npaper become plain code; their switches are deleted; SP becomes the default path. vshslim stays a switch.
+4. Approved: VRAM copy slots lend to textures (stage 7); 2D UI CPU-placed runs (stage 10); a console test of the render thread on core 1; ETC1 dropped for now.

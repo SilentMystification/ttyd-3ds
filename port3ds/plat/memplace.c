@@ -469,7 +469,8 @@ void plat_memplace_init(void) {
     s_packed = 1;
 
     /* texqtm: what is left of the QTM after the placements is the texture tier's pool (4 KB steps) */
-    if (s_qtm && s_texqtm) {
+    /* gpuprobe mode: the game does not start, so no texture tier uses the pool; the probe takes the free QTM */
+    if (s_qtm && s_texqtm && !plat_gpuprobe_requested()) {
         u32 at = (s_qtm_next + 0xFFFu) & ~0xFFFu;
         u32 left = at < QTM_BYTES ? (QTM_BYTES - at) & ~0xFFFu : 0;
         if (left >= 0x10000u) {

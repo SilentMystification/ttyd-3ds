@@ -2216,6 +2216,11 @@ int gx_dlcache_pl_begin(u32 tok, const void* const* lists, const u32* sizes, u32
     if (!b->live || !bat_is_lists(b, lists, sizes, n)) {
         return 0;
     }
+    /* what the item's delta does not write: the current matrices (the game's setters wrote them before the event).
+     * A scrolling texture changes cur_texmtx: another batch of the lists holds that state, found by the GX path. */
+    if (b->cur_pnmtx != (u8)gx.cur_pnmtx || !gx_mem_equal(b->cur_texmtx, gx.cur_texmtx, sizeof(b->cur_texmtx))) {
+        return 0;
+    }
     if (s_act != NULL) {
         bat_close();
     }
@@ -2270,18 +2275,32 @@ void gx_dlcache_pl_done(u32 tok) {
 
 /* bat_same_state on the words side's state (vtxv: its vertex-state version). */
 static int bat_same_state_w(Batch* b, u32 vtxv) {
+    static u32 s_logged;
+    int why = 0;
     if (b->vs_ok == vtxv) {
         return 1;
     }
     const GxState* w = &GXW;
-    if (!gx_mem_equal(b->vtx_desc, w->vtx_desc, sizeof(b->vtx_desc)) || b->cur_pnmtx != (u8)w->cur_pnmtx ||
-        !gx_mem_equal(b->cur_texmtx, w->cur_texmtx, sizeof(b->cur_texmtx))) {
+    if (!gx_mem_equal(b->vtx_desc, w->vtx_desc, sizeof(b->vtx_desc))) {
+        why = 1;
+    } else if (b->cur_pnmtx != (u8)w->cur_pnmtx) {
+        why = 2;
+    } else if (!gx_mem_equal(b->cur_texmtx, w->cur_texmtx, sizeof(b->cur_texmtx))) {
+        why = 3;
+    }
+    if (why != 0) {
+        if (s_logged++ < 8) {
+            PLOG_W("plmap: batch %lu vertex state differs (%lu: 1 desc, 2 pnmtx, 3 texmtx, 4 vat, 5 array)", (unsigned long)BIDX(b), (unsigned long)why);
+        }
         return 0;
     }
     const GxAttrFmt* v = b_vat(b);
     for (u32 f = 0; f < GX_MAX_VTXFMT; f++) {
         if (b->fmt_mask & (1u << f)) {
             if (!gx_mem_equal(v, w->vat[f], sizeof(w->vat[f]))) {
+                if (s_logged++ < 8) {
+                    PLOG_W("plmap: batch %lu vertex state differs (4 vat)", (unsigned long)BIDX(b));
+                }
                 return 0;
             }
             v += GX_VA_MAX_ATTR;
@@ -2289,6 +2308,9 @@ static int bat_same_state_w(Batch* b, u32 vtxv) {
     }
     for (u32 i = 0; i < b->narr; i++) {
         if (w->array_base[b->arr_attr[i]] != b->arr_base[i] || w->array_stride[b->arr_attr[i]] != b->arr_stride[i]) {
+            if (s_logged++ < 8) {
+                PLOG_W("plmap: batch %lu vertex state differs (5 array %lu)", (unsigned long)BIDX(b), (unsigned long)b->arr_attr[i]);
+            }
             return 0;
         }
     }

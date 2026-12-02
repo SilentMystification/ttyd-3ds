@@ -86,5 +86,10 @@ void pl_log(u32 frames) {
            "vertex state refused on the words side %lu",
            (unsigned long)frames, (unsigned long)s_pl.native, (unsigned long)items, (unsigned long)s_pl.why[PL_R_TOK],
            (unsigned long)s_pl.why[PL_R_BATCH], (unsigned long)vsbad);
+    if (pl_mode == 2) {
+        u32 c, d;
+        gx_ret_vstats(&c, &d);
+        PLOG_I("plmap verify: GX state checks %lu differ %lu", (unsigned long)c, (unsigned long)d);
+    }
     memset(&s_pl, 0, sizeof(s_pl));
 }

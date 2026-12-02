@@ -373,6 +373,11 @@ void gx_ret_apply_q(const GxRetState* s) {
     }
 }
 
+void gx_ret_vstats(u32* checks, u32* diff) {
+    *checks = s_st.vchecks;
+    *diff = s_st.vdiff;
+}
+
 int gx_ret_state_ctx(const GxRetState* s) { return s->ctx != 0; }
 
 /* ---- Mesh ---- */

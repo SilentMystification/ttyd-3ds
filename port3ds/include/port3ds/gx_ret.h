@@ -77,6 +77,7 @@ void gx_ret_draw_mesh(GxRetMesh* m);
  * of the class context. */
 void gx_ret_apply_q(const GxRetState* s);
 int gx_ret_state_ctx(const GxRetState* s);
+void gx_ret_vstats(uint32_t* checks, uint32_t* diff); /* the state compare's totals of the window (nmap=2, plmap=2) */
 void gx_ret_count(int reason); /* GX_RET_R_NONE: drawn native */
 
 /* Class ids without looking at the GX state (stage 1b). Per native item:

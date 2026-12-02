@@ -2373,6 +2373,7 @@ static inline void callPackedLists(MapFileMesh* mesh) {
  * Built on an object's first draw after makeDisplayList; freed by makeDisplayList, mapUnLoad and bmapUnLoad.
  */
 #include "port3ds/gx_ret.h"
+#include "port3ds/plist.h"
 static void mapSetMaterialL(MapObject* obj, void* material, LightEntry** lightsIn, s32 countIn, BOOL lightsOnly);
 static s32 mapSetLight(MapObject* obj, LightEntry** lights);
 
@@ -2382,6 +2383,7 @@ typedef struct {
     GxRetState* mat; // stage 2: mapSetMaterialL without the light objects, for key
     GxRetMesh mesh;
     GxRetCls cls; // stage 1b: class records by (context, konst colour 0)
+    PlItem pl;    // plmap: the part as a retained item (display-list parts: st, mesh, cls)
     u32 key[NM_KEYW];
     u8 reason; // GX_RET_R_*: GX_RET_R_NONE when baked
     u8 rebakes;
@@ -2555,6 +2557,7 @@ static __attribute__((noinline, cold)) void nmapBuildObj(NmSlot* s, NmObj* no, M
         p->st = gx_ret_bake_state(s->arena, dl ? nmapBakeDLFn : nmapBakeMeshFn, &b, 0);
         p->reason = p->st != NULL ? GX_RET_R_NONE : GX_RET_R_BAKE;
         p->lit = !dl;
+        pl_item_set(&p->pl, p->st, &p->mesh, &p->cls);
     }
 }
 
@@ -2622,6 +2625,25 @@ static u32 nmapKey(u32* key, MapObject* obj, MapMaterial* mat, LightEntry** ligh
     key[n++] = nmapC2U(mat->color);
     key[n++] = obj->flags;
     return n;
+}
+
+/** plmap: a display-list part as one ring event (port3ds/plist.h). 0: not drawn, the caller makes the GX path's steps.
+ * plmap=2: the GX path's state calls run after it on the state before, and the two states are compared (as nmap=2). */
+static int nmapPlDraw(MapObject* obj, NmPart* p, int i, MapFileMesh* mesh) {
+    int v = pl_on() == 2;
+    if (v) {
+        gx_ret_vbegin();
+    }
+    if (!pl_draw(&p->pl)) {
+        return 0;
+    }
+    if (v) {
+        NmBakeDL b = {obj, mesh, obj->displayList[i], obj->displayListSize[i]};
+        gx_ret_vmid();
+        nmapBakeDLFn(&b);
+        gx_ret_vend((u32)(obj - mapGetWork()->entries[obj->groupIndex].objects) << 4 | (u32)i);
+    }
+    return 1;
 }
 
 /**
@@ -2707,13 +2729,17 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
                     nmapReplayCallback(obj, p);
                 }
             }
-            gx_ret_apply(p->st);
-            MC_LAP(MC_N_APPLY);
-            gx_ret_classes(&p->cls, ctx);
-            MC_LAP(MC_N_CLASS);
-            gx_ret_draw_mesh(&p->mesh);
-            MC_LAP(MC_N_MESH);
-            gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
+            if (!p->lit && pl_on() > 0 && nmapPlDraw(obj, p, i, mesh)) {
+                MC_LAP(MC_N_MESH); // plmap: the event carried the apply, classes, batch and after step
+            } else {
+                gx_ret_apply(p->st);
+                MC_LAP(MC_N_APPLY);
+                gx_ret_classes(&p->cls, ctx);
+                MC_LAP(MC_N_CLASS);
+                gx_ret_draw_mesh(&p->mesh);
+                MC_LAP(MC_N_MESH);
+                gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
+            }
             gx_ret_count(GX_RET_R_NONE);
             MC_LAP(MC_N_AFTER);
         } else if (port_abl_nmapgx && ((r == GX_RET_R_FORMAT && (port_abl_nmapgx & 1)) || (r == GX_RET_R_DYN && (port_abl_nmapgx & 2)))) {

@@ -24,6 +24,7 @@
 #include "plat/gpu.h"
 #include "plat/plat.h"
 #include "port3ds/gx_ret.h"
+#include "port3ds/plist.h"
 
 int gx_ret_mode = -1;
 int gx_ret_cov; /* switch nmapcov=1: meshes of 65..1024 lists are native parts too; 2: also TEV-callback parts (callback run each frame) and parts rebuilt when a script changes the object's flags */
@@ -351,6 +352,34 @@ void gx_ret_apply(const GxRetState* s) {
     }
 }
 
+void gx_ret_apply_q(const GxRetState* s) {
+    if (gx_prim_is_open()) {
+        gx_end_open_primitive(__builtin_return_address(0));
+    }
+    if (gxrd_apply((u32*)&gx, s->d, s->nw)) {
+        gx.version++;
+        if (s->fx & FX_VTX) {
+            gx_vtx_version++;
+        }
+        if (s->fx & FX_XF) {
+            gx_xf_version++;
+        }
+        if (s->fx & FX_VDESC) {
+            gx_vdesc_ver++;
+        }
+        s_st.applied++;
+    } else {
+        s_st.unchanged++;
+    }
+}
+
+void gx_ret_vstats(u32* checks, u32* diff) {
+    *checks = s_st.vchecks;
+    *diff = s_st.vdiff;
+}
+
+int gx_ret_state_ctx(const GxRetState* s) { return s->ctx != 0; }
+
 /* ---- Mesh ---- */
 
 int gx_ret_bake_mesh(GxRetArena* a, GxRetMesh* m, const void* const* lists, const u32* sizes, u32 n) {
@@ -621,6 +650,7 @@ void gx_ret_log(u32 frames) {
         plat_gpu_vsh_const_verify(&vc, &vb);
         PLOG_I("nmapfast verify (totals): uniform row checks %lu differ %lu", (unsigned long)vc, (unsigned long)vb);
     }
+    pl_log(frames);
     memset(&s_st, 0, sizeof(s_st));
     memset(&s_cs, 0, sizeof(s_cs));
     s_cs.resets = s_ctx->replaced; /* the replaced count at the window's start */

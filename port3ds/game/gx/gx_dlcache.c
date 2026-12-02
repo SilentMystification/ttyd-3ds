@@ -2203,6 +2203,139 @@ int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u3
     return 1;
 }
 
+/* ---- plmap (port3ds/plist.h): a mesh's batch drawn from an item's event ---- */
+
+/* Game side: what gx_dlcache_run_lists does up to the open, without the open's own checks of the vertex state and
+ * without its event: the words side makes them (gx_dlcache_pl_w) from the state the item's event gives it. 1: the
+ * batch is taken (its trust generation to *tg), the close counts are made by gx_dlcache_pl_done after the event. */
+int gx_dlcache_pl_begin(u32 tok, const void* const* lists, const u32* sizes, u32 n, u32* tg) {
+    if (tok == 0 || tok > BAT_SLOTS || !s_bat_on || gx_bbox_active) {
+        return 0;
+    }
+    Batch* b = B(tok);
+    if (!b->live || !bat_is_lists(b, lists, sizes, n)) {
+        return 0;
+    }
+    /* what the item's delta does not write: the current matrices (the game's setters wrote them before the event).
+     * A scrolling texture changes cur_texmtx: another batch of the lists holds that state, found by the GX path. */
+    if (b->cur_pnmtx != (u8)gx.cur_pnmtx || !gx_mem_equal(b->cur_texmtx, gx.cur_texmtx, sizeof(b->cur_texmtx))) {
+        return 0;
+    }
+    if (s_act != NULL) {
+        bat_close();
+    }
+    form_end();
+    gx_batch_pending = 0;
+    BatMember* m = b_members(b);
+    if (b->dlc_epoch != s_dlc_epoch) {
+        for (u32 i = 0; i < b->n; i++) {
+            const DlcEntry* e = &s_e[m[i].eidx];
+            if (e->gen != m[i].egen || e->state != E_BUILT || e->vsh == NULL) {
+                bat_kill(b);
+                s_bst.open_fail[OF_EPOCH]++;
+                return 0;
+            }
+        }
+        b->dlc_epoch = s_dlc_epoch;
+    }
+    const u32 t = plat_memstable_gen();
+    if (b->trust_gen != t) {
+        for (u32 i = 0; i < b->n; i++) {
+            if (s_e[m[i].eidx].trust_gen != t) {
+                s_bst.open_fail[OF_TRUST]++;
+                return 0;
+            }
+        }
+        b->trust_gen = t;
+    }
+    if (s_bat_prev != NULL && s_bat_prev != b) {
+        s_bat_prev->succ = (u16)BIDX(b);
+    }
+    s_bst.opens++;
+    *tg = t;
+    return 1;
+}
+
+/* The counts of bat_close_body, for a batch drawn whole by the item's event. */
+void gx_dlcache_pl_done(u32 tok) {
+    Batch* b = B(tok);
+    const BatMember* m = b_members(b);
+    const u32 p = b->n;
+    s_st.calls += p;
+    s_st.hits += p;
+    s_st.trusted += p;
+    s_st.hit_verts += m[p - 1].verts_end;
+    if (gx_perf_on > 0) {
+        gx_perf.dl_verts += m[p - 1].verts_end;
+    }
+    b->last_frame = gx_perf_frame_no();
+    s_bst.members += p;
+    s_bat_prev = b;
+}
+
+/* bat_same_state on the words side's state (vtxv: its vertex-state version). */
+static int bat_same_state_w(Batch* b, u32 vtxv) {
+    static u32 s_logged;
+    int why = 0;
+    if (b->vs_ok == vtxv) {
+        return 1;
+    }
+    const GxState* w = &GXW;
+    if (!gx_mem_equal(b->vtx_desc, w->vtx_desc, sizeof(b->vtx_desc))) {
+        why = 1;
+    } else if (b->cur_pnmtx != (u8)w->cur_pnmtx) {
+        why = 2;
+    } else if (!gx_mem_equal(b->cur_texmtx, w->cur_texmtx, sizeof(b->cur_texmtx))) {
+        why = 3;
+    }
+    if (why != 0) {
+        if (s_logged++ < 8) {
+            PLOG_W("plmap: batch %lu vertex state differs (%lu: 1 desc, 2 pnmtx, 3 texmtx, 4 vat, 5 array)", (unsigned long)BIDX(b), (unsigned long)why);
+        }
+        return 0;
+    }
+    const GxAttrFmt* v = b_vat(b);
+    for (u32 f = 0; f < GX_MAX_VTXFMT; f++) {
+        if (b->fmt_mask & (1u << f)) {
+            if (!gx_mem_equal(v, w->vat[f], sizeof(w->vat[f]))) {
+                if (s_logged++ < 8) {
+                    PLOG_W("plmap: batch %lu vertex state differs (4 vat)", (unsigned long)BIDX(b));
+                }
+                return 0;
+            }
+            v += GX_VA_MAX_ATTR;
+        }
+    }
+    for (u32 i = 0; i < b->narr; i++) {
+        if (w->array_base[b->arr_attr[i]] != b->arr_base[i] || w->array_stride[b->arr_attr[i]] != b->arr_stride[i]) {
+            if (s_logged++ < 8) {
+                PLOG_W("plmap: batch %lu vertex state differs (5 array %lu)", (unsigned long)BIDX(b), (unsigned long)b->arr_attr[i]);
+            }
+            return 0;
+        }
+    }
+    b->vs_ok = vtxv;
+    return 1;
+}
+
+/* Words side: the batch's open (the vertex-state check, then w_begin's checks, state, uniforms and route) and its
+ * close with every member called. A refused open draws the members one by one at the close, as the open event does.
+ * Returns 1 when the vertex state did not match the batch's (counted by the caller). */
+int gx_dlcache_pl_w(u32 tok, u32 tg, u32 vtxv) {
+    Batch* b = B(tok);
+    int bad = 0;
+    if (!bat_same_state_w(b, vtxv)) {
+        s_wb_fail = 1;
+        s_wb_fails++;
+        bad = 1;
+    } else {
+        const u32 a[2] = {(u32)b, tg};
+        w_begin(a);
+    }
+    bat_close_w(b, b->n);
+    return bad;
+}
+
 /* ---- Capture (gx_pipe.c draw_from_reader) ---- */
 
 GxVertex* gx_dlc_cap_reserve(u8 fmt, u32 n) {

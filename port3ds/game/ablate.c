@@ -17,7 +17,9 @@ int port_abl_nmapw; /* ablate=nmapw (1) / nmapwc (3): warm native-part batch ope
 int port_abl_shvol; /* ablate=shvol (1: no volume passes) / shvols (2: list calls only, no setters) */
 int port_abl_pose; /* ablate=poseeval: animPoseMain does nothing inside the camDraw window */
 int port_abl_nmapgx; /* ablate=nmapfmt / nmapdyn / nmapgx: nmap parts that fall back to GX for `format` (1) / `dyn` (2) are not drawn */
-unsigned port_abl_cbm; /* ablate=cb_*: bit set of ABLCB_* */
+unsigned port_abl_cbm;
+unsigned port_abl_npc;
+int port_abl_npc_pc; /* ablate=cb_*: bit set of ABLCB_* */
 static u64 s_gt;
 static u64 s_gt2;
 static int s_cball;
@@ -42,6 +44,16 @@ int port_abl_probe(void) {
             for (unsigned i = 0; i < sizeof(cbn) / sizeof(cbn[0]); i++) {
                 if (strcmp(tok, cbn[i].n) == 0) {
                     port_abl_cbm |= cbn[i].bit;
+                    hit = 1;
+                }
+            }
+        } else if (strncmp(tok, "npc_", 4) == 0) {
+            static const struct { const char* n; unsigned npc; int pc; } nn[] = {{"npc_pose", NPCA_POSE, 0}, {"npc_mtx", NPCA_MTX, 0},
+                {"npc_rmtx", 0, PCA_MTX}, {"npc_mat", 0, PCA_MAT}, {"npc_nat", 0, PCA_NAT}, {"npc_disp", 0, PCA_DISP}};
+            for (unsigned i = 0; i < sizeof(nn) / sizeof(nn[0]); i++) {
+                if (strcmp(tok, nn[i].n) == 0) {
+                    port_abl_npc |= nn[i].npc;
+                    port_abl_npc_pc |= nn[i].pc;
                     hit = 1;
                 }
             }

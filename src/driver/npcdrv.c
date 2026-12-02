@@ -420,6 +420,8 @@ static void npcDisp(CameraId camId, void* param) {
     if (port_abl_cbm & ABLCB_NPC) {
         return; // ablate=cb_*: callback left out (Debug mode, measurement)
     }
+    const int npc_pc_save = port_pc_abl;
+    port_pc_abl |= port_abl_npc_pc; // ablate=npc_*: pc_ bits only while npcDisp runs
 #endif
     NpcEntry* entry = param; // cast to proper type
     Mtx mtx;
@@ -427,7 +429,24 @@ static void npcDisp(CameraId camId, void* param) {
     f32 rotY;
 
     rotY = reviseAngle(-entry->direction);
+#ifdef TARGET_PORT
+    {
+        static Mtx s_npc_mtx_last;
+        if (port_abl_npc & NPCA_MTX) { // ablate=npc_mtx: reuse the last matrix (measurement)
+            if (s_npc_mtx_last[0][0] == 0.0f) {
+                MTXIdentity(s_npc_mtx_last);
+            }
+            memcpy(mtx, s_npc_mtx_last, sizeof(Mtx));
+        } else {
+            mtx_setup(entry, mtx, -1);
+            if (port_abl_on > 0) {
+                memcpy(s_npc_mtx_last, mtx, sizeof(Mtx));
+            }
+        }
+    }
+#else
     mtx_setup(entry, mtx, -1);
+#endif
 
 #if VERSION >= VERSION_US
     // US: the dimmed colour is applied for every render mode
@@ -457,6 +476,9 @@ static void npcDisp(CameraId camId, void* param) {
 #endif
 
             npcLuigiPoseFlip(entry);
+#ifdef TARGET_PORT
+            if (!(port_abl_npc & NPCA_POSE)) // ablate=npc_pose
+#endif
             animPoseMain(entry->poseId);
             animPoseDrawMtx(entry->poseId, mtx, 1, rotY, 2.0f);
             break;
@@ -467,6 +489,9 @@ static void npcDisp(CameraId camId, void* param) {
             animPoseDrawMtx(entry->poseId, mtx, 3, rotY, 2.0f);
             break;
     }
+#ifdef TARGET_PORT
+    port_pc_abl = npc_pc_save;
+#endif
 }
 
 /**

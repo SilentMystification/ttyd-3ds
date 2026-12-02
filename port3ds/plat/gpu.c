@@ -495,6 +495,18 @@ static int s_immfl; /* switch gximmfl (GX native step 4; the gximmfl section aft
  * record whose start saw 3D on (stereo_maybe); a mono record then has no mark, no full state sent again after it,
  * no citro3d flush and no list split at it. 2: marks as 0, and counts what 1 would change (see oh_stereo_log). */
 static int s_gxstereo;
+/* switch gxonelist (stage 2, docs/PORT_3DS_PICA_RENDER_DESIGN.md): 1 a native frame is one command list (the runs of words
+ * are copied behind the block words; no list end between them; a framebuffer flush before a clear and before the present
+ * after draws), 2 as 1 and the record is cut once in the middle (streaming: the first half goes to the GPU while the
+ * recording side writes the second). Needs gxsubmit=1 and gxcall=0. */
+static int s_onelist;
+static u32 s_ol_total, s_ol_pre; /* words of the last frame's lists; words of this frame's records already submitted */
+static int s_ol_cut;             /* this frame was cut */
+/* native submit: the GPU's idle time between queues (cumulative; render thread writes, plat_gpu_stats reads) */
+static struct {
+    u32 idle, late, flush, ents, runs;
+} s_nsi;
+static u32 s_ns_idle_last, s_ns_late_last, s_ns_flush_last; /* the last run's idle, late and flush times (gpuprof's line) */
 /* gxstereo=3 (tail start) and 4 (its verify): see the gxstereo section after oh_mark */
 static u32 s_oh_markw = 640; /* arena words kept free at a draw for a mark (3: its tail start) */
 static struct {
@@ -688,6 +700,7 @@ static void end_segment(void) {
     int have_v = s_last_vconst_valid;
     u32 keep_lid = s_last_vlight_id;
     if (s_onehop) {
+        s_ol_pre += s_rec[s_cur].now;
         oh_record_end(0);
     }
     rec_put(CMD_SEGMENT_END, 0);
@@ -1568,7 +1581,11 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     (void)efb_w;
     (void)efb_h;
     if (s_onehop) {
+        s_ol_cut = 1; /* no cut at the frame's last draw */
         oh_need_room(0, 0);
+        s_ol_total = s_ol_pre + s_rec[s_cur].now;
+        s_ol_pre = 0;
+        s_ol_cut = 0;
         oh_record_end(1);
     }
     rec_put(CMD_FRAME_END, 0);
@@ -1620,6 +1637,11 @@ void plat_gpu_stats(PlatGpuStats* out) {
     out->submit_idle_us = (u32)(s_sub_idle_t / (SYSCLOCK_ARM11 / 1000000u));
     out->submit_fence_us = (u32)(s_sub_fence_t / (SYSCLOCK_ARM11 / 1000000u));
     out->gpu_sum_us = (u32)s_gpu_sum_t;
+    out->gpu_idle_us = s_nsi.idle;
+    out->gpu_late_us = s_nsi.late;
+    out->gpu_flush_us = s_nsi.flush;
+    out->gpu_ents = s_nsi.ents;
+    out->gpu_runs = s_nsi.runs;
 }
 
 /* ---- Textures (any thread; citro3d's TexInit only allocates) ---- */
@@ -4142,6 +4164,9 @@ static void oh_need_room(u32 bytes, u32 words) {
     if (r->used + bytes + OH_ROOM_BYTES + 64 > RECORD_BYTES ||
         r->now + r->xcall + words + OH_DRAW_WORDS + OH_MARK_WORDS > s_oh_words ||
         (s_onehop == 2 && r->side_used + OH_ROOM_BYTES > OH_SIDE_BYTES)) {
+        flush_segment();
+    } else if (s_onelist == 2 && !s_ol_cut && s_ol_total != 0 && r->now >= s_ol_total >> 1) {
+        s_ol_cut = 1; /* gxonelist=2: the first half of the frame's words goes to the GPU now (at a draw's start) */
         flush_segment();
     }
 }
@@ -6735,9 +6760,11 @@ static struct { /* shadow of the PICA registers the profile reads */
     u32 texen, tdim, taddr, ttype, colop, blendf, dmask, nvert, prim, cdim, caddr;
 } s_gp_reg;
 static u32 s_gp_last_taddr = 0xFFFFFFFFu, s_gp_first_rt;
+static volatile u32 s_gp_ent_w[64]; /* native submit: the words of each queue entry that is a list (0: a transfer) */
 static volatile u32 s_gp_t_lo[64]; /* sampler: tick (low 32 bits) each queue entry was seen completed */
 
 #define GP_TOP 10
+#define GP_SMALL_WORDS 128u /* a list of at most this many words is a "small" entry (a flush, a mark, a clear) */
 #define GP_CLS 24
 typedef struct {
     GpChunk c;
@@ -6751,6 +6778,7 @@ typedef struct {
 } GpCls;
 static struct { /* the sampler thread's window (only that thread touches it) */
     u32 frames, lost, frame_us, chunk_us, other_us;
+    u32 ents, small_n, small_us, big_n, big_us, xfer_n, xfer_us, idle_us, late_us, flush_us; /* native submit */
     u32 ncls;
     GpTop top[GP_TOP];
     u32 ntop;
@@ -6891,6 +6919,16 @@ static void gp_log_window(void) {
            (unsigned long)(s_gpw.frame_us / f / 10 % 100), (unsigned long)(s_gpw.chunk_us / f / 1000),
            (unsigned long)(s_gpw.chunk_us / f / 10 % 100), (unsigned long)(s_gpw.other_us / f / 1000),
            (unsigned long)(s_gpw.other_us / f / 10 % 100), (unsigned long)s_gpw.lost);
+#define GP_MS(x) (unsigned long)((x) / f / 1000), (unsigned long)((x) / f / 10 % 100)
+    PLOG_I("gpuprof: GX entries per frame %lu.%02lu: lists over %u words %lu.%02lu (%lu.%02lu ms), lists up to %u words %lu.%02lu "
+           "(%lu.%02lu ms), transfers %lu.%02lu (%lu.%02lu ms) | GPU idle before the run %lu.%02lu ms (record late %lu.%02lu, "
+           "heap flush %lu.%02lu)",
+           (unsigned long)(s_gpw.ents / f), (unsigned long)(s_gpw.ents * 100 / f % 100), (unsigned)GP_SMALL_WORDS,
+           (unsigned long)(s_gpw.big_n / f), (unsigned long)(s_gpw.big_n * 100 / f % 100), GP_MS(s_gpw.big_us),
+           (unsigned)GP_SMALL_WORDS, (unsigned long)(s_gpw.small_n / f), (unsigned long)(s_gpw.small_n * 100 / f % 100),
+           GP_MS(s_gpw.small_us), (unsigned long)(s_gpw.xfer_n / f), (unsigned long)(s_gpw.xfer_n * 100 / f % 100),
+           GP_MS(s_gpw.xfer_us), GP_MS(s_gpw.idle_us), GP_MS(s_gpw.late_us), GP_MS(s_gpw.flush_us));
+#undef GP_MS
     for (u32 i = 0; i < s_gpw.ntop; i++) {
         const GpTop* t = &s_gpw.top[i];
         PLOG_I("gpuprof: top%lu %lu.%03lu ms: rec %lu frame %lu part %u chunk %u entry %u draws %lu-%lu (%lu, %lu verts) prim %s%s%s "
@@ -6924,6 +6962,8 @@ static void gp_log_window(void) {
                (unsigned long)k->chunks);
     }
     s_gpw.frames = s_gpw.lost = s_gpw.frame_us = s_gpw.chunk_us = s_gpw.other_us = s_gpw.ntop = s_gpw.ncls = 0;
+    s_gpw.ents = s_gpw.small_n = s_gpw.small_us = s_gpw.big_n = s_gpw.big_us = s_gpw.xfer_n = s_gpw.xfer_us = 0;
+    s_gpw.idle_us = s_gpw.late_us = s_gpw.flush_us = 0;
 }
 
 /* sampler thread: the queue of epoch `ep` finished; t0 = tick the first entry started, nent = entries */
@@ -6936,6 +6976,20 @@ static void gp_finalize(u32 ep, u32 t0, u32 nent) {
         prev = t;
         total += dur[e];
     }
+    for (u32 e = 0; e < nent && e < 64; e++) {
+        u32 lw = s_gp_ent_w[e];
+        s_gpw.ents++;
+        if (lw == 0) {
+            s_gpw.xfer_n++, s_gpw.xfer_us += dur[e];
+        } else if (lw <= GP_SMALL_WORDS) {
+            s_gpw.small_n++, s_gpw.small_us += dur[e];
+        } else {
+            s_gpw.big_n++, s_gpw.big_us += dur[e];
+        }
+    }
+    s_gpw.idle_us += s_ns_idle_last;
+    s_gpw.late_us += s_ns_late_last;
+    s_gpw.flush_us += s_ns_flush_last;
     u32 head = __atomic_load_n(&s_hl_head, __ATOMIC_ACQUIRE);
     u32 lo = head > HL_RING ? head - HL_RING : 0;
     u32 fus = total;
@@ -7575,6 +7629,8 @@ static volatile int s_ns_swap;
 static volatile u32 s_ns_runs, s_ns_dones; /* queue runs started, and finished (the callback ran) */
 static volatile u64 s_ns_t_run;
 static volatile u32 s_ns_gpu_us;
+static volatile u32 s_ns_gpu_frame; /* the queues' run times since the last presented record read them */
+static volatile u64 s_ns_t_fin;     /* the tick the last native queue finished */
 static volatile int s_dead; /* (defined with the render thread) */
 typedef struct {
     u32 key[4];
@@ -7601,13 +7657,17 @@ static struct {
 /* GSP thread: the native frame's queue ran to its end (not called when gpureset_core ends a hung queue). */
 static void ns_on_finish(gxCmdQueue_s* q) {
     (void)q;
+    u64 tf = svcGetSystemTick();
     if (s_ns_swap) {
         s_ns_swap = 0;
         if (!s_dead) {
             gfxScreenSwapBuffers(GFX_TOP, false); /* as citro3d's onQueueFinish (mono) */
         }
     }
-    s_ns_gpu_us = (u32)((svcGetSystemTick() - s_ns_t_run) / (SYSCLOCK_ARM11 / 1000000u));
+    u32 gu = (u32)((tf - s_ns_t_run) / (SYSCLOCK_ARM11 / 1000000u));
+    s_ns_gpu_us = gu;
+    __atomic_fetch_add(&s_ns_gpu_frame, gu, __ATOMIC_RELAXED); /* a streamed frame has two queue runs */
+    s_ns_t_fin = tf;
     __atomic_store_n(&s_ns_dones, s_ns_runs, __ATOMIC_RELEASE);
 }
 
@@ -7818,6 +7878,15 @@ static void ns_close(NsB* b) {
     b->seg0 = s_ns_pos;
     b->drew = 0;
 }
+/* gxonelist: the framebuffer flush, invalidate and early-depth clear of a list end, without the list end (FINALIZE) */
+static void ns_fbflush(NsB* b) {
+    u32 w[6], *p = w;
+    p = enc_write(p, 0x111, 1); /* GPUREG_FRAMEBUFFER_FLUSH */
+    p = enc_write(p, 0x110, 1); /* GPUREG_FRAMEBUFFER_INVALIDATE */
+    p = enc_write(p, 0x063, 1); /* GPUREG_EARLYDEPTH_CLEAR */
+    ns_put(b, w, (u32)(p - w));
+    b->drew = 0;
+}
 /* where citro3d's update would run: what is pending goes out (head, attributes, the uniform words) */
 static void ns_flushpt(NsB* b) {
     if (b->head) {
@@ -7862,7 +7931,11 @@ static int ns_build(Record* r, int idx) {
         switch (h->type) {
         case CMD_OH_WORDS: {
             const OhWords* c = (const OhWords*)body;
-            if (s_ns_nent + 2u > NS_LIST_CAP) {
+            if (s_onelist && c->nc == 0) {
+                /* gxonelist: the run's words go behind the block words, no list end between (the tail is not copied) */
+                ns_put(&b, c->w, c->n);
+                b.drew |= c->draws != 0;
+            } else if (s_ns_nent + 2u > NS_LIST_CAP) {
                 /* as render_record past 20 GX entries: the run is copied into the open list (a run with gxcall calls
                  * is not: its continuations point into the frame list) */
                 if (c->nc != 0) {
@@ -7895,6 +7968,9 @@ static int ns_build(Record* r, int idx) {
                 b.ab = 1;
             }
             ns_flushpt(&b);
+            if (s_onelist && b.drew) {
+                ns_fbflush(&b); /* what the list end before the clear wrote */
+            }
             const NsClr* c = ns_clear_block((const u32*)body);
             if (c == NULL) {
                 b.ok = 0;
@@ -7916,6 +7992,9 @@ static int ns_build(Record* r, int idx) {
     }
     if (r->present) {
         ns_flushpt(&b);
+        if (s_onelist && b.drew) {
+            ns_fbflush(&b); /* the present's quad reads the EFB: flushed first, as the list end before it did */
+        }
         ns_put(&b, s_nsb.pres, s_nsb.pres_n);
         b.drew = 1;
     }
@@ -7984,11 +8063,15 @@ static void ns_hl_begin(const Record* r) {
     s_hl_seq = r->seq;
     s_hl_scan = s_hl_draws = s_hl_first = s_hl_chunk = s_hl_exh = 0;
     memset(&s_gp_acc, 0, sizeof(s_gp_acc));
+    memset((void*)s_gp_ent_w, 0, sizeof(s_gp_ent_w));
     __atomic_store_n(&s_hl_epoch, s_hl_epoch + 1, __ATOMIC_RELEASE);
 }
 static void ns_hl_push(u32 entry, const u32* w, u32 n, int final) {
     if (!s_hl_n) {
         return;
+    }
+    if (entry < 64) {
+        s_gp_ent_w[entry] = n; /* words of the list: gpuprof's small / big split of the entries */
     }
     u32 used, first = s_hl_draws;
     s_hl_draws += hl_triggers(w, n, &used);
@@ -8001,6 +8084,7 @@ static void ns_hl_push(u32 entry, const u32* w, u32 n, int final) {
  * (no room, or a GPU reset came while waiting); citro3d's uniform copy is as before then. */
 static int ns_frame(Record* r, u64 tw) {
     int idx = r == &s_rec[1];
+    int prev_old = s_ns_prev_old;
     if (s_ns_prev_old) {
         /* citro3d's lists of the last record may reach into the block lists' half of its buffer */
         RPHASE(1);
@@ -8024,14 +8108,15 @@ static int ns_frame(Record* r, u64 tw) {
     }
     /* the cleans after the wait, as citro3d's path makes them (after C3D_FrameBegin's wait) */
     rec_clean(r);
+    u64 tcl = svcGetSystemTick();
     if (s_gpuclean) {
-        u64 t = svcGetSystemTick();
         svcStoreProcessDataCache(CUR_PROCESS_HANDLE, __ctru_linear_heap, __ctru_linear_heap_size);
-        s_clean_ticks += svcGetSystemTick() - t;
+        s_clean_ticks += svcGetSystemTick() - tcl;
         s_clean_n++;
     } else {
         GSPGPU_FlushDataCache((const void*)__ctru_linear_heap, __ctru_linear_heap_size); /* as C3D_FrameEnd(0) */
     }
+    u32 flush_ticks = (u32)(svcGetSystemTick() - tcl);
     gpu_done_publish(r->seq - 1);
     dt_reap();
     u64 tg = svcGetSystemTick();
@@ -8066,7 +8151,20 @@ static int ns_frame(Record* r, u64 tw) {
     }
     GX_BindQueue((gxCmdQueue_s*)(void*)__C3D_Context);
     if (s_nq.numEntries != 0) {
-        s_ns_t_run = svcGetSystemTick();
+        u64 tr = svcGetSystemTick();
+        u64 tfin = s_ns_t_fin;
+        s_ns_t_run = tr;
+        if (!prev_old && tfin != 0 && tr > tfin) { /* the GPU idle time between the last queue and this one */
+            const u32 us = SYSCLOCK_ARM11 / 1000000u;
+            s_nsi.idle += (u32)((tr - tfin) / us);
+            s_nsi.late += tw > tfin ? (u32)((tw - tfin) / us) : 0; /* the record came after the GPU had finished */
+            s_nsi.flush += flush_ticks / us;
+            s_ns_idle_last = (u32)((tr - tfin) / us);
+            s_ns_late_last = tw > tfin ? (u32)((tw - tfin) / us) : 0;
+            s_ns_flush_last = flush_ticks / us;
+        }
+        s_nsi.ents += s_nq.numEntries;
+        s_nsi.runs++;
         __atomic_store_n(&s_ns_runs, s_ns_runs + 1, __ATOMIC_RELEASE);
         gxCmdQueueRun(&s_nq);
     } else {
@@ -8203,6 +8301,7 @@ static int ns_old_begin(Record* r, int shape, int why) {
 /* Render thread, after citro3d's path for a record. */
 static void ns_old_end(const Record* r, int shape, int vfy) {
     s_ns_prev_old = 1;
+    __atomic_store_n(&s_ns_gpu_frame, 0, __ATOMIC_RELAXED);
     if (shape != NSR_OK && shape != NSR_LISTS) {
         s_ns_bok = 0; /* the record may have changed citro3d's state the blocks were captured from */
     }
@@ -8912,7 +9011,13 @@ ns_done:
         direct_log();
     }
     s_stats.render_us = (u32)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000u));
-    s_stats.gpu_us = ns_nat ? s_ns_gpu_us : (u32)(C3D_GetDrawingTime() * 1000.0f);
+    if (ns_nat) {
+        /* the queues that finished since the last presented record read them: a streamed frame ran two */
+        u32 g = r->present ? __atomic_exchange_n(&s_ns_gpu_frame, 0, __ATOMIC_RELAXED) : s_stats.gpu_us;
+        s_stats.gpu_us = r->present && g == 0 ? s_ns_gpu_us : g;
+    } else {
+        s_stats.gpu_us = (u32)(C3D_GetDrawingTime() * 1000.0f);
+    }
     if (r->present) {
         s_gpu_sum_t += s_stats.gpu_us;
         s_gpu_sum_n++;
@@ -9998,6 +10103,19 @@ void plat_gpu_init(void) {
                    s_ns, s_ns == 1 ? "submitted without citro3d" : "built beside citro3d's and compared (register model)",
                    (unsigned long)(s_ns_nbw * 4u >> 10), (unsigned long)NS_QMAX);
         }
+    }
+    s_onelist = plat_switch_int("gxonelist", 0);
+    if (s_onelist < 0 || s_onelist > 2) {
+        s_onelist = 0;
+    }
+    if (s_onelist && (s_ns != 1 || s_call)) {
+        PLOG_W("gxonelist=%d: off (it needs gxsubmit=1 and gxcall=0)", s_onelist);
+        s_onelist = 0;
+    }
+    if (s_onelist) {
+        PLOG_I("gxonelist=%d: a native frame is one command list (runs copied behind the block words, a framebuffer flush before a "
+               "clear and before the present, no list end between)%s",
+               s_onelist, s_onelist == 2 ? "; the record is cut once in the middle of the frame's words (streaming)" : "");
     }
     s_vr.direct = s_direct != 0;
     s_vg.direct = 1;

@@ -304,6 +304,7 @@ static u32 us_of(u64 ticks, u32 frames) {
 }
 
 static u32 s_prev_idle, s_prev_fence, s_prev_gpu; /* PlatGpuStats cumulative counters at the last stats line */
+static u32 s_prev_gidle, s_prev_glate, s_prev_gflush, s_prev_gents, s_prev_gruns;
 
 void gx_frame_copydisp(void) {
     plat_pmu_frame(); /* switch pmu=N: ARM11 counters per frame, next to these */
@@ -363,6 +364,22 @@ void gx_frame_copydisp(void) {
            (unsigned long)(s_gs.fences[4] / f), (unsigned long)(s_gs.fences[4] * 100 / f % 100),
            (unsigned long)us_of(s_gs.t_fence[4], f), (unsigned long)(s_gs.fences[5] / f),
            (unsigned long)(s_gs.fences[5] * 100 / f % 100), (unsigned long)us_of(s_gs.t_fence[5], f));
+    {
+        /* native submit: the GPU's idle time between the end of one queue and the start of the next, per game frame; late:
+         * the part before the record reached the render thread (the recording side was not done: starvation) */
+        u32 di = (gs.gpu_idle_us - s_prev_gidle) / f, dl = (gs.gpu_late_us - s_prev_glate) / f;
+        u32 df = (gs.gpu_flush_us - s_prev_gflush) / f, de = gs.gpu_ents - s_prev_gents, dr = gs.gpu_runs - s_prev_gruns;
+        s_prev_gidle = gs.gpu_idle_us;
+        s_prev_glate = gs.gpu_late_us;
+        s_prev_gflush = gs.gpu_flush_us;
+        s_prev_gents = gs.gpu_ents;
+        s_prev_gruns = gs.gpu_runs;
+        PLOG_I("gxthread   gpu idle per frame (native submit): before the run %lu us, of it record late %lu (starved), render "
+               "thread %lu (heap flush %lu) | busy (gpu) %lu us | GX entries %lu.%02lu, queue runs %lu.%02lu",
+               (unsigned long)di, (unsigned long)dl, (unsigned long)(di > dl ? di - dl : 0), (unsigned long)df,
+               (unsigned long)g_sum, (unsigned long)(de / f), (unsigned long)(de * 100 / f % 100), (unsigned long)(dr / f),
+               (unsigned long)(dr * 100 / f % 100));
+    }
     gx_tev_memo_log(f, (u32)(s_dda_skipped), (u32)(s_dda_calls));
     s_dda_skipped = s_dda_calls = 0;
     gx_bbox_stats_log(f);

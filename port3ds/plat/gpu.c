@@ -1266,7 +1266,13 @@ static void finite_log(const char* what) {
     }
 }
 
+static int s_c2rows; /* switch c2cut, rows bit (gx_draw.c): an equal block id returns before the scan */
+void plat_gpu_set_c2rows(int on) { s_c2rows = on; }
+
 void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id) {
+    if (s_c2rows && id != 0 && s_last_vconst_valid && id == s_last_vconst_id) {
+        return; /* the block in force: the scan below would pass it (a block that was bad never kept its id) */
+    }
     PlatGpuVshConst fixed;
     enum { REST = (offsetof(PlatGpuVshConst, flags) - offsetof(PlatGpuVshConst, tex)) / 4 };
     if (s_finite_on && (vsh_words_bad((const u32*)c->clip, 16, 0xBFu) || vsh_words_bad((const u32*)c->tex, REST, 0xFFu))) {

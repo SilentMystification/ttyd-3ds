@@ -358,6 +358,7 @@ void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id);
  * plat_gpu_vsh_const. verify: the rows are also made in full and compared (counted, plat_gpu_vsh_const_verify). */
 enum { PLAT_VSH_R_CLIP = 1u, PLAT_VSH_R_TEX = 2u, PLAT_VSH_R_TGSRC = 4u, PLAT_VSH_R_CLR = 8u, PLAT_VSH_R_POST = 16u,
        PLAT_VSH_R_ALL = 31u };
+void plat_gpu_set_c2rows(int on); /* the game's c2cut rows bit: plat_gpu_vsh_const returns on an equal block id before its scan */
 void plat_gpu_set_fast(int on); /* the game's nmapfast switch: shortcuts that leave the words written as they were */
 uint32_t plat_gpu_vsh_const_id(void); /* the id of the block last sent in this record, 0 none */
 void plat_gpu_vsh_const_d(const PlatGpuVshConst* c, uint32_t id, uint32_t from, uint32_t changed, int verify);

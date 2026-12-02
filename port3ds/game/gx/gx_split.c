@@ -135,12 +135,47 @@ static u32 s_bp_wd[GBP_N];          /* words written while on top */
 static u32 s_bp_frames;
 static u64 s_bp_cal;                /* ticks of one charge, x 1000 */
 static GxSplitFn s_bp_fn[GBP_NFN];  /* the call buckets' functions */
+static u32 w_macro(const u32* a);
+/* The owner table (gxbprof): the same stage ticks by the draw's owner. The state events before a draw wait in s_bp_pend
+ * and go to the owner of the next draw event (a map item's own state event is its draw). */
+enum { BPO_MAP, BPO_NANIM, BPO_MACRO, BPO_IMM, BPO_VERTS, BPO_CALL, BPO_COPY, BPO_DISP, BPO_N };
+static const char* const s_bpo_nm[BPO_N] = {"map(pl)", "nanim", "macro", "imm", "verts", "call(other)", "copytex", "disp"};
+static int s_bp_own = -1;           /* the owner of the event being decoded; -1: a state event before its draw */
+static u64 s_bpo_tk[BPO_N][GBP_CAL];
+static u32 s_bpo_lap[BPO_N][GBP_CAL];
+static u32 s_bpo_ev[BPO_N];
+static u64 s_bp_pend[GBP_CAL];
+static u32 s_bp_pend_lap[GBP_CAL];
+static struct {
+    const void* caller;
+    u64 tk;
+    u32 n, nv;
+} s_bp_imm[10];                     /* EV_IMM by the caller of GXBegin: ticks, events, vertices */
+static void bp_owner_set(int o) {
+    s_bp_own = o;
+    s_bpo_ev[o]++;
+    for (int b = 0; b < GBP_CAL; b++) {
+        s_bpo_tk[o][b] += s_bp_pend[b];
+        s_bpo_lap[o][b] += s_bp_pend_lap[b];
+        s_bp_pend[b] = 0;
+        s_bp_pend_lap[b] = 0;
+    }
+}
 static void bp_charge(void) {
     const u64 t = plat_ticks();
     const u32 w = plat_gpu_words_now();
     const u32 b = s_bp_stk[s_bp_sp - 1u];
     s_bp_tk[b] += t - s_bp_t;
     s_bp_laps[b]++;
+    if (b != GBP_IDLE) {
+        if (s_bp_own >= 0) {
+            s_bpo_tk[s_bp_own][b] += t - s_bp_t;
+            s_bpo_lap[s_bp_own][b]++;
+        } else {
+            s_bp_pend[b] += t - s_bp_t;
+            s_bp_pend_lap[b]++;
+        }
+    }
     if (w >= s_bp_w) {
         s_bp_wd[b] += w - s_bp_w; /* (a new record starts at 0: that charge counts none) */
     }
@@ -188,12 +223,18 @@ static void bp_calibrate(void) {
     memset(s_bp_laps, 0, sizeof(s_bp_laps));
     memset(s_bp_cnt, 0, sizeof(s_bp_cnt));
     memset(s_bp_wd, 0, sizeof(s_bp_wd));
+    memset(s_bpo_tk, 0, sizeof(s_bpo_tk));
+    memset(s_bpo_lap, 0, sizeof(s_bpo_lap));
+    memset(s_bpo_ev, 0, sizeof(s_bpo_ev));
+    memset(s_bp_pend, 0, sizeof(s_bp_pend));
+    memset(s_bp_pend_lap, 0, sizeof(s_bp_pend_lap));
+    s_bp_own = -1;
     gx_split_dec = save;
 }
 static void bp_log(void) {
     static const char* const nm[GBP_FN0] = {"idle", "state", "nctx", "nafter", "ncls", "imm", "verts", "copy", "disp",
                                             "ens", "vsh", "route", "rows", "emit", "chunkb", "replay", "conv", "cpu",
-                                            "chunk", "bend", "ens0", "vsh0"};
+                                            "chunk", "bend", "ens0", "vsh0", "ibeg", "iidx", "iend", "widen"};
     const u32 f = s_bp_frames;
     u64 tot = 0;
     for (int b = 0; b < GBP_CAL; b++) {
@@ -242,6 +283,46 @@ static void bp_log(void) {
         o += (u32)snprintf(line + o, sizeof(line) - o, " fn%d=%p", i, (void*)s_bp_fn[i]);
     }
     PLOG_I("gxbprof functions:%s", line);
+    /* by owner: net us per frame, events per frame, then the stages above 20 us */
+    for (int ow = 0; ow < BPO_N; ow++) {
+        if (s_bpo_ev[ow] == 0) {
+            continue;
+        }
+        u64 ot = 0;
+        o = 0;
+        line[0] = 0;
+        for (int b = 0; b < GBP_CAL; b++) {
+            const u64 cal = (u64)s_bpo_lap[ow][b] * s_bp_cal / 1000u;
+            const u64 net = s_bpo_tk[ow][b] > cal ? s_bpo_tk[ow][b] - cal : 0;
+            ot += net;
+            const u32 us = (u32)(net / (PLAT_TICKS_PER_SEC / 1000000u) / f);
+            if (us < 20u || o + 40u >= sizeof(line)) {
+                continue;
+            }
+            char nmb[16];
+            if (b < GBP_FN0) {
+                snprintf(nmb, sizeof(nmb), "%s", nm[b]);
+            } else {
+                snprintf(nmb, sizeof(nmb), "fn%d", b - GBP_FN0);
+            }
+            o += (u32)snprintf(line + o, sizeof(line) - o, " %s %lu", nmb, (unsigned long)us);
+        }
+        PLOG_I("gxbprof frame %lu owner %s: %lu us, %lu events:%s", (unsigned long)gx_perf_frame_no(), s_bpo_nm[ow],
+               (unsigned long)(ot / (PLAT_TICKS_PER_SEC / 1000000u) / f), (unsigned long)(s_bpo_ev[ow] / f), line);
+    }
+    for (int i = 0; i < 10 && s_bp_imm[i].caller != NULL; i++) {
+        PLOG_I("gxbprof imm caller %p: %lu us, %lu events, %lu vertices per frame", s_bp_imm[i].caller,
+               (unsigned long)(s_bp_imm[i].tk / (PLAT_TICKS_PER_SEC / 1000000u) / f), (unsigned long)(s_bp_imm[i].n / f),
+               (unsigned long)(s_bp_imm[i].nv / f));
+        s_bp_imm[i].caller = NULL;
+        s_bp_imm[i].tk = 0;
+        s_bp_imm[i].n = s_bp_imm[i].nv = 0;
+    }
+    memset(s_bpo_tk, 0, sizeof(s_bpo_tk));
+    memset(s_bpo_lap, 0, sizeof(s_bpo_lap));
+    memset(s_bpo_ev, 0, sizeof(s_bpo_ev));
+    memset(s_bp_pend, 0, sizeof(s_bp_pend));
+    memset(s_bp_pend_lap, 0, sizeof(s_bp_pend_lap));
     memset(s_bp_tk, 0, sizeof(s_bp_tk));
     memset(s_bp_laps, 0, sizeof(s_bp_laps));
     memset(s_bp_cnt, 0, sizeof(s_bp_cnt));
@@ -488,11 +569,18 @@ static void dec_one(const u32* e) {
         if (__builtin_expect(s_abl & 32, 0) && gx_perf_frame_no() >= 800u) {
             return; /* gxsplitabl=32 (with 16; Debug, timing only): the state events are not decoded either */
         }
+        if (__builtin_expect(gx_bp_on, 0) && (fl & F_PL)) {
+            bp_owner_set(BPO_MAP);
+        }
         const int p = gx_bp_push(GBP_STATE);
         dec_state(e, n, fl);
         gx_bp_pop(p);
         if (fl & F_PL) {
             dec_pl(e);
+            if (__builtin_expect(gx_bp_on, 0)) {
+                bp_charge();
+                s_bp_own = -1;
+            }
         }
         return;
     }
@@ -502,9 +590,32 @@ static void dec_one(const u32* e) {
                       : kind == EV_COPYTEX ? GBP_COPY
                       : kind == EV_COPYDISP ? GBP_DISP
                                             : bp_fn_bucket((GxSplitFn)e[1]);
+        if (gx_split_dec) {
+            const GxSplitFn fn = (GxSplitFn)e[1];
+            bp_owner_set(kind == EV_IMM      ? BPO_IMM
+                         : kind == EV_VERTS  ? BPO_VERTS
+                         : kind == EV_COPYTEX ? BPO_COPY
+                         : kind == EV_COPYDISP ? BPO_DISP
+                         : fn == gx_nobj_w_nanim_fn() ? BPO_NANIM
+                         : fn == w_macro ? BPO_MACRO
+                                         : BPO_CALL);
+        }
+        const u64 imm_t0 = plat_ticks();
         const int p = gx_bp_push(b);
         dec_one_body(e, kind);
         gx_bp_pop(p);
+        if (kind == EV_IMM && gx_split_dec) {
+            const void* cl = (const void*)e[3];
+            int i = 0;
+            while (i < 9 && s_bp_imm[i].caller != NULL && s_bp_imm[i].caller != cl) {
+                i++;
+            }
+            s_bp_imm[i].caller = cl;
+            s_bp_imm[i].tk += plat_ticks() - imm_t0;
+            s_bp_imm[i].n++;
+            s_bp_imm[i].nv += e[2];
+        }
+        s_bp_own = -1;
         if (kind == EV_COPYDISP && gx_split_dec && ++s_bp_frames >= s_bp_win) {
             bp_log();
             s_bp_t = plat_ticks(); /* the log's own time is charged to nothing */

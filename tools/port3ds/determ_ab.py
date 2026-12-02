@@ -94,6 +94,9 @@ def main():
     ap.add_argument("--count", type=int, default=6, help="number of shots")
     ap.add_argument("--stride", type=int, default=1, help="frames between shots (shots=N; --first should be a multiple)")
     ap.add_argument("--long", type=float, default=200, help="run_azahar.py limit per run in seconds")
+    ap.add_argument("--only", choices=["a", "b"], default=None,
+                    help="run only A (shots stay in build/determ-ab) or only B (against the A shots kept there): "
+                         "saves Azahar runs when A does not depend on the code under test")
     ap.add_argument("--png", action="store_true", help="also write PNG copies of A's shots (needs Pillow)")
     args = ap.parse_args()
     if args.first is None:
@@ -101,7 +104,14 @@ def main():
     print(f"A: '{args.a}'\nB: '{args.b}'\nshots {args.first}..{args.first + (args.count - 1) * args.stride} every {args.stride}")
     bad = 0
     for scene in args.scenes.split(","):
-        da, na = run(scene, args.a, args, "a", args.build)
+        if args.only == "b":
+            da = OUT / scene / "a"
+            na = len(list(da.glob("*.ppm")))
+        else:
+            da, na = run(scene, args.a, args, "a", args.build)
+        if args.only == "a":
+            print(f"{scene}: A only, {na} shots in {da}", flush=True)
+            continue
         db, nb = run(scene, args.b, args, "b", args.build_b or args.build)
         same = 0
         frames = sorted({p.name for p in da.glob("*.ppm")} | {p.name for p in db.glob("*.ppm")})

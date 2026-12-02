@@ -1516,3 +1516,21 @@ NPC split, base SP + `tex16 vramtable gxsplitref npaper` (core 0 23.6, GPU 35.1,
 Reading: the map is the largest item on the GPU (-23.7 ms of 38.1; D's whole GPU frame is 23.2 ms), so the SP-vs-D GPU
 gap is probably in the native map path. NPC drawing is ~11 ms of core 0 on hardware (Azahar said 5.2): material setters
 4.0, native draw 3.2.
+
+## Stage 1 and stage 2 on the console (2026-12-03, build #1123 e3bb94e6)
+
+gor_01, `vsync=0`, no other switches unless named. GPU = busy time from the `gxthread gpu idle per frame` line.
+
+| Config | fps | core 0 work | GPU busy | GPU idle before run (record late) |
+|---|---|---|---|---|
+| default (SP + stage 1 winners) | 26.0 | 21.1 | 35.1-35.3 | 2.9 ms (0.02) |
+| `resmode=4` (400x304) | 27.9 | 22.3 | 32.8 | 3.2 ms (0.01) |
+| `gxonelist=1` | 26.6 | 23.9 | 33.9 | 3.0 ms |
+| `gxonelist=2` | 25.3 | 17.5 | 34.1 | 5.0 ms (0.3) |
+| `gxonelist=1 gxckheld=1 gxstereo=1` | 27.1 | 23.0 | 33.3 | 3.1 ms |
+| `gxpath=d` | 23.3 | 42.1 | 22.7 | 0 |
+
+- The SP GPU is not starved: it is busy 35 ms. The starvation hypothesis of the design is false.
+- The 400x304 EFB saves only 2.3 ms GPU: fill is not the main cost on SP.
+- gpuprof (with its own overhead): SP 736 draws / 56 K vertices plus two draw-less chunks per frame at 5.3-6.0 ms;
+  D 512 draws / 61 K vertices. Branch `spgpu` investigates the draw-less chunks and the extra draws.

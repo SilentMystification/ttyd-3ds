@@ -88,7 +88,7 @@ static u32 w_nanim(const u32* a) {
     }
     const PPCWGPipe* sl = NULL;
     u32 vw;
-    if (!(gx_c2cut & C2_CONV) || !gx_imm_plan_idx16(gx_imm_plan((u8)a[0], &vw))) {
+    if (!((gx_c2cut & C2_CONV) || gx_c2par) || !gx_imm_plan_idx16(gx_imm_plan((u8)a[0], &vw))) {
         const int bpw = gx_bp_push(GBP_WIDEN);
         sl = widen(t, ns, exp_w());
         gx_bp_pop(bpw);

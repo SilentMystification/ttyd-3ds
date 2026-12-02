@@ -1135,3 +1135,7 @@ TARGET_PORT code; not built here). Not worth running: the switch does not help.
 
 **Removed (branch `cs_s12b`):** `gxmtxev` and `gx_macro_mtxcat` are deleted (no gain: A/B equal). The ablation tokens and the posecnt and gxsplitstat timers stay (Debug only).
 are many small memos (light for paper lights, texture key) of about 1 ms each, or the prebuilt-words cache of S9 for core 2.
+
+## Note 2026-12-03: core 2 split
+
+The decode thread (gxback) cannot be run twice over halves of the ring with identical words: see docs/PORT_3DS_60FPS_PATH.md, "Core 2 split (2026-12-03)". Built instead: switch `c2par` (the nanim vertex conversion on a worker on core 1), and a console A/B of `gpucore=1`, in `console_session/c2split.json`.

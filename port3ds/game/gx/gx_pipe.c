@@ -355,19 +355,7 @@ static void read_vertex(Reader* r, u8 fmt, GxVertex* v) { read_vertex_g(r, fmt, 
  * format, then run per vertex over the slots. Each step reads what read_vertex
  * reads and converts it with the same expressions, so the bytes equal those
  * gx_vsh_imm_write makes from read_vertex's GxVertex. */
-enum { IS_SKIP, IS_COMP, IS_COMP_IDX, IS_CLR, IS_CLR_IDX };
-typedef struct {
-    u8 op;
-    u8 type;  /* GXCompType, or the colour format */
-    u8 n;     /* components (IS_COMP*), slots skipped (IS_SKIP) */
-    u8 idx16; /* the index is u16 */
-    s16 dst;  /* byte offset in the vertex */
-    u8 rgb;   /* colour: alpha forced to 255 */
-    u8 so;    /* the step's first slot in a vertex */
-    f32 sc;
-    const u8* base;
-    u32 stride;
-} ImmStep;
+/* ImmStep, IS_*: gx_internal.h (the c2par conversion job carries steps) */
 
 static u32 s_imm_stride_c;
 static int32_t s_imm_off_c[6];
@@ -821,24 +809,11 @@ int gx_imm_plan_idx16(void* plan) {
     return 1;
 }
 
-void gx_imm_convert_plan16(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8]) {
-    ImmPlan* pl = plan;
-    const GxState* g = gx_wp;
-    const u32 stride = s_imm_stride_c;
-    ImmStep* st = pl->st;
-    const u32 ns = pl->ns, vs = pl->vs;
-    for (u32 k = 0; k < ns; k++) {
-        u8 a = pl->idx_attr[k];
-        if (a != 0xFF) {
-            st[k].base = g->array_base[a];
-            st[k].stride = g->array_stride[a];
-        }
-    }
-    memcpy(attr_slot, pl->attr_slot, 8);
+/* The conversion proper (c2cut conv bit): pure, reads only its arguments; the steps carry their array bases. Runs on the
+ * decode thread, or on the c2par worker for a job (the same code, so the same bytes). */
+static void conv16_run(const ImmStep* st, u32 ns, u32 vs, u32 nf, const u8* fw, const u32* fv, const u16* t, u32 n, u8* out,
+                       u32 stride) {
     {
-        const u32 nf = pl->nfill;
-        const u8* fw = pl->fill_w;
-        const u32* fv = pl->fill_v;
         u8* o = out;
         for (u32 v = 0; v < n; v++, o += stride) {
             for (u32 i = 0; i < nf; i++) {
@@ -905,6 +880,49 @@ void gx_imm_convert_plan16(void* plan, const u16* t, u32 n, u8* out, u8 attr_slo
         }
     }
 }
+
+static void conv16_bind(ImmPlan* pl) {
+    const GxState* g = gx_wp;
+    ImmStep* st = pl->st;
+    for (u32 k = 0; k < pl->ns; k++) {
+        u8 a = pl->idx_attr[k];
+        if (a != 0xFF) {
+            st[k].base = g->array_base[a];
+            st[k].stride = g->array_stride[a];
+        }
+    }
+}
+
+void gx_imm_convert_plan16(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8]) {
+    ImmPlan* pl = plan;
+    conv16_bind(pl);
+    memcpy(attr_slot, pl->attr_slot, 8);
+    conv16_run(pl->st, pl->ns, pl->vs, pl->nfill, pl->fill_w, pl->fill_v, t, n, out, s_imm_stride_c);
+}
+
+/* c2par: the same conversion as a job for the worker (the steps copied with their bases bound now). 0: the plan has too
+ * many steps for a job. */
+int gx_imm_conv16_job(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8], GxConvJob* j) {
+    ImmPlan* pl = plan;
+    if (pl->ns > C2P_MAXSTEPS) {
+        return 0;
+    }
+    conv16_bind(pl);
+    memcpy(attr_slot, pl->attr_slot, 8);
+    j->ns = pl->ns;
+    j->vs = pl->vs;
+    j->nf = pl->nfill;
+    j->stride = s_imm_stride_c;
+    memcpy(j->st, pl->st, pl->ns * sizeof(ImmStep));
+    memcpy(j->fw, pl->fill_w, pl->nfill);
+    memcpy(j->fv, pl->fill_v, pl->nfill * sizeof(u32));
+    j->t = t;
+    j->n = n;
+    j->out = out;
+    return 1;
+}
+
+void gx_conv16_job_run(const GxConvJob* j) { conv16_run(j->st, j->ns, j->vs, j->nf, j->fw, j->fv, j->t, j->n, j->out, j->stride); }
 
 /* c2cut verify: the widened path's bytes against the u16 path's (counted; the first mismatches logged) */
 static struct {

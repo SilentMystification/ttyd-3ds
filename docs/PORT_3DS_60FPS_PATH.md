@@ -1663,3 +1663,76 @@ game start (builds #1147 5a49ef02 and 6bc689a9) stops at game frame 5: "gxsplit:
 (waiting for 10654, written 10654)", gpu "rec 5 busy 1 done 3" — the GPU does not finish work. A restart of the app does
 not reset the GPU; the console needs a power cycle. The c2nonmap console A/B (c2n_1203) is therefore invalid and must run
 again. Probe runs with cases that can hang the GPU must be the LAST step of a console session.
+
+## Core 2 split (2026-12-03)
+
+Branch `c2split`. Question: can the 24-27 ms of the decode thread (gxback, core 2) be split over a second core? Manifest
+`console_session/c2split.json` (`""`, `gpucore=1`, `c2par=1`, `c2par=1 gpucore=1`; gor_01 and pik_00, vsync=0, 2 windows; not run on the console).
+
+### Thread and core inventory (SP default, New 3DS)
+
+| Thread | Core | Prio | Source | Busy per frame (console, gor_01 `c2_1203`) |
+|---|---|---|---|---|
+| game | 0 | default | `os_thread.c` | work 22.1-22.9 ms, then 2.8-5.0 ms in the `GXDrawDone` fence |
+| gxback (decode, `gxsplit=1`) | 2 | 0x2F | `gx_split.c` `gx_split_ring_init` | 25.0-26.0 ms (wake to sleep; includes the time the render thread preempts it) |
+| render / GPU submit | 2 (`gpucore`, N3DS default 2, old 3DS 1) | 0x2E (above gxback) | `plat/gpu.c` `plat_gpu_init` | 3.7-6.8 ms in the frame line, of which 3.2-4.5 ms wait in `C3D_FrameBegin` (asleep); CPU about 0.5-2.3 ms, plus 0.46-0.68 ms of heap flush |
+| jobs worker 0 | 2 | 0x30 (below gxback) | `plat/job.c`, log "jobs: worker 0 on core 2" | runs when gxback sleeps |
+| vblank | 1 | 0x20 | `plat/vblank.c` | short |
+| audio (MusyX mix) | 1 | `THREAD_PRIO` | `plat/audio.c` | Azahar sampling 24 % of a core (MULTICORE.md) |
+| disc I/O | 1 | 0x2C | `plat/disc.c` | waits |
+| sd worker, log writer | 1 | 0x3E, 0x3F | `plat/sdio.c`, `plat/log.c` | short; Debug only for the log |
+| jobs worker 1 | 1 | `jobw1=1` only | `plat/job.c` | off |
+
+Core 3: no thread. `plat/thread.h` documents cores 0, 1, 2; `probe/source/main.c` `probe_cores` tests 0 to 2 only; Star3D's notes say its core 3 thread
+falls back to core 2 and nothing shows it ran. Core 3 is not tested on hardware here and is not used. `c2parcore=3` would test it: a refusal turns `c2par` off with a log line.
+
+Core 1: `APT_SetAppCpuTimeLimit(80)` at boot (`plat/boot.c` `cpu_limit_set`, switch `cpulimit`, default 80, capped by the process maximum); the console log
+shows "cpu limit: core 1 set 80% result 00000000, now 80%". So core 1 gives the app at most 80 % of its time, shared with the system's services, and a thread on it
+can be late. It is restored for HOME and suspend (`boot.c` apt hook). Owner decision 2026-12-03: a console test of work on core 1 is approved.
+Earlier note (SWITCHES, `gpucore`): the Azahar `gpucore=1` numbers are suspect (GSP completions go to core 0), so the console decides.
+
+### What was built
+
+`gpucore=1` already existed (`plat/gpu.c`: the render thread's core). It moves the render thread's CPU time (about 0.5-2.3 ms a frame plus the heap flush) off core 2,
+where it runs above gxback (0x2E against 0x2F) and preempts it, so gxback's "busy" includes it. Only the console can show the effect (Azahar completes GSP work on core 0).
+
+**Second decode thread (option b): not built.** Splitting the ring at a draw boundary needs the words side to run twice at once. It cannot, today, with the same words:
+the words side writes one record (`s_rec[s_cur]`, `plat/gpu.c`) through one state-delta baseline (`s_last_state`), one vertex arena per record, one immediate stream chunk
+(`gx_vsh_imm_dst`, `s_imm_cur`), the uniform-block caches (`s_last_vconst`, `s_vsh_const_id`), the class and batch tables (ids interned in program order), the texture and
+TEV memos, `gx_split_w` and the dlcache. Those are about 10 files of globals. A second thread would need its own copy of all of them and a record of its own, and the second
+record starts with a whole state (`submit` clears `s_last_state`), so its words differ from the single-thread words by that state block: not identical. A record boundary at a
+copy event (offscreen pass) exists already, but the frame has only a few and they are not near the middle. Judged not safe to build as a switch.
+
+**Option c, `c2par=1` (built): the nanim vertex conversion on a worker.** `gx_draw_indexed_fl` converts a baked mesh's u16 tuples (`gx_imm_convert_plan16`, the c2cut conv
+code; `c2par` implies it). That is a pure function of the plan steps, the array bases and the tuples, and it writes into a stream chunk nobody reads before the record goes to
+the GPU. With `c2par` the decode thread binds the plan, copies the steps into a job (`GxConvJob`, about 350 bytes) and goes on; a worker on `c2parcore` (default 1, priority
+0x2D) writes the bytes with the same function (`gx_conv16_job_run`). The rules (`game/gx/gx_c2par.c` header): the destination is taken in program order; the ring read index the
+game sees is held at the oldest unfinished job's event, because the tuples and the array copies are in the ring (`gx_split_rd_changed`, `gx_c2par_floor`); a barrier
+(`plat_gpu_set_stream_barrier`, new, game-agnostic) runs before a record is handed over and before a full dirty list is flushed, so no cache line of a chunk is written after
+its flush; a full queue, a plan with more than 12 steps and meshes under `c2parmin` vertices (default 4) convert inline. Switches: `c2par` (1, or 2 verify), `c2parcore`,
+`c2parprio`, `c2parmin`, `c2parspin`. The `split frame` line gets `c2jobs c2bad c2chk c2busy c2wait c2full c2small`.
+
+**Identity.** `c2par=2` (Debug mode) converts every job inline into a scratch buffer as well, and the worker compares the two byte for byte (`c2bad`). The words of the
+frame list do not change by construction: the worker writes vertex bytes only, the draw words are made by the decode thread as before.
+
+### Azahar numbers (LTO, seed=1, `gx_perf_ab.py`, 6 runs in all)
+
+| Run | frame | core 0 busy | dec (core 2) | notes |
+|---|---|---|---|---|
+| gor_01 A (SP) | 33.3 | 17.3 | 17.5 | |
+| gor_01 `c2par=1`, first build (24 vertices and up) | 33.3 | 17.2 | 17.7 | 5 jobs, 194 meshes inline (most meshes are small) |
+| gor_01 `c2par=1` (4 vertices and up) | 33.4 | 17.4 | 17.7 | 219 jobs a frame, worker busy 1.1 ms, barrier wait 0.02 ms |
+
+So in Azahar the cut on gxback is zero: the hand-off (bind, copy of the steps, atomics, the held ring) costs about what the conversion (1.0 ms) saves. The worker does
+move 1.1 ms a frame to core 1. Azahar has no core timing, so this is the lower bound; the console runs `c2par=1` against the default to see whether the same holds there.
+
+Gates: `determ_ab` gor_01 shots 185 to 190, A `seed=1`, B `seed=1 c2par=2`: 6 of 6 identical. Battle (gon_02, `btlauto=perfect`) `c2par=2` run: 17380 conversions
+compared, no `c2par verify` line (0 differ), no crash. A pixel A/B for battle was not made (budget of 6 runs: perf 3, determ 2, battle verify 1).
+
+### Verdict and next step
+
+A second thread on the words side is the only thing that can take 8 or more ms off core 2, and it is a rework of the record and the caches, not a switch: each of the
+globals above becomes per-thread, the second record starts with a whole state, and the split point must come from the game side (a state event with the whole state, which
+`s_full` already makes). Next steps in order: (1) the console `c2split` run: `gpucore=1` decides how much of core 2's busy time was the render thread's; `c2par=1` decides
+whether core 1 is usable for latency-bound jobs under the 80 % limit; (2) if `gpucore=1` frees 1-2 ms and the 4.7 ms fence wait shrinks with it, make it the default; (3) the
+two-record design (a separate document, not a switch) only if (1) shows core 1 can carry a thread that the frame waits for.

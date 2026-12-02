@@ -228,6 +228,10 @@ uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y);
  * per eye without re-recording. `flags` says what an eye offset needs. */
 void* plat_gpu_stream_alloc(uint32_t bytes);            /* linear memory, 16-byte aligned; NULL when out */
 void plat_gpu_stream_commit(const void* p, uint32_t bytes); /* the CPU wrote it: flushed before the record goes to the GPU */
+/* A function the recording side runs before it flushes or hands over stream ranges (record submit, a full dirty list): it
+ * returns when every write to committed ranges is done (a caller that writes a range after its commit, on another thread).
+ * NULL: none. Called with the dirty-list lock held in one place, so it must not commit. */
+void plat_gpu_set_stream_barrier(void (*fn)(void));
 void plat_gpu_stream_free(void* p);                     /* freed once no frame in flight can read it */
 void plat_gpu_stream_free_now(void* p);                 /* freed at once: the caller proved no frame in flight reads it */
 void plat_gpu_unset_index_pool(const void* base);       /* the range plat_gpu_set_index_pool registered for base */

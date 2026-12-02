@@ -641,7 +641,13 @@ static u64 s_sub_idle_t, s_sub_fence_t;
 static volatile u64 s_gpu_sum_t; /* microseconds */
 static volatile u32 s_gpu_sum_n;
 
+static void (*volatile s_stream_barrier)(void);
+void plat_gpu_set_stream_barrier(void (*fn)(void)) { s_stream_barrier = fn; }
+
 static void submit(int present) {
+    if (s_stream_barrier != NULL) {
+        s_stream_barrier(); /* c2par: conversions the worker still writes into committed ranges */
+    }
     Record* r = &s_rec[s_cur];
     r->present = present;
     shot_attach(r);
@@ -1196,6 +1202,9 @@ void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
         }
     }
     if (s_ndirty == DIRTY_MAX) {
+        if (s_stream_barrier != NULL) {
+            s_stream_barrier();
+        }
         stream_flush_dirty();
     }
     s_dirty[s_ndirty].lo = lo;

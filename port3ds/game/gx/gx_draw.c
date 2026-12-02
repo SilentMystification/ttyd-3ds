@@ -3716,9 +3716,11 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, const u16* t16, u32 n, const
         if (!gx_imm_plan_idx16(plan)) {
             plat_fatal("c2cut: a u16 conversion for a plan with direct steps");
         }
-        gx_imm_convert_plan16(plan, t16, n, dst, attr_slot);
-        if (gx_c2cut & C2_VERIFY) {
-            gx_imm_conv16_check(plan, t16, n, dst);
+        if (!gx_c2par_conv16(plan, t16, n, dst, attr_slot)) { /* c2par: queued for the worker; else here */
+            gx_imm_convert_plan16(plan, t16, n, dst, attr_slot);
+            if (gx_c2cut & C2_VERIFY) {
+                gx_imm_conv16_check(plan, t16, n, dst);
+            }
         }
     } else {
         gx_imm_convert_plan(plan, sl, n, dst, attr_slot);

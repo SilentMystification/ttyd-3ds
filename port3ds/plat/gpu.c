@@ -5501,11 +5501,12 @@ static struct {
 } s_ma;
 static struct {
     u32 uses, draws, idx, lay_blocks, lay_words, fix, scale_words, cull_words; /* per use, what is sent */
-    u32 built, arena_chunks, full, nolay, patchfail, waits, merged, vcheck, vbad, vbad_logged, copied_v, copied_i;
+    u32 adj, uses_total, built, arena_chunks, full, nolay, patchfail, waits, merged, vcheck, vbad, vbad_logged, copied_v, copied_i;
     u32 cdraws, cidx, cverts, creg[3]; /* chunks in the store: draws, indices, vertices (index ranges), stream region (linear, VRAM, QTM) */
     u32 lay_hist[8], lay_hist_n[8], lay_hist_v[8], lay_hist_d[8];
     u32 lay_hist_cnt;
 } s_mst;
+static u32 s_ma_end; /* the record's word count after the last chunk use */
 static int s_ma_wanted; /* switch mapgpu was 1 (the arena may still be off: no memory) */
 
 /* 0: the store cannot start again yet (gxcall: the other half was called in the last 3 presented frames) */
@@ -6074,6 +6075,7 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
             s_ckhst.words += h->sc_n;
             s_ckhst.uses++;
             u32 x = (u32)(p - w); /* the head's words written */
+            s_mst.adj += x == 0 && r->now == s_ma_end;
             memcpy(p, src + pre, (nw - pre) * 4u);
             if (cut) {
                 p[d[nd - 1].cnt - pre] = lastcnt; /* the batch was called in part */
@@ -6098,6 +6100,8 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
             r->now += nw;
             s_ckst.callcopy += s_call != 0;
         }
+        s_ma_end = r->now; /* the words of this use end here: the next use that writes nothing before its packet is adjacent */
+        s_mst.uses_total++;
         s_mst.uses++;
         s_mst.draws += nd;
         s_mst.idx += (nd > 1 ? d[nd - 2].cum : 0) + last;
@@ -6697,15 +6701,17 @@ static void ck_log(u32 f) {
                (unsigned long)(s_mst.idx / f), (unsigned long)(s_mst.lay_blocks / f), (unsigned long)(s_mst.lay_words / f),
                (unsigned long)(s_mst.fix / f), (unsigned long)(s_mst.scale_words / f), (unsigned long)(s_mst.cull_words / f));
         PLOG_I("mapgpu store: %lu chunks, %lu draws (packets), %lu indices, %lu vertices (index ranges; in linear %lu, VRAM %lu, "
-               "QTM %lu); u16 indices; merged draws %lu; arena %s %lu of %lu KB (half %lu, chunks in it %lu), full %lu, "
-               "no layout yet %lu, waits %lu, patch fails %lu, copied vertices %lu indices %lu, verify %lu checks %lu bad",
+               "QTM %lu); u16 indices; merged draws %lu; arena %s %lu of %lu KB (half %lu, chunks built in it %lu), full %lu, "
+               "no layout yet %lu, waits %lu",
                (unsigned long)s_ck.hused, (unsigned long)s_mst.cdraws, (unsigned long)s_mst.cidx, (unsigned long)s_mst.cverts,
                (unsigned long)s_mst.creg[0], (unsigned long)s_mst.creg[1], (unsigned long)s_mst.creg[2],
                (unsigned long)s_mst.merged, s_ma.on ? s_ma.tier : "off", (unsigned long)(s_ma.used >> 10),
                (unsigned long)(s_ma.cap >> 10), (unsigned long)s_ma.half, (unsigned long)s_mst.arena_chunks,
-               (unsigned long)s_mst.full, (unsigned long)s_mst.nolay, (unsigned long)s_mst.waits,
+               (unsigned long)s_mst.full, (unsigned long)s_mst.nolay, (unsigned long)s_mst.waits);
+        PLOG_I("mapgpu copies: patch fails %lu, copied vertices %lu indices %lu, verify %lu checks %lu bad; chunk uses with no word "
+               "written since the last packet (merge candidates) %lu of %lu",
                (unsigned long)s_mst.patchfail, (unsigned long)s_mst.copied_v, (unsigned long)s_mst.copied_i,
-               (unsigned long)s_mst.vcheck, (unsigned long)s_mst.vbad);
+               (unsigned long)s_mst.vcheck, (unsigned long)s_mst.vbad, (unsigned long)s_mst.adj, (unsigned long)s_mst.uses_total);
         for (u32 i = 0; i < s_mst.lay_hist_cnt && i < 8; i++) {
             u32 l = s_mst.lay_hist[i];
             PLOG_I("mapgpu layout %08lx: stride %lu, position %s, slots %lu, normal %lu: %lu draws, %lu indices, %lu vertices in the store",
@@ -6801,9 +6807,9 @@ static int ck_init(void) {
         int tsw = plat_switch_int("mapgputier", 0); /* 0 auto (QTM, then linear), 1 linear, 2 QTM (then linear) */
         int emu = gpu_on_emulator();
         int ql = tsw != 1 && !emu;
-        int kbm = plat_switch_int("mapgpukb", ql ? 256 : 1024);
+        int kbm = plat_switch_int("mapgpukb", ql ? 256 : 1536);
         if (kbm < 64 || kbm > 4096) {
-            kbm = ql ? 256 : 1024;
+            kbm = ql ? 256 : 1536;
         }
         u32 half = (u32)kbm << 10;
         int ah = plat_place_register("map arena", 2u * half, 16, ql ? PLAT_PREFS(PLAT_TIER_QTM, PLAT_TIER_LINEAR) : PLAT_PREFS(PLAT_TIER_LINEAR),

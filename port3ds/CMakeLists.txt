@@ -284,6 +284,9 @@ target_include_directories(ttyd_port_game PRIVATE ${TTYD_INCLUDES} "${TTYD_REPO_
 # The GX vertex shader (port3ds/shaders/gx.v.pica), embedded as gx_shbin.
 ctr_add_shader_library(ttyd_gx_shader OUTPUT gx.shbin "${CMAKE_CURRENT_LIST_DIR}/shaders/gx.v.pica")
 dkp_add_embedded_binary_library(ttyd_gx_shader_bin ttyd_gx_shader)
+# The cost probe's minimal vertex shader (port3ds/shaders/probe_min.v.pica), embedded as probe_min_shbin.
+ctr_add_shader_library(ttyd_probe_min_shader OUTPUT probe_min.shbin "${CMAKE_CURRENT_LIST_DIR}/shaders/probe_min.v.pica")
+dkp_add_embedded_binary_library(ttyd_probe_min_bin ttyd_probe_min_shader)
 # The SJIS ROM font's cell layout (tools/port3ds/gen_sjis_map.py, standard library only): which character goes in
 # which cell. The glyphs themselves are drawn at run time from the console's system font (port3ds/plat/sysfont.c);
 # the port ships no font.
@@ -305,6 +308,13 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gx_vsh_check.stamp"
     VERBATIM)
 add_custom_target(ttyd_gx_shader_check DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gx_vsh_check.stamp")
 add_dependencies(ttyd_gx_shader ttyd_gx_shader_check)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/probe_min_vsh_check.stamp"
+    COMMAND "${Python3_EXECUTABLE}" -I "${TTYD_REPO_DIR}/tools/port3ds/check_vsh.py"
+            "${CMAKE_CURRENT_LIST_DIR}/shaders/probe_min.v.pica" --stamp "${CMAKE_CURRENT_BINARY_DIR}/probe_min_vsh_check.stamp"
+    DEPENDS "${CMAKE_CURRENT_LIST_DIR}/shaders/probe_min.v.pica" "${TTYD_REPO_DIR}/tools/port3ds/check_vsh.py"
+    VERBATIM)
+add_custom_target(ttyd_probe_min_shader_check DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/probe_min_vsh_check.stamp")
+add_dependencies(ttyd_probe_min_shader ttyd_probe_min_shader_check)
 
 # ctr-devkit (libs/ctr-devkit): the crash handler (plat/crash.c) and the updater (plat/devupdate.c).
 add_subdirectory("${TTYD_REPO_DIR}/libs/ctr-devkit" ctr-devkit)
@@ -313,7 +323,7 @@ add_library(ttyd_port_plat OBJECT ${TTYD_PORT_PLAT_SOURCES})
 add_dependencies(ttyd_port_plat ttyd_build_stamp)
 add_dependencies(ttyd_port_game ttyd_build_stamp)
 add_dependencies(ttyd_dol ttyd_build_stamp)
-target_link_libraries(ttyd_port_plat PRIVATE ttyd_gx_shader_bin)
+target_link_libraries(ttyd_port_plat PRIVATE ttyd_gx_shader_bin ttyd_probe_min_bin)
 target_compile_options(ttyd_port_plat PRIVATE -std=gnu11 -O2 -g ${TTYD_PORT_WARNINGS}
     -fno-strict-aliasing -ffunction-sections -fdata-sections)
 target_compile_definitions(ttyd_port_plat PRIVATE PORT3DS_PLAT_SIDE=1 PORT3DS_REGION_NAME="${TTYD_REGION_NAME}")
@@ -385,7 +395,7 @@ if(NOT TTYD_RETAIL)
         target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
     endforeach()
 endif()
-target_link_libraries(ttyd PRIVATE ttyd_gx_shader_bin ctrdk_devupdate ctrdk_crash ctrdk_perf ctrdk_gpuprobe ctrdk_supervisor_client ctrdk_gpureset citro3d ctru z m)
+target_link_libraries(ttyd PRIVATE ttyd_gx_shader_bin ttyd_probe_min_bin ctrdk_devupdate ctrdk_crash ctrdk_perf ctrdk_gpuprobe ctrdk_supervisor_client ctrdk_gpureset citro3d ctru z m)
 # The image must end below 0x01000000 (PORT_IS_ADDR, sound-id flag bits): fail the build, not the boot.
 add_custom_command(TARGET ttyd POST_BUILD
     COMMAND "${Python3_EXECUTABLE}" -I "${TTYD_REPO_DIR}/tools/port3ds/check_image_end.py"

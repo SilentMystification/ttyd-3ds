@@ -58,6 +58,16 @@ void nobj_note_fallback(int reason);
 enum { NOBJ_P_TYPE = 1, NOBJ_P_PERA = 2, NOBJ_P_OVERLAY = 4, NOBJ_P_DATA = 8, NOBJ_P_MASKS = 16 };
 void nobj_note_paper(unsigned mask);
 
+/* vchg (Debug mode only, with gxthreadstats=N; docs/PORT_3DS_PICA_RENDER_DESIGN.md stage 0 and 9): how many native draws
+ * had pose arrays whose bytes changed since the pose's last draw. The client calls NOBJ_VCHG before nobj_draw with the
+ * pose (the key) and its position and normal arrays; the table hashes each pose's arrays once a frame. First sight of
+ * a pose, or a gap of more than one frame, counts as changed. Counted in the nobj line (`vchg`). Off: one load and one
+ * branch (port_nobj_vchg is -1 until nobj_available has run, 0 with Debug mode or gxthreadstats off). */
+extern int port_nobj_vchg;
+void nobj_note_vchg(const void* key, const void* a, uint32_t abytes, const void* b, uint32_t bbytes);
+#define NOBJ_VCHG(key, a, abytes, b, bbytes) \
+    do { if (port_nobj_vchg > 0) nobj_note_vchg((key), (a), (abytes), (b), (bbytes)); } while (0)
+
 /* why a mesh was not baked */
 enum { NOBJ_W_SHAPE = 1, NOBJ_W_SIZE = 2, NOBJ_W_MEM = 3 };
 

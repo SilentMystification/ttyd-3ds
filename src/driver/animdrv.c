@@ -6632,6 +6632,8 @@ static __attribute__((noinline)) BOOL nanimDrawBody(const AnimationPoseData* dat
     }
     {
         const u64 pc_t0 = PC_T();
+        NOBJ_VCHG(pose, pose->vtxArrayPos, (u32)animPoseGetBaseData(pose)->bufferPosNum * (u32)sizeof(Vec), pose->vtxArrayNrm,
+                  (u32)animPoseGetBaseData(pose)->bufferNrmNum * (u32)sizeof(Vec));
         const int r = nobj_draw(m, GX_VTXFMT0, &s_nanim_ident);
         PC_ADD(PC_NOBJ, pc_t0);
         return r;

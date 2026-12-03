@@ -1,0 +1,147 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. GPU-risky steps last. Stage 0 of docs/PORT_3DS_PICA_RENDER_DESIGN.md (probes and counters). Probe steps (gpuprobe=cost, vertex rows only; each row measures its own 3-vertex frame and its own 30,000-vertex frame, 3 times, least kept; a row with lo == hi is ERROR, not 0 ns): P1 repaired rows costvtx_unlit, _lit, _slim_*, _unlit_again plus costvtx_lin (reference) and costvtx_idx_reuse (30,000 indices over 10,000 vertices: post-transform cache?). V1: vshslim on SP again, gor_01, vsync=0, gpuprof=32, 2 windows (38.2 against 40.0 ms GPU is not explained; read the gpuprof pass lines). Then the steps that may hang the GPU, one per step so a hang costs one row: P2 costvtx_vram (vertex buffer in VRAM, filled by a GPU copy), P3 costvtx_qtm (vertex buffer in QTM), P4 costvtx_min (new 17-instruction shader, the stage 6 bound; compare with costvtx_slim_tex1). A hang stops the probe; the supervisor recovers. Output: fetched/gpuprobe_cost.txt (row, group, result, ns, unit, lo_ms, hi_ms, note with the 3 + 3 raw frame times). The dev CIA (Debug mode on). Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/stage0.json --ip $N3DS_IP --owner-go.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 3,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_configs": {
+    "SPA": "vsync=0",
+    "SPB": "vsync=0 vshslim=1"
+  },
+  "steps": [
+    {
+      "id": "Z0",
+      "phase": "S",
+      "title": "install the dev CIA (Debug mode on)",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=Z0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "P1",
+      "phase": "A",
+      "title": "vertex rows: unlit, lit, slim, again, lin, idx_reuse (repaired baseline)",
+      "kind": "probe",
+      "tag": false,
+      "switches": "gpuprobe=cost probe=costvtx_unlit*,costvtx_lit,costvtx_slim*,costvtx_lin,costvtx_idx_reuse livelog",
+      "until": "GPUPROBE COST DONE",
+      "timeout_s": 240,
+      "expect": [
+        "GPUPROBE COST DONE"
+      ],
+      "retries": 1,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "the GPU did not finish a frame"
+      ],
+      "collect": [
+        "gpuprobe_cost.txt"
+      ]
+    },
+    {
+      "id": "V1",
+      "phase": "A",
+      "title": "gor_01 SP: vshslim off (SPA) against on (SPB), gpuprof=32",
+      "type": "baseline",
+      "scenes": "gor_01",
+      "configs": [
+        "SPA",
+        "SPB"
+      ],
+      "extra": "gpuprof=32",
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ]
+    },
+    {
+      "id": "P2",
+      "phase": "B",
+      "title": "vertex buffer in VRAM (GPU copy; GPU-risky)",
+      "kind": "probe",
+      "tag": false,
+      "switches": "gpuprobe=cost probe=costvtx_vram livelog",
+      "until": "GPUPROBE COST DONE",
+      "timeout_s": 240,
+      "expect": [
+        "GPUPROBE COST DONE"
+      ],
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "the GPU did not finish a frame"
+      ],
+      "collect": [
+        "gpuprobe_cost.txt"
+      ]
+    },
+    {
+      "id": "P3",
+      "phase": "B",
+      "title": "vertex buffer in QTM (GPU-risky)",
+      "kind": "probe",
+      "tag": false,
+      "switches": "gpuprobe=cost probe=costvtx_qtm livelog",
+      "until": "GPUPROBE COST DONE",
+      "timeout_s": 240,
+      "expect": [
+        "GPUPROBE COST DONE"
+      ],
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "the GPU did not finish a frame"
+      ],
+      "collect": [
+        "gpuprobe_cost.txt"
+      ]
+    },
+    {
+      "id": "P4",
+      "phase": "B",
+      "title": "17-instruction shader costvtx_min (new shader; GPU-risky, last)",
+      "kind": "probe",
+      "tag": false,
+      "switches": "gpuprobe=cost probe=costvtx_min livelog",
+      "until": "GPUPROBE COST DONE",
+      "timeout_s": 240,
+      "expect": [
+        "GPUPROBE COST DONE"
+      ],
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "the GPU did not finish a frame"
+      ],
+      "collect": [
+        "gpuprobe_cost.txt"
+      ]
+    }
+  ],
+  "after_warp": 240
+}

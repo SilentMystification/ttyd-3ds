@@ -694,3 +694,23 @@ Not done: pik_00 with the native hook (cap of 6 runs); A after the hook (the def
 on the same build is therefore not a pair; the console manifest gives it (`V0`, `V1`, `vramstats=60`). Texture sets above
 about 4 MB alive still leave some KB linear (the next step is ETC1 for CMPR, plan step 3). GPU ms is a console
 question.
+
+## Stage 10 status (2026-12-03, branch `worktree-agent-a4a8cfd93697f4c1a`): not built, bound measured
+
+`plui` is not built. Code change: measurement key `ablate=ui2d` (`port3ds/game/ablate.c`, `gx_pipe.c` `GXEnd`): every 4-vertex `GX_QUADS` primitive
+(sprites, glyphs) is not drawn; the setters (matrix, texture, TEV) still run. This is the draw cost of all 2D quads, an upper bound for the draw part only.
+The upper bound of the setter part is not measured (a matrix load that moves to the CPU still needs its texture load).
+
+Measured (Azahar release CIA of this branch, `gxbprof=60 gxthreadstats=60 seed=1`, windows 121..241 after the warp, `gx_perf_ab.py`, ms per frame;
+core 2 = dec - wait, because `gxbprof` inflates dec):
+
+| Scene | core 0 busy A -> B | core 2 (dec - wait) A -> B | ring KB A -> B |
+|---|---|---|---|
+| gor_01 | 17.5 -> 17.4 | 17.5 -> 17.3 (bound 0.2) | 174 -> 166 |
+| pause (286 sprites) | 12.6 -> 11.2 (bound 1.4) | 12.8 -> 9.8 (bound 3.0) | 127 -> 74 |
+
+Reading. gor_01 (14 to 33 sprites) is under the 0.5 ms rule on both cores: `plui` has no gain where 60 fps is decided. The pause menu is over 0.5 ms
+(3.0 ms core 2), but its core 2 time is 12.8 ms and its core 0 time 12.6 ms, both under 16.7 ms, so no 60 fps gain follows. Real `plui` gain is
+less than the bound: the quads still draw (vertices and indices stay; only draws and matrix events merge, 251 draws -> about 12 % fewer by nspr, more
+with CPU placement). Azahar runs used: 4 of 6 (2 scenes x A/B). Not enough runs left for the determ A/B and measurement of a built `plui`.
+Decision: stop at the bound. Revisit only if the pause menu or a text-heavy battle UI becomes a console 60 fps limit.

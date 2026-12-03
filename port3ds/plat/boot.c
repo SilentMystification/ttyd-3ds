@@ -427,6 +427,13 @@ int main(int argc, char** argv) {
     PLOG_I("TTYD 3DS v%s build %s, switches \"%s\"", PORT3DS_VERSION, PORT3DS_BUILD_STRING, plat_switches_text());
     PLOG_I("boot: argc %d argv[0] \"%s\" 3dslink_host 0x%08lx netload %d", argc,
            (argc > 0 && argv[0] != NULL) ? argv[0] : "(null)", (unsigned long)__3dslink_host.s_addr, s_netload);
+    /* svkillclear (Debug mode): remove both supervisor kill switches before supervisor_wanted() reads them, so a
+     * supervised test can start without file-manager access to the SD card. */
+    if (plat_devupdate_enabled() && plat_switch_has("svkillclear")) {
+        int a = remove(DATA_DIR "/nosupervisor"), b = remove("sdmc:/3ds/ctrdk/nosupervisor");
+        PLOG_I("boot: svkillclear: %s/nosupervisor %s, sdmc:/3ds/ctrdk/nosupervisor %s", DATA_DIR, a == 0 ? "removed" : "absent",
+               b == 0 ? "removed" : "absent");
+    }
     /* The explicit actions (svinstall, svuninstall, svclear) work in Debug mode without the opt-in switch; the
      * ensure and the heartbeat need it (supervisor_wanted). */
     int sv_action = plat_devupdate_enabled() &&

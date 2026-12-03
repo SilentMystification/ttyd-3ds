@@ -75,6 +75,7 @@ void plat_relaunch(void);            /* restart the title now with the current s
 int plat_save_busy(void);            /* 1 while the card layer has a save write queued or running */
 void plat_devupdate_init(void);      /* starts the server when the switch is on */
 void plat_devupdate_stop(void);
+int plat_devupdate_rearm_relaunch(void); /* devupdate.c: set the chainloader + args again before exit (1: a devupdate relaunch) */
 void plat_console_halt(void); /* plat_quit: no console print after this (the GPU goes down next) */
 void plat_devupdate_frame(void);     /* game thread, each frame: pauses there during an update */
 PlatRecoveryHook plat_devupdate_recovery_hook(void); /* for the crash handler; NULL when off */

@@ -390,13 +390,16 @@ void plat_quit_hook_add(void (*fn)(void)) {
 
 void plat_quit(int relaunch) {
     plat_wd_quiesce();
+    /* The devupdate server first: its relaunch deadline (8 s, devupdate.c RELAUNCH_GRACE_S) must not fire while the
+     * joins below run, or its recovery exit relaunches without the switches (console 2026-12-03: every restart came
+     * back with args ""). */
+    plat_devupdate_stop();
     /* Every thread the game made ends here, joined, so a relaunch (devupdate restart, Reboot Game) leaves none behind:
      * the APPLICATION resource limit counts the threads of every app process (console 2026-12-03: 0xC860180C at the
      * next start). The game side first (OS threads, gxback, card, ARQ, alarm: the quit hooks), then the plat side. */
     for (int i = 0; i < s_nquit_hooks; i++) {
         s_quit_hooks[i]();
     }
-    plat_devupdate_stop(); /* before the GPU goes down: its thread draws the bottom screen and flushes through GSP */
     plat_console_halt(); /* the log writer must not print to the console once gfxExit has closed GSP */
     if (s_gpu_shutdown != NULL) {
         s_gpu_shutdown(); /* waits for the render thread, then C3D_Fini and gfxExit (a hung GPU: reset, gfxExit) */
@@ -420,7 +423,7 @@ void plat_quit(int relaunch) {
     plat_log_stop();
     plat_threadreg_report(relaunch ? "relaunch" : "quit"); /* one line: all ended, or the names of those that did not */
     plat_log_crash_close();
-    if (relaunch) {
+    if (relaunch && !plat_devupdate_rearm_relaunch()) {
         aptSetChainloaderToSelf();
     }
     exit(0);

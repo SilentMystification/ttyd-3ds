@@ -466,3 +466,14 @@ void plat_devupdate_init(void) {
 }
 
 void plat_devupdate_stop(void) { devupdate_stop(); }
+
+/* A devupdate restart set the chainloader and its arguments (devupdate_prepare_relaunch on the server thread); the exit
+ * sets them again just before exit() so nothing on the way (aptSetChainloaderToSelf, a menu path) leaves the relaunch
+ * without its switches. 1 when a devupdate relaunch was asked. */
+int plat_devupdate_rearm_relaunch(void) {
+    if (!devupdate_relaunch_requested()) {
+        return 0;
+    }
+    devupdate_prepare_relaunch();
+    return 1;
+}

@@ -17,7 +17,7 @@
                  | exit | self-update SUPERVISOR.CIA   [--sv-port 5051]
     devupdate.py loop manifest.json [--run NAME]      the unattended runner (supervisor first, 5050 fallback)
     devupdate.py luma-dumps [--sv] [--elf E --process NAME] [--parse FILE...]   Luma3DS exception dumps
-    devupdate.py supervisor title TID [SWITCHES] | autostart on|off|status | check MODULE.cia
+    devupdate.py supervisor title TID [SWITCHES] | autostart on|off|status | selftest | check MODULE.cia
     devupdate.py debug snap [--stack N] | snaps | symbolize FILE... | gdb [--hang|--crash] [--launch]
                  [--read SYM[:N]] [--break 'LOC [if COND]'] [--script F] [--interactive] | pipe | serve
                  (the supervisor's debugger; --elf E or --build N picks the ELF from --elf-dir build/elfs)
@@ -78,10 +78,11 @@ from pathlib import Path
 
 MAGIC = b"CDU1"
 VERSION = 1
-CMD = {"ping": 1, "push": 2, "restart": 3, "report": 4, "launch": 5, "files": 6, "queue": 7, "set": 8,
+CMD = {"ping": 1, "push": 2, "restart": 3, "report": 4, "launch": 5, "files": 6, "queue": 7, "set": 8, "reboot": 9,
        # 0x100 and up: the supervisor's own commands (libs/ctr-devkit/supervisor/, include/ctrdk/supervisor.h)
        "sv_status": 0x101, "sv_terminate": 0x102, "sv_launch": 0x103, "sv_watch": 0x104, "sv_reboot": 0x105,
-       "sv_exit": 0x106, "sv_title": 0x107, "sv_snap": 0x108, "sv_gdb": 0x109, "sv_autostart": 0x10A}
+       "sv_exit": 0x106, "sv_title": 0x107, "sv_snap": 0x108, "sv_gdb": 0x109, "sv_autostart": 0x10A,
+       "sv_selftest": 0x10B}
 SV_TITLE_ID = 0x0004013000FD8A02  # CTRDK_SV_TITLE_ID: a push of this title is the supervisor's self-update
 SV_PORT = 5051
 FLAG_RELAUNCH, FLAG_LAUNCH, FLAG_VERSION, FLAG_STAGE = 1, 2, 4, 8
@@ -182,6 +183,40 @@ def cmd_set(args):
         if rc != 0:
             return rc
     return 0
+
+
+def cmd_reboot(args):
+    """reboot: dev recovery. The game's server thread reboots the console straight back into the game
+    (NS_RebootToTitle; a dead GPU does not matter, no GPU call is on that path). Falls back to a hardware
+    reset that comes back at HOME. Dev builds only. --wait N: then ping until the game answers again."""
+    link = Link(args)
+    try:
+        with link.connect() as s:
+            s.sendall(header("reboot", token=args.token))
+            rc = finish(link.lines(s, print_line))
+    except OSError as e:
+        print(f"devupdate: reboot: no connection: {e}")
+        return 2
+    if rc != 0:
+        return rc
+    if args.wait > 0:
+        return 0 if reboot_wait(args, args.wait) else 3
+    return 0
+
+
+def reboot_wait(args, seconds):
+    """After a reboot command: waits until the old server is gone, then until the game answers ping again.
+    Returns the pong line or None. (The first ping may still reach the dying game: it must fail once first.)"""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if wait_ping(args, 1) is None:
+            break
+    else:
+        print("devupdate: the game still answers after the reboot command")
+        return None
+    pong = wait_ping(args, max(1, end - time.monotonic()))
+    print(f"devupdate: back after reboot: {pong}" if pong else "devupdate: no answer after the reboot")
+    return pong
 
 
 def cmd_ping(args):
@@ -1590,6 +1625,11 @@ def cmd_supervisor(args):
             if word not in ("on", "off", "status"):
                 raise SystemExit("devupdate: supervisor autostart on|off|status")
             last, lines = sv_request(args, "sv_autostart", word)
+        elif act == "selftest":
+            last, lines = sv_request(args, "sv_selftest", "")
+            if any(" FAIL " in l or l.endswith("result=FAIL") for l in lines):
+                print("devupdate: supervisor selftest: a check failed")
+                return 1
         elif act == "check":
             if len(rest) != 1:
                 raise SystemExit("devupdate: supervisor check <module.cia|.cxi>")
@@ -2041,7 +2081,7 @@ def cmd_selftest(args):
 
     # The supervisor's requests through the same decoder: command numbers and argument text.
     print("devupdate selftest: supervisor requests (proto.c, host build)")
-    for name, argtext in (("ping", ""), ("sv_status", ""), ("sv_terminate", "gpureset=1"), ("sv_launch", "map=gor_01 wdog=9"),
+    for name, argtext in (("ping", ""), ("reboot", ""), ("sv_status", ""), ("sv_selftest", ""), ("sv_terminate", "gpureset=1"), ("sv_launch", "map=gor_01 wdog=9"),
                           ("sv_watch", "45"), ("sv_reboot", "dry"), ("sv_exit", ""), ("files", "get @sv/supervisor.log")):
         a = argtext.encode()
         pkt = header(name, args=a) + a
@@ -2467,6 +2507,8 @@ def main():
                     help="the app's live log TCP port (0 = none): loop follows the log from the socket, range reads fill gaps")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("ping", help="title ID, version, free space")
+    p = sub.add_parser("reboot", help="dev recovery: reboot the console back into the game (works with a dead GPU)")
+    p.add_argument("--wait", type=int, default=120, help="seconds to wait for the game to answer again (0: do not wait)")
     p = sub.add_parser("push", help="install a CIA and relaunch")
     p.add_argument("cia")
     p.add_argument("--switches", default="", help="deliver arguments for the relaunch")
@@ -2525,7 +2567,7 @@ def main():
     sv_port_default = int(os.environ.get("CTRDK_SV_PORT", SV_PORT))
     p = sub.add_parser("supervisor", help="the supervisor system module on --sv-port (5051)")
     p.add_argument("action", choices=["ping", "status", "terminate", "launch", "push", "files", "log", "watch",
-                                      "reboot", "exit", "self-update", "title", "autostart", "check"])
+                                      "reboot", "exit", "self-update", "title", "autostart", "selftest", "check"])
     p.add_argument("rest", nargs="*", help="launch: switches; push/self-update: the CIA; files: get|ls PATH; watch: N")
     p.add_argument("--switches", default="", help="push, launch: the switches for the launch")
     p.add_argument("--gpureset", type=int, choices=[0, 1, 2], help="terminate: the GPU reset level for this call")
@@ -2603,7 +2645,7 @@ def main():
     if not args.ip:
         ap.error("give --ip or set N3DS_IP (Azahar: --ip 127.0.0.1)")
     try:
-        return {"ping": cmd_ping, "push": cmd_push, "restart": cmd_restart, "report": cmd_report, "set": cmd_set,
+        return {"ping": cmd_ping, "reboot": cmd_reboot, "push": cmd_push, "restart": cmd_restart, "report": cmd_report, "set": cmd_set,
                 "launch": cmd_launch, "bootstrap": cmd_bootstrap, "files": cmd_files, "queue": cmd_queue,
                 "log": cmd_log, "supervisor": cmd_supervisor, "loop": cmd_loop,
                 "luma-dumps": cmd_luma_dumps, "debug": cmd_debug}[args.cmd](args)

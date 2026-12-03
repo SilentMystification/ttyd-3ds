@@ -55,6 +55,15 @@ function(ttyd_add_cia target)
 
     set(art "${CMAKE_CURRENT_BINARY_DIR}/${target}_art")
     set(rsf "${TTYD_PORT3DS_DIR}/rsf/ttyd.rsf")
+    if(NOT TTYD_RETAIL)
+        # Dev builds also get ns:s (the devupdate "reboot" command: NS_RebootToTitle, unattended recovery from a
+        # dead GPU). The retail rsf stays as it is. 31 services + ns:s = 32 (the limit is 34).
+        file(READ "${rsf}" rsf_text)
+        string(REPLACE "   - nfc:u\n" "   - nfc:u\n   - ns:s\n" rsf_text "${rsf_text}")
+        set(rsf "${CMAKE_CURRENT_BINARY_DIR}/${target}_dev.rsf")
+        file(WRITE "${rsf}" "${rsf_text}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TTYD_PORT3DS_DIR}/rsf/ttyd.rsf")
+    endif()
     set(gen "${TTYD_REPO_DIR}/tools/port3ds/make_placeholder_art.py")
 
     add_custom_command(

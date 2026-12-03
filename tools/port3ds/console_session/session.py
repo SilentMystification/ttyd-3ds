@@ -55,6 +55,9 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 DONE_STATES = ("PASS", "FAIL", "SKIP")
 NOSV_SKIP = "SKIPPED(no supervisor)"
 INFRA = ("push failed", "launch failed", "no start")
+# A dead GPU (only a reboot revives it; the game process and its dev server may still answer).
+GPU_DEAD = (r"the GPU did not finish a frame", r"gxsplit: the decode thread is stuck", r"HANG no P3D completion",
+            r"\[GPU\][^\n]*(?:hang|dead|did not finish)")
 
 
 def load_manifest(path):
@@ -615,6 +618,37 @@ class Session(LiveMixin):
                 return False, f"only {len(rows)} of {m['windows']} windows"
         return True, ""
 
+    def gpu_reboot(self, why, text):
+        """A failed attempt shows a dead GPU (GPU_DEAD signature in the failure text or the attempt's log) and the
+        game's dev server (5050) still answers: send `devupdate reboot` (NS_RebootToTitle from the server thread, no
+        GPU call on that path) and wait, bounded by --reboot-wait, until the game answers again. Only without the
+        supervisor (a living supervisor does terminate + GPU reset itself). At most --max-gpu-reboots per session.
+        Returns True when the console came back, False when no reboot was needed or it did not work (the caller goes
+        on with its normal recovery)."""
+        if getattr(self.args, "no_gpu_reboot", False) or (not self.nosv and self.sv_alive(tries=1)):
+            return False
+        hit = next((m.group(0) for rx in GPU_DEAD for m in [re.search(rx, f"{why}\n{text}")] if m), None)
+        if hit is None:
+            return False
+        limit = getattr(self.args, "max_gpu_reboots", 5)
+        done = self.__dict__.get("_gpu_reboots", 0)
+        if done >= limit:
+            self.log(f"  GPU dead ({hit!r}) but {done} reboots done already (--max-gpu-reboots {limit}): no reboot")
+            return False
+        rc, out = self.devupdate(["ping"], timeout=40)
+        if rc != 0:
+            self.log(f"  GPU dead ({hit!r}) and the dev server does not answer: no reboot command possible")
+            return False
+        self._gpu_reboots = done + 1
+        wait = int(getattr(self.args, "reboot_wait", 150))
+        self.log(f"  GPU dead ({hit!r}), dev server answers: `devupdate reboot` ({done + 1}/{limit}), waiting up to {wait} s")
+        rc, out = self.devupdate(["reboot", "--wait", str(wait)], timeout=wait + 90)
+        self.log(f"  reboot rc {rc}: {' '.join(out.split())[-200:]}")
+        if rc == 0:
+            self.log("  the console is back (game answers); next step goes on")
+            return True
+        return False
+
     def recover(self, why):
         """After a failed attempt: terminate the game with the GPU reset; the next attempt launches it again.
         Without the supervisor: nothing to terminate (the next attempt's restart relaunches the game); only check the
@@ -672,6 +706,7 @@ class Session(LiveMixin):
         attempts = int(s.get("retries", self.defaults.get("retries", 1))) + 1
         rec = {"id": s["id"], "type": "run", "kind": s.get("kind", "run"), "phase": s.get("phase", ""),
                "title": s.get("title", ""), "meta": s.get("meta", {}), "attempts": [], "manual": s.get("manual", "")}
+        back = False
         for n in range(1, attempts + 1):
             r = self.run_loop(s, n)
             ok, why = self.verdict(s, r)
@@ -689,11 +724,14 @@ class Session(LiveMixin):
                     self.abort = f"{'console unreachable' if self.nosv else 'supervisor gone'} during {s['id']}"
                     return rec
                 continue
+            i = r["text"].rfind(f"hwb={r['tag']}")
+            back = self.gpu_reboot(why, (r["text"][i:] if i >= 0 else r["text"]) + "\n" + r["crash"])
             if n < attempts:
-                self.recover(why)
+                if not back:
+                    self.recover(why)
                 if self.abort:
                     return rec
-        if rec["status"] == "FAIL" and s.get("kind") != "probe":
+        if rec["status"] == "FAIL" and s.get("kind") != "probe" and not back:
             self.recover("last attempt of " + s["id"])  # leave the console in a known state for the next step
         return rec
 
@@ -996,6 +1034,9 @@ def main():
                     "supervisor are skipped (listed at the end)")
     ap.add_argument("--unreach-s", type=int, default=180, help="no-supervisor: stop the session when neither the dev "
                     "server nor FTP answers for this long (the console needs a power cycle; continue with --resume)")
+    ap.add_argument("--no-gpu-reboot", action="store_true", help="no `devupdate reboot` after a dead-GPU failure")
+    ap.add_argument("--reboot-wait", type=int, default=150, help="seconds to wait for the game after a dead-GPU `devupdate reboot`")
+    ap.add_argument("--max-gpu-reboots", type=int, default=5, help="most dead-GPU reboots in one session")
     ap.add_argument("--hang-wait", type=int, default=60, help="no-supervisor: seconds to wait for the game's own hang "
                     "recovery (recovery mode keeps the dev server up) before the logs are pulled")
     ap.add_argument("--stall-s", type=int, default=90, help="no-supervisor: latest.log not growing for this long = hang")

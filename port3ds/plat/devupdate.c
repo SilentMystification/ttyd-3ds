@@ -328,6 +328,16 @@ static void on_recovery_exit(bool relaunch, void* user) {
     crash_recovery_exit(relaunch);
 }
 
+/* The "reboot" command (dev recovery from a dead GPU), on the server thread: nothing here touches the GPU. The log is
+ * written to the card in this thread first (the crash path's flush: the log writer stays off afterwards, which is
+ * fine as the console reboots; if the reboot fails the rest of this run is not logged to the card). */
+static int on_reboot(void* user) {
+    (void)user;
+    PLOG_W("devupdate: reboot command: flushing the log, then NS_RebootToTitle");
+    plat_log_crash_flush();
+    return 0;
+}
+
 static void log_line(int level, const char* text, void* user) {
     (void)user;
     plat_log(level, "%s", text);
@@ -444,6 +454,8 @@ void plat_devupdate_init(void) {
     cfg.virtual_read = plat_log_virtual_read; /* latest.log from the RAM log buffer unless it is on the card (logsd) */
     cfg.store = &s_store;
     cfg.on_set = on_set;
+    cfg.allow_reboot = !plat_retail(); /* dev builds only (Debug mode on is implied: the server runs) */
+    cfg.on_reboot = on_reboot;
     int32_t rc = devupdate_start(&cfg);
     if (rc != 0) {
         PLOG_E("devupdate: not started (%08lx)", (unsigned long)rc);

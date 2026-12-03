@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "OWNER-GATED: gxcull (CPU frustum cull of native map objects). Azahar core 2 gor_01 22.3->20.4 ms, pik_00 22.2->20.4 ms, 6/6 identical. Deciders: core 2 busy, fps, GPU, and the eye (no missing scenery).",
+ "note": "DONE 2026-12-03 (gxcull_1203h: gor_01 35.5 -> 39.6 fps, GPU 19.5 -> 16.9; pik_00 30.8 -> 31.4; switch removed, plain code). OWNER-GATED: gxcull (CPU frustum cull of native map objects). Azahar core 2 gor_01 22.3->20.4 ms, pik_00 22.2->20.4 ms, 6/6 identical. Deciders: core 2 busy, fps, GPU, and the eye (no missing scenery).",
  "after_warp": 120,
  "defaults": {
   "timeout_s": 300,

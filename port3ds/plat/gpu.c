@@ -563,13 +563,6 @@ static struct {
 } s_spg;
 static u32 s_ol_total, s_ol_pre; /* words of the last frame's lists; words of this frame's records already submitted */
 static int s_ol_cut;             /* this frame was cut */
-/* switch gxearly=N (idea 1 of docs/REF_MELEE_3DS.md; needs gxsubmit=1, gxonehop=1, gxcall=0): the record is cut at the
- * start of a draw (no open batch, the held state is rewritten at the next record's start by end_segment) once it holds N KB
- * of command words; the segment is a native record of its own that the render thread queues while this thread goes on
- * decoding. 0 off. */
-static u32 s_early_kb;
-static int s_early_end; /* plat_gpu_frame_end's last room check: no cut there */
-static u32 s_early_cuts;
 /* native submit: the GPU's idle time between queues (cumulative; render thread writes, plat_gpu_stats reads) */
 static struct {
     u32 idle, late, flush, ents, runs;
@@ -1156,21 +1149,15 @@ void* plat_gpu_stream_alloc(uint32_t bytes) {
  *    covers them); buffers outside the heap (QTM placements) keep theirs.
  * Needs the SVCs 0x52-0x54 in the ExHeader (port3ds/rsf/ttyd.rsf). Set once in plat_gpu_init. */
 static int s_gpustore, s_gpuclean;
-/* switch gxsvcflush=1: the per-frame cleans the port makes with GSPGPU_FlushDataCache (an IPC to GSP) are
- * svcFlushProcessDataCache (SVC 0x54, in the ExHeader) instead: the same write-back and invalidate, no IPC. Applies where
- * gpustore does not already make a store of it. The range is cleaned on the thread that calls (the callers are as before:
- * the render thread cleans the record's ranges and the whole heap, the writers' cores share the L1-coherent SCU). */
-static int s_svcflush;
 static int s_peekinval; /* switch peekinval (default 0): plat_gpu_peek_argb invalidates the pixel's line first */
 extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
 
 void plat_gpu_clean(const void* p, uint32_t bytes) {
     if (s_gpustore) {
         svcStoreProcessDataCache(CUR_PROCESS_HANDLE, (u32)p, bytes);
-    } else if (s_svcflush) {
-        svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)p, bytes);
     } else {
-        GSPGPU_FlushDataCache(p, bytes);
+        /* svcFlushProcessDataCache (SVC 0x54, in the ExHeader): write-back plus invalidate, no GSP IPC */
+        svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)p, bytes);
     }
 }
 
@@ -1182,11 +1169,7 @@ static inline int in_linear_heap(const void* p, u32 bytes) {
 
 /* A texture the CPU filled (C3D_TexFlush's range: every level). */
 static void tex_clean(C3D_Tex* tex) {
-    if (s_gpustore || s_svcflush) {
-        plat_gpu_clean(tex->data, C3D_TexCalcTotalSize(tex->size, tex->maxLevel));
-    } else {
-        C3D_TexFlush(tex);
-    }
+    plat_gpu_clean(tex->data, C3D_TexCalcTotalSize(tex->size, tex->maxLevel));
 }
 
 /* Census of what a record still sends through citro3d (docs/PORT_3DS_60FPS_PATH.md, item 2.2): counted on the render
@@ -1785,9 +1768,7 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     (void)efb_h;
     if (s_onehop) {
         s_ol_cut = 1; /* no cut at the frame's last draw */
-        s_early_end = 1;
         oh_need_room(0, 0);
-        s_early_end = 0;
         s_ol_total = s_ol_pre + s_rec[s_cur].now;
         s_ol_pre = 0;
         s_ol_cut = 0;
@@ -4203,12 +4184,10 @@ static void direct_log(void) {
            (unsigned long)s_dst.maxw[0], (unsigned long)s_dst.maxw[1], (unsigned long)s_dst.maxw[2],
            (unsigned long)s_dst.maxw[3]);
     PLOG_I("gxdirect frame %lu: data-cache cleans per frame %lu calls (%lu stream ranges), %lu bytes (%s); "
-           "heap stores %lu, %lu us each; gxearly cuts per frame %lu",
+           "heap stores %lu, %lu us each",
            (unsigned long)s_frame_counter, (unsigned long)(s_dst.fl_calls / n), (unsigned long)(s_dst.fl_ranges / n),
-           (unsigned long)(s_dst.fl_bytes / n), s_gpustore ? "svc store" : s_svcflush ? "svc flush" : "GSP flush", (unsigned long)s_clean_n,
-           (unsigned long)(s_clean_n ? s_clean_ticks / (SYSCLOCK_ARM11 / 1000000u) / s_clean_n : 0),
-           (unsigned long)(s_early_cuts / n));
-    s_early_cuts = 0;
+           (unsigned long)(s_dst.fl_bytes / n), s_gpustore ? "svc store" : "svc flush", (unsigned long)s_clean_n,
+           (unsigned long)(s_clean_n ? s_clean_ticks / (SYSCLOCK_ARM11 / 1000000u) / s_clean_n : 0));
     if (plat_switch_int("c3dcensus", 0) > 0) { /* switch c3dcensus=1: the line (the counters are plain increments) */
         PLOG_I("c3dcensus frame %lu, per frame: records %lu drains %lu begins %lu ends %lu | clears %lu copies %lu (passes %lu "
                "splits %lu tcopies %lu) cpu draws %lu presents %lu warps %lu | repath %lu leaves %lu | flushes by site "
@@ -4452,9 +4431,6 @@ static void oh_need_room(u32 bytes, u32 words) {
         r->now + r->xcall + words + OH_DRAW_WORDS + OH_MARK_WORDS > s_oh_words ||
         (s_onehop == 2 && r->side_used + OH_ROOM_BYTES > OH_SIDE_BYTES)) {
         flush_segment();
-    } else if (s_early_kb != 0 && !s_early_end && r->now >= s_early_kb * 256u) {
-        s_early_cuts++;
-        flush_segment(); /* gxearly: the words so far go to the GPU now (at a draw's start) */
     } else if (s_onelist == 2 && !s_ol_cut && s_ol_total != 0 && r->now >= s_ol_total >> 1) {
         s_ol_cut = 1; /* gxonelist=2: the first half of the frame's words goes to the GPU now (at a draw's start) */
         flush_segment();
@@ -8958,12 +8934,10 @@ static int ns_frame(Record* r, u64 tw) {
         svcStoreProcessDataCache(CUR_PROCESS_HANDLE, __ctru_linear_heap, __ctru_linear_heap_size);
         s_clean_ticks += svcGetSystemTick() - tcl;
         s_clean_n++;
-    } else if (s_svcflush) {
+    } else {
         svcFlushProcessDataCache(CUR_PROCESS_HANDLE, __ctru_linear_heap, __ctru_linear_heap_size);
         s_clean_ticks += svcGetSystemTick() - tcl;
         s_clean_n++;
-    } else {
-        GSPGPU_FlushDataCache((const void*)__ctru_linear_heap, __ctru_linear_heap_size); /* as C3D_FrameEnd(0) */
     }
     u32 flush_ticks = (u32)(svcGetSystemTick() - tcl);
     gpu_done_publish(r->seq - 1);
@@ -10946,11 +10920,6 @@ void plat_gpu_init(void) {
     s_gpuclean = plat_switch_int("gpuclean", 0) != 0;
     s_gpustore = s_gpuclean || plat_switch_int("gpustore", 0) != 0;
     s_peekinval = plat_switch_int("peekinval", 0) != 0;
-    s_svcflush = plat_switch_int("gxsvcflush", 0) != 0;
-    if (s_svcflush) {
-        PLOG_I("gxsvcflush=1: per-frame cleans by svcFlushProcessDataCache (no GSP IPC)%s",
-               s_gpustore ? " (gpustore's stores win where both apply)" : "");
-    }
     s_finite_on = plat_switch_int("gpufinite", 1) != 0;
     if (s_gpustore) {
         PLOG_I("gpu: cleans before GPU reads by svcStoreProcessDataCache%s; peekinval %d",
@@ -11370,18 +11339,6 @@ void plat_gpu_init(void) {
         PLOG_I("gxonelist=%d: a native frame is one command list (runs copied behind the block words, a framebuffer flush before a "
                "clear and before the present, no list end between)%s",
                s_onelist, s_onelist == 2 ? "; the record is cut once in the middle of the frame's words (streaming)" : "");
-    }
-    {
-        int kb = plat_switch_int("gxearly", 0);
-        s_early_kb = 0;
-        if (kb > 0) {
-            if (s_ns != 1 || s_call || s_onehop != 1) {
-                PLOG_W("gxearly=%d: off (it needs gxsubmit=1, gxonehop=1 and gxcall=0)", kb);
-            } else {
-                s_early_kb = (u32)kb;
-                PLOG_I("gxearly=%d: the record is cut at a draw's start every %d KB of command words (early GPU start)", kb, kb);
-            }
-        }
     }
     s_vr.direct = s_direct != 0;
     s_vg.direct = 1;

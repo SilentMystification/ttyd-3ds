@@ -2658,7 +2658,6 @@ static struct {
     u32 frames;
 } nmCs;
 
-static int nmGxCull = -1; // switch gxcull=1: native parts of an object fully outside a side plane are not drawn
 static u32 nmGxCulledParts;
 
 static u32 nmapMeshBytes(const GxRetMesh* m) {
@@ -2669,7 +2668,7 @@ static u32 nmapMeshBytes(const GxRetMesh* m) {
     return b;
 }
 
-/** gx_cull test of the object's box with the draw's matrix and the game's projection (Debug counter and gxcull). */
+/** gx_cull test of the object's box with the draw's matrix and the game's projection (Debug counter and the side-plane cull). */
 static unsigned nmapObjOutside(const MapObject* obj, Mtx mtx) {
     f32 proj[7];
     const MapFileJoint* j = obj->joints;
@@ -2715,7 +2714,7 @@ static void nmapCullFrame(void) {
     if (nmCullStat > 0 && ++nmCs.frames >= (u32)nmCullStat) {
         u32 f = nmCs.frames;
         PLOG_I("cullstat map: per frame native objs %lu parts %lu listKB %lu | outside any plane objs %lu parts %lu KB %lu | "
-               "outside a side plane objs %lu parts %lu KB %lu (wide x %d/1000) gxcull skipped %lu parts total",
+               "outside a side plane objs %lu parts %lu KB %lu (wide x %d/1000) culled %lu parts total",
                (unsigned long)(nmCs.objs / f), (unsigned long)(nmCs.parts / f), (unsigned long)(nmCs.bytes / f / 1024),
                (unsigned long)(nmCs.cobjs / f), (unsigned long)(nmCs.cparts / f), (unsigned long)(nmCs.cbytes / f / 1024),
                (unsigned long)(nmCs.sobjs / f), (unsigned long)(nmCs.sparts / f), (unsigned long)(nmCs.sbytes / f / 1024),
@@ -2741,10 +2740,7 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
     if (nmCullStat > 0 && why == GX_RET_R_NONE) {
         nmapCullCount(obj, mtx, no);
     }
-    if (nmGxCull < 0) {
-        nmGxCull = plat_switch_int("gxcull", 0);
-    }
-    if (nmGxCull > 0 && why == GX_RET_R_NONE && (nmapObjOutside(obj, mtx) & 0x0Fu) != 0) {
+    if (why == GX_RET_R_NONE && (nmapObjOutside(obj, mtx) & 0x0Fu) != 0) {
         // fully outside the left/right/bottom/top planes of the (widened) view volume: no pixel; a part that would run
         // native is skipped whole (its state calls, class step and mesh), the others take their GX path as before
         for (i = 0; i < obj->joints->partCount; i++) {

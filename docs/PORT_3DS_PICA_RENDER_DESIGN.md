@@ -653,3 +653,44 @@ Built (dev build, one compile, no new warnings); 6 Azahar runs, all `seed=1`.
    step: use a variant that skips only the shadow draws (not the collision and projection code), or pin the texture placement.
 5. Manifest `tools/port3ds/console_session/stage0.json` (OWNER-GATED, GPU-risky steps last): Z0 install, P1 safe rows, V1 vshslim on SP with `gpuprof=32`,
    P2 vram, P3 qtm, P4 min (one step each). The CMD (cmdlist, thru) and `lists` probes of the Stage 0 list are not in it.
+
+## Stage 7 status (2026-12-03, branch `vtdyn`)
+
+Built, switch `vramtabledyn=1` (default 0), ledger row in PORT_3DS_SWITCHES.md, console manifest
+`tools/port3ds/console_session/vtdyn.json` (OWNER-GATED, not run). Azahar used 6 runs.
+
+Findings and changes:
+
+- **The `textier` bound fields printed 0 for two reasons.** (1) A retained SP texture block (gxone id) is encoded once, so
+  `oh_tex_prepare` saw a texture once, not once a frame; `one_put` in `gpu.c` now counts every send of a texture block as
+  a bind. (2) Native records (gxsubmit) never call `C3D_FrameEnd`, so the tier's frame step (`vt_frame`: census line,
+  heat, promotion, eviction) did not run after the first native frame. In SP the tier was frozen at its boot-time
+  contents (the first run printed `textier` only up to frame 120). `plat_vt_frame_native()` (called at the end of the
+  native record in `gpu.c`) runs it. Without the switch it runs census, heat and zombie reaping only (no promotion, no
+  change to the default); with `vramtabledyn=1` it also promotes and lends.
+- **Lending.** `vt_lend_step`: a big slot (512 KB and up; the two 1 MB slots) with no live copy target for 120 frames
+  becomes an arena (`VT_LENT0`, 2 arenas, memplace.c `plat_vtable_lend`). `vramtexmax` defaults to 1024 KB with the
+  switch (the 2 MB format-0 target and the stereo snapshot stay out).
+- **Take back.** `plat_vtable_ct_alloc` (game thread) finds no free slot, takes a lent slot, and calls
+  `plat_vt_slot_reclaim`: `plat_gpu_sync()` (GPU done with everything queued), textures of the arena go back to their
+  linear copy (data pointer, epoch bump so retained blocks encode again, unit rebind), the arena is removed, then
+  `plat_gpu_sync()` again (a record already on its way with the old address is done) before the target gets the slot.
+  Nothing writes VRAM from the CPU: promotion is still the GX copy. A slot lock in memplace.c orders the game thread
+  (alloc, free) and the render thread (lend); it is not held while waiting for the GPU. Open risk: the eviction runs on
+  the game thread while the render thread is idle after the first sync; a record built by another thread in that
+  window is protected only by the epoch check. Console check: pause menu in gor_01, then `[CRASH]`/hang lines.
+
+Gates (Azahar, release CIA, `vramstats=60` on both sides):
+
+| Gate | Result |
+|---|---|
+| `determ_ab` gor_01, `""` against `vramtabledyn=1` | 6 of 6 identical (build before the native hook) |
+| `determ_ab` pik_00 | 6 of 6 identical (same build) |
+| gor_01 B again with the native hook (A shots from the first run) | 6 of 6 identical (cmp) |
+| Pause menu (START at warp + 300, B closes) with copy targets returning | no crash; `copy-target slots in use 1024 KB, taken back from the tier 1`; arena 3136 -> 2112 KB; the textures went back to linear and were promoted again (`promoted 16`, `evicted 122` at frame 840) |
+| gor_01 KB bound per frame from linear | A (build before the hook, frame 120, the last census it printed): 1,413 KB linear (636 VRAM, 406 QTM). B: 264 KB at frame 180 (lending starts), **0 KB at frames 240, 300, 360, 600, 660** (VRAM 825 KB + QTM 1,024 KB; later 2,697 + 933 KB). Frames 420 to 540 and 720 to 840 show 34 to 1,735 KB: textures that were just created or re-created after the map load and the pause (`no room` 127 to 480 at 480 and 780 to 840: the tier is full there, 3.1 MB of VRAM + 1 MB QTM against 5 MB alive) |
+
+Not done: pik_00 with the native hook (cap of 6 runs); A after the hook (the default only counts). The census of A against B
+on the same build is therefore not a pair; the console manifest gives it (`V0`, `V1`, `vramstats=60`). Texture sets above
+about 4 MB alive still leave some KB linear (the next step is ETC1 for CMPR, plan step 3). GPU ms is a console
+question.

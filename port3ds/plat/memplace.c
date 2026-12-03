@@ -628,6 +628,7 @@ typedef struct {
     u32 off;
     u8 cls;
     u8 used;
+    u8 lent; /* vramtabledyn: idle, lent to the texture tier (vramtex.c) until a copy target needs it */
 } VtSlot;
 
 static VtRow s_vt_rows[VT_ROWS];
@@ -638,13 +639,15 @@ static u32 s_vt_ct_bytes;
 static VtSlot s_vt_slot[VT_SLOTS_MAX];
 static int s_vt_nslots;
 static u8 s_vt_class_n[VT_CLASSES], s_vt_class_use[VT_CLASSES], s_vt_class_peak[VT_CLASSES];
-static u32 s_vt_ct_refused, s_vt_ct_used_bytes, s_vt_ct_peak_bytes;
+static u32 s_vt_ct_reclaimed, s_vt_ct_refused, s_vt_ct_used_bytes, s_vt_ct_peak_bytes;
 static u8 *s_vt_right, *s_vt_dtarget;
 static struct {
     u8* base;
     u32 bytes;
 } s_vt_tier[PLAT_VT_TIER_MAX];
 static int s_vt_ntier;
+static LightLock s_vt_lock; /* the slot flags: copy target alloc/free (game thread) and the tier's lend (render thread) */
+static int s_vt_lock_init;
 
 int plat_vtable_wanted(void) { return 1; }
 int plat_vtable_on(void) { return s_vt_built; }
@@ -723,22 +726,79 @@ static u32 vt_largest(void) {
     return 0;
 }
 
+static inline int vt_slot_big(const VtSlot* s) { return s->cls >= 7; } /* 512 KB and up: worth lending */
+
+/* vramtabledyn: the k-th big slot (k from 0). -1 no such slot, 0 in use by a copy target, 1 idle, 2 lent. */
+int plat_vtable_lend_state(int k) {
+    int r = -1;
+    if (!s_vt_built) {
+        return r;
+    }
+    LightLock_Lock(&s_vt_lock);
+    for (int i = 0, n = 0; i < s_vt_nslots; i++) {
+        if (vt_slot_big(&s_vt_slot[i]) && n++ == k) {
+            r = s_vt_slot[i].lent ? 2 : s_vt_slot[i].used ? 0 : 1;
+            break;
+        }
+    }
+    LightLock_Unlock(&s_vt_lock);
+    return r;
+}
+
+/* Lend the k-th big slot when it is idle: 1 and its memory, else 0. */
+int plat_vtable_lend(int k, void** base, uint32_t* bytes) {
+    int r = 0;
+    if (!s_vt_built) {
+        return r;
+    }
+    LightLock_Lock(&s_vt_lock);
+    for (int i = 0, n = 0; i < s_vt_nslots; i++) {
+        VtSlot* s = &s_vt_slot[i];
+        if (vt_slot_big(s) && n++ == k) {
+            if (!s->used && !s->lent) {
+                s->lent = 1;
+                *base = s_vt_ct_base + s->off;
+                *bytes = (4u << 10) << s->cls;
+                r = 1;
+            }
+            break;
+        }
+    }
+    LightLock_Unlock(&s_vt_lock);
+    return r;
+}
+
 void* plat_vtable_ct_alloc(uint32_t bytes) {
     if (!s_vt_built || s_vt_ct_base == NULL) {
         return NULL;
     }
+    LightLock_Lock(&s_vt_lock);
     VtSlot* best = NULL;
+    VtSlot* lent = NULL;
     for (int i = 0; i < s_vt_nslots; i++) {
         VtSlot* s = &s_vt_slot[i];
-        if (!s->used && ((4u << 10) << s->cls) >= bytes && (best == NULL || s->cls < best->cls)) {
+        if (s->used || ((4u << 10) << s->cls) < bytes) {
+            continue;
+        }
+        if (s->lent) {
+            if (lent == NULL || s->cls < lent->cls) {
+                lent = s;
+            }
+        } else if (best == NULL || s->cls < best->cls) {
             best = s;
         }
     }
+    int reclaim = 0;
+    if (best == NULL && lent != NULL) {
+        best = lent;
+        reclaim = 1;
+    }
     if (best == NULL) {
         s_vt_ct_refused++;
+        LightLock_Unlock(&s_vt_lock);
         return NULL;
     }
-    best->used = 1;
+    best->used = 1; /* claimed: the tier does not lend it again */
     s_vt_ct_used_bytes += (4u << 10) << best->cls;
     if (s_vt_ct_used_bytes > s_vt_ct_peak_bytes) {
         s_vt_ct_peak_bytes = s_vt_ct_used_bytes;
@@ -746,7 +806,18 @@ void* plat_vtable_ct_alloc(uint32_t bytes) {
     if (++s_vt_class_use[best->cls] > s_vt_class_peak[best->cls]) {
         s_vt_class_peak[best->cls] = s_vt_class_use[best->cls];
     }
-    return s_vt_ct_base + best->off;
+    u8* at = s_vt_ct_base + best->off;
+    LightLock_Unlock(&s_vt_lock);
+    if (reclaim) {
+        /* the tier's textures leave the slot and the GPU is done with them before the target gets it (vramtex.c);
+         * not under our lock: the render thread takes it in the tier's frame step */
+        plat_vt_slot_reclaim(at);
+        LightLock_Lock(&s_vt_lock);
+        best->lent = 0;
+        s_vt_ct_reclaimed++;
+        LightLock_Unlock(&s_vt_lock);
+    }
+    return at;
 }
 
 int plat_vtable_ct_free(const void* p) {
@@ -754,22 +825,24 @@ int plat_vtable_ct_free(const void* p) {
         return 0;
     }
     u32 off = (u32)((const u8*)p - s_vt_ct_base);
+    LightLock_Lock(&s_vt_lock);
     for (int i = 0; i < s_vt_nslots; i++) {
         VtSlot* s = &s_vt_slot[i];
         if (s->off == off && s->used) {
             s->used = 0;
             s_vt_class_use[s->cls]--;
             s_vt_ct_used_bytes -= (4u << 10) << s->cls;
-            return 1;
+            break;
         }
     }
-    return 1; /* in the region, not a used slot: nothing to give back */
+    LightLock_Unlock(&s_vt_lock);
+    return 1; /* in the region (a slot freed, or not a used slot: nothing to give back) */
 }
 
 int plat_vtable_ct_stats(char* buf, int cap) {
-    int n = snprintf(buf, (size_t)cap, "copy-target slots in use %lu KB, peak %lu KB, refused %lu; peak per size (KBxslots/of):",
+    int n = snprintf(buf, (size_t)cap, "copy-target slots in use %lu KB, peak %lu KB, refused %lu, taken back from the tier %lu; peak per size (KBxslots/of):",
                      (unsigned long)(s_vt_ct_used_bytes >> 10), (unsigned long)(s_vt_ct_peak_bytes >> 10),
-                     (unsigned long)s_vt_ct_refused);
+                     (unsigned long)s_vt_ct_refused, (unsigned long)s_vt_ct_reclaimed);
     for (int c = VT_CLASSES - 1; c >= 0 && n < cap - 24; c--) {
         if (s_vt_class_n[c] != 0) {
             n += snprintf(buf + n, (size_t)(cap - n), " %lux%u/%u", (unsigned long)(4ul << c), (unsigned)s_vt_class_peak[c],
@@ -789,6 +862,10 @@ static unsigned long vt_off_kb(const void* p) {
 int plat_vtable_build(const PlatVramFixed* f) {
     if (s_vt_built) {
         return 1;
+    }
+    if (!s_vt_lock_init) {
+        s_vt_lock_init = 1;
+        LightLock_Init(&s_vt_lock);
     }
     s_vt_nrows = 0;
     vt_row("EFB colour", f->efb_color, f->efb_color_bytes, "efbpack rows");

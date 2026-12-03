@@ -279,7 +279,13 @@ int plat_frame_poll(void) {
         if (s_sv_frame == SV_START_FRAME) {
             /* The only start of the module: once, on this thread, after the first frames. It also writes
              * enabled=1 (without it the module ends at once). Nothing happens when it is not installed or blocked. */
-            PLOG_I("supervisor: ensure at game frame %u: %08lx", (unsigned)s_sv_frame, (unsigned long)ctrdk_supervisor_ensure());
+            /* PM's start of the module can take about 10 s (console 2026-12-03): the watchdog is held meanwhile. */
+            plat_wd_hold(1);
+            u64 t0 = svcGetSystemTick();
+            Result er = ctrdk_supervisor_ensure();
+            plat_wd_hold(0);
+            PLOG_I("supervisor: ensure at game frame %u: %08lx in %lu ms", (unsigned)s_sv_frame, (unsigned long)er,
+                   (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u)));
         }
         if (s_sv_frame == SV_START_FRAME || s_sv_frame == SV_START_FRAME + 60 || s_sv_frame == SV_START_FRAME + 420) {
             /* Evidence for a module that ends before its first log line: does its process exist, and how much

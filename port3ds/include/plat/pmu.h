@@ -28,6 +28,7 @@ enum {
 typedef struct {
     uint32_t cyc, e0, e1; /* cycles and the two events (32 bits: use differences) */
     uint32_t gen;         /* changes with the events: differences across a change mean nothing */
+    int ev0, ev1;         /* the event numbers that were programmed at the read */
     int valid;
 } PlatPmuCore;
 
@@ -39,9 +40,9 @@ static inline void plat_pmu_end(int slot) { (void)slot; }
 static inline void plat_pmu_frame(void) {}
 static inline int plat_pmu_core_open(int* external) { (void)external; return 0; }
 static inline void plat_pmu_core_read(PlatPmuCore* o) { o->valid = 0; }
-static inline void plat_pmu_core_rotate(void) {}
 static inline void plat_pmu_core_names(const char** a, const char** b) { *a = *b = "-"; }
 static inline const char* plat_pmu_core_backend(void) { return "none"; }
+static inline const char* plat_pmu_event_name(int ev) { (void)ev; return "-"; }
 #else
 int plat_pmu_on(void);
 /* Brackets a span on one slot; every slot belongs to one thread. */
@@ -50,13 +51,14 @@ void plat_pmu_end(int slot);
 /* The game thread, once per frame: closes the GAME slot's frame and logs
  * every N frames. */
 void plat_pmu_frame(void);
-/* 1: the counters can be read on this core. *external is set when pmu=N owns them (it rotates the events: read only);
+/* 1: the counters can be read on this core. *external is set when pmu=N owns them (read only);
+ * under gxbprof2 the events are fixed for the whole run: gxbprof2ev=a,b (default drmiss,imiss), never rotated;
  * otherwise this opens them on the calling thread's core (the call into the kernel may fail: 0, nothing else happens). */
 int plat_pmu_core_open(int* external);
 void plat_pmu_core_read(PlatPmuCore* o);
-void plat_pmu_core_rotate(void); /* the next event pair (only when plat_pmu_core_open gave external 0) */
 void plat_pmu_core_names(const char** a, const char** b);
 const char* plat_pmu_core_backend(void);
+const char* plat_pmu_event_name(int ev); /* "inst", "drmiss" ... */
 #endif
 
 #ifdef __cplusplus

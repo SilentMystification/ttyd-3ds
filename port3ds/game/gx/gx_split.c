@@ -191,15 +191,23 @@ void gx_bp2_end_slow(int id, u32 t0) {
 static uint32_t b2_plat_begin(void) { return gx_bp2_begin_slow(); }
 static void b2_plat_end(int id, uint32_t t0) { gx_bp2_end_slow(B2_P_FLUSH + id, t0); }
 /* the counters: one read per charge on gxback (core 2); the delta since the last read goes to the stage charged */
-static int s_pm_ok, s_pm_ext, s_pm_tried, s_pm_genchg;
+static int s_pm_ok, s_pm_tried, s_pm_genchg;
+static int s_pm_ev0 = -1, s_pm_ev1 = -1; /* the events the counters were programmed with at the last read */
 static PlatPmuCore s_pm_prev;
 static u64 s_pm_cyc[GBP_N], s_pm_e0[GBP_N], s_pm_e1[GBP_N];
 static u32 s_pm_cal[3]; /* cycles, event 0, event 1 of one charge, x 1000 */
 static void pm_read_to(int b) {
     PlatPmuCore x;
     plat_pmu_core_read(&x);
+    if (x.valid) {
+        if ((s_pm_ev0 >= 0 && x.ev0 != s_pm_ev0) || (s_pm_ev1 >= 0 && x.ev1 != s_pm_ev1)) {
+            s_pm_genchg = 1; /* the events changed inside the window (they must not: gxbprof2 fixes them) */
+        }
+        s_pm_ev0 = x.ev0;
+        s_pm_ev1 = x.ev1;
+    }
     if (x.valid && s_pm_prev.valid && x.gen != s_pm_prev.gen) {
-        s_pm_genchg = 1; /* pmu.c changed the events inside the window */
+        s_pm_genchg = 1;
     }
     if (x.valid && s_pm_prev.valid && x.gen == s_pm_prev.gen && b >= 0) {
         s_pm_cyc[b] += x.cyc - s_pm_prev.cyc;
@@ -359,16 +367,17 @@ static void bp2_log(u32 f) {
 }
 
 /* gxbprof2 with the ARM11 counters: per stage, per frame (the cost of the reads taken off): Kcycles, event 0, event 1,
- * and the events per 1000 cycles. The pair changes every window. */
+ * and the events per 1000 cycles. The pair is fixed for the whole run (gxbprof2ev=a,b; labels are the events the counters
+ * were programmed with at the reads, not read at log time). */
 static void pm_log(u32 f) {
-    const char *ev0, *ev1;
-    plat_pmu_core_names(&ev0, &ev1);
+    const char* ev0 = plat_pmu_event_name(s_pm_ev0);
+    const char* ev1 = plat_pmu_event_name(s_pm_ev1);
     PLOG_I("gxbprof2 pmu frame %lu [%s %s] per frame, core 2, reads' cost taken off (%lu.%03lu cyc/%lu.%03lu/%lu.%03lu per charge):",
            (unsigned long)gx_perf_frame_no(), ev0, ev1,
            (unsigned long)(s_pm_cal[0] / 1000u), (unsigned long)(s_pm_cal[0] % 1000u), (unsigned long)(s_pm_cal[1] / 1000u),
            (unsigned long)(s_pm_cal[1] % 1000u), (unsigned long)(s_pm_cal[2] / 1000u), (unsigned long)(s_pm_cal[2] % 1000u));
     if (s_pm_genchg) {
-        PLOG_W("gxbprof2 pmu: the events changed inside this window (pmu.c rotates them): only the part after the change counts");
+        PLOG_W("gxbprof2 pmu: the events changed inside this window (they must stay fixed): only the part after the change counts");
         s_pm_genchg = 0;
     }
     char line[400];
@@ -414,13 +423,26 @@ static void pm_log(u32 f) {
     PLOG_I("gxbprof2 pmu total: %lu Kcyc, %lu / %lu per frame (%lu, %lu per Kcyc)", (unsigned long)(tc / f / 1000u),
            (unsigned long)(t0 / f), (unsigned long)(t1 / f), (unsigned long)(tc != 0 ? t0 * 1000u / tc : 0),
            (unsigned long)(tc != 0 ? t1 * 1000u / tc : 0));
+    /* self-check: the instruction count of the whole decode thread against its cycles (an ARM11 retires 0.1 to 1.0) */
+    u64 inst = 0;
+    if (strcmp(ev0, "inst") == 0) {
+        inst = t0;
+    } else if (strcmp(ev1, "inst") == 0) {
+        inst = t1;
+    } else {
+        return;
+    }
+    const u32 ipc = tc != 0 ? (u32)(inst * 1000u / tc) : 0;
+    if (ipc < 100u || ipc > 1000u) {
+        PLOG_W("gxbprof2 pmu: implausible (inst per cycle %lu.%03lu, must be 0.1 to 1.0): the counters or the labels are wrong",
+               (unsigned long)(ipc / 1000u), (unsigned long)(ipc % 1000u));
+    } else {
+        PLOG_I("gxbprof2 pmu: plausible (inst per cycle %lu.%03lu)", (unsigned long)(ipc / 1000u), (unsigned long)(ipc % 1000u));
+    }
 }
 
-/* the next event pair, and the cost of one charge in it (on gxback: the loop pushes and pops GBP_CAL) */
-static void pm_rotate_cal(int rotate) {
-    if (rotate) {
-        plat_pmu_core_rotate();
-    }
+/* the cost of one charge (on gxback: the loop pushes and pops GBP_CAL) */
+static void pm_cal(void) {
     memset(s_pm_cyc, 0, sizeof(s_pm_cyc));
     memset(s_pm_e0, 0, sizeof(s_pm_e0));
     memset(s_pm_e1, 0, sizeof(s_pm_e1));
@@ -457,10 +479,9 @@ static void pm_start(void) {
         return;
     }
     s_pm_ok = 1;
-    s_pm_ext = ext;
-    pm_rotate_cal(0);
+    pm_cal();
     PLOG_I("gxbprof2: ARM11 counters on via %s (%s): per-stage cycles and events", plat_pmu_core_backend(),
-           ext ? "the events of the pmu switch" : "the event pair changes every window");
+           ext ? "pmu switch on, events fixed by gxbprof2ev" : "events fixed by gxbprof2ev");
 }
 
 static void bp_log(void) {
@@ -566,7 +587,7 @@ static void bp_log(void) {
     memset(s_b2_tk, 0, sizeof(s_b2_tk));
     memset(s_b2_n, 0, sizeof(s_b2_n));
     if (s_pm_ok) {
-        pm_rotate_cal(!s_pm_ext); /* its charges ran: cleared again here */
+        pm_cal(); /* its charges ran: cleared again here */
         memset(s_bp_tk, 0, sizeof(s_bp_tk));
         memset(s_bp_laps, 0, sizeof(s_bp_laps));
         memset(s_bp_cnt, 0, sizeof(s_bp_cnt));

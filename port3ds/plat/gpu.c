@@ -10501,7 +10501,7 @@ int plat_vsh_stride_old; /* switch vstrideold, see gpu.h */
  * The EFB sits in fixed zones of the VRAM table (efb_pack_create), so a mode change moves nothing but the rows of the
  * EFB inside them. Between two frames (the recording thread, at the end of plat_gpu_frame_end): the GPU is idle
  * (plat_gpu_sync); the mode's sizes are set (res_set); the table is built again and the texture tier gives back the
- * arenas that changed, textures to their linear copies, epoch bumped, as the copy-target take-back of vramtabledyn
+ * arenas that changed, textures to their linear copies, epoch bumped, as the copy-target take-back
  * (vramtex.c plat_vt_tier_changed); the EFB target is bound again in place and cleared; stereo drops its resources
  * (their sizes follow the EFB); the encoded state blocks (the viewport and scissor words) are encoded again. GC Wide
  * needs more rows than the zones hold: from and to it a change applies after Reboot Game. */

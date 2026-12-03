@@ -332,7 +332,7 @@ ablation bound is under 0.5 ms is not built.
 | 4 | Character material records | `plchar` | -2.8 | -3.5 est. | 0 | large |
 | 5 | Shadows | `plshadow` (replaces `gxmacro`) | -1.5 to -2.5 est. | -2 est. | 0 | medium |
 | 6 | Shader entry points | `vshent` | 0 | +0.1 | -2 est. (bound 4.2) | medium |
-| 7 | All bound textures in VRAM or QTM | `vramtabledyn` | 0 | 0 | -1.5 to -3 est. | medium |
+| 7 | All bound textures in VRAM or QTM | `vramtabledyn` (removed, plain code) | 0 | 0 | -3.7 / -5.8 (gor_01 / pik_00 GPU ms, console) | medium |
 | 8 | CALL mode | `plcall` | 0 | -0.3 to -1.0 | 0 | small (built as `gxcall`) |
 | 9 | Pose vertex buffers kept while unchanged | `plcharv` | -0.3 est. | -1 est. | 0 | medium |
 | 10 | 2D UI runs | `plui` | -0.3 | -0.8 est. | 0 | medium, owner decision |
@@ -666,6 +666,12 @@ Built (dev build, one compile, no new warnings); 6 Azahar runs, all `seed=1`.
    P2 vram, P3 qtm, P4 min (one step each). The CMD (cmdlist, thru) and `lists` probes of the Stage 0 list are not in it.
 
 ## Stage 7 status (2026-12-03, branch `vtdyn`)
+
+**DONE (2026-12-03, branch `vtdynplain`): the switch `vramtabledyn` is removed; lending is plain code.** Console result
+(vtdyn_1203c, vsync=0): gor_01 GPU 26.3 -> 22.6 ms, 32.2 -> 34.3 fps, linear bound 1438 -> 0 KB/frame; pik_00 GPU 29.4 ->
+23.6 ms, 28.5 -> 29.9 fps, 1418 -> 0 KB; no crash in 4 runs. A resolution change leaves lent arenas alone (the copy-target
+region is built once; the change moves only the EFB rows and the tier blocks, which `plat_vt_tier_changed` drops and
+rebuilds). The text below is the record of the build as a switch.
 
 Built, switch `vramtabledyn=1` (default 0), ledger row in PORT_3DS_SWITCHES.md, console manifest
 `tools/port3ds/console_session/vtdyn.json` (OWNER-GATED, not run). Azahar used 6 runs.

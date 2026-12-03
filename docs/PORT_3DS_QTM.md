@@ -316,16 +316,18 @@ mode can change at run time (Options "Resolution"), so the table is laid for a c
     8 after the return to GC Native (140..175) identical to the old build (a run with `resmodeflip=97,137,177`).
   - A run that booted in Performance and flipped 4 -> 0 -> 4 -> 0 before the warp (3 flips, no crash, table logged each
     time, `vramtex: ... 2 arenas given back`) ended in a GC Native picture byte-identical to the old build's (30 of 30).
-  - **Found and fixed after the last run**: a flip 0 -> 4 in the middle of steady native (gxsubmit) frames drew the old
-    geometry (shots 100..135 and 180..195 matched neither the old resmode=0 nor the old resmode=4 shots): gxsubmit's head
-    block (frame buffer address, viewport), present block and clear blocks (`s_nsb`, captured once from citro3d's state)
-    were not captured again. `resmode_apply` now sets `s_ns_bok = 0`. **This fix has not been run**: the owner's cap of 6
-    Azahar runs was spent. First thing to run: `resmode=0 resmodeflip=97,137,177` on gor_01, shots 100..135 and 180..195
-    against an old `resmode=4` run (`determ_ab.py`, `warprel`).
-  - Old build, `resmode=4`, never ran with `vramstats`, so there is no "before" for the `textier` line in Performance. The
-    GC Native `textier` line at game frame 480 (gor_01): VRAM 807 KB, QTM 536 KB, linear 1369 KB bound per frame, 125 textures
-    without room (the tier of 1184 KB is full); the Performance windows of that run were cut by the flips and are not a
-    measurement.
+  - **Cached gxsubmit blocks** (found by the 0 -> 4 flip in steady native frames, which first drew the old geometry in
+    shots 100..135 and 180..195): the head block (frame buffer address, viewport), present block and clear blocks
+    (`s_nsb`) were captured once. `resmode_apply` now sets `s_ns_bok = 0`. Re-run on the merged tree (port3ds 34cdd284,
+    stereo default off), gor_01 `resmode=0 resmodeflip=97,137,177`: geometry right, the GC Native phases (50..95,
+    140..175) 18 of 18 identical to the old build, the Performance phases (100..135, 180..195) differ from the old
+    `resmode=4` shots in about 180 of 291840 pixels (max channel sum 69), the same pixels in every shot. Leaving
+    Performance is identical; entering it from GC Native is not yet, cause not found (3 runs). So **entering Performance
+    at run time applies after Reboot Game** (`resmode_fits`); the switch `resmodeflip` still allows it for tests.
+  - **Boot in Performance**, new against old build, gor_01 `resmode=4 vramstats=60`: 30 of 30 identical.
+  - `textier` (gor_01, 60-frame windows), Performance old -> new: tier 1856 -> 2292 KB (the merge turned stereo off by
+    default, so its 341 KB left the table); frame 480: bound per frame linear 1213 -> 1125 KB, VRAM 1239 -> 1370 KB, QTM
+    260 -> 216 KB, no room 101 -> 76; frame 540 (new): linear 832 KB. GC Native tier with stereo off: 1536 KB.
 
 ### EFB format findings (investigate only)
 

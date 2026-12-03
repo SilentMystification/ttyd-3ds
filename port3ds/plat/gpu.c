@@ -10520,6 +10520,12 @@ static int resmode_fits(int mode) {
     if (!s_live || mode < 0 || mode > 4) {
         return 0;
     }
+    if (mode == PLAT_OPT_RES_FAST && s_resmode != PLAT_OPT_RES_FAST && s_flip_n == 0) {
+        /* Entering Performance at run time is not pixel-identical to a boot in it yet (Azahar gor_01: about 180 edge
+         * pixels of 292K differ, geometry right; leaving it is identical): it applies after Reboot Game. The Debug
+         * switch resmodeflip still tests it. */
+        return 0;
+    }
     u32 cs, ds, m0;
     return efb_layout(mode, &cs, &ds, &m0);
 }

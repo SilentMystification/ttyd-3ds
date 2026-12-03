@@ -492,11 +492,9 @@ texture tier 1940 KB (608 + 324 + 736 + 272); GC Native: 1248 + 936 KB, tier 118
 (Options "Resolution", or the Debug switch `resmodeflip=F1,F2,..`): between two frames the GPU is synced, the table is
 built again, the tier gives back the arenas that changed (textures to their linear copies, epoch bump, sync), the EFB
 target is bound again in place and cleared, stereo frees its resources and the `gxone` pixel blocks are reset. Details
-and the tables: docs/PORT_3DS_QTM.md, "Resolution mode and the VRAM table". Azahar gates (6 runs): `resmode=0` identical to the base
-(pik_00 30 of 30; gor_01 18 of 18 around the flips); a boot in Performance with flips 4 -> 0 -> 4 -> 0 before the warp ends
-identical to GC Native; a 0 -> 4 flip in steady native frames drew the old geometry (gxsubmit's cached head, present and
-clear blocks): fixed by `s_ns_bok = 0` in `resmode_apply`, NOT re-run (run cap spent). Open: that re-run and the
-Performance pixels against the old build's `resmode=4`.
+and the tables: docs/PORT_3DS_QTM.md, "Resolution mode and the VRAM table". Azahar gates (9 runs): `resmode=0` identical to the base (pik_00 30 of 30; gor_01 18 of 18 around flips); boot in
+Performance identical to the old `resmode=4` (30 of 30); leaving Performance at run time identical; entering it differs in
+about 180 edge pixels, so it applies after Reboot Game (cause open). Tier 1856 -> 2292 KB in Performance (stereo off).
 
 ## 7. Risks
 

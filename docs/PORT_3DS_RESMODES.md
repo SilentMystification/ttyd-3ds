@@ -16,7 +16,7 @@ Where: Options, the platform's **Settings** tab (the general tab: Reboot Game, D
 there) and again on the game's **Display** tab (same key). Stored as `resmode` in `sdmc:/3ds/ttyd/options.txt`.
 
 **Applies at the end of the next frame** (2026-12-03), except GC Wide from another boot mode and
-the other way, which apply after Reboot Game. `plat_gpu_init` reads the mode at boot and lays the EFB zones of the VRAM
+the other way, and entering Performance from another mode (not pixel-identical to a boot in it yet), which apply after Reboot Game. `plat_gpu_init` reads the mode at boot and lays the EFB zones of the VRAM
 table for it (GC Native's rows, or GC Wide's when it booted in GC Wide). A change of the option calls
 `plat_gpu_resmode_request`; `plat_gpu_frame_end` applies it between two frames: GPU sync, the mode's sizes, the table
 built again (the EFB rows move inside their zones; the rest of a zone is a texture arena), the tier's changed arenas

@@ -641,13 +641,7 @@ static u64 s_sub_idle_t, s_sub_fence_t;
 static volatile u64 s_gpu_sum_t; /* microseconds */
 static volatile u32 s_gpu_sum_n;
 
-static void (*volatile s_stream_barrier)(void);
-void plat_gpu_set_stream_barrier(void (*fn)(void)) { s_stream_barrier = fn; }
-
 static void submit(int present) {
-    if (s_stream_barrier != NULL) {
-        s_stream_barrier(); /* c2par: conversions the worker still writes into committed ranges */
-    }
     Record* r = &s_rec[s_cur];
     r->present = present;
     shot_attach(r);
@@ -1299,9 +1293,6 @@ void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
         }
     }
     if (s_ndirty == DIRTY_MAX) {
-        if (s_stream_barrier != NULL) {
-            s_stream_barrier();
-        }
         stream_flush_dirty();
     }
     s_dirty[s_ndirty].lo = lo;
@@ -1372,13 +1363,7 @@ static void finite_log(const char* what) {
     }
 }
 
-static int s_c2rows; /* switch c2cut, rows bit (gx_draw.c): an equal block id returns before the scan */
-void plat_gpu_set_c2rows(int on) { s_c2rows = on; }
-
 void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id) {
-    if (s_c2rows && id != 0 && s_last_vconst_valid && id == s_last_vconst_id) {
-        return; /* the block in force: the scan below would pass it (a block that was bad never kept its id) */
-    }
     PlatGpuVshConst fixed;
     enum { REST = (offsetof(PlatGpuVshConst, flags) - offsetof(PlatGpuVshConst, tex)) / 4 };
     if (s_finite_on && (vsh_words_bad((const u32*)c->clip, 16, 0xBFu) || vsh_words_bad((const u32*)c->tex, REST, 0xFFu))) {
@@ -10833,8 +10818,8 @@ void plat_gpu_init(void) {
     LightEvent_Init(&s_fence_ev, RESET_STICKY);
     PLOG_I("gpu: gpusyncall %d gpufence %d gxflushrender %d gxstatedelta %d gxurow %d gxsync %d", s_sync_all,
            s_gpu_fence, s_flush_on_render, s_state_delta, s_urow, !s_threaded);
-    /* Switch gpucore=N: the render thread's core (default 2 on the New 3DS, 1 on the old one). */
-    int core = plat_switch_int("gpucore", plat_is_new3ds() ? 2 : 1);
+    /* The render thread runs on core 2 on the New 3DS, on core 1 on the old one (console 2026-12-03: core 1 costs +5 ms). */
+    const int core = plat_is_new3ds() ? 2 : 1;
     if (s_threaded) {
         s_thread = threadCreate(render_thread, NULL, 64 * 1024, 0x2E, core, false);
         if (s_thread == NULL) {

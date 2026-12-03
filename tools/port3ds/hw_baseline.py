@@ -5,7 +5,7 @@ PORT_3DS_GX_PERF.md under today's defaults (config D) or the A/B configs of the 
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py --dry-run          # print the commands only
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py                    # the full run (30 runs)
     tools/port3ds/hw_baseline.py --scenes gor_01,hei_01 --configs D       # a part of it
-    tools/port3ds/hw_baseline.py --configs D,K,I,g1,kg1,parD,allD,old,noqtm,recheap   # --configs list: the switches
+    tools/port3ds/hw_baseline.py --configs D,K,I,parD,old,noqtm,recheap   # --configs list: the switches
     tools/port3ds/hw_baseline.py --ip 127.0.0.1 --port 5060 ...           # an Azahar azahar-session
 
 This script talks to the console only when it is run without --dry-run (the planner, with the owner's
@@ -58,10 +58,7 @@ CONFIGS = {
     "D": "",                                   # the defaults
     "K": "gxone=1 gxchunk=1",                  # D + one GX_ProcessCommandList per run
     "I": "gxone=1 gxchunk=1 gximmfl=1",        # K + index arena physical base once per record
-    "g1": "gpucore=1",                         # D + render thread on core 1
-    "kg1": "gxone=1 gxchunk=1 gpucore=1",      # K + render thread on core 1
     "parD": PAR,                               # D + job worker 1, map name index, mapDisp job
-    "allD": f"gpucore=1 {PAR}",                # g1 + parD
     "old": "gxdirect=0 texasync=0 texfast=0",
     "noqtm": "noqtm",                          # QTM question 2 (PORT_3DS_QTM.md section 9)
     "recheap": "place=gx_record:heap",         # QTM question 3
@@ -112,7 +109,7 @@ for _r in range(5):
     CONFIGS[f"BR{_r}"] = _B + f" resmode={_r}"
 ALIASES = {"default": "D", "gxdirty": "D", "gxdirect": "D"}  # the old names: now all the defaults
 # The old C3-based names (C3 was gxthread=2 gxpipeline=1, deleted with batch R2). They now mean the D-based configs.
-RENAMED = {"gpucore1": "g1", "par": "parD", "all": "allD"}
+RENAMED = {"par": "parD"}
 ALIASES.update(RENAMED)
 
 

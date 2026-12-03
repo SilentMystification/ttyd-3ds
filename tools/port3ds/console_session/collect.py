@@ -29,10 +29,7 @@ import hw_baseline  # noqa: E402
 PAIRS = [  # (A, B, question) of the runbook's D1 table (all on D)
     ("D", "K", "one GX_ProcessCommandList per run (gxone gxchunk)"),
     ("K", "I", "gximmfl=1"),
-    ("D", "g1", "render thread on core 1"),
-    ("K", "kg1", "K with the render thread on core 1"),
     ("D", "parD", "job worker 1, map name index, mapDisp job"),
-    ("g1", "allD", "the three together"),
     ("D", "gpuplace", "gpuplace tier policy"),
     ("D", "gpuclean", "one linear-heap store per record"),
     ("D", "gpustore", "svc store instead of GSP flushes"),

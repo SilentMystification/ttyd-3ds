@@ -111,8 +111,6 @@ class Game:
             busy += 3000
         if "gxone" in sw:
             busy += 500
-        if "gpucore" in sw:
-            busy += 300
         if "noqtm" in sw:
             busy += 700
         if "texdt=2" in args:

@@ -136,8 +136,8 @@ tools/port3ds/build.sh libs/ctr-devkit/supervisor   # build/3ds/supervisor/ctrdk
 ```
 
 - Dev builds have LTO and `-O3` off: they are for the probe, calib, the hang tests and the updater/supervisor checks. **All timing (baseline, A/B, heap, retail) is taken with the release CIA.**
-- The A/B configs are built into `tools/port3ds/hw_baseline.py` (`--configs list` prints the switches of each; names are case-insensitive; no edit needed): `D`, `K`, `I`, `g1`, `kg1`, `parD`, `allD`, `old`, `noqtm`, `recheap`, `vramtex`, `gpustore`, `gpuclean`, `gpuplace`, `gpuplacek`, `gpuall`, `efb608`, `P`, `KP`, the group configs `front0`, `vsh0`, `gxvsh0`, `trust0`, `copy0`, `gxcache0`, `fence0`, `lean1`, `sync1` (docs/PORT_3DS_SWITCHES.md). The old names `default`, `gxdirty`, `gxdirect` are aliases of `D`; `gpucore1`, `par`, `all` are aliases of `g1`, `parD`, `allD` (a note is printed).
-- Config meaning: every config is D plus its switches. **D** = the old D path (`gxpath=d`; since stage 1, 2026-12-03, the default is the SP path: `gxone gxchunk gximmfl nmap nanim nspr gxfifo nmapfast npcmemo hitfast gxsubmit gxsplit` on, and tex16, vramtable, texqtm, gxsplitref, gxmacro, nmapcov=2, npaper are plain code; hw_baseline `SP` is the empty config, `B` is `gxsplit=0`; D keeps `gxdirty gxdirect gximmdirect gxsdl texasync texfast` on, `dlspread=0`). **K** = D + `gxone=1 gxchunk=1`. **I** = K + `gximmfl=1`. **g1** = D + `gpucore=1`; **kg1** = K + `gpucore=1`; **parD** = D + `jobw1=1 mapnameidx=1 mapdispjob=1`; **allD** = g1 + parD; **old** = the explicit switch set from before the default flip (D2). (C3, D + `gxthread=2 gxpipeline=1`, hung the console GPU; deleted with the record path, 2026-12-01.)
+- The A/B configs are built into `tools/port3ds/hw_baseline.py` (`--configs list` prints the switches of each; names are case-insensitive; no edit needed): `D`, `K`, `I`, `parD`, `old`, `noqtm`, `recheap`, `vramtex`, `gpustore`, `gpuclean`, `gpuplace`, `gpuplacek`, `gpuall`, `efb608`, `P`, `KP`, the group configs `front0`, `vsh0`, `gxvsh0`, `trust0`, `copy0`, `gxcache0`, `fence0`, `lean1`, `sync1` (docs/PORT_3DS_SWITCHES.md). The old names `default`, `gxdirty`, `gxdirect` are aliases of `D`; `par` is an alias of `parD` (a note is printed).
+- Config meaning: every config is D plus its switches. **D** = the old D path (`gxpath=d`; since stage 1, 2026-12-03, the default is the SP path: `gxone gxchunk gximmfl nmap nanim nspr gxfifo nmapfast npcmemo hitfast gxsubmit gxsplit` on, and tex16, vramtable, texqtm, gxsplitref, gxmacro, nmapcov=2, npaper are plain code; hw_baseline `SP` is the empty config, `B` is `gxsplit=0`; D keeps `gxdirty gxdirect gximmdirect gxsdl texasync texfast` on, `dlspread=0`). **K** = D + `gxone=1 gxchunk=1`. **I** = K + `gximmfl=1`. **parD** = D + `jobw1=1 mapnameidx=1 mapdispjob=1`; **old** = the explicit switch set from before the default flip (D2). (C3, D + `gxthread=2 gxpipeline=1`, hung the console GPU; deleted with the record path, 2026-12-01.)
 - Also on the PC before the session: `tools/port3ds/hw_baseline.py --dry-run` to see the exact commands, and `$D --help` for flags.
 - Check on the console once: `sdmc:/3ds/ttyd/game.iso`, `sdmc:/3ds/dspfirm.cdc`.
 
@@ -283,7 +283,7 @@ Release CIA is on the console from A4 (push it again if the dev CIA was started 
 
 ```sh
 S=gor_01,pik_00,usu_00,battle
-tools/port3ds/hw_baseline.py --scenes $S --configs D,K,I,g1,kg1,parD,allD
+tools/port3ds/hw_baseline.py --scenes $S --configs D,K,I,parD
 ```
 
 (Three further configs, 12 runs, about 20 min, in D2.) Read each pair as `B - A` in frame, core-0 busy, translator, render (ms), and whether the frame stays at the same vblank count:
@@ -293,10 +293,10 @@ tools/port3ds/hw_baseline.py --scenes $S --configs D,K,I,g1,kg1,parD,allD
 | 1 | - | - | (was `D` against `C3`: done, C3 hangs the console GPU; owner-questions 15 answered "do not flip `gxthread=2`") | - |
 | 2 | `D` | `K` (`gxone=1 gxchunk=1`) | Azahar: no gain (K core 0 35.7 vs C3 game 22.5): does one `GX_ProcessCommandList` per run and the frame list written on core 0 pay on the real command processor; item list below | PORT_3DS_GX_PERF.md "Gate results of step 3" timing table (add a console row) |
 | 3 | `K` | `I` (`+ gximmfl=1`) | Azahar: core 0 -0.2..-1.1 ms, frame unchanged | "Gate results of steps 3 and 4" table |
-| 4 | `D` | `g1` (`gpucore=1`) | render thread on core 1 (Azahar: render 7.4 -> 10.9, suspect because core 1 shares the log thread and GSP completions go to core 0 only); look at core-1 load (sd, log, wdog threads): the budget is about 80 % | PORT_3DS_GAMEPAR.md "Timing" table; owner-questions 6 |
-| 5 | `K` | `kg1` | same for K | same table |
+| 4 | - | - | (was `D` against `g1`, `gpucore=1`: done 2026-12-03, loses: frame +5.5 ms gor_01, +5.1 ms pik_00; switch removed) | - |
+| 5 | - | - | (removed with pair 4) | - |
 | 6 | `D` | `parD` (`jobw1=1 mapnameidx=1 mapdispjob=1`) | Azahar: about 0 (name index -0.25..-0.4 ms, mapDisp net 0); job worker 1 on core 1 round trip (`jobprobe=1 jobstats=60 gamecnt=120` in one extra run: mean us per wake) | PORT_3DS_GAMEPAR.md "Timing" table and job round trip line |
-| 7 | `g1` | `allD` | the three together with the render thread on core 1 | same table |
+| 7 | - | - | (removed with pair 4) | - |
 
 Pairs 2 and 3 console-test items (GX_PERF.md, steps 3 and 4; Azahar proves none): (1) the frame list is written on core 0 and flushed by `C3D_FrameEnd(0)` on the render thread's core: a stale word shows as a wrong state or a GPU hang (gpudump does not contain these runs); (2) GSP and P3D interrupt cost of a handful of lists per frame; (3) the framebuffer flush at the end of every run with draws; (4) `gximmfl`: the index arena's physical base taken once per record: `gximmfl=2` compares exactly that. Run the verify modes (`gxchunk=2`, `gximmfl=2`) in gor_01 once on the console: `restart "fastboot map=gor_01 story=30 gxone=1 gxchunk=2 gximmfl=2 gxthreadstats=60 livelog"` until `gxthread 0 frame 901:`; pass: `differ 0 records over 0`, `mismatches 0 missed 0 stale 0`, no `verify` warning, no hang.
 
@@ -450,7 +450,7 @@ Also the CPU side: from A3, QTM rows (`memcpy_qtm_*`, `memset_qtm_*`) against he
 | G QTM | 30 | go, only after A2 |
 | E updater, deterministic CIA, supervisor | 65 | yes (menu, reboot, power) |
 
-About 5 h 30 min in all. With 2 h: PC prep, A1-A3, A4 (`default`), B, C1-C2, D1 with `D,K,g1` only. With 3 h: add C3, the rest of D1, D4, E1. Put E3 and the retail build (D5 cell 3) last: the supervisor reboot and a retail build both end in states that need a person.
+About 5 h 30 min in all. With 2 h: PC prep, A1-A3, A4 (`default`), B, C1-C2, D1 with `D,K` only. With 3 h: add C3, the rest of D1, D4, E1. Put E3 and the retail build (D5 cell 3) last: the supervisor reboot and a retail build both end in states that need a person.
 
 ## Result tables to fill (index)
 

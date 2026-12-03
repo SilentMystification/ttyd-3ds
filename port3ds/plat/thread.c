@@ -63,6 +63,20 @@ PlatThread* plat_thread_create(void (*entry)(void* arg), void* arg, uint32_t sta
         priority = 0x3F;
     }
     t->thread = threadCreate(thread_trampoline, t, (stack_bytes + 7u) & ~7u, priority, core < 0 ? -2 : core, false);
+    /* 0xC860180C (kernel: out of resource) right after a relaunch: the APPLICATION resource limit counts threads of
+     * every application process, and the previous run's threads may still be ending (console 2026-12-03: gxback and
+     * game refused at boot after a devupdate restart). Wait for them, up to 5 s, instead of failing. */
+    for (int i = 0; t->thread == NULL && i < 50; i++) {
+        Result why = plat_thread_refusal(priority, core); /* 0: a resource freed meanwhile, try again at once */
+        if (why != (Result)0xC860180C && R_FAILED(why)) {
+            break; /* another refusal (core not allowed, bad priority): waiting does not help */
+        }
+        if (i == 0) {
+            PLOG_W("thread %s: out of thread resources (a previous run still ending?): retrying up to 5 s", t->name);
+        }
+        svcSleepThread(100000000LL);
+        t->thread = threadCreate(thread_trampoline, t, (stack_bytes + 7u) & ~7u, priority, core < 0 ? -2 : core, false);
+    }
     if (t->thread == NULL) {
         Result pr = plat_thread_refusal(priority, core);
         PLOG_E("thread %s: refused (core %d, priority %#x, result %08lx)", t->name, core, priority,

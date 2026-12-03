@@ -1736,3 +1736,18 @@ globals above becomes per-thread, the second record starts with a whole state, a
 `s_full` already makes). Next steps in order: (1) the console `c2split` run: `gpucore=1` decides how much of core 2's busy time was the render thread's; `c2par=1` decides
 whether core 1 is usable for latency-bound jobs under the 80 % limit; (2) if `gpucore=1` frees 1-2 ms and the 4.7 ms fence wait shrinks with it, make it the default; (3) the
 two-record design (a separate document, not a switch) only if (1) shows core 1 can carry a thread that the frame waits for.
+
+## Console session 2026-12-03 (evening, builds #1166-#1184)
+
+| Run | Result |
+|---|---|
+| `flicker.json` (gor_01, pik_00; default, `gxsplitref=2`, `gxpath=d`, `gxflushrender=0`, `gpuclean=1`) | All flicker detectors 0 (stream/ring reuse, index range, commit coverage, dropped draws, GX faults). `gpuclean=1` gor_01 did not boot. Flicker cause still open. |
+| `vtdyn.json` | `vramtabledyn=1`: gor_01 GPU 26.3 -> 22.6 ms, 32.2 -> 34.3 fps; pik_00 GPU 29.4 -> 23.6 ms, 28.5 -> 29.9 fps; textures bound from FCRAM 1438/1418 -> 0 KB per frame. Winner: plain code. |
+| `stage0.json` P1/P2 | ns per vertex: unlit 169, lit 304, vshslim 1 unit 78, no unit 49, lit slim 212 / 174; vertex buffer linear 78 = VRAM 78; index reuse x3 26 (post-transform cache exists). |
+| `stage0.json` P3/P4 | QTM vertex buffer and the 17-instruction shader HUNG the GPU; the GPU stayed dead (cmdprobe2 afterwards: control draw HANG). Power cycle needed. |
+| `stage0.json` V1 | SP gor_01 `gpuprof=32`: default GPU 28.5 ms, `vshslim=1` 33.3 ms (loses 4.8 ms although the shader is 2.2x cheaper per vertex). |
+| `calibpmu` | Dependent-load latency: L1 4 cycles, L2 27 (256 K - 1 M), FCRAM 168 (16 M). Sequential read 2.9 / 5.6 / 7.3 cycles per word. |
+| `c2prof.json` | ARM11 counters work via svcControlPerformanceCounter. Per-stage event values implausible (pmu.c rotation while gxbprof2 runs); fix pending. |
+| `cmdprobe2.json` | Not valid: GPU already dead. `gxcall` still undecided. |
+
+Core 2 (decode) is the frame limit: about 25 ms per frame in gor_01 while the GPU is 22.6 ms with all textures in VRAM/QTM.

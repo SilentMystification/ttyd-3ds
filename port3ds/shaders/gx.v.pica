@@ -50,9 +50,8 @@
 
 .bool vsh
 .bool lit
-; Texture units that do nothing (vshslim): a unit whose rows are all zero (q row 0 0 0 1) yields (0, 0, 0, 1) whatever
-; the vertex holds, so the back end clears its bool and the unit's ~20 instructions are skipped. The three bools are
-; true when vshslim is off (the full path, as before).
+; Texture units that do nothing: a unit whose rows are all zero (q row 0 0 0 1) yields (0, 0, 0, 1) whatever
+; the vertex holds. `main` runs every unit (the three bools stay true); the entries below skip the dead ones.
 .bool tg0
 .bool tg1
 .bool tg2
@@ -76,7 +75,7 @@
 .alias intc2 v4
 .alias innrm v5
 
-; Entry points (switch vshent). `main` keeps the bools. `ent0`, `ent1`, `ent3`, `ent7` are the same program with the
+; Entry points (texture-unit entries). `main` keeps the bools. `ent0`, `ent1`, `ent3`, `ent7` are the same program with the
 ; texture units of the mask (bit u: unit u does work) fixed by the entry, chosen by one write of GPUREG_VSH_ENTRYPOINT
 ; inside the command words (no bool change, so no command list split). They share the code of `sh_*` by `call`.
 ; The outmap is the same for every entry. A mask without an entry uses the next entry that covers it (a unit that

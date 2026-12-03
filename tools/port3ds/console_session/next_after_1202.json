@@ -20,7 +20,7 @@
   "release": "build/3ds/game/ttyd.cia"
  },
  "vars": {},
- "note": "Next console session (merged build after 2026-12-02): vertex probe, QTM texture tier, vshslim, SP with texture fixes, log path check.",
+ "note": "SUPERSEDED 2026-12-03: the vshslim switch is removed (vshent entry points are plain code); steps naming vshslim=1 no longer work. Next console session (merged build after 2026-12-02): vertex probe, QTM texture tier, vshslim, SP with texture fixes, log path check.",
  "extra_configs": {
   "D": "vsync=0 texfmtlog=60 vramstats=60",
   "DVT": "vsync=0 texfmtlog=60 vramstats=60 vramtable=1",

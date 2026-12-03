@@ -586,3 +586,37 @@ Next real cuts, in order: `gxcall` after the probe (the 42 K chunk words and the
 nanim 5.6 ms (204 draws), shadows 2.4 ms, immediate 1.4 ms. `ens` for them is 1.4 ms, which is what a character material record removes. Cheaper cuts were
 built first under `c2cut` (delta uniform rows for non-map draws, u16 nanim conversion): -1.05 ms in Azahar, same pixels. The material records still
 need the game-side key of 2.6 in `animdrv.c`.
+
+## Stage 0 status (2026-12-03, branch `worktree-agent-a274bad8663ab1122` from `port3ds` 9bb4e09e): code only, console not run
+
+Built (dev build, one compile, no new warnings); 6 Azahar runs, all `seed=1`.
+
+1. Probe repair (`port3ds/plat/gpuprobe_mode.c`). Cause of the broken table (reading of the old code and the 1.3 numbers): `C3D_GetDrawingTime` does not
+   update for a frame with no draw, so the old "empty" frame returned the time of the frame before it, and `lo` (least of three) picked up an earlier `hi`.
+   Every costvtx row now measures its own short frame (one triangle, 3 vertices: a frame with a draw) and its own 30,000-vertex frame, 3 times each, least of each
+   kept; the note prints all six raw times. `hi <= lo` prints `ERROR` (not 0 ns) and counts as skipped.
+2. New rows (all in `cost_vertex_extra`, run after every other probe group, so a hang loses only later rows): `costvtx_lin` (reference, shader of
+   `costvtx_slim_tex1`), `costvtx_idx_reuse` (triangle t uses vertices t, t+1, t+2 mod 10,000, u16 indices), `costvtx_vram` (vertex buffer in a VRAM texture's
+   memory, filled by `C3D_TexLoadImage`, a GPU copy; the CPU never writes VRAM), `costvtx_qtm` (QTM, hardware only; the buffer's physical base is set by hand),
+   `costvtx_min` (new `port3ds/shaders/probe_min.v.pica`, 17 instructions: position 5, colour 2, texcoord 0 6, three output moves, `end`; `check_vsh.py` passes;
+   embedded as `probe_min_shbin`; the count was not checked with a picasso listing). Select with `probe=costvtx_vram` etc.; no new switch (no ledger row).
+   Azahar sanity (run 1, 3dsx, `probe=costvtx*`): every row reads 0.0841 ms for both frames (Azahar's drawing time is constant), so all rows print `ERROR`
+   as designed, `costvtx_qtm` `SKIP` (emulator), nothing faults; so only the paths ran, not the numbers.
+3. Counter `vchg` (`NOBJ_VCHG` in `nanimDrawBody`, `nobj_note_vchg` in `gx_nobj.c`): per pose, a hash of `vtxArrayPos` + `vtxArrayNrm`, once a frame; changed
+   when the pose is new, was not drawn last frame, or the hash differs. Debug mode and `gxthreadstats=N` only; off: one load and branch. Own log line
+   `nobj vchg frame N: per frame X of Y draws ...` after the `nobj frame` line (the nobj line itself is at the log line length limit; a vchg part there was cut).
+   Results (draws a frame, changed a frame): gor_01 standing (windows to frame 421, 5 draws) 0 of 5; gor_01 walk (frames 541 to 901, 204 to 225 draws) 30 to 38,
+   14 to 17 %; battle (`map=gor_01 battle=1 btlauto=perfect`, windows 661 to 961, 62 draws) 25 to 39, 41 to 61 % (61 % in 5 of 6 windows).
+   Reading for stage 9: map scenes (and the pre-battle scene) are under half (about 15 %); the battle is over half. Stage 9 is worth building only for the map
+   walk case (conv 0.7 + imm 0.6 + w_nanim 0.2 ms core 2, gain scaled by 85 % unchanged); it does not pay in battle. The owner decides.
+4. `cb_shadow` (gor_01, `determ seed=1 gpudump=600`, SP path, default against `ablate=cb_shadow`, `gpu_draw_state.py` plus an aligned draw compare):
+   615 draws become 500: exactly one block of 117 draws is removed (the shadow pass: logic op 9 or cull 1 or blend 98980000, tev 000E0000,
+   untextured RGBA8 8x8 draws). Every other draw keeps identical vertex shader, attribute format, fragment, blend, depth-colour mask, cull, viewport, TEV state; 6 command
+   lists in both. So in Azahar no GX/PICA register state set in `shadowDisp` is inherited by a later draw (the next draws set their own). Two differences
+   remain: the removed draws change the texture placement of 29 later draws (u0 in QTM in the default run, in linear memory in the ablated run: the texture arena
+   fills in another order) and the attribute-buffer and texture addresses move (noise). The console abort is therefore not explained by the lists. Open
+   suspects, not testable in Azahar: the texture or arena placement change (QTM against linear), or CPU-side state outside the list (the `cb_shadow` skip also leaves
+   `shadowCharShadowDisp_Collision` unrun, shadow entries stay unplaced, and the CAMERA_SHADOW view swap in `shadowBegin`/`projShadowEnd` is skipped). Before the console
+   step: use a variant that skips only the shadow draws (not the collision and projection code), or pin the texture placement.
+5. Manifest `tools/port3ds/console_session/stage0.json` (OWNER-GATED, GPU-risky steps last): Z0 install, P1 safe rows, V1 vshslim on SP with `gpuprof=32`,
+   P2 vram, P3 qtm, P4 min (one step each). The CMD (cmdlist, thru) and `lists` probes of the Stage 0 list are not in it.

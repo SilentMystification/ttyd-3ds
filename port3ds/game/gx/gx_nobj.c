@@ -26,9 +26,53 @@ static struct {
     u32 fb[NOBJ_F_COUNT];             /* fallbacks by reason (draws) */
     u32 pw[NOBJ_P_MASKS];             /* paper fallbacks by the mask of failing tests */
     u32 v_checks, v_bad, v_skipped;   /* verify */
+    u32 vc_draws, vc_changed;         /* vchg: native draws noted, those whose pose arrays changed */
 } s_ns;
 
-int nobj_available(void) { return gx_opt_immfl != 0; }
+int port_nobj_vchg = -1;
+
+int nobj_available(void) {
+    if (port_nobj_vchg < 0) {
+        port_nobj_vchg = plat_debug() && plat_switch_int("gxthreadstats", plat_switch_int("gxstats", 0)) > 0;
+    }
+    return gx_opt_immfl != 0;
+}
+
+/* vchg: one entry per pose (direct-mapped by the pose pointer; a collision counts as changed). */
+#define VCHG_N 1024u
+static struct {
+    const void* key;
+    u32 frame_seen; /* the frame the arrays were last hashed in */
+    u64 hash;
+    u8 changed;
+} s_vc[VCHG_N];
+
+static u64 vchg_hash(const void* p, u32 bytes, u64 h) {
+    const u32* w = (const u32*)p;
+    for (u32 i = 0; i < bytes / 4u; i++) {
+        h = (h ^ w[i]) * 0x100000001B3ull;
+        h ^= h >> 29;
+    }
+    return h;
+}
+
+void nobj_note_vchg(const void* key, const void* a, u32 abytes, const void* b, u32 bbytes) {
+    const u32 f = gx_perf_frame_no();
+    u32 slot = (u32)((uintptr_t)key >> 4) % VCHG_N;
+    if (s_vc[slot].key == key && s_vc[slot].frame_seen == f) {
+        s_ns.vc_draws++;
+        s_ns.vc_changed += s_vc[slot].changed; /* the pose's other draws of this frame */
+        return;
+    }
+    const u64 h = vchg_hash(b, bbytes, vchg_hash(a, abytes, 0xCBF29CE484222325ull));
+    const int same = s_vc[slot].key == key && f - s_vc[slot].frame_seen <= 1u && s_vc[slot].hash == h;
+    s_vc[slot].key = key;
+    s_vc[slot].frame_seen = f;
+    s_vc[slot].hash = h;
+    s_vc[slot].changed = !same;
+    s_ns.vc_draws++;
+    s_ns.vc_changed += !same;
+}
 
 void nobj_note_fallback(int reason) {
     if ((unsigned)reason < NOBJ_F_COUNT) {
@@ -263,7 +307,7 @@ uint32_t nobj_verify(const NobjMesh* m, uint8_t vtxfmt, const uint16_t* tuples, 
 }
 
 void gx_nobj_log(u32 frames) {
-    u32 any = s_ns.draws | s_ns.none | s_ns.v_checks | s_ns.v_skipped;
+    u32 any = s_ns.draws | s_ns.none | s_ns.v_checks | s_ns.v_skipped | s_ns.vc_draws;
     for (int i = 0; i < NOBJ_F_COUNT; i++) {
         any |= s_ns.fb[i];
     }
@@ -288,6 +332,11 @@ void gx_nobj_log(u32 frames) {
            (unsigned long)(s_ns.fb[NOBJ_F_OLD] / f), (unsigned long)(s_ns.fb[NOBJ_F_CPU] / f),
            (unsigned long)(s_ns.fb[NOBJ_F_VERIFY] / f), (unsigned long)s_ns.v_checks, (unsigned long)s_ns.v_bad,
            (unsigned long)s_ns.v_skipped);
+    if (s_ns.vc_draws != 0) { /* its own line: the nobj line is at the log line's length limit */
+        PLOG_I("nobj vchg frame %lu: per frame %lu of %lu draws had pose arrays changed since the pose's last draw (%lu%%)",
+               (unsigned long)gx_perf_frame_no(), (unsigned long)(s_ns.vc_changed / f),
+               (unsigned long)(s_ns.vc_draws / f), (unsigned long)((u64)s_ns.vc_changed * 100u / s_ns.vc_draws));
+    }
     /* paperwhy: paper fallbacks per frame by the tests that failed (t type flag, p pera, o overlay, d data not base),
      * non-zero masks only; the three totals count a test whatever else failed */
     {

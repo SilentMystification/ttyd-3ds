@@ -34,6 +34,7 @@
 #include "ctrdk/gpureset.h"
 #include "ctrdk/gpuprobe.h"
 #include "gx_shbin.h"
+#include "probe_min_shbin.h"
 #include "plat_internal.h"
 
 #define PROBE_DIR "sdmc:/3ds/ttyd" /* devupdate's read-only folder: files get @/gpuprobe.txt */
@@ -135,7 +136,9 @@ static struct {
     const char* only;
     int measured, skipped;
     DVLB_s* dvlb;
-    shaderProgram_s prog;
+    shaderProgram_s prog, prog_min; /* prog_min: probe_min.v.pica (costvtx_min) */
+    DVLB_s* dvlb_min;
+    int m_clip, m_vscale, m_clrmix, m_matclr, m_texrow;
     int u_rot0, u_rot1, u_vsh, u_clip, u_texsel, u_vscale, u_clrmix, u_matclr, u_lit, u_eyerow, u_nrmrow, u_amb;
     int u_tg[3]; /* the texture unit bools (vshslim) */
     int u_dmode, u_amode, u_lpos, u_ldir, u_lcol, u_lka, u_lkk, u_lcount, u_lsel, u_ambmix;
@@ -449,8 +452,21 @@ static void cost_quad_pass(int first, int last) {
     }
 }
 
-/* One frame of nv vertices of zero-area triangles through the shader path; lit: the light block runs. */
-static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit, int tgmask) {
+/* A vertex run: the draw one frame makes: nv vertices (or indices) of zero-area triangles through the shader path. */
+typedef struct {
+    const C3D_BufInfo* buf; /* the vertex buffer (NULL: cs.tri_buf, linear) */
+    int lit, tg;            /* light block, texture unit mask */
+    int min;                /* 1: the 17-instruction shader (probe_min.v.pica) instead of gx.v.pica */
+    const u16* idx;         /* NULL: nv vertices from the buffer start; else nv indices (linear, u16) */
+} CostVtxRun;
+
+/* The short frame of a vertex row is not empty: it draws one triangle. C3D_GetDrawingTime of a frame without a draw
+ * returned the time of the frame before it (console 2026-12-03: the lo of a row was the hi of the row before), so an
+ * empty frame is not a baseline. */
+#define COST_BASE_VTX 3
+
+/* One frame of nv vertices; its time in ms (the next, empty frame's begin has waited for it). -1: hung. */
+static float cost_tri_time(C3D_RenderTarget* rt, int nv, const CostVtxRun* run) {
     if (!cost_begin()) {
         return -1.0f;
     }
@@ -459,7 +475,7 @@ static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit, int tgmask) {
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_SetAttrInfo(&cs.tri_attr);
-    C3D_SetBufInfo(&cs.tri_buf);
+    C3D_SetBufInfo((C3D_BufInfo*)(run->buf != NULL ? run->buf : &cs.tri_buf));
     C3D_FixedAttribSet(2, 0, 0, 0, 0);
     C3D_FixedAttribSet(3, 0, 0, 0, 0);
     C3D_FixedAttribSet(4, 0, 0, 0, 0);
@@ -467,31 +483,46 @@ static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit, int tgmask) {
     static const float one4[4] = {1, 1, 1, 1}, zero4[4] = {0, 0, 0, 0}, sel[4] = {1, 0, 0, 0};
     static const float dmode[4] = {0, 1, 0, 0}, lsel[4] = {0, 1, 0, 0};
     static const float lpos[4] = {1, 2, 3, 0}, ldir[4] = {0, 0, 1, 0}, lcol[4] = {1, 1, 1, 0}, lka[4] = {1, 0, 0, 0};
-    cost_uniform_rows(cs.u_clip, 4, ident);
-    cost_uniform_rows(cs.u_eyerow, 3, ident);
-    cost_uniform_rows(cs.u_nrmrow, 3, ident);
-    cost_uniform_rows(cs.u_vscale, 1, one4);
-    cost_uniform_rows(cs.u_clrmix, 1, one4);
-    cost_uniform_rows(cs.u_matclr, 1, zero4);
-    for (int i = 0; i < 3; i++) {
-        cost_uniform_rows(cs.u_texsel + i, 1, sel);
+    if (run->min) {
+        C3D_BindProgram(&cs.prog_min);
+        cost_uniform_rows(cs.m_clip, 4, ident);
+        cost_uniform_rows(cs.m_vscale, 1, one4);
+        cost_uniform_rows(cs.m_clrmix, 1, one4);
+        cost_uniform_rows(cs.m_matclr, 1, zero4);
+        for (int i = 0; i < 3; i++) {
+            cost_uniform_rows(cs.m_texrow + i, 1, sel);
+        }
+    } else {
+        cost_uniform_rows(cs.u_clip, 4, ident);
+        cost_uniform_rows(cs.u_eyerow, 3, ident);
+        cost_uniform_rows(cs.u_nrmrow, 3, ident);
+        cost_uniform_rows(cs.u_vscale, 1, one4);
+        cost_uniform_rows(cs.u_clrmix, 1, one4);
+        cost_uniform_rows(cs.u_matclr, 1, zero4);
+        for (int i = 0; i < 3; i++) {
+            cost_uniform_rows(cs.u_texsel + i, 1, sel);
+        }
+        cost_uniform_rows(cs.u_amb, 1, zero4);
+        cost_uniform_rows(cs.u_ambmix, 1, zero4);
+        cost_uniform_rows(cs.u_dmode, 1, dmode);
+        cost_uniform_rows(cs.u_amode, 1, dmode);
+        cost_uniform_rows(cs.u_lsel, 1, lsel);
+        cost_uniform_rows(cs.u_lpos, 1, lpos);
+        cost_uniform_rows(cs.u_ldir, 1, ldir);
+        cost_uniform_rows(cs.u_lcol, 1, lcol);
+        cost_uniform_rows(cs.u_lka, 1, lka);
+        cost_uniform_rows(cs.u_lkk, 1, lka);
+        C3D_IVUnifSet(GPU_VERTEX_SHADER, cs.u_lcount, 0, 0, 1, 0); /* one light */
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_vsh, true);
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_lit, run->lit != 0);
+        cost_tg_bools(run->tg);
     }
-    cost_uniform_rows(cs.u_amb, 1, zero4);
-    cost_uniform_rows(cs.u_ambmix, 1, zero4);
-    cost_uniform_rows(cs.u_dmode, 1, dmode);
-    cost_uniform_rows(cs.u_amode, 1, dmode);
-    cost_uniform_rows(cs.u_lsel, 1, lsel);
-    cost_uniform_rows(cs.u_lpos, 1, lpos);
-    cost_uniform_rows(cs.u_ldir, 1, ldir);
-    cost_uniform_rows(cs.u_lcol, 1, lcol);
-    cost_uniform_rows(cs.u_lka, 1, lka);
-    cost_uniform_rows(cs.u_lkk, 1, lka);
-    C3D_IVUnifSet(GPU_VERTEX_SHADER, cs.u_lcount, 0, 0, 1, 0); /* one light */
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_vsh, true);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, cs.u_lit, lit != 0);
-    cost_tg_bools(tgmask);
     if (nv > 0) {
-        C3D_DrawArrays(GPU_TRIANGLES, 0, nv);
+        if (run->idx != NULL) {
+            C3D_DrawElements(GPU_TRIANGLES, nv, C3D_UNSIGNED_SHORT, run->idx);
+        } else {
+            C3D_DrawArrays(GPU_TRIANGLES, 0, nv);
+        }
     }
     C3D_FrameEnd(0);
     if (!cost_begin()) {
@@ -500,6 +531,41 @@ static float cost_tri_time(C3D_RenderTarget* rt, int nv, int lit, int tgmask) {
     float ms = C3D_GetDrawingTime();
     C3D_FrameEnd(0);
     return ms;
+}
+
+/* One vertex row: its own short frame (COST_BASE_VTX vertices) and its own long frame (COST_VTX), COST_REPS times
+ * each, the least of each kept. A row with hi <= lo is an ERROR (a measurement that proves nothing is not "0 ns").
+ * false: a frame hung. */
+static int cost_vtx_row(const char* id, const CostVtxRun* run, C3D_RenderTarget* rt, const char* what, double* ns_out) {
+    float lo = 1e9f, hi = 1e9f, sa[COST_REPS], sb[COST_REPS];
+    *ns_out = -1.0;
+    for (int r = 0; r < COST_REPS; r++) {
+        float a = cost_tri_time(rt, COST_BASE_VTX, run);
+        float b = a < 0 ? -1.0f : cost_tri_time(rt, COST_VTX, run);
+        if (a < 0 || b < 0) {
+            cost_row(id, "costvtx", "HANG", 0, "vtx", 0, 0, "frame wait timed out");
+            return 0;
+        }
+        sa[r] = a;
+        sb[r] = b;
+        lo = a < lo ? a : lo;
+        hi = b < hi ? b : hi;
+        plat_wd_progress();
+    }
+    char note[200];
+    snprintf(note, sizeof note, "%d vs %d vertices, %s; lo %.3f %.3f %.3f hi %.3f %.3f %.3f", COST_BASE_VTX, COST_VTX, what,
+             sa[0], sa[1], sa[2], sb[0], sb[1], sb[2]);
+    if (!(hi > lo)) {
+        cost_row(id, "costvtx", "ERROR", 0, "vtx", lo, hi, note);
+        PLOG_W("gpuprobe cost: %s: lo %.4f ms is not below hi %.4f ms: no measurement", id, (double)lo, (double)hi);
+        cs.skipped++;
+        return 1;
+    }
+    double ns = (double)(hi - lo) * 1e6 / (double)(COST_VTX - COST_BASE_VTX);
+    cost_row(id, "costvtx", "OK", ns, "vtx", lo, hi, note);
+    cs.measured++;
+    *ns_out = ns;
+    return 1;
 }
 
 /* The vertex cases: id, light block, texture units that run (bit mask). costvtx_unlit and costvtx_lit run all three
@@ -522,6 +588,18 @@ static const CostVtxCase k_vtx_cases[] = {
 };
 #define COST_NVTX ((int)(sizeof k_vtx_cases / sizeof k_vtx_cases[0]))
 
+/* The 240x400 target of the vertex rows; NULL with *why set when it or the vertex buffer is missing. */
+static C3D_RenderTarget* cost_vtx_target(const char** why) {
+    C3D_RenderTarget* rt = NULL;
+    *why = NULL;
+    if (cs.tris == NULL) {
+        *why = "vertex buffer allocation failed";
+    } else if ((rt = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1)) == NULL) {
+        *why = "target allocation failed";
+    }
+    return rt;
+}
+
 static void cost_vertex_cases(void) {
     int any = 0;
     for (int k = 0; k < COST_NVTX; k++) {
@@ -530,13 +608,8 @@ static void cost_vertex_cases(void) {
     if (!any || cs.hung) {
         return;
     }
-    C3D_RenderTarget* rt = NULL;
-    const char* why = NULL;
-    if (cs.tris == NULL) {
-        why = "vertex buffer allocation failed";
-    } else if ((rt = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, -1)) == NULL) {
-        why = "target allocation failed";
-    }
+    const char* why;
+    C3D_RenderTarget* rt = cost_vtx_target(&why);
     if (why != NULL) {
         PLOG_W("gpuprobe cost: vertex cases skipped: %s", why);
         for (int k = 0; k < COST_NVTX; k++) {
@@ -561,29 +634,10 @@ static void cost_vertex_cases(void) {
             cs.skipped++;
             continue;
         }
-        float lo = 1e9f, hi = 1e9f;
-        int bad = 0;
-        for (int r = 0; r < COST_REPS && !bad; r++) {
-            float a = cost_tri_time(rt, 0, vc->lit, vc->tg);
-            float b = a < 0 ? -1.0f : cost_tri_time(rt, COST_VTX, vc->lit, vc->tg);
-            if (a < 0 || b < 0) {
-                bad = 1;
-                break;
-            }
-            lo = a < lo ? a : lo;
-            hi = b < hi ? b : hi;
-            plat_wd_progress();
+        const CostVtxRun run = {NULL, vc->lit, vc->tg, 0, NULL};
+        if (!cost_vtx_row(vc->id, &run, rt, vc->what, &res[k])) {
+            cs.hung = 1;
         }
-        if (bad) {
-            cost_row(vc->id, "costvtx", "HANG", 0, "vtx", 0, 0, "frame wait timed out");
-            break;
-        }
-        double ns = (double)(hi - lo) * 1e6 / (double)COST_VTX;
-        char note[96];
-        snprintf(note, sizeof note, "0 vs %d vertices, %s%s", COST_VTX, vc->what, hi <= lo ? " (no difference)" : "");
-        cost_row(vc->id, "costvtx", "OK", ns, "vtx", lo, hi, note);
-        cs.measured++;
-        res[k] = ns;
     }
     if (!cs.hung) {
         char line[240];
@@ -672,6 +726,137 @@ static void* cost_qtm_take(u32 bytes) {
     }
     cs.qtm_next = at + bytes;
     return cs.qtm_base + at;
+}
+
+/* The vertex cases that change what the PICA reads or runs. They run at the end of the probe (after every other
+ * group): a vertex buffer in QTM or a new shader may hang the GPU, and a hang stops the probe. Order: linear (the
+ * reference, the shader of costvtx_slim_tex1), indices that reuse vertices, VRAM, QTM, the minimal shader last.
+ * The CPU never writes VRAM (its mapping of VRAM is read-only): the VRAM copy is a GPU copy (C3D_TexLoadImage into a
+ * VRAM texture whose memory is the vertex buffer). */
+#define IDX_DISTINCT 10000 /* vertices the reuse row's 30,000 indices point at */
+
+static void cost_vertex_extra(void) {
+    static const char* const k_ids[] = {"costvtx_lin", "costvtx_idx_reuse", "costvtx_vram", "costvtx_qtm", "costvtx_min"};
+    int any = 0;
+    for (int k = 0; k < 5; k++) {
+        any |= cost_selected(k_ids[k], "costvtx");
+    }
+    if (!any || cs.hung) {
+        return;
+    }
+    const char* why;
+    C3D_RenderTarget* rt = cost_vtx_target(&why);
+    if (why != NULL) {
+        PLOG_W("gpuprobe cost: extra vertex cases skipped: %s", why);
+        for (int k = 0; k < 5; k++) {
+            if (cost_selected(k_ids[k], "costvtx")) {
+                cost_row(k_ids[k], "costvtx", "SKIP", 0, "vtx", 0, 0, why);
+                cs.skipped++;
+            }
+        }
+        return;
+    }
+    double ns_lin = -1.0, ns_idx = -1.0, ns_vram = -1.0, ns_qtm = -1.0, ns_min = -1.0;
+    if (cost_selected("costvtx_lin", "costvtx")) {
+        const CostVtxRun run = {NULL, 0, 1, 0, NULL};
+        if (!cost_vtx_row("costvtx_lin", &run, rt, "vertex buffer in linear memory, lighting off, unit 0 (reference)",
+                          &ns_lin)) {
+            cs.hung = 1;
+        }
+    }
+    /* idx_reuse: triangle t uses vertices t, t+1, t+2 (mod 10,000): every vertex is used by three triangles in a row.
+     * A post-transform cache makes the row cheaper than costvtx_lin (30,000 vertices), by up to two thirds. */
+    if (!cs.hung && cost_selected("costvtx_idx_reuse", "costvtx")) {
+        u16* idx = linearAlloc(COST_VTX * sizeof(u16));
+        if (idx == NULL) {
+            cost_row("costvtx_idx_reuse", "costvtx", "SKIP", 0, "vtx", 0, 0, "no linear memory for the indices");
+            cs.skipped++;
+        } else {
+            for (int t = 0; t < COST_VTX / 3; t++) {
+                for (int k = 0; k < 3; k++) {
+                    idx[3 * t + k] = (u16)((t + k) % IDX_DISTINCT);
+                }
+            }
+            GSPGPU_FlushDataCache(idx, COST_VTX * sizeof(u16));
+            const CostVtxRun run = {NULL, 0, 1, 0, idx};
+            if (!cost_vtx_row("costvtx_idx_reuse", &run, rt, "30000 u16 indices over 10000 vertices (strip order), unit 0",
+                              &ns_idx)) {
+                cs.hung = 1;
+            } else {
+                linearFree(idx);
+            }
+        }
+    }
+    /* vram: the vertices copied by the GPU into a VRAM texture's memory, read as the vertex buffer */
+    if (!cs.hung && cost_selected("costvtx_vram", "costvtx")) {
+        C3D_Tex vt;
+        const u32 sbytes = 512u * 512u * 4u;
+        u32* stage = linearAlloc(sbytes);
+        int ok = stage != NULL && C3D_TexInitVRAM(&vt, 512, 512, GPU_RGBA8);
+        if (!ok || vt.size < COST_VTX * sizeof(CostTriVtx)) {
+            if (ok) {
+                C3D_TexDelete(&vt);
+            }
+            if (stage != NULL) {
+                linearFree(stage);
+            }
+            cost_row("costvtx_vram", "costvtx", "SKIP", 0, "vtx", 0, 0, "no VRAM or staging memory");
+            cs.skipped++;
+        } else {
+            memset(stage, 0, sbytes);
+            memcpy(stage, cs.tris, COST_VTX * sizeof(CostTriVtx));
+            GSPGPU_FlushDataCache(stage, sbytes);
+            C3D_TexLoadImage(&vt, stage, GPU_TEXFACE_2D, 0); /* a GPU copy into VRAM */
+            C3D_BufInfo vb;
+            BufInfo_Init(&vb);
+            BufInfo_Add(&vb, vt.data, sizeof(CostTriVtx), 3, 0x210);
+            const CostVtxRun run = {&vb, 0, 1, 0, NULL};
+            if (!cost_vtx_row("costvtx_vram", &run, rt, "vertex buffer in VRAM, lighting off, unit 0", &ns_vram)) {
+                cs.hung = 1;
+            } else {
+                C3D_TexDelete(&vt);
+                linearFree(stage);
+            }
+        }
+    }
+    /* qtm: the New 3DS extra RAM (the free part of the application window); not on an emulator */
+    if (!cs.hung && cost_selected("costvtx_qtm", "costvtx")) {
+        cost_qtm_init();
+        const u32 qbytes = COST_VTX * (u32)sizeof(CostTriVtx);
+        void* q = cost_qtm_take(qbytes);
+        if (q == NULL) {
+            cost_row("costvtx_qtm", "costvtx", "SKIP", 0, "vtx", 0, 0, "no QTM (emulator, not mapped or full)");
+            cs.skipped++;
+        } else {
+            memcpy(q, cs.tris, qbytes);
+            GSPGPU_FlushDataCache(q, qbytes);
+            C3D_BufInfo qb;
+            BufInfo_Init(&qb);
+            BufInfo_Add(&qb, cs.tris, sizeof(CostTriVtx), 3, 0x210); /* a valid address: the base is set next */
+            qb.base_paddr = PROBE_QTM_PADDR + ((u32)(uintptr_t)q - PROBE_QTM_VADDR); /* CPU 0x1E800000 + n = physical 0x1F000000 + n */
+            const CostVtxRun run = {&qb, 0, 1, 0, NULL};
+            if (!cost_vtx_row("costvtx_qtm", &run, rt, "vertex buffer in QTM, lighting off, unit 0", &ns_qtm)) {
+                cs.hung = 1;
+            }
+        }
+    }
+    /* min: the minimal shader (position, colour, texture coordinate 0: 17 instructions). A new shader: the last row. */
+    if (!cs.hung && cost_selected("costvtx_min", "costvtx")) {
+        if (cs.m_clip < 0 || cs.m_vscale < 0) {
+            cost_row("costvtx_min", "costvtx", "SKIP", 0, "vtx", 0, 0, "the minimal shader lacks its uniforms");
+            cs.skipped++;
+        } else {
+            const CostVtxRun run = {NULL, 0, 0, 1, NULL};
+            if (!cost_vtx_row("costvtx_min", &run, rt, "17-instruction shader (probe_min.v.pica), linear buffer", &ns_min)) {
+                cs.hung = 1;
+            }
+        }
+    }
+    if (!cs.hung) {
+        PLOG_I("gpuprobe cost: ns/vtx lin %.3f idx_reuse %.3f vram %.3f qtm %.3f min %.3f", ns_lin, ns_idx, ns_vram,
+               ns_qtm, ns_min);
+        C3D_RenderTargetDelete(rt);
+    }
 }
 
 /* One texture of the given format and size in the given place, loaded from the staging buffer. false when it
@@ -1297,6 +1482,17 @@ static void cost_run(void) {
         return;
     }
 
+    cs.m_clip = cs.m_vscale = cs.m_clrmix = cs.m_matclr = cs.m_texrow = -1;
+    cs.dvlb_min = DVLB_ParseFile((u32*)probe_min_shbin, probe_min_shbin_size);
+    if (cs.dvlb_min != NULL) {
+        shaderProgramInit(&cs.prog_min);
+        shaderProgramSetVsh(&cs.prog_min, &cs.dvlb_min->DVLE[0]);
+        cs.m_clip = shaderInstanceGetUniformLocation(cs.prog_min.vertexShader, "clip");
+        cs.m_vscale = shaderInstanceGetUniformLocation(cs.prog_min.vertexShader, "vscale");
+        cs.m_clrmix = shaderInstanceGetUniformLocation(cs.prog_min.vertexShader, "clrmix");
+        cs.m_matclr = shaderInstanceGetUniformLocation(cs.prog_min.vertexShader, "matclr");
+        cs.m_texrow = shaderInstanceGetUniformLocation(cs.prog_min.vertexShader, "texrow");
+    }
     AttrInfo_Init(&cs.quad_attr);
     AttrInfo_AddLoader(&cs.quad_attr, 0, GPU_FLOAT, 4);
     AttrInfo_AddLoader(&cs.quad_attr, 1, GPU_UNSIGNED_BYTE, 4);
@@ -1372,12 +1568,20 @@ static void cost_run(void) {
             }
         }
     }
+    /* the vertex cases that may hang the GPU (QTM buffer, the new shader) come last of all */
+    if (!cs.hung && cs.quads != NULL) {
+        cost_vertex_extra();
+    }
     if (!cs.hung) { /* a hung GPU may still read these: they stay allocated then, the process ends soon */
         if (cs.quads != NULL) {
             linearFree(cs.quads);
         }
         if (cs.tris != NULL) {
             linearFree(cs.tris);
+        }
+        if (cs.dvlb_min != NULL) {
+            shaderProgramFree(&cs.prog_min);
+            DVLB_Free(cs.dvlb_min);
         }
         shaderProgramFree(&cs.prog);
         DVLB_Free(cs.dvlb);

@@ -281,6 +281,59 @@ int plat_frame_poll(void) {
              * enabled=1 (without it the module ends at once). Nothing happens when it is not installed or blocked. */
             PLOG_I("supervisor: ensure at game frame %u: %08lx", (unsigned)s_sv_frame, (unsigned long)ctrdk_supervisor_ensure());
         }
+        if (s_sv_frame == SV_START_FRAME || s_sv_frame == SV_START_FRAME + 60 || s_sv_frame == SV_START_FRAME + 420) {
+            /* Evidence for a module that ends before its first log line: does its process exist, and how much
+             * memory do the regions a sysmodule allocates from have left (svcGetSystemInfo 0: used bytes per region;
+             * sizes from the kernel config page). */
+            /* The module's progress without any service: each of its threads' priority is 0x30 + step
+             * (libs/ctr-devkit/supervisor/main.c sv_prog). */
+            {
+                static u32 pids[96];
+                s32 n = 0;
+                char pl[160] = "not found";
+                if (R_SUCCEEDED(svcGetProcessList(&n, pids, 96))) {
+                    for (s32 i = 0; i < n; i++) {
+                        Handle h;
+                        if (R_FAILED(svcOpenProcess(&h, pids[i]))) {
+                            continue;
+                        }
+                        s64 tid = 0;
+                        if (R_SUCCEEDED(svcGetProcessInfo(&tid, h, 0x10001)) && (u64)tid == CTRDK_SV_TITLE_ID) {
+                            u32 tids[8];
+                            s32 nt = 0;
+                            int k = snprintf(pl, sizeof(pl), "pid %lu threads", (unsigned long)pids[i]);
+                            if (R_SUCCEEDED(svcGetThreadList(&nt, tids, 8, h))) {
+                                for (s32 j = 0; j < nt && k < (int)sizeof(pl) - 16; j++) {
+                                    Handle th;
+                                    s32 prio = -1;
+                                    if (R_SUCCEEDED(svcOpenThread(&th, h, tids[j]))) {
+                                        svcGetThreadPriority(&prio, th);
+                                        svcCloseHandle(th);
+                                    }
+                                    k += snprintf(pl + k, sizeof(pl) - k, " %lu:step%ld", (unsigned long)tids[j],
+                                                  (long)(prio >= 0x30 ? prio - 0x30 : prio));
+                                }
+                            } else {
+                                snprintf(pl + k, sizeof(pl) - k, " (list failed)");
+                            }
+                        }
+                        svcCloseHandle(h);
+                    }
+                }
+                PLOG_I("supervisor: frame %u: module %s", (unsigned)s_sv_frame, pl);
+            }
+            CtrdkSvStatus st;
+            ctrdk_supervisor_status(&st);
+            s64 used_sys = 0, used_base = 0;
+            svcGetSystemInfo(&used_sys, 0, 2);
+            svcGetSystemInfo(&used_base, 0, 3);
+            u32 sz_sys = OS_KernelConfig->memregion_sz[1], sz_base = OS_KernelConfig->memregion_sz[2];
+            PLOG_I("supervisor: frame %u: running %d (known %d) route %d block %d sd_cxi %d | SYSTEM free %ld KB of %lu, "
+                   "BASE free %ld KB of %lu",
+                   (unsigned)s_sv_frame, st.running, st.running_known, st.route, st.blocked, st.sd_cxi,
+                   (long)(((s64)sz_sys - used_sys) >> 10), (unsigned long)(sz_sys >> 10),
+                   (long)(((s64)sz_base - used_base) >> 10), (unsigned long)(sz_base >> 10));
+        }
     }
     plat_devupdate_frame();
     s_last_poll = svcGetSystemTick(); /* an update pause (or a menu) inside the frame hook is not a hang: no gap warning */

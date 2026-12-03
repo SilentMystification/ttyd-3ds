@@ -1,0 +1,50 @@
+{
+ "format": 1,
+ "note": "OWNER-GO 2026-12-03: supervisor 5051 test. Install the fixed module (Base memory, SYSTEM soc buffer, stage file), clear the kill switches, start it once at game frame 180.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "S0": "supervisor"
+ },
+ "steps": [
+  {
+   "id": "SV",
+   "phase": "N",
+   "title": "supervisor install + one start at frame 180",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "S0"
+   ],
+   "windows": 1,
+   "timeout_s": 150,
+   "est_s": 200,
+   "fail_on": [
+    "\\[CRASH\\]"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

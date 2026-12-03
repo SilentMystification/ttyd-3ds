@@ -388,8 +388,6 @@ static u32 s_pl_tok, s_pl_tg; /* plmap: the batch of the item the next state eve
 /* ---- Threaded hand-off ---- */
 
 static u32 s_wr_pub, s_rd_pub;  /* published write and read indices */
-static u32 s_rd_dec;            /* c2par: the decode thread's read index (s_rd_pub is held below it by unfinished jobs) */
-static int s_c2p;               /* c2par is on (gx_c2par_init) */
 static int s_sleeping;          /* the decode thread is about to sleep or sleeps */
 static int s_want_on;           /* the game thread waits for s_rd_pub to reach s_want_pos */
 static u32 s_want_pos;
@@ -414,37 +412,6 @@ static inline void store_sc(u32* p, u32 v) { __atomic_store_n(p, v, __ATOMIC_SEQ
 static inline int load_sci(const int* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 static inline void store_sci(int* p, int v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
 static inline int reached(u32 rd, u32 pos) { return (s32)(rd - pos) >= 0; }
-
-/* c2par (gx_c2par.c): the read index the game side sees is the decode thread's, held at the oldest unfinished conversion
- * job's event. Any thread (the decode thread after an event, the worker after a job); the published index never goes
- * back. A game thread waiting for a position is woken when it is reached. */
-void gx_split_rd_changed(void) {
-    const u32 dec = load_sc(&s_rd_dec);
-    const u32 fl = gx_c2par_floor(dec);
-    u32 cur = load_sc(&s_rd_pub);
-    while (!reached(cur, fl)) {
-        if (__atomic_compare_exchange_n(&s_rd_pub, &cur, fl, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-            break;
-        }
-    }
-    if (load_sci(&s_want_on) && reached(load_sc(&s_rd_pub), load_sc(&s_want_pos)) &&
-        __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
-        plat_event_signal(s_ev_done);
-    }
-}
-
-/* The decode thread's index after an event (or a run): published, held back by c2par jobs */
-static inline void rd_publish(void) {
-    if (__builtin_expect(!s_c2p, 1)) {
-        store_sc(&s_rd_pub, s_rd);
-        return;
-    }
-    store_sc(&s_rd_dec, s_rd);
-    gx_split_rd_changed();
-}
-
-/* c2par: the ring position of the event the decode thread is in (a job's source stays in it until the job is done) */
-u32 gx_split_dec_pos(void) { return s_rd; }
 
 /* ---- Words side (decode) ---- */
 
@@ -775,19 +742,18 @@ static void dec_main(void* arg) {
                     dec_next();
                     nev++;
                     if (load_sci(&s_want_on)) {
-                        rd_publish(); /* after the decode: the game may write over the entry now */
-                        if (!s_c2p && reached(s_rd, load_sc(&s_want_pos)) &&
-                            __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
+                        store_sc(&s_rd_pub, s_rd); /* after the decode: the game may write over the entry now */
+                        if (reached(s_rd, load_sc(&s_want_pos)) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
                             plat_event_signal(s_ev_done);
                         }
                     } else if (++pk >= s_pub) {
                         /* switch gxsplitpub (S8): the read index every N events (and below at the end of a run, and
                          * at once while the game waits); 0/1: after every event */
                         pk = 0;
-                        rd_publish();
+                        store_sc(&s_rd_pub, s_rd);
                     }
                 }
-                rd_publish();
+                store_sc(&s_rd_pub, s_rd);
                 /* a short spin before the sleep: the game thread writes the next events soon */
                 u32 k = 0;
                 while ((w = load_sc(&s_wr_pub)) == s_rd && ++k < s_spin) {
@@ -803,9 +769,7 @@ static void dec_main(void* arg) {
             __atomic_fetch_add(&s_d_events, nev, __ATOMIC_RELAXED);
             continue;
         }
-        if (s_c2p) {
-            gx_split_rd_changed(); /* a wait for a position the jobs may still hold: the worker signals when it is reached */
-        } else if (load_sci(&s_want_on) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
+        if (load_sci(&s_want_on) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
             plat_event_signal(s_ev_done); /* (a wait for a position already reached) */
         }
         store_sci(&s_sleeping, 1);
@@ -1922,7 +1886,7 @@ void gx_split_ring_init(void) {
     s_cap = bytes / 4u;
     s_mask = s_cap - 1u;
     s_evmax = s_cap / 2u < EV_LEN_MAX ? s_cap / 2u : EV_LEN_MAX;
-    s_wr = s_rd = s_wr_pub = s_rd_pub = s_rd_dec = 0;
+    s_wr = s_rd = s_wr_pub = s_rd_pub = 0;
     s_abl = plat_debug() ? plat_switch_int("gxsplitabl", 0) : 0;
     s_stat = plat_debug() ? plat_switch_int("gxsplitstat", 0) : 0;
     gx_imm_layout_init(); /* the shared conversion layout, before two threads read it */
@@ -1964,10 +1928,6 @@ void gx_split_ring_init(void) {
             PLOG_W("gxsplit=1: no gxback thread on core 2: inline (2)");
         }
     }
-    if (thr) {
-        gx_c2par_init(); /* switch c2par: the conversion worker (needs the decode thread above) */
-        s_c2p = gx_c2par != 0;
-    }
     s_wdirty = gx_dirty;
     gx_dirty = thr ? GXD_ALL : 0; /* threaded: the first state event carries every class to the words side */
     gx_split_mode = m;
@@ -2004,17 +1964,11 @@ void gx_split_frame_stats(u32 frames, char* out, u32 cap) {
         by += s_st.bytes[k];
     }
     const u64 busy = __atomic_exchange_n(&s_d_busy, 0, __ATOMIC_RELAXED);
-    char c2[160];
-    gx_c2par_stats(frames, c2, sizeof(c2));
     snprintf(out, cap, " busy %lu wait %lu syncs %lu fences %lu full %lu sleeps %lu events %lu kb %lu fullus %lu refkb %lu",
              (unsigned long)us_of(busy, f), (unsigned long)us_of(s_st.t_wait, f), (unsigned long)(s_st.syncs / f),
              (unsigned long)(s_st.fences / f), (unsigned long)(s_st.fullw / f), (unsigned long)(s_st.sleeps / f),
              (unsigned long)(ev / f), (unsigned long)(by / f / 1024u), (unsigned long)us_of(s_st.t_full, f),
              (unsigned long)(s_st.refbytes / f / 1024u));
-    const size_t used = strlen(out);
-    if (c2[0] != 0 && used + 1 < cap) {
-        snprintf(out + used, cap - used, "%s", c2);
-    }
 }
 
 void gx_split_log(u32 frames) {

@@ -228,10 +228,6 @@ uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y);
  * per eye without re-recording. `flags` says what an eye offset needs. */
 void* plat_gpu_stream_alloc(uint32_t bytes);            /* linear memory, 16-byte aligned; NULL when out */
 void plat_gpu_stream_commit(const void* p, uint32_t bytes); /* the CPU wrote it: flushed before the record goes to the GPU */
-/* A function the recording side runs before it flushes or hands over stream ranges (record submit, a full dirty list): it
- * returns when every write to committed ranges is done (a caller that writes a range after its commit, on another thread).
- * NULL: none. Called with the dirty-list lock held in one place, so it must not commit. */
-void plat_gpu_set_stream_barrier(void (*fn)(void));
 void plat_gpu_stream_free(void* p);                     /* freed once no frame in flight can read it */
 void plat_gpu_stream_free_now(void* p);                 /* freed at once: the caller proved no frame in flight reads it */
 void plat_gpu_unset_index_pool(const void* base);       /* the range plat_gpu_set_index_pool registered for base */
@@ -362,7 +358,6 @@ void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id);
  * plat_gpu_vsh_const. verify: the rows are also made in full and compared (counted, plat_gpu_vsh_const_verify). */
 enum { PLAT_VSH_R_CLIP = 1u, PLAT_VSH_R_TEX = 2u, PLAT_VSH_R_TGSRC = 4u, PLAT_VSH_R_CLR = 8u, PLAT_VSH_R_POST = 16u,
        PLAT_VSH_R_ALL = 31u };
-void plat_gpu_set_c2rows(int on); /* the game's c2cut rows bit: plat_gpu_vsh_const returns on an equal block id before its scan */
 void plat_gpu_set_fast(int on); /* the game's nmapfast switch: shortcuts that leave the words written as they were */
 uint32_t plat_gpu_vsh_const_id(void); /* the id of the block last sent in this record, 0 none */
 void plat_gpu_vsh_const_d(const PlatGpuVshConst* c, uint32_t id, uint32_t from, uint32_t changed, int verify);

@@ -1,6 +1,6 @@
 # Supervisor and the `pm` kernel panic (2026-12-03): investigation
 
-Status: investigation only, no code changed, not committed. Evidence levels: **V** verified here (dump bytes, Luma3DS source, a build of Luma's `pm` here), **A** argued from V facts, **T** needs a console test or a file from the SD card. Nothing was run on the console.
+Status: investigation (2026-12-03). The fix list of section 4 is implemented (items 1-6 in `libs/ctr-devkit/supervisor`, docs in `docs/CTR_DEVKIT_PLAN.md` "Opt-in rule and the 2026-12-03 incident"; untested on hardware). The text below is the analysis as written before the fixes. Evidence levels: **V** verified here (dump bytes, Luma3DS source, a build of Luma's `pm` here), **A** argued from V facts, **T** needs a console test or a file from the SD card. Nothing was run on the console.
 
 ## Short answer
 

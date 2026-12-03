@@ -106,7 +106,7 @@ static const PlatOptItem k_items[] = {
     {"cstick", "C-stick is", PLAT_OPT_CHOICE, PAGE_CONTROLS, 0, 0, 0, 0, k_cstick_names, NULL, NULL, NULL},
     {NULL, "Reset to defaults", PLAT_OPT_RESET, PAGE_CONTROLS, 0, 0, 0, 0, NULL, NULL, NULL, NULL},
 
-    {PLAT_OPT_KEY_STEREO3D, "3D effect", PLAT_OPT_CHOICE, PAGE_DISPLAY, 1, 0, 0, 0, k_onoff_names, NULL, NULL, NULL},
+    {PLAT_OPT_KEY_STEREO3D, "3D effect", PLAT_OPT_CHOICE, PAGE_DISPLAY, 0, 0, 0, 0, k_onoff_names, NULL, NULL, NULL},
     {PLAT_OPT_KEY_HUD, "Bottom screen HUD", PLAT_OPT_CHOICE, PAGE_DISPLAY, PLAT_OPT_HUD_FULL, 0, 0, 0, k_hud_names, NULL, NULL, NULL},
 
     {PLAT_OPT_KEY_TEXFILTER, "Texture filter", PLAT_OPT_CHOICE, PAGE_DISPLAY, PLAT_OPT_TEXFILTER_GAME, 0, 0, 0,

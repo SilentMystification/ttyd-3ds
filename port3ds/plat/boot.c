@@ -388,23 +388,47 @@ void plat_quit_hook_add(void (*fn)(void)) {
     }
 }
 
+/* The exit's steps with their times, written to lastexit.txt just before exit() and logged at the next boot
+ * (a relaunch loses the RAM log): why a restart came back without its switches (2026-12-03). */
+static char s_qx[1024];
+static int s_qx_n;
+static u64 s_qx_t0;
+static void qx(const char* step) {
+    if (s_qx_n < (int)sizeof(s_qx) - 48) {
+        s_qx_n += snprintf(s_qx + s_qx_n, sizeof(s_qx) - s_qx_n, "%s %lu ms\n", step,
+                           (unsigned long)((svcGetSystemTick() - s_qx_t0) / (SYSCLOCK_ARM11 / 1000u)));
+    }
+    /* Written after every step: an exit that dies on the way still leaves its last step on the card. */
+    FILE* f = fopen("sdmc:/3ds/ttyd/lastexit.txt", "w");
+    if (f != NULL) {
+        fwrite(s_qx, 1, (size_t)s_qx_n, f);
+        fclose(f);
+    }
+}
+
 void plat_quit(int relaunch) {
+    s_qx_t0 = svcGetSystemTick();
+    s_qx_n = snprintf(s_qx, sizeof(s_qx), "plat_quit(%d)\n", relaunch);
+    qx("start");
     plat_wd_quiesce();
     /* The devupdate server first: its relaunch deadline (8 s, devupdate.c RELAUNCH_GRACE_S) must not fire while the
      * joins below run, or its recovery exit relaunches without the switches (console 2026-12-03: every restart came
      * back with args ""). */
     plat_devupdate_stop();
+    qx("devupdate_stop");
     /* Every thread the game made ends here, joined, so a relaunch (devupdate restart, Reboot Game) leaves none behind:
      * the APPLICATION resource limit counts the threads of every app process (console 2026-12-03: 0xC860180C at the
      * next start). The game side first (OS threads, gxback, card, ARQ, alarm: the quit hooks), then the plat side. */
     for (int i = 0; i < s_nquit_hooks; i++) {
         s_quit_hooks[i]();
     }
+    qx("quit hooks");
     plat_console_halt(); /* the log writer must not print to the console once gfxExit has closed GSP */
     if (s_gpu_shutdown != NULL) {
         s_gpu_shutdown(); /* waits for the render thread, then C3D_Fini and gfxExit (a hung GPU: reset, gfxExit) */
         s_gpu_shutdown = NULL;
     }
+    qx("gpu shutdown");
     plat_vblank_stop(); /* also when the GPU stayed up (hung): no thread may use GSP while exit() closes it */
     /* Every path, also the gpuprobe and calib modes (no gpu_shutdown registered) and a gpu_shutdown that ran
      * before: a GX queue still running is waited for, a hung GPU is reset, so the HOME Menu gets a working GPU.
@@ -414,17 +438,28 @@ void plat_quit(int relaunch) {
     plat_audio_stop();       /* audio thread, then the DSP (the atexit handler finds it done) */
     plat_job_stop();
     plat_disc_stop();
+    qx("audio job disc");
     if (supervisor_wanted()) {
         ctrdk_supervisor_stop(3000); /* heartbeat and ensure threads; a start still inside PM is waited for up to 3 s */
     }
     plat_cpu_limit_restore();
     plat_sd_stop(); /* flushes first */
+    qx("sd stop");
     plat_wd_stop_threads(); /* watchdog monitor and guard (the monitor was told to quit by plat_wd_quiesce) */
     plat_log_stop();
+    qx("log stop");
     plat_threadreg_report(relaunch ? "relaunch" : "quit"); /* one line: all ended, or the names of those that did not */
     plat_log_crash_close();
-    if (relaunch && !plat_devupdate_rearm_relaunch()) {
+    int rearm = relaunch ? plat_devupdate_rearm_relaunch() : 0;
+    if (relaunch && !rearm) {
         aptSetChainloaderToSelf();
+    }
+    s_qx_n += snprintf(s_qx + s_qx_n, sizeof(s_qx) - s_qx_n, "chainloader %s\n", !relaunch ? "none" : rearm ? "devupdate args" : "self");
+    qx("exit()");
+    FILE* qf = fopen("sdmc:/3ds/ttyd/lastexit.txt", "w");
+    if (qf != NULL) {
+        fwrite(s_qx, 1, (size_t)s_qx_n, qf);
+        fclose(qf);
     }
     exit(0);
 }

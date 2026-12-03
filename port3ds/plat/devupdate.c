@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <netinet/in.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "ctrdk/crash.h"
@@ -432,6 +433,35 @@ void plat_devupdate_init(void) {
     }
     PLOG_I("devupdate: launch args \"%s\"%s", devupdate_launch_args(),
            devupdate_launched() ? " (relaunched by devupdate)" : "");
+    {
+        int32_t rc = 0;
+        bool got = false, pre = false;
+        devupdate_launch_args_diag(&rc, &got, &pre);
+        uint64_t snd = 0;
+        const uint8_t* hd = devupdate_launch_args_head(&snd);
+        char hx[40];
+        for (int i = 0; i < 16; i++) {
+            snprintf(hx + 2 * i, 3, "%02x", hd[i]);
+        }
+        PLOG_I("devupdate: deliver arg: rc %08lx received %d prefix %d head %s sender %016llx", (unsigned long)rc, got ? 1 : 0,
+               pre ? 1 : 0, hx, (unsigned long long)snd);
+        int fst = -1;
+        long fage = 0;
+        devupdate_launch_args_file(&fst, &fage);
+        PLOG_I("devupdate: args file: state %d age %ld s (time %ld)", fst, fage, (long)time(NULL));
+    }
+    {
+        /* The last exit's steps (plat_quit writes lastexit.txt just before exit()). */
+        FILE* f = fopen("sdmc:/3ds/ttyd/lastexit.txt", "r");
+        if (f != NULL) {
+            char line[200];
+            while (fgets(line, sizeof(line), f) != NULL) {
+                line[strcspn(line, "\n")] = '\0';
+                PLOG_I("lastexit: %s", line);
+            }
+            fclose(f);
+        }
+    }
     DevUpdateConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.port = (uint16_t)plat_switch_int("devupdateport", DEVUPDATE_DEFAULT_PORT);

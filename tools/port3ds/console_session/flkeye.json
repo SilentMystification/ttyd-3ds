@@ -1,0 +1,97 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. flkeye: automatic on-console detector of the one-frame stray-triangle symptom (owner report; the code-level detectors of flicker.json read 0). Switch flkeye=60 (Debug only) copies the top-screen picture after each present with the GPU transfer engine (2x2 downscale, 120x200), keeps the last 3 and counts pixels where frame k differs from both neighbours while the neighbours agree (port3ds/plat/gpu.c, flkeye_frame). Log lines: 'flkeye: frames F, spikes S, cost X us/frame' every 60 presented frames and 'flkeye: spike frame K: P pixels, bbox ...'; the three pictures of each spike (at most 20 sets) go to sdmc:/3ds/ttyd/flkeye/ and are collected. Read the result with tools/port3ds/flkeye_report.py <session folder>. Configs: F0 default (vsync=0), Fv vsync on (the bug may depend on timing), Fs gxsplit=0, Fy gpusyncall=1, Fp gxpath=d, Ff gxflushrender=0. Scenes: gor_01 and pik_00 standing, gor_01w and pik_00w with a left/right walk (padscript). The copy waits for the GPU each frame, so fps is lower than normal and timing differs a little; compare the spike counts, not the fps. fail_on is only the crash line: spikes are counted, not failed.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {
+  "gor_01w": "map=gor_01 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
+  "pik_00w": "map=pik_00 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
+ },
+ "extra_configs": {
+  "F0": "vsync=0 flkeye=60",
+  "Fv": "flkeye=60",
+  "Fs": "vsync=0 flkeye=60 gxsplit=0",
+  "Fy": "vsync=0 flkeye=60 gpusyncall=1",
+  "Fp": "vsync=0 flkeye=60 gxpath=d",
+  "Ff": "vsync=0 flkeye=60 gxflushrender=0"
+ },
+ "steps": [
+  {
+   "id": "FK0",
+   "phase": "S",
+   "title": "install the dev CIA",
+   "cia": "dev",
+   "switches": "devupdate fastboot livelog",
+   "until": "switches",
+   "timeout_s": 240,
+   "expect": [
+    "hwb=FK0"
+   ],
+   "retries": 2
+  },
+  {
+   "id": "FKS",
+   "phase": "N",
+   "title": "flkeye: standing in gor_01 and pik_00, six configs, ~60 s each",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "F0",
+    "Fv",
+    "Fs",
+    "Fy",
+    "Fp",
+    "Ff"
+   ],
+   "windows": 40,
+   "timeout_s": 240,
+   "est_s": 90,
+   "fail_on": [
+    "\\[CRASH\\]"
+   ],
+   "collect_dirs": [
+    "flkeye"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "FKW",
+   "phase": "N",
+   "title": "flkeye: walking left/right in gor_01 and pik_00 (padscript), default and vsync on",
+   "type": "baseline",
+   "scenes": "gor_01w,pik_00w",
+   "configs": [
+    "F0",
+    "Fv"
+   ],
+   "windows": 40,
+   "timeout_s": 240,
+   "est_s": 90,
+   "fail_on": [
+    "\\[CRASH\\]"
+   ],
+   "collect_dirs": [
+    "flkeye"
+   ],
+   "retries": 0
+  }
+ ]
+}

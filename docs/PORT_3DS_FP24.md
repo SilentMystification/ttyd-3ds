@@ -62,3 +62,11 @@ for the CPU path too (cache by pos matrix) and send `emu_dp4(clip, pos)` instead
   each shared coordinate once and reuse it.
 - New uniform rows go through `vunif` (never `C3D_FVUnifSet` for values that are not exact 0 / +-1).
 - Do not add a second conversion function. If hardware shows another rule, change `pica_f24` and `pica_f24_val`.
+
+## Azahar note
+
+Azahar keeps uniform rows in f32 (no truncation), so rounding rows through `pica_f24_val` changes its output by
+the f24 step the hardware also takes. Measured 2026-12-03, release CIA before vs after, `determ`, shots 185-190:
+gor_01 and pik_00 differ in about 1.3 % of the pixels, 99.6 % of them by 2 or less per channel, the rest (7 to 12
+pixels of 292k) are edge pixels. The new build is byte-identical to itself between runs. No seam was visible in the
+shot content (gor_01 91.5 % non-background, 33754 colours; pik_00 72.9 %, 19651 colours).

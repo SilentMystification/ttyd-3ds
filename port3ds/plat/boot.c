@@ -133,6 +133,7 @@ int plat_is_dev_build(void) {
  * rule, see plat_devupdate_enabled), and no kill switch (sdmc:/3ds/ttyd/nosupervisor or sdmc:/3ds/ctrdk/nosupervisor).
  * Default: nothing. No ensure, no heartbeat thread, no pm:app, AM or srv lookup for the supervisor.
  * Decided once: a heartbeat that stops would look like a hang to the supervisor. */
+#define SV_START_FRAME 180 /* game frames (about 3 s) before the one supervisor start */
 static int supervisor_wanted(void) {
     static int s_on = -1;
     if (s_on < 0) {
@@ -275,6 +276,11 @@ int plat_frame_poll(void) {
          * thread sends them once per second. A held watchdog (load, menu) is reported as loading. */
         static u32 s_sv_frame;
         ctrdk_supervisor_heartbeat(++s_sv_frame, crash_wd_held() ? CTRDK_SV_HB_LOADING : 0);
+        if (s_sv_frame == SV_START_FRAME) {
+            /* The only start of the module: once, on this thread, after the first frames. It also writes
+             * enabled=1 (without it the module ends at once). Nothing happens when it is not installed or blocked. */
+            PLOG_I("supervisor: ensure at game frame %u: %08lx", (unsigned)s_sv_frame, (unsigned long)ctrdk_supervisor_ensure());
+        }
     }
     plat_devupdate_frame();
     s_last_poll = svcGetSystemTick(); /* an update pause (or a menu) inside the frame hook is not a hang: no gap warning */
@@ -458,10 +464,9 @@ int main(int argc, char** argv) {
                    res.reboot_needed ? " (installed, not started)" : "");
         }
         if (supervisor_wanted()) {
-            /* Before the GPU, audio and the disc: a build that hangs later still brings the supervisor up
-             * (nothing happens when it is not installed or blocked). This also writes enabled=1: without it
-             * the module ends at once. */
-            PLOG_I("boot: supervisor ensure: %08lx", (unsigned long)ctrdk_supervisor_ensure());
+            /* No start at boot (incident 2026-12-03: PM and NS are busy with this app's own start then). The one
+             * ensure() runs from plat_frame_poll after SV_START_FRAME game frames. */
+            PLOG_I("boot: supervisor start deferred to game frame %d", SV_START_FRAME);
         }
     }
 

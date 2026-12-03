@@ -723,6 +723,11 @@ class Session(LiveMixin):
             self.log(f"[{s['id']}] attempt {n}: {'PASS' if ok else 'FAIL'}  loop {r['result']}  {why}")
             if ok:
                 rec["status"], rec["why"] = "PASS", ""
+                # A GPU probe that "passes" can still leave the GPU dead (2026-12-03: cmdprobe2 PASS, next steps
+                # stuck at frame 5): its log shows the dead-GPU signature, so reboot then too.
+                i = r["text"].rfind(f"hwb={r['tag']}")
+                if "gpuprobe" in str(s.get("switches", "")) + str(r.get("text", ""))[:400]:
+                    self.gpu_reboot("probe step done", (r["text"][i:] if i >= 0 else r["text"]) + "\n" + r["crash"])
                 return rec
             rec["status"], rec["why"] = "FAIL", why
             if r["rc"] == 2:

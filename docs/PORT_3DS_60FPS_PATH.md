@@ -1751,3 +1751,23 @@ two-record design (a separate document, not a switch) only if (1) shows core 1 c
 | `cmdprobe2.json` | Not valid: GPU already dead. `gxcall` still undecided. |
 
 Core 2 (decode) is the frame limit: about 25 ms per frame in gor_01 while the GPU is 22.6 ms with all textures in VRAM/QTM.
+
+## Console 2026-12-03 night
+
+Builds gxcull_1203h and gxearly_1203h, `vsync=0`, last windows (fps / GPU ms / GPU idle before the run).
+
+| Switch | Result | Verdict |
+|---|---|---|
+| `gxcull=1` | gor_01 35.5 -> 39.6 fps, GPU 19.5 -> 16.9 ms; pik_00 30.8 -> 31.4 fps, GPU 21.2 -> 20.8 ms; no crash | WINNER, plain code (`cullstat` Debug counter kept) |
+| `gxsvcflush=1` | gor_01 34.0 -> 37.8 fps (idle before run 9.3 -> 6.8 ms); pik_00 30.6 -> 32.9 fps | WINNER, plain code |
+| `gxearly=32/64` | gor_01 16-20 / 23-28 fps, pik_00 19 / 24 fps; GPU busy 20 -> 24-30 ms | LOSER at every setting, deleted |
+| `cmdprobe2` (`gpuprobe probe=cmdlist`) | control draw OK; first CALL case `cb_size8` HANGS, GPU dead | `gxcall` not viable as built (docs/PORT_3DS_PICA_RENDER_DESIGN.md 2.7, stage 8) |
+
+PMU on core 2 (c2prof_1203h, gor_01, with the profiler's own overhead): IPC 0.336; data-dependency stall cycles 32% of cycles;
+instruction-buffer stalls 8-10%; LSU-full 2%; D-cache read misses about 2-3.5 per Kcyc; I-cache misses about 3-4 per Kcyc;
+branch mispredicts about 2 per Kcyc; TLB misses about 0.1 per Kcyc. Calibration: L1 4, L2 27, FCRAM 168 cycles.
+
+Reading: core 2 is latency-bound (stalls on data dependencies and memory), not instruction-bound. Fewer instructions help
+less than fewer dependent loads, fewer cache lines touched and more independent work per stall (prefetch, batching).
+
+Gate (Azahar, seed 1, determ_ab, old build `gxcull=1 gxsvcflush=1` against the new default): gor_01 6 of 6 identical (shots 185-190). pik_00 not run (cap of 3 Azahar runs: one scene is two runs).

@@ -5,7 +5,7 @@
  * so a draw of anything inside the box puts no pixel on the screen. x_scale widens the left/right planes (the wide
  * resolution modes show x in [-x_scale, x_scale] of the game's clip space). Conservative: a NaN or a point exactly
  * on a plane is never outside. GC clip space: x, y in [-w, w], z in [-w, 0] (w = -z for a perspective projection).
- * Used by the Debug counter `cullstat` and by `gxcull` (src/driver/mapdrv.c). */
+ * Used by the Debug counter `cullstat` and by the side-plane cull (src/driver/mapdrv.c). */
 #ifndef PORT3DS_GX_CULL_H
 #define PORT3DS_GX_CULL_H
 

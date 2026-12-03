@@ -232,8 +232,7 @@ modes 8 and 9 with a texture, `typeFlags` texture changes, overlay.
 
 ### 2.7 CALL and JUMP (`GPUREG_CMDBUF_SIZE0/1`, `ADDR0/1`, `JUMP0/1`)
 
-`gxcall` is built (`pica_enc_call`, `pica_enc_ret`, host test equal). The console probe `gpuprobe probe=cmdlist,thru` was
-never run, so jump behaviour and its cost on hardware are not known. The design does not depend on it: COPY and CALL give
+`gxcall` is built (`pica_enc_call`, `pica_enc_ret`, host test equal). **Console 2026-12-03 (cmdprobe2, `gpuprobe probe=cmdlist`): the control draw is OK, the first CALL case `cb_size8` HANGS and the GPU is dead. The CALL path (`gxcall`) is not viable as built.** Until a different CALL form is found (other size or alignment, a CMDBUF size register order), no stage may depend on it. The `thru` cost was not measured. The design does not depend on it: COPY and CALL give
 the same register sequence, and an item's blocks are the same memory in both modes. The bound of CALL is the `chunk`
 stage on core 2 (1.2 ms Az for 42 K copied words). CALL is stage 8, after the probe.
 
@@ -458,6 +457,8 @@ shows 0 KB bound from linear memory. First repair the `textier` "bound per frame
 
 ### Stage 8: `plcall`
 
+**NOT VIABLE as built (console 2026-12-03: the CALL probe hangs the GPU at `cb_size8`, see 2.7).** The text below is the original plan; do not build it until a CALL form passes the probe.
+
 After the stage 0 probe passes on the console. `geo` blocks are called (`pica_enc_call`; the store's two halves and the
 3-present rule exist). Gate: `gxcall=2` method, class A. Bound: `chunk` 1.2 ms of core 2.
 
@@ -588,9 +589,9 @@ Why `pl_emit` was not built. Every stage of the map-part chain is already keyed 
 compared as bit patterns (`vunif_u`) and the chunk is one prebuilt block. What is left is data movement that the held GPU state decides: 463 of 536
 uniform rebuilds change the block (a new matrix or texture rows), so the rows words must still be written. The prior bound (CORESPLIT S9 and S10:
 `ablate=nmapw` 1.9 ms, `nmapvr` 1.4 ms of core 2) is the most a warm skip can gain. A skip needs a key that includes the back end's held state
-(`s_om`, `s_vg`), or blocks that are absolute and sent by CALL. CALL is `gxcall`, which waits for the console probe `gpuprobe probe=cmdlist,thru`.
+(`s_om`, `s_vg`), or blocks that are absolute and sent by CALL. CALL is `gxcall`, which is not viable as built (console 2026-12-03: the probe `gpuprobe probe=cmdlist` hangs the GPU at the first CALL case `cb_size8`), so `pl_emit` cannot rely on CALL.
 Without it, a words cache would copy about 44 words a draw, as the chunk copy does today. No stage is large enough alone to cut under the 0.5 ms rule.
-Next real cuts, in order: `gxcall` after the probe (the 42 K chunk words and the class blocks leave the list), class records for the non-map draws
+Next real cuts, in order: `gxcall` (dropped: the probe hung the GPU; only with a CALL form that passes) (the 42 K chunk words and the class blocks leave the list), class records for the non-map draws
 (stage 4: `ens` 1.5 ms, emit 3.3 ms), stage 9 (`conv` 1.0 ms).
 
 ## Stage 4 status (2026-12-03, branch `c2nonmap`)

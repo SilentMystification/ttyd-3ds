@@ -2672,6 +2672,7 @@ static void vsh_fog_unit(PlatGpuVshConst* c) {
     c->tgsrc[u][0] = 1.0f;
 }
 
+static void vsh_part_clip(PlatGpuVshConst* c);
 static void vsh_prepare(void) {
     u32 why = 0;
     s_vsh_lit = 0;
@@ -2748,21 +2749,8 @@ static void vsh_prepare(void) {
         vsh_fog_unit(c);
     }
     /* clip rows: projection x position matrix, in 32-bit float on the CPU */
-    const f32(*m)[4] = GXW.pos_mtx[GXW.cur_pnmtx % GX_POS_MTX_COUNT];
+    vsh_part_clip(c); /* one routine builds the clip rows: every path concatenates in the same order */
     const f32* p = GXW.proj;
-    for (int j = 0; j < 4; j++) {
-        if (p[0] == (f32)GX_PERSPECTIVE) {
-            c->clip[0][j] = p[1] * m[0][j] + p[2] * m[2][j];
-            c->clip[1][j] = p[3] * m[1][j] + p[4] * m[2][j];
-            c->clip[2][j] = p[5] * m[2][j] + (j == 3 ? p[6] : 0.0f);
-            c->clip[3][j] = -m[2][j];
-        } else {
-            c->clip[0][j] = p[1] * m[0][j] + (j == 3 ? p[2] : 0.0f);
-            c->clip[1][j] = p[3] * m[1][j] + (j == 3 ? p[4] : 0.0f);
-            c->clip[2][j] = p[5] * m[2][j] + (j == 3 ? p[6] : 0.0f);
-            c->clip[3][j] = j == 3 ? 1.0f : 0.0f;
-        }
-    }
     c->flags = (p[0] == (f32)GX_PERSPECTIVE ? 0u : PLAT_VSH_ORTHO) | (s_vsh_lit ? PLAT_VSH_LIT : 0u);
     s_vsh_reasons = why;
     if (s_vsh_const_id == 0 || !gx_mem_equal(c, &s_vsh_const, sizeof(*c))) {

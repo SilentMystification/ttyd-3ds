@@ -352,12 +352,11 @@ static DVLB_s* s_dvlb;
 static shaderProgram_s s_prog;
 static int s_uloc_rot0, s_uloc_rot1;
 /* shader path (vsh) uniforms */
-static int s_uloc_tg[3]; /* vshslim: the bools of the three texture units (-1: the shader has none) */
-static int s_vshslim;    /* switch vshslim (default 0): skip the texture units whose rows are all zero */
-/* switch vshent (default 0): the texture units that do work are chosen by the shader's entry point, one write of
- * GPUREG_VSH_ENTRYPOINT in the draw's words, not by the tg bools (a bool change goes through citro3d and ends the
- * command list: gor_01 had 37 of them a frame with vshslim, 37 lists, +4.8 ms GPU). s_ent_off: the main offsets of the
- * entries ent0, ent1, ent3, ent7 (gx_entries.h). */
+static int s_uloc_tg[3]; /* the bools of the three texture units (-1: the shader has none); always true: the entry points choose the units */
+/* The texture units that do work are chosen by the shader's entry point, one write of GPUREG_VSH_ENTRYPOINT in the
+ * draw's words, not by the tg bools (a bool change goes through citro3d and ends the command list). s_ent_off: the
+ * main offsets of the entries ent0, ent1, ent3, ent7 (gx_entries.h). s_vshent is 1 with gxonehop=1 and gxstereo below
+ * 3; the other paths run `main` with every unit on. */
 static int s_vshent;
 static u32 s_ent_off[4];
 static int s_uloc_vsh, s_uloc_clip, s_uloc_texrow, s_uloc_texsel, s_uloc_vscale, s_uloc_clrmix, s_uloc_matclr;
@@ -3338,9 +3337,8 @@ static inline void vunif_u(VUnif* u, int id, float x, float y, float z, float w)
  * offset here too, from the same record. */
 static void vsh_const_rows_m(VUnif* u, const PlatGpuVshConst* c, u32 mask);
 static void vsh_const_rows(VUnif* u, const PlatGpuVshConst* c) { vsh_const_rows_m(u, c, PLAT_VSH_R_ALL); }
-/* The shader's draw bools of a uniform block, as bits: 0 lit, 1..3 texture unit 0..2 does work. A unit whose s and t
- * rows are zero and whose q row is (0, 0, 0, 1) makes (0, 0, 0, 1) from any vertex, which the shader writes without
- * running the unit (vshslim). The post-transform rows (postf.w) keep every unit live. */
+/* A unit whose s and t rows are zero and whose q row is (0, 0, 0, 1) makes (0, 0, 0, 1) from any vertex, so the entry
+ * need not run it. The post-transform rows (postf.w) keep every unit live. */
 static int vsh_unit_dead(const PlatGpuVshConst* c, int u) {
     if (c->postf[3] != 0.0f) {
         return 0;
@@ -3350,16 +3348,10 @@ static int vsh_unit_dead(const PlatGpuVshConst* c, int u) {
            r[6] == 0.0f && r[7] == 0.0f && r[8] == 0.0f && r[9] == 0.0f && r[10] == 0.0f && r[11] == 1.0f;
 }
 
-static s32 vsh_bool_bits(const PlatGpuVshConst* c) {
-    s32 bits = (c->flags & PLAT_VSH_LIT) != 0 ? 1 : 0;
-    for (int u = 0; u < 3; u++) {
-        int dead = s_vshslim && !s_vshent && s_uloc_tg[u] >= 0 && vsh_unit_dead(c, u);
-        bits |= dead ? 0 : 2 << u;
-    }
-    return bits;
-}
+/* The shader's draw bools of a uniform block, as bits: 0 lit, 1..3 texture unit 0..2 does work (always, for `main`) */
+static s32 vsh_bool_bits(const PlatGpuVshConst* c) { return ((c->flags & PLAT_VSH_LIT) != 0 ? 1 : 0) | 0xE; }
 
-/* vshent: the entry (0 ent0 none, 1 ent1 unit 0, 2 ent3 units 0-1, 3 ent7 all) that covers the units that work; a unit
+/* The entry (0 ent0 none, 1 ent1 unit 0, 2 ent3 units 0-1, 3 ent7 all) that covers the units that work; a unit
  * that runs on dead rows gives (0, 0, 0, 1), as a skipped one does */
 static s32 vsh_ent_of(const PlatGpuVshConst* c) {
     u32 m = 0;
@@ -4302,7 +4294,7 @@ static struct {
     int st_off; /* gxstereo=1: this record writes no stereo mark */
     u32 gdraw, seq;
     u32 held[3], held_ep; /* gxone: the class block ids the GPU holds (valid with gpu_valid), the texture epoch */
-    s32 ent_want, ent_gpu; /* vshent: the entry the last uniform block needs, the entry the record's words set (-1: none) */
+    s32 ent_want, ent_gpu; /* the entry the last uniform block needs, the entry the record's words set (-1: none) */
 } s_om;
 /* gxstereo=3/4: what the model held at the last mark (the tail start is built from it at the record's end) */
 static struct {
@@ -4320,7 +4312,7 @@ static DTab s_otab[DC_N];
 static u32 s_oh_words; /* arena words per record */
 static struct {
     u32 draws, merged, skipped, copied[DC_N], caps, refs, flushes, ops, marks, chunks, words, states;
-    u32 vchg, entw; /* uniform blocks whose texture-unit pattern differs from the previous block's; vshent entry writes */
+    u32 vchg, entw; /* uniform blocks whose texture-unit pattern differs from the previous block's; entry writes */
 } s_ost;
 static struct {
     u32 chunks, words, caps, refs, marks;
@@ -4731,14 +4723,12 @@ static void oh_op(s32 lit, s32 lcount) {
 static int s_oc_rot = -1; /* s_rot when oh_const last made rows (plat_gpu_vsh_const_d) */
 static void oh_const_lit(const PlatGpuVshConst* c) {
     if (s_uloc_lit >= 0) {
-        if (s_vshslim || s_vshent) {
+        if (s_vshent) {
             static s32 s_prev_ent = -1;
             s32 e = vsh_ent_of(c);
             s_ost.vchg += e != s_prev_ent;
             s_prev_ent = e;
-            if (s_vshent) {
-                s_om.ent_want = e;
-            }
+            s_om.ent_want = e;
         }
         s32 lit = vsh_bool_bits(c); /* bit 0 lit, bits 1-3 the texture units that work */
         if (lit != s_om.lit) {
@@ -4954,7 +4944,7 @@ static int oh_state(const PlatGpuState* st) {
     return pix;
 }
 
-/* vshent: the entry the last uniform block needs, when the record's words have not set it yet */
+/* the entry the last uniform block needs, when the record's words have not set it yet */
 static void oh_ent_flush(void) {
     if (s_om.ent_want >= 0 && s_om.ent_want != s_om.ent_gpu) {
         Record* r = oh_rec();
@@ -7423,10 +7413,10 @@ static void oh_log(void) {
            (unsigned long)(s_ost.refs / f), (unsigned long)(s_ost.flushes / f), (unsigned long)(s_ost.ops / f),
            (unsigned long)(s_ost.marks / f), (unsigned long)(s_ost.states / f), (unsigned long)(s_ost.chunks / f),
            (unsigned long)(s_orst.words / f));
-    if (s_vshslim || s_vshent) {
-        PLOG_I("vsh variants per frame: %lu uniform blocks changed the texture-unit pattern, %lu entry writes, %lu unif ops, %lu runs (vshslim=%d vshent=%d)",
+    if (s_vshent) {
+        PLOG_I("vsh variants per frame: %lu uniform blocks changed the texture-unit pattern, %lu entry writes, %lu unif ops, %lu runs",
                (unsigned long)(s_ost.vchg / f), (unsigned long)(s_ost.entw / f), (unsigned long)(s_ost.ops / f),
-               (unsigned long)(s_ost.chunks / f), s_vshslim, s_vshent);
+               (unsigned long)(s_ost.chunks / f));
     }
     if ((s_orst.caps | s_orst.refs | s_orst.marks | s_orst.checks | s_orst.mismatches | s_orst.unresolved |
          s_orst.cmp_words) != 0)
@@ -10970,7 +10960,6 @@ void plat_gpu_init(void) {
         plat_fatal("gpu: the shader has no tgsrc uniform");
     }
     s_uloc_lit = shaderInstanceGetUniformLocation(s_prog.vertexShader, "lit");
-    s_vshslim = plat_switch_int("vshslim", 0) != 0;
     for (int u = 0; u < 3; u++) {
         static const char* const tgn[3] = {"tg0", "tg1", "tg2"};
         s_uloc_tg[u] = shaderInstanceGetUniformLocation(s_prog.vertexShader, tgn[u]);
@@ -11183,20 +11172,13 @@ void plat_gpu_init(void) {
         PLOG_W("gxstereo: off (it needs gxonehop=1, gxone=1 or gxchunk)");
         s_gxstereo = 0;
     }
-    s_vshent = plat_switch_int("vshent", 0) != 0;
-    if (s_vshent) {
-        if (s_onehop != 1 || s_gxstereo >= 3) {
-            PLOG_W("vshent: needs gxonehop=1 and gxstereo below 3: off");
-            s_vshent = 0;
-        } else {
-            s_ent_off[0] = VSH_ENTRY_ent0;
-            s_ent_off[1] = VSH_ENTRY_ent1;
-            s_ent_off[2] = VSH_ENTRY_ent3;
-            s_ent_off[3] = VSH_ENTRY_ent7;
-            PLOG_I("vshent: entries at %u %u %u %u", (unsigned)s_ent_off[0], (unsigned)s_ent_off[1],
-                   (unsigned)s_ent_off[2], (unsigned)s_ent_off[3]);
-        }
-    }
+    s_vshent = s_onehop == 1 && s_gxstereo < 3;
+    s_ent_off[0] = VSH_ENTRY_ent0;
+    s_ent_off[1] = VSH_ENTRY_ent1;
+    s_ent_off[2] = VSH_ENTRY_ent3;
+    s_ent_off[3] = VSH_ENTRY_ent7;
+    PLOG_I("vsh entries at %u %u %u %u (%s)", (unsigned)s_ent_off[0], (unsigned)s_ent_off[1], (unsigned)s_ent_off[2],
+           (unsigned)s_ent_off[3], s_vshent ? "in use" : "unused: main");
     if (s_gxstereo) {
         PLOG_I("gxstereo=%d: stereo marks %s", s_gxstereo,
                s_gxstereo == 2   ? "as gxstereo=0, counting what gxstereo=1 leaves out"

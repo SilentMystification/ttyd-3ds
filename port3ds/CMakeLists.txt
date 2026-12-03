@@ -287,7 +287,7 @@ dkp_add_embedded_binary_library(ttyd_gx_shader_bin ttyd_gx_shader)
 # The cost probe's minimal vertex shader (port3ds/shaders/probe_min.v.pica), embedded as probe_min_shbin.
 ctr_add_shader_library(ttyd_probe_min_shader OUTPUT probe_min.shbin "${CMAKE_CURRENT_LIST_DIR}/shaders/probe_min.v.pica")
 dkp_add_embedded_binary_library(ttyd_probe_min_bin ttyd_probe_min_shader)
-# Entry point offsets of the GX shader (switch vshent): picasso makes one DVLE per file, so the offsets of the other
+# Entry point offsets of the GX shader (texture-unit entries): picasso makes one DVLE per file, so the offsets of the other
 # `.entry` procedures come from tools/port3ds/vsh_entries.py (one assembly per entry).
 execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${TTYD_REPO_DIR}/tools/port3ds/vsh_entries.py"
     "${CMAKE_CURRENT_LIST_DIR}/shaders/gx.v.pica" "${TTYD_GEN_DIR}/gx_entries.h.tmp" RESULT_VARIABLE _ent_rc)

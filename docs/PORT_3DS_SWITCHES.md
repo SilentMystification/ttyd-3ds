@@ -346,7 +346,8 @@ objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained
 | `lowmem` | boot.c:448 | boot with less than the required heap |
 | `svinstall` | boot.c:406 | installs the ctr-devkit supervisor (console 2026-11-30: bricks game boot until removed, console_pulls/20261130_luma) |
 | `texfilter` | gx_tex.c:1858 | forces the texture filter option (U `texfilter`) |
-| `resmode` | gpu.c `plat_gpu_init` | forces the resolution mode option (U `resmode`; 0..4: 4 Performance, the 400x304 EFB of stage 11), read once at boot. Replaces the A/B switch `efbnative` (branch `resmodes`, 12-01; its 608x240 mode is gone). The test tools add `resmode=0` to every run that names no mode (run_azahar.py, run_hw.py, hw_baseline.py `run_switches`, console_session/session.py `entry_for`), so a saved option never changes a test; hw_baseline configs `R0`..`R3`, `BR0`..`BR3` |
+| `resmode` | gpu.c `plat_gpu_init` | forces the resolution mode option (U `resmode`; 0..4: 4 Performance, the 400x304 EFB of stage 11), read at boot; the Options setting also applies at run time (`plat_gpu_resmode_request`). Replaces the A/B switch `efbnative` (branch `resmodes`, 12-01; its 608x240 mode is gone). The test tools add `resmode=0` to every run that names no mode (run_azahar.py, run_hw.py, hw_baseline.py `run_switches`, console_session/session.py `entry_for`), so a saved option never changes a test; hw_baseline configs `R0`..`R3`, `BR0`..`BR3` |
+| `resmodeflip` | gpu.c `resmode_poll` | Debug-mode test hook (U `resmodeflip=F1,F2,F3`, up to 4 frames, game frames; with `warprel` counted from the `map=` warp, as the shot numbers): the resolution mode flips between 0 (GC Native) and 4 (Performance) at the end of game frame Fn, through the same run-time re-layout as the Options menu (`resmode_apply`). Used with `resmode=4 resmodeflip=100,140,180` and `determ_ab`-style shots to prove 0 -> 4 -> 0 (docs/PORT_3DS_QTM.md, "Resolution mode and the VRAM table") |
 | `stopframe` | gcdebug.c:602 | GameCube debug DOL only |
 | qtmbench: `quick`, `budget`, `trials`, `window`, `chase`, `nopte`, `nocore1`, `nocore2`, `autoexit`, `only`, `norun` | qtmbench/source/main.c:185-256 | qtmbench CIA (separate tool; also reads `gpucore`, `devupdateport`, `gpuprobe`, `probe*`) |
 
@@ -358,7 +359,7 @@ objects with work (6940f77c, wip/gamepar2; same switch); calibration mode gained
 | `devupdate` ("Dev server", Debug tab) | devupdate.c:58 | unset |
 | `pad_a` .. `pad_start`, `cstick` | options_ttyd.c:50-58 | GC layout, C-stick nub |
 | `stereo3d`, `hud`, `texfilter`, `quality` | options_ttyd.c:61-65 | on, full, game, auto |
-| `resmode` ("Resolution", Settings and Display tabs; applies after Reboot Game) | gpu.c `plat_gpu_init`; options.h `PLAT_OPT_RES_*` | 0 GC Native (4 Performance: 400x304 EFB, the 60 fps mode) |
+| `resmode` ("Resolution", Settings and Display tabs; applies at the end of the next frame, GC Wide from another boot mode after Reboot Game) | gpu.c `plat_gpu_init`; options.h `PLAT_OPT_RES_*` | 0 GC Native (4 Performance: 400x304 EFB, the 60 fps mode) |
 | `volume` | options_ttyd.c:67 | 100 |
 | `language` (PAL) | options_ttyd.c:74 | 0 |
 

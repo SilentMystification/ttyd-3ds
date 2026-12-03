@@ -153,8 +153,15 @@ typedef struct {
 
 /* ---- Frame record ---- */
 void plat_gpu_init(void);
-/* The resolution mode in force (PLAT_OPT_RES_*, plat/options.h; fixed at boot). */
+/* The resolution mode in force (PLAT_OPT_RES_*, plat/options.h): the boot mode, until plat_gpu_resmode_request is
+ * applied. */
 int plat_gpu_resmode(void);
+/* Ask for another resolution mode at run time (any thread). 1: it applies at the end of the next frame (the EFB's rows
+ * move inside the VRAM table's zones, the texture tier gives back the arenas that change); 0: it needs Reboot Game (GC
+ * Wide, whose rows do not fit the zones of a boot in another mode, or no VRAM table). */
+int plat_gpu_resmode_request(int mode);
+/* 1 when `mode` differs from the one in force and plat_gpu_resmode_request would refuse it (needs Reboot Game). */
+int plat_gpu_resmode_needs_reboot(int mode);
 /* Wide resolution modes: EFB pixels the picture extends past each side of the game's EFB (96 for a 608-wide EFB on
  * the 400x240 top screen), else 0. Fixed at boot (plat_gpu_init). The GX layer widens full-width 3D viewports by it;
  * game code may draw 2D into it through a viewport that reaches outside the EFB. */

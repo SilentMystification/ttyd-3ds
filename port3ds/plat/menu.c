@@ -543,9 +543,10 @@ static const char* debug_mode_name(void) {
 /* The Debug mode asked for differs from the one this launch booted in: the rest of it applies at the next start. */
 static int debug_pending(void) { return !PLAT_RETAIL_BUILD && plat_debug_wanted() == plat_retail_booted(); }
 static int devupdate_pending(void) { return plat_debug() && plat_devupdate_wanted() != plat_devupdate_enabled(); }
-/* the Resolution option differs from the mode in force (read at boot; the switch resmode= wins over the option) */
+/* the Resolution option differs from the mode in force and the change cannot apply at run time (GC Wide from another
+ * boot mode, or the other way; the switch resmode= wins over the option) */
 static int resmode_pending(void) {
-    return !plat_switch_has("resmode") && plat_opt_get(PLAT_OPT_KEY_RESMODE, PLAT_OPT_RES_GC) != plat_gpu_resmode();
+    return !plat_switch_has("resmode") && plat_gpu_resmode_needs_reboot(plat_opt_get(PLAT_OPT_KEY_RESMODE, PLAT_OPT_RES_GC));
 }
 
 static void v_reboot(char* o, int n) {

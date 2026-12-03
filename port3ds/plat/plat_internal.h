@@ -86,15 +86,16 @@ void plat_memplace_vram_open(uint32_t budget); /* memplace.c: gpuplace opens the
 /* vramtable (memplace.c): the fixed VRAM table. Built once at boot from the renderer's fixed targets; with it on, no
  * VRAM allocation happens outside it (docs/PORT_3DS_60FPS_PATH.md item 3.3). */
 typedef struct {
-    void* efb_color;   uint32_t efb_color_bytes;
-    void* efb_depth;   uint32_t efb_depth_bytes;
+    void* efb_color;   uint32_t efb_color_bytes, efb_color_zone; /* the rows of the mode in force; the zone they sit at the start of */
+    void* efb_depth;   uint32_t efb_depth_bytes, efb_depth_zone;
     void* screen;      uint32_t screen_bytes; /* the copy scratch lives inside it (efbpack) */
     uint32_t scratch_bytes;
     uint32_t stereo_right_bytes, stereo_dtarget_bytes;
 } PlatVramFixed;
-#define PLAT_VT_TIER_MAX 4
+#define PLAT_VT_TIER_MAX 6 /* blocks 0 and 1: the rest of the EFB colour and depth zones; 2 and up: the free holes */
 int plat_vtable_wanted(void);                          /* switch vramtable=1 */
-int plat_vtable_build(const PlatVramFixed* fixed);     /* 1 when built; call once, after the fixed targets */
+int plat_vtable_build(const PlatVramFixed* fixed);     /* 1 when built; at boot after the fixed targets, again when the EFB rows change (resolution mode) */
+void plat_vt_tier_changed(void);                       /* vramtex.c: the table's tier blocks changed: textures out of the arenas that differ (GPU idle) */
 int plat_vtable_on(void);                              /* the table exists */
 void plat_stereo_option_changed(int on);               /* stereo.c: the 3D effect option changed (options.c) */
 void* plat_vtable_stereo(int which);                   /* 0 right eye target, 1 depth sample target; NULL: none */

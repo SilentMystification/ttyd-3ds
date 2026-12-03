@@ -636,6 +636,9 @@ typedef struct {
     u32 bytes;
     char note[40];
 } VtRow;
+/* the table's rows in order: the EFB's (they change with the resolution mode), the fixed ones, the texture holes */
+enum { VT_ROW_EFBC, VT_ROW_EFBC_SPARE, VT_ROW_EFBD, VT_ROW_EFBD_SPARE, VT_ROW_SCREEN, VT_ROW_SCRATCH, VT_ROW_CT, VT_ROW_STEREO_R,
+       VT_ROW_STEREO_D, VT_ROW_HOLES };
 
 typedef struct {
     u32 off;
@@ -667,7 +670,7 @@ int plat_vtable_on(void) { return s_vt_built; }
 void* plat_vtable_stereo(int which) { return which == 0 ? (void*)s_vt_right : (void*)s_vt_dtarget; }
 
 int plat_vtable_tier(int i, void** base, uint32_t* bytes) {
-    if (!s_vt_built || i < 0 || i >= s_vt_ntier) {
+    if (!s_vt_built || i < 0 || i >= s_vt_ntier || s_vt_tier[i].bytes == 0) {
         return 0;
     }
     *base = s_vt_tier[i].base;
@@ -727,9 +730,9 @@ static u32 vt_parse_recipe(const char* spec) {
     return total;
 }
 
-/* The largest block vramAlloc can still give, in 64 KB steps (boot only). */
+/* The largest block vramAlloc can still give, in 16 KB steps (boot only). */
 static u32 vt_largest(void) {
-    for (u32 kb = 3072; kb >= 64; kb -= 64) {
+    for (u32 kb = 3072; kb >= 64; kb -= 16) {
         void* p = vramAlloc(kb * 1024);
         if (p != NULL) {
             vramFree(p);
@@ -872,21 +875,78 @@ static unsigned long vt_off_kb(const void* p) {
     return (unsigned long)((o >= OS_VRAM_SIZE / 2 ? o - OS_VRAM_SIZE / 2 : o) >> 10);
 }
 
+static void vt_set_row(int i, const char* name, const void* base, u32 bytes, const char* note) {
+    VtRow* r = &s_vt_rows[i];
+    r->name = name;
+    r->base = (u8*)base;
+    r->bytes = bytes;
+    snprintf(r->note, sizeof(r->note), "%s", note);
+}
+
+/* The rows and the tier blocks that follow the EFB's rows (the mode in force): the EFB's colour and depth, each with
+ * the rest of its zone as a texture arena (tier blocks 0 and 1, empty when the mode fills the zone). */
+static void vt_efb_rows(const PlatVramFixed* f) {
+    char note[40];
+    const u32 cspare = f->efb_color_zone > f->efb_color_bytes ? f->efb_color_zone - f->efb_color_bytes : 0;
+    const u32 dspare = f->efb_depth_zone > f->efb_depth_bytes ? f->efb_depth_zone - f->efb_depth_bytes : 0;
+    vt_set_row(0, "EFB colour", f->efb_color, f->efb_color_bytes, "efbpack rows");
+    snprintf(note, sizeof(note), "arena 0, rest of the colour zone");
+    vt_set_row(1, "texture tier", (u8*)f->efb_color + f->efb_color_bytes, cspare, note);
+    vt_set_row(2, "EFB depth", f->efb_depth, f->efb_depth_bytes, "D24");
+    snprintf(note, sizeof(note), "arena 1, rest of the depth zone");
+    vt_set_row(3, "texture tier", (u8*)f->efb_depth + f->efb_depth_bytes, dspare, note);
+    s_vt_tier[0].base = (u8*)f->efb_color + f->efb_color_bytes;
+    s_vt_tier[0].bytes = cspare >= 0x4000u ? cspare : 0; /* a sliver is no arena */
+    s_vt_tier[1].base = (u8*)f->efb_depth + f->efb_depth_bytes;
+    s_vt_tier[1].bytes = dspare >= 0x4000u ? dspare : 0;
+}
+
+static void vt_log_table(const char* why) {
+    u32 sum = 0;
+    u32 tier = 0;
+    for (int i = 0; i < s_vt_ntier; i++) {
+        tier += s_vt_tier[i].bytes;
+    }
+    PLOG_I("[VRAM] table %s (VRAM %lu KB; with vramtable=1 nothing is allocated outside it):", why,
+           (unsigned long)(OS_VRAM_SIZE >> 10));
+    PLOG_I("[VRAM]   %-18s %-4s %7s %7s  %s", "region", "bank", "at KB", "KB", "note");
+    for (int i = 0; i < s_vt_nrows; i++) {
+        const VtRow* r = &s_vt_rows[i];
+        if (r->base == NULL) {
+            PLOG_I("[VRAM]   %-18s %-4s %7s %7s  not placed", r->name, "-", "-", "0");
+            continue;
+        }
+        if (i != VT_ROW_SCRATCH) {
+            sum += r->bytes;
+        }
+        PLOG_I("[VRAM]   %-18s %-4s %7lu %7lu  %s", r->name, vt_bank(r->base), vt_off_kb(r->base), (unsigned long)(r->bytes >> 10),
+               r->note);
+    }
+    PLOG_I("[VRAM]   %-18s %-4s %7s %7lu  EFB view rows, rounding of the tier blocks", "unused", "", "",
+           (unsigned long)((OS_VRAM_SIZE - sum) >> 10));
+    PLOG_I("[VRAM]   texture tier VRAM: %lu KB in arenas; vramSpaceFree after the table: %lu KB", (unsigned long)(tier >> 10),
+           (unsigned long)(vramSpaceFree() >> 10));
+}
+
+/* Called twice over the run: at boot once the renderer holds its zones and fixed targets (copy targets, stereo and the
+ * texture holes take what is left), and again whenever the EFB's rows change with the resolution mode (the zones keep
+ * their places; only rows 0..3 and the first two tier blocks change). Logs the table each time. */
 int plat_vtable_build(const PlatVramFixed* f) {
+    char note[40];
     if (s_vt_built) {
+        vt_efb_rows(f);
+        vt_log_table("after a resolution change");
         return 1;
     }
     if (!s_vt_lock_init) {
         s_vt_lock_init = 1;
         LightLock_Init(&s_vt_lock);
     }
-    s_vt_nrows = 0;
-    vt_row("EFB colour", f->efb_color, f->efb_color_bytes, "efbpack rows");
-    vt_row("EFB depth", f->efb_depth, f->efb_depth_bytes, "D24");
-    vt_row("screen target", f->screen, f->screen_bytes, "400x240 RGB8");
-    char note[40];
+    memset(s_vt_rows, 0, sizeof(s_vt_rows));
+    vt_efb_rows(f);
+    vt_set_row(VT_ROW_SCREEN, "screen target", f->screen, f->screen_bytes, "400x240 RGB8");
     snprintf(note, sizeof(note), "%lu KB, in the screen target", (unsigned long)(f->scratch_bytes >> 10));
-    vt_row("copy scratch", f->screen, 0, note);
+    vt_set_row(VT_ROW_SCRATCH, "copy scratch", f->screen, 0, note);
 
     /* copy targets: bank B, which holds the depth and one large free block */
     char spec[96];
@@ -917,19 +977,20 @@ int plat_vtable_build(const PlatVramFixed* f) {
             classes += s_vt_class_n[c] != 0;
         }
         snprintf(note, sizeof(note), "%d slots of %d sizes", s_vt_nslots, classes);
-        vt_row("copy targets", blk, ct, note);
+        vt_set_row(VT_ROW_CT, "copy targets", blk, ct, note);
     }
 
     /* stereo: reserved at boot (not at all when the master toggle is off then: bytes 0), used when the 3D slider goes up */
     u32 rb = (f->stereo_right_bytes + 0x7Fu) & ~0x7Fu, db = (f->stereo_dtarget_bytes + 0x7Fu) & ~0x7Fu;
     s_vt_right = rb ? vramAllocAt(rb, VRAM_ALLOC_A) : NULL;
     s_vt_dtarget = db ? vramAllocAt(db, VRAM_ALLOC_A) : NULL;
-    vt_row("stereo right eye", s_vt_right, s_vt_right ? rb : 0, "240x400 RGB8");
-    vt_row("stereo depth grid", s_vt_dtarget, s_vt_dtarget ? db : 0, "RGBA8 depth samples");
+    vt_set_row(VT_ROW_STEREO_R, "stereo right eye", s_vt_right, s_vt_right ? rb : 0, "240x400 RGB8");
+    vt_set_row(VT_ROW_STEREO_D, "stereo depth grid", s_vt_dtarget, s_vt_dtarget ? db : 0, "RGBA8 depth samples");
+    s_vt_nrows = VT_ROW_HOLES;
 
-    /* the texture tier takes what is left, largest hole first */
-    s_vt_ntier = 0;
-    for (int i = 0; i < PLAT_VT_TIER_MAX; i++) {
+    /* the texture tier takes what is left, largest hole first (tier blocks 2 and up) */
+    s_vt_ntier = 2;
+    for (int i = 2; i < PLAT_VT_TIER_MAX; i++) {
         u32 sz = vt_largest();
         u8* p = sz ? vramMemAlign(sz, 0x80) : NULL;
         if (p == NULL) {
@@ -937,29 +998,11 @@ int plat_vtable_build(const PlatVramFixed* f) {
         }
         s_vt_tier[s_vt_ntier].base = p;
         s_vt_tier[s_vt_ntier].bytes = sz;
+        snprintf(note, sizeof(note), "arena %d, vramtex sub-allocates", s_vt_ntier);
         s_vt_ntier++;
-        snprintf(note, sizeof(note), "arena %d, vramtex sub-allocates", i);
         vt_row("texture tier", p, sz, note);
     }
     s_vt_built = 1;
-
-    u32 sum = 0;
-    PLOG_I("[VRAM] table (VRAM %lu KB; with vramtable=1 nothing is allocated outside it):", (unsigned long)(OS_VRAM_SIZE >> 10));
-    PLOG_I("[VRAM]   %-18s %-4s %7s %7s  %s", "region", "bank", "at KB", "KB", "note");
-    for (int i = 0; i < s_vt_nrows; i++) {
-        const VtRow* r = &s_vt_rows[i];
-        if (r->base == NULL) {
-            PLOG_I("[VRAM]   %-18s %-4s %7s %7s  not placed", r->name, "-", "-", "0");
-            continue;
-        }
-        if (i != 3) {
-            sum += r->bytes;
-        }
-        PLOG_I("[VRAM]   %-18s %-4s %7lu %7lu  %s", r->name, vt_bank(r->base), vt_off_kb(r->base), (unsigned long)(r->bytes >> 10),
-               r->note);
-    }
-    PLOG_I("[VRAM]   %-18s %-4s %7s %7lu  EFB view rows, 64 KB rounding of the tier blocks", "unused", "", "",
-           (unsigned long)((OS_VRAM_SIZE - sum) >> 10));
-    PLOG_I("[VRAM]   vramSpaceFree after the table: %lu KB", (unsigned long)(vramSpaceFree() >> 10));
+    vt_log_table("at boot");
     return 1;
 }

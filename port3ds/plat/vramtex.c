@@ -34,7 +34,8 @@
  * console measurement. Azahar shows only that the picture is unchanged.
  *
  * With vramtable=1 (memplace.c, "The fixed VRAM table") the tier's blocks are the table's texture arenas (up to
- * PLAT_VT_TIER_MAX, fixed at boot, never given back), copy targets have their own region, and promotion is
+ * PLAT_VT_TIER_MAX, fixed at boot, never given back; blocks 0 and 1, the rest of the EFB's zones, change with the
+ * resolution mode: plat_vt_tier_changed), copy targets have their own region, and promotion is
  * by bytes sampled: any texture bound within the last 60 frames (and in 2 of them) is a candidate, ranked by smoothed
  * binds per frame times its size; vramtexrate defaults to 1024 KB a frame and 8 textures a frame.
  *
@@ -755,6 +756,33 @@ int plat_vt_slot_reclaim(const void* base) {
     LightLock_Unlock(&s_lock);
     plat_gpu_sync(); /* a record that was already on its way with the old address is done before the target is written */
     return 1;
+}
+
+/* The table's tier blocks changed (memplace.c plat_vtable_build after a resolution change: the EFB's rows grew or shrank
+ * and the rest of its zones with them). Every arena the table no longer has as it was gives its textures back to their
+ * linear copies (the take-back sequence of plat_vt_slot_reclaim: the caller waited for the GPU before and waits after),
+ * and the arenas are made again from the table at the next promotion. Game thread or recording thread, GPU idle. */
+void plat_vt_tier_changed(void) {
+    if (vt_on() != 2) {
+        return;
+    }
+    LightLock_Lock(&s_lock);
+    u32 n = 0;
+    for (u32 a = 0; a < VT_VARENAS; a++) {
+        void* base = NULL;
+        u32 bytes = 0;
+        if (!plat_vtable_tier((int)a, &base, &bytes)) {
+            base = NULL;
+            bytes = 0;
+        }
+        if (s_arena[a].base != NULL && (s_arena[a].base != (u8*)base || s_arena[a].size != bytes)) {
+            vt_arena_drop(a);
+            n++;
+        }
+    }
+    s_arenas_made = 0;
+    LightLock_Unlock(&s_lock);
+    PLOG_I("vramtex: the table's tier blocks changed: %lu arenas given back (textures to their linear copies)", (unsigned long)n);
 }
 
 /* vramtabledyn (render thread, in vt_frame): a big slot with no live copy target for VT_LEND_IDLE frames becomes an arena. */

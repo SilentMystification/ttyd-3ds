@@ -15,10 +15,15 @@ Branch `resmodes`, 2026-12-01. Replaces the A/B switch `efbnative`.
 Where: Options, the platform's **Settings** tab (the general tab: Reboot Game, Debug mode, language and import live
 there) and again on the game's **Display** tab (same key). Stored as `resmode` in `sdmc:/3ds/ttyd/options.txt`.
 
-**Applies after Reboot Game.** `plat_gpu_init` reads it once: the EFB target's allocated rows (efbpack), the VRAM
-table (vramtable), the stereo grid and the present depend on it. A live change would mean freeing and re-making the
-EFB and the VRAM table under a running render thread; that is not done. The Reboot Game row shows `needed` and the
-Settings status line says "Resolution applies after Reboot Game" while the option differs from the mode in force.
+**Applies at the end of the next frame** (2026-12-03), except GC Wide from another boot mode and
+the other way, and entering Performance from another mode (not pixel-identical to a boot in it yet), which apply after Reboot Game. `plat_gpu_init` reads the mode at boot and lays the EFB zones of the VRAM
+table for it (GC Native's rows, or GC Wide's when it booted in GC Wide). A change of the option calls
+`plat_gpu_resmode_request`; `plat_gpu_frame_end` applies it between two frames: GPU sync, the mode's sizes, the table
+built again (the EFB rows move inside their zones; the rest of a zone is a texture arena), the tier's changed arenas
+given back (textures to their linear copies, epoch bump, sync), the EFB target bound again in place and cleared, stereo's
+resources freed, the viewport and scissor blocks of `gxone` reset. See docs/PORT_3DS_QTM.md, "Resolution mode and the
+VRAM table". The Reboot Game row shows `needed` and the Settings status line says "Resolution applies after Reboot Game"
+only while the option differs from the mode in force and the change cannot apply at run time.
 
 **GC Wide size: 800x480, not 854x480.** The top screen is 400x240, 5:3 (not 16:9). 800x480 is exactly twice it, so
 the present stays the existing 2:1 downscale of the 800-row region, and the region already exists in the 512x1024 EFB

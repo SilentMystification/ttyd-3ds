@@ -333,6 +333,13 @@ static void free_resources(void) {
     s_dc = -1.0f;
 }
 
+void stereo_geometry(const StereoInit* in) {
+    if (s_resident) {
+        stereo_release(); /* the snapshot and the depth view are the old EFB's size */
+    }
+    s_in = *in;
+}
+
 void stereo_release(void) {
     if (!s_resident) {
         return;

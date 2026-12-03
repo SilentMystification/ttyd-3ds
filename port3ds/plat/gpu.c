@@ -87,6 +87,53 @@ static int s_depth24;                        /* the depth buffer is D24 (3 bytes
 #define REGION_W s_region_w /* the part shown: twice the top screen, rotated (efbnative: scaled) */
 #define REGION_H s_region_h
 #define EFB_X_OFFSET s_efb_xoff
+
+/* The sizes of one resolution mode (res_geom), the values behind the globals above. */
+typedef struct {
+    float nk_x, nk_y, wide_pad;
+    int target_w, target_h, view_h, region_w, region_h, win_y0, win_y1, xoff;
+} ResGeom;
+
+static void res_geom(int mode, ResGeom* g) {
+    const int half = mode == PLAT_OPT_RES_3DS || mode == PLAT_OPT_RES_3DS_WIDE;
+    const int wide = mode == PLAT_OPT_RES_GC_WIDE || mode == PLAT_OPT_RES_3DS_WIDE;
+    const int fast = mode == PLAT_OPT_RES_FAST;
+    g->wide_pad = wide ? 96.0f : 0.0f;
+    g->nk_x = half ? 0.5f : fast ? 0.6575f : 1.0f; /* EFB x, the target's rows (fast: 800 -> 526, 608 -> 400) */
+    g->nk_y = half ? 0.5f : fast ? 304.0f / 480.0f : 1.0f; /* EFB y, the target's columns (480 -> 304) */
+    g->target_w = fast ? 512 : (int)(512 * g->nk_y); /* a sampled target is a power of two wide: 304 columns in 512 */
+    g->region_w = fast ? 304 : (int)(480 * g->nk_y);
+    g->view_h = s_efb608 ? 1024 : fast ? 1024 : (int)(1024 * g->nk_x);
+    if (wide) { /* the whole region: EFB x -96..703 */
+        g->win_y0 = 0;
+        g->win_y1 = (int)(800 * g->nk_x);
+    } else {
+        g->win_y0 = (int)((96 * g->nk_x - 1) / 8) * 8;
+        g->win_y1 = ((int)(704 * g->nk_x + 1 + 7) / 8) * 8;
+    }
+    g->target_h = s_efb608 ? 608 : fast ? 528 : (int)(1024 * g->nk_x); /* fast: 526 rows rounded up to a tile */
+    g->region_h = s_efb608 ? 608 : fast ? 526 : (int)(800 * g->nk_x);
+    g->xoff = s_efb608 ? 0 : 96;
+}
+
+/* Make mode the resolution in force: every global that holds one of its sizes. */
+static void res_set(int mode) {
+    ResGeom g;
+    res_geom(mode, &g);
+    s_resmode = mode;
+    s_wide_pad = g.wide_pad;
+    s_nk_x = g.nk_x;
+    s_nk_y = g.nk_y;
+    s_target_w = g.target_w;
+    s_region_w = g.region_w;
+    s_view_h = g.view_h;
+    s_win_y0 = g.win_y0;
+    s_win_y1 = g.win_y1;
+    s_target_h = g.target_h;
+    s_region_h = g.region_h;
+    s_efb_xoff = g.xoff;
+    s_clip_y1 = s_region_h;
+}
 #define MAX_TEX 4096
 /* Debug-mode census (gpuarena lines, gor_01, pik_00, gon_02 battle): one record held at most 42147 vertices, a single
  * draw at most 4096 * 6 (gx_draw.c's cap). When a record fills mid-frame, plat_gpu_alloc_vertices ends the segment and
@@ -1700,6 +1747,7 @@ void plat_gpu_frame_begin(void) {}
 
 static uint32_t s_presents;
 uint32_t plat_gpu_present_count(void) { return s_presents; }
+static void resmode_poll(void);
 
 void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     GMARK("frame_end");
@@ -1743,6 +1791,7 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     if (s_onehop) {
         oh_log();
     }
+    resmode_poll(); /* a resolution change asked for (Options, or switch resmodeflip) applies between two frames */
 }
 
 void plat_gpu_sync(void) {
@@ -2390,85 +2439,150 @@ static void* s_scratch_mem; /* VRAM for the strip copies (scratch_get); NULL: no
 static int s_scratch_in_screen; /* efbpack: s_scratch_mem is the screen target's colour buffer (copy_to_texture) */
 static C3D_RenderTarget* s_screen;
 
-/* efbpack: the EFB target and the screen target (gpu init, before anything else is in VRAM). VRAM is two 3 MiB banks
- * (A 0x1F000000, B 0x1F300000); citro3d's rule is kept: colour and depth in different banks.
- *   bank A: [colour view rows 0..311: free][colour rows 312..935: 1248 KB][colour view rows 936..1023: free]
- *           [screen 281 KB][free ...]
- *   bank B: [depth rows 312..935: 936 KB (D24) or 1248 KB (D24S8)][free: one block, 2136 or 1824 KB]
- *   The depth view's rows 0..311 are the end of bank A (free memory).
- * "View rows" are declared to the GPU and never accessed; the free blocks in them are given to anything later (copy
- * targets, the VRAM tier). The screen target is placed outside the colour view (Azahar keeps the view as one surface).
- * vramAllocAt is first fit, so guard blocks place the colour; every address is checked and any surprise falls back to
- * efbpack=0. Returns 1 when made. */
-static int efb_pack_create(int depth24) {
-    const u32 m0 = (u32)(TARGET_H - EFB_WIN_Y1), m1 = (u32)(TARGET_H - EFB_WIN_Y0);
-    const u32 dbpp = depth24 ? 3 : 4, crow = TARGET_W * 4, drow = TARGET_W * dbpp;
-    const u32 csize = (m1 - m0) * crow, dsize = (m1 - m0) * drow;
-    const u32 scr_bytes = 240 * 400 * 3;
+static C3D_Tex s_efb_tex;
+
+/* The EFB's memory is fixed for the whole run (docs/PORT_3DS_QTM.md, "VRAM table"): a colour zone in bank A and a depth
+ * zone at the start of bank B, both as large as the footprint mode needs (GC Native, or GC Wide when it booted in it).
+ * A resolution mode lays its EFB rows into the start of the zones (efb_bind); the rest of a zone is a texture arena
+ * of the table (memplace.c), taken back when a larger mode comes (resmode_apply). The screen target sits behind the
+ * colour zone, outside every mode's colour view, and does not move. */
+static struct {
+    u8 *c, *d, *scr;
+    u32 czone, dzone, scr_bytes;
+    int mode; /* the footprint mode: 0 (GC Native) or 1 (GC Wide) */
+    int ok;
+} s_fp;
+
+/* The memory a mode's EFB needs, and whether it fits the zones: the views must stay inside VRAM and clear of the other
+ * buffer and the screen (Azahar keeps a view as one surface). 1 when it does. */
+static int efb_layout(int mode, u32* csize, u32* dsize, u32* m0_out) {
+    ResGeom g;
+    res_geom(mode, &g);
+    const u32 m0 = (u32)(g.target_h - g.win_y1), m1 = (u32)(g.target_h - g.win_y0);
+    const u32 crow = (u32)g.target_w * 4, drow = (u32)g.target_w * 3;
+    const u32 cs = (m1 - m0) * crow, ds = (m1 - m0) * drow;
     const uintptr_t vlo = OS_VRAM_VADDR, vhi = OS_VRAM_VADDR + OS_VRAM_SIZE;
-    void* g1 = vramAllocAt(m0 * crow, VRAM_ALLOC_A);
-    u8* c = vramAllocAt(csize, VRAM_ALLOC_A);
-    void* g2 = vramAllocAt((u32)(TARGET_H - m1) * crow, VRAM_ALLOC_A);
-    u8* scr = vramAllocAt(scr_bytes, VRAM_ALLOC_A);
-    u8* d = vramAllocAt(dsize, VRAM_ALLOC_B);
-    if (g1 != NULL) {
-        vramFree(g1);
-    }
-    if (g2 != NULL) {
-        vramFree(g2);
-    }
-    uintptr_t cb = (uintptr_t)c - m0 * crow, ce = cb + (uintptr_t)TARGET_H * crow;
-    uintptr_t db = (uintptr_t)d - m0 * drow, de = db + (uintptr_t)TARGET_H * drow;
-    int ok = c != NULL && d != NULL && scr != NULL && (uintptr_t)c >= vlo + m0 * crow && ce <= vhi &&
-             (uintptr_t)d >= vlo + m0 * drow && de <= vhi &&
-             /* no view over the other buffer or the screen (aliased surfaces in Azahar) */
-             ((uintptr_t)d >= ce || (uintptr_t)d + dsize <= cb) && ((uintptr_t)c >= de || (uintptr_t)c + csize <= db) &&
-             ((uintptr_t)scr >= ce || (uintptr_t)scr + scr_bytes <= cb);
-    if (!ok) {
-        PLOG_W("efbpack: VRAM layout not as planned (colour %p depth %p screen %p): efbpack=0", (void*)c, (void*)d,
-               (void*)scr);
-        if (c != NULL) vramFree(c);
-        if (d != NULL) vramFree(d);
-        if (scr != NULL) vramFree(scr);
-        return 0;
-    }
+    const uintptr_t cb = (uintptr_t)s_fp.c - m0 * crow, ce = cb + (uintptr_t)g.target_h * crow;
+    const uintptr_t db = (uintptr_t)s_fp.d - m0 * drow, de = db + (uintptr_t)g.target_h * drow;
+    const uintptr_t sc = (uintptr_t)s_fp.scr, se = sc + s_fp.scr_bytes;
+    *csize = cs;
+    *dsize = ds;
+    *m0_out = m0;
+    return s_fp.ok && cs <= s_fp.czone && ds <= s_fp.dzone && cb >= vlo && ce <= vhi && db >= vlo && de <= vhi &&
+           ((uintptr_t)s_fp.d >= ce || (uintptr_t)s_fp.d + ds <= cb) && ((uintptr_t)s_fp.c >= de || (uintptr_t)s_fp.c + cs <= db) &&
+           (sc >= ce || se <= cb) && (sc >= de || se <= db);
+}
+
+/* Lay the EFB of the mode in force (the globals of res_set) into the zones and bind the render target to it: made the
+ * first time, then its framebuffer is set again in place (the target object stays: stereo and the render thread hold it).
+ * The allocated rows are cleared (C3D_RenderTargetClear would fill the whole view). The GPU is idle. */
+static void efb_bind(void) {
+    u32 csize, dsize, m0;
+    efb_layout(s_resmode, &csize, &dsize, &m0);
+    const u32 crow = (u32)TARGET_W * 4, drow = (u32)TARGET_W * 3;
+    u8* c = s_fp.c;
+    u8* d = s_fp.d;
+    u8* cb = c - m0 * crow;
+    u8* db = d - m0 * drow;
     static C3D_Tex ct, st;
     memset(&ct, 0, sizeof(ct));
-    ct.data = (void*)cb;
+    ct.data = cb;
     ct.fmt = GPU_RGBA8;
-    ct.width = TARGET_W;
+    ct.width = (u16)TARGET_W;
     ct.height = (u16)TARGET_H;
-    ct.size = (u32)(ce - cb);
-    s_efb = C3D_RenderTargetCreateFromTex(&ct, GPU_TEXFACE_2D, 0, -1);
-    memset(&st, 0, sizeof(st));
-    st.data = scr;
-    st.fmt = GPU_RGB8;
-    st.width = 240;
-    st.height = 400;
-    st.size = scr_bytes;
-    s_screen = C3D_RenderTargetCreateFromTex(&st, GPU_TEXFACE_2D, 0, -1);
+    ct.size = (u32)TARGET_H * crow;
+    if (s_efb == NULL) {
+        s_efb = C3D_RenderTargetCreateFromTex(&ct, GPU_TEXFACE_2D, 0, -1);
+    } else {
+        C3D_FrameBufTex(&s_efb->frameBuf, &ct, GPU_TEXFACE_2D, 0);
+    }
+    if (s_screen == NULL) {
+        memset(&st, 0, sizeof(st));
+        st.data = s_fp.scr;
+        st.fmt = GPU_RGB8;
+        st.width = 240;
+        st.height = 400;
+        st.size = s_fp.scr_bytes;
+        s_screen = C3D_RenderTargetCreateFromTex(&st, GPU_TEXFACE_2D, 0, -1);
+    }
     if (s_efb == NULL || s_screen == NULL) {
         plat_fatal("gpu: efbpack: no render target objects");
     }
-    C3D_FrameBufDepth(&s_efb->frameBuf, (void*)db, depth24 ? GPU_RB_DEPTH24 : GPU_RB_DEPTH24_STENCIL8);
-    /* the allocated rows only (C3D_RenderTargetClear would fill the whole view) */
+    C3D_FrameBufDepth(&s_efb->frameBuf, (void*)db, GPU_RB_DEPTH24);
     C3D_SyncMemoryFill((u32*)c, 0x000000FF, (u32*)(c + csize), GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, (u32*)d, 0,
-                       (u32*)(d + dsize), GX_FILL_TRIGGER | (depth24 ? GX_FILL_24BIT_DEPTH : GX_FILL_32BIT_DEPTH));
+                       (u32*)(d + dsize), GX_FILL_TRIGGER | GX_FILL_24BIT_DEPTH);
     s_win_m0 = m0;
-    s_win_rows = m1 - m0;
+    s_win_rows = (u32)(TARGET_H - EFB_WIN_Y0) - m0;
     s_clip_y0 = EFB_WIN_Y0;
     s_clip_y1 = EFB_WIN_Y1;
-    s_depth24 = depth24;
+    s_depth24 = 1;
     s_vfixed.efb_color = c;
     s_vfixed.efb_color_bytes = csize;
+    s_vfixed.efb_color_zone = s_fp.czone;
     s_vfixed.efb_depth = d;
     s_vfixed.efb_depth_bytes = dsize;
-    s_vfixed.screen = scr;
-    s_vfixed.screen_bytes = scr_bytes;
+    s_vfixed.efb_depth_zone = s_fp.dzone;
+    s_vfixed.screen = s_fp.scr;
+    s_vfixed.screen_bytes = s_fp.scr_bytes;
     s_vfixed.scratch_bytes = SCRATCH_BYTES;
-    PLOG_I("efbpack=%d: EFB colour %lu KB at %p (view %p), depth %s %lu KB at %p (view %p), screen at %p", depth24 ? 2 : 1,
-           (unsigned long)(csize >> 10), (void*)c, (void*)cb, depth24 ? "D24" : "D24S8", (unsigned long)(dsize >> 10),
-           (void*)d, (void*)db, (void*)scr);
+}
+
+/* The EFB colour buffer viewed as a texture, for EFB copies (the view's rows are the sampled texture's). */
+static void efb_tex_set(void) {
+    memset(&s_efb_tex, 0, sizeof(s_efb_tex));
+    s_efb_tex.data = s_efb->frameBuf.colorBuf;
+    s_efb_tex.fmt = GPU_RGBA8;
+    s_efb_tex.width = TARGET_W;
+    s_efb_tex.height = VIEW_H;
+    s_efb_tex.size = TARGET_W * VIEW_H * 4;
+    s_efb_tex.param = GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
+                      GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
+}
+
+/* efbpack: the two zones, the screen target and the EFB of the mode in force (gpu init, before anything else is in VRAM).
+ * VRAM is two 3 MiB banks (A 0x1F000000, B 0x1F300000); citro3d's rule is kept: colour and depth in different banks.
+ *   bank A: [colour view rows 0..311: free][colour zone: 1248 KB of rows + the view's rows behind them: 1424 KB]
+ *           [screen 281 KB][free ...]
+ *   bank B: [depth zone 936 KB (D24)][free ...]   (GC Native; the numbers of the footprint mode)
+ *   The depth view's rows 0..311 are the end of bank A (free memory).
+ * "View rows" are declared to the GPU and never accessed; the free blocks in them are given to anything later (copy
+ * targets, the VRAM tier). The screen target is placed outside the colour view. vramAllocAt is first fit, so a guard
+ * block places the colour; every address is checked and any surprise falls back to efbpack=0. 1 when made. */
+static int efb_pack_create(void) {
+    ResGeom f;
+    res_geom(s_fp.mode, &f);
+    const u32 fm0 = (u32)(f.target_h - f.win_y1), fm1 = (u32)(f.target_h - f.win_y0);
+    const u32 fcrow = (u32)f.target_w * 4, fdrow = (u32)f.target_w * 3;
+    const u32 scr_bytes = 240 * 400 * 3;
+    s_fp.czone = (u32)f.win_y1 * fcrow; /* the window's rows and the view rows behind them (the screen starts after the view) */
+    s_fp.dzone = (fm1 - fm0) * fdrow;
+    s_fp.scr_bytes = scr_bytes;
+    void* g1 = vramAllocAt(fm0 * fcrow, VRAM_ALLOC_A);
+    u8* c = vramAllocAt(s_fp.czone, VRAM_ALLOC_A);
+    u8* scr = vramAllocAt(scr_bytes, VRAM_ALLOC_A);
+    u8* d = vramAllocAt(s_fp.dzone, VRAM_ALLOC_B);
+    if (g1 != NULL) {
+        vramFree(g1);
+    }
+    s_fp.c = c;
+    s_fp.d = d;
+    s_fp.scr = scr;
+    s_fp.ok = c != NULL && d != NULL && scr != NULL && (uintptr_t)c >= OS_VRAM_VADDR + fm0 * fcrow && (uintptr_t)scr >= (uintptr_t)c + s_fp.czone;
+    u32 cs, ds, m0;
+    if (!s_fp.ok || !efb_layout(s_resmode, &cs, &ds, &m0)) {
+        PLOG_W("efbpack: VRAM layout not as planned (colour %p depth %p screen %p): efbpack=0", (void*)c, (void*)d, (void*)scr);
+        if (c != NULL) vramFree(c);
+        if (d != NULL) vramFree(d);
+        if (scr != NULL) vramFree(scr);
+        s_fp.ok = 0;
+        return 0;
+    }
+    efb_bind();
+    PLOG_I("efbpack=2: EFB colour %lu KB at %p (view %p), depth D24 %lu KB at %p (view %p), screen at %p; zones %lu + %lu KB, "
+           "footprint mode %d",
+           (unsigned long)(s_vfixed.efb_color_bytes >> 10), (void*)c, (void*)s_efb->frameBuf.colorBuf,
+           (unsigned long)(s_vfixed.efb_depth_bytes >> 10), (void*)d, (void*)s_efb->frameBuf.depthBuf, (void*)scr,
+           (unsigned long)(s_fp.czone >> 10), (unsigned long)(s_fp.dzone >> 10), s_fp.mode);
     return 1;
 }
 
@@ -10383,6 +10497,103 @@ void plat_gpu_place_manifest(void) {
 
 int plat_vsh_stride_old; /* switch vstrideold, see gpu.h */
 
+/* ---- Run-time change of the resolution mode (Options "Resolution"; docs/PORT_3DS_QTM.md, "VRAM table") ----
+ * The EFB sits in fixed zones of the VRAM table (efb_pack_create), so a mode change moves nothing but the rows of the
+ * EFB inside them. Between two frames (the recording thread, at the end of plat_gpu_frame_end): the GPU is idle
+ * (plat_gpu_sync); the mode's sizes are set (res_set); the table is built again and the texture tier gives back the
+ * arenas that changed, textures to their linear copies, epoch bumped, as the copy-target take-back of vramtabledyn
+ * (vramtex.c plat_vt_tier_changed); the EFB target is bound again in place and cleared; stereo drops its resources
+ * (their sizes follow the EFB); the encoded state blocks (the viewport and scissor words) are encoded again. GC Wide
+ * needs more rows than the zones hold: from and to it a change applies after Reboot Game. */
+static int s_live;               /* the EFB zones of the table exist (the layout can change at run time) */
+static int s_resmode_req = -1;   /* the mode asked for (any thread), -1 none */
+static u32 s_flip_at[4];         /* switch resmodeflip=F1,F2,..: Debug mode, GC Native <-> Performance at game frame Fn after the warp */
+static int s_flip_n, s_flip_i;
+
+static void stereo_info(StereoInit* si) {
+    *si = (StereoInit){s_efb, s_screen, &s_attr, s_uloc_rot0, s_uloc_rot1, SCREEN_TRANSFER_FLAGS, efb_point, TARGET_H, REGION_H,
+                       (int)s_win_m0, (int)s_win_rows, s_depth24, TARGET_W, VIEW_H, REGION_W,
+                       -s_wide_pad, 608.0f + 2.0f * s_wide_pad};
+}
+
+static int resmode_fits(int mode) {
+    if (!s_live || mode < 0 || mode > 4) {
+        return 0;
+    }
+    if (mode == PLAT_OPT_RES_FAST && s_resmode != PLAT_OPT_RES_FAST && s_flip_n == 0) {
+        /* Entering Performance at run time is not pixel-identical to a boot in it yet (Azahar gor_01: about 180 edge
+         * pixels of 292K differ, geometry right; leaving it is identical): it applies after Reboot Game. The Debug
+         * switch resmodeflip still tests it. */
+        return 0;
+    }
+    u32 cs, ds, m0;
+    return efb_layout(mode, &cs, &ds, &m0);
+}
+
+/* 1 when the mode applies at run time (from the next frame's end), 0 when it needs Reboot Game. */
+int plat_gpu_resmode_request(int mode) {
+    if (mode == s_resmode) {
+        __atomic_store_n(&s_resmode_req, -1, __ATOMIC_RELEASE);
+        return 1;
+    }
+    if (!resmode_fits(mode)) {
+        return 0;
+    }
+    __atomic_store_n(&s_resmode_req, mode, __ATOMIC_RELEASE);
+    return 1;
+}
+
+int plat_gpu_resmode_needs_reboot(int mode) { return mode != s_resmode && !resmode_fits(mode); }
+
+static void resmode_apply(int mode) {
+    if (mode == s_resmode || !resmode_fits(mode)) {
+        return;
+    }
+    static const char* const k_names[] = {"GC Native", "GC Wide", "3DS Native", "3DS Wide", "Performance"};
+    PLOG_I("gpu: resmode %d (%s) -> %d (%s): VRAM re-layout after game frame %lu", s_resmode, k_names[s_resmode], mode,
+           k_names[mode], (unsigned long)s_frame_counter);
+    plat_gpu_sync(); /* nothing of the old EFB is in flight */
+    res_set(mode);
+    u32 cs, ds, m0;
+    efb_layout(mode, &cs, &ds, &m0);
+    s_vfixed.efb_color_bytes = cs;
+    s_vfixed.efb_depth_bytes = ds;
+    plat_vtable_build(&s_vfixed); /* the arenas of the new rows (logs the table) */
+    plat_vt_tier_changed();       /* textures out of the arenas that changed; the GPU is idle before and after */
+    plat_gpu_sync();
+    efb_bind();
+    efb_tex_set();
+    StereoInit si;
+    stereo_info(&si);
+    stereo_geometry(&si);
+    if (s_one) {
+        for (int c = 0; c < ONE_CLS; c++) {
+            plat_gpu_one_reset(c); /* the pixel blocks hold the old viewport and scissor words */
+        }
+    }
+    s_ns_synced = 0; /* the next record takes citro3d's path and sends its state whole */
+    s_ns_bok = 0;    /* gxsubmit's head (frame buffer, viewport), present and clear blocks hold the old geometry: captured again */
+    C3D_RenderTargetClear(s_screen, C3D_CLEAR_COLOR, 0, 0); /* the bars of the new mode are black */
+    PLOG_I("gpu: resmode %d (%s): EFB %dx%d, colour %lu KB, depth %lu KB, game EFB rendered at %dx%d", s_resmode,
+           k_names[s_resmode], TARGET_W, TARGET_H, (unsigned long)(cs >> 10), (unsigned long)(ds >> 10),
+           (int)((608 + 2 * s_wide_pad) * s_nk_x), (int)(480 * s_nk_y));
+}
+
+static void resmode_poll(void) {
+    int want = __atomic_exchange_n(&s_resmode_req, -1, __ATOMIC_ACQ_REL);
+    if (s_flip_i < s_flip_n) {
+        u32 base = __atomic_load_n(&s_shot_base, __ATOMIC_ACQUIRE);
+        u32 rel = s_shot_rel ? s_frame_counter - base : s_frame_counter; /* warprel: game frames after the map= warp */
+        if ((!s_shot_rel || base != 0) && rel >= s_flip_at[s_flip_i]) {
+            s_flip_i++;
+            want = s_resmode == PLAT_OPT_RES_FAST ? PLAT_OPT_RES_GC : PLAT_OPT_RES_FAST;
+        }
+    }
+    if (want >= 0) {
+        resmode_apply(want);
+    }
+}
+
 void plat_gpu_init(void) {
     s_bw_every = (u32)plat_switch_int("texbw", 0);
     plat_owner_init();
@@ -10432,26 +10643,8 @@ void plat_gpu_init(void) {
         }
         s_resmode = PLAT_OPT_RES_GC;
     }
-    const int half = s_resmode == PLAT_OPT_RES_3DS || s_resmode == PLAT_OPT_RES_3DS_WIDE;
-    const int wide = s_resmode == PLAT_OPT_RES_GC_WIDE || s_resmode == PLAT_OPT_RES_3DS_WIDE;
-    const int fast = s_resmode == PLAT_OPT_RES_FAST;
-    s_wide_pad = wide ? 96.0f : 0.0f;
-    s_nk_x = half ? 0.5f : fast ? 0.6575f : 1.0f; /* EFB x, the target's rows (fast: 800 -> 526, 608 -> 400) */
-    s_nk_y = half ? 0.5f : fast ? 304.0f / 480.0f : 1.0f; /* EFB y, the target's columns (480 -> 304) */
-    s_target_w = fast ? 512 : (int)(512 * s_nk_y); /* a sampled target is a power of two wide: 304 columns in 512 */
-    s_region_w = fast ? 304 : (int)(480 * s_nk_y);
-    s_view_h = s_efb608 ? 1024 : fast ? 1024 : (int)(1024 * s_nk_x);
-    if (wide) { /* the whole region: EFB x -96..703 */
-        s_win_y0 = 0;
-        s_win_y1 = (int)(800 * s_nk_x);
-    } else {
-        s_win_y0 = (int)((96 * s_nk_x - 1) / 8) * 8;
-        s_win_y1 = ((int)(704 * s_nk_x + 1 + 7) / 8) * 8;
-    }
-    s_target_h = s_efb608 ? 608 : fast ? 528 : (int)(1024 * s_nk_x); /* fast: 526 rows rounded up to a tile */
-    s_region_h = s_efb608 ? 608 : fast ? 526 : (int)(800 * s_nk_x);
-    s_efb_xoff = s_efb608 ? 0 : 96;
-    s_clip_y1 = s_region_h;
+    s_fp.mode = s_resmode == PLAT_OPT_RES_GC_WIDE ? PLAT_OPT_RES_GC_WIDE : PLAT_OPT_RES_GC; /* the zones' size (efb_pack_create) */
+    res_set(s_resmode);
     s_efbpack = s_efb608 ? 0 : plat_switch_int("efbpack", 0);
     if (s_efbpack < 0 || s_efbpack > 2) {
         s_efbpack = 0;
@@ -10467,7 +10660,7 @@ void plat_gpu_init(void) {
         }
         s_efbpack = 2;
     }
-    if (s_efbpack && !efb_pack_create(s_efbpack == 2)) {
+    if (s_efbpack && !efb_pack_create()) {
         s_efbpack = 0;
         if (s_vtable) {
             PLOG_W("vramtable: off (the packed EFB layout failed)");
@@ -10509,18 +10702,9 @@ void plat_gpu_init(void) {
     PLOG_I("gpu: VRAM after the EFB, the screen and a %d KB copy scratch%s: %lu KB free, largest block %lu KB",
            SCRATCH_BYTES / 1024, s_scratch_in_screen ? " (in the screen target)" : "",
            (unsigned long)(vramSpaceFree() / 1024), (unsigned long)vram_largest_kb());
-    /* the EFB's color buffer viewed as a texture, for EFB copies */
-    memset(&s_efb_tex, 0, sizeof(s_efb_tex));
-    s_efb_tex.data = s_efb->frameBuf.colorBuf;
-    s_efb_tex.fmt = GPU_RGBA8;
-    s_efb_tex.width = TARGET_W;
-    s_efb_tex.height = VIEW_H;
-    s_efb_tex.size = TARGET_W * VIEW_H * 4;
-    s_efb_tex.param = GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
-                      GPU_TEXTURE_WRAP_S(GPU_CLAMP_TO_EDGE) | GPU_TEXTURE_WRAP_T(GPU_CLAMP_TO_EDGE);
-    StereoInit si = {s_efb, s_screen, &s_attr, 0, 0, SCREEN_TRANSFER_FLAGS, efb_point, TARGET_H, REGION_H,
-                     (int)s_win_m0, (int)s_win_rows, s_depth24, TARGET_W, VIEW_H, REGION_W,
-                     -s_wide_pad, 608.0f + 2.0f * s_wide_pad};
+    efb_tex_set(); /* the EFB's colour buffer viewed as a texture, for EFB copies */
+    StereoInit si;
+    stereo_info(&si);
 
     s_dvlb = DVLB_ParseFile((u32*)gx_shbin, gx_shbin_size);
     shaderProgramInit(&s_prog);
@@ -10601,6 +10785,23 @@ void plat_gpu_init(void) {
     if (!s_vtable) {
         u32 free_now = vramSpaceFree(), reserve = (u32)plat_switch_int("vramtexreserve", 512) << 10;
         plat_memplace_vram_open(free_now > reserve ? free_now - reserve : 0);
+    }
+    s_live = s_efbpack && s_vtable && s_fp.ok && plat_vtable_on();
+    {
+        char flip[48];
+        if (plat_switch_value("resmodeflip", flip, sizeof(flip))) { /* Debug mode: GC Native <-> Performance at these game frames */
+            for (const char* q = flip; *q != '\0' && s_flip_n < 4;) {
+                char* end;
+                unsigned long f = strtoul(q, &end, 10);
+                if (end == q) {
+                    break;
+                }
+                s_flip_at[s_flip_n++] = (u32)f;
+                q = *end == ',' ? end + 1 : end;
+            }
+            PLOG_I("gpu: resmodeflip: %d flips, the first at game frame %lu%s", s_flip_n,
+                   (unsigned long)(s_flip_n ? s_flip_at[0] : 0), s_live ? "" : " (not live: the EFB is not in the table)");
+        }
     }
     AttrInfo_Init(&s_attr);
     AttrInfo_AddLoader(&s_attr, 0, GPU_FLOAT, 4);

@@ -1,0 +1,58 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. gxearly (docs/REF_MELEE_3DS.md idea 1 and 4): early GPU start (the record is cut at a draw's start every N KB of command words and queued while core 2 decodes on) and gxsvcflush=1 (svcFlushProcessDataCache for the per-frame cleans), in gor_01 and pik_00, vsync=0 gxthreadstats=60, two windows each: default, gxearly=32, gxearly=64, gxsvcflush=1. Deciders: the 'gxthread gpu idle per frame (native submit)' line (before the run, record late), core 2 busy, frame ms, real fps; the gxdirect line (cleans, gxearly cuts per frame). Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "E0": "vsync=0 gxthreadstats=60",
+  "E1": "vsync=0 gxthreadstats=60 gxearly=32",
+  "E2": "vsync=0 gxthreadstats=60 gxearly=64",
+  "E3": "vsync=0 gxthreadstats=60 gxsvcflush=1"
+ },
+ "steps": [
+  {
+   "id": "GXE",
+   "phase": "N",
+   "title": "gxearly: default, gxearly=32, gxearly=64, gxsvcflush=1 in gor_01 and pik_00, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "E0",
+    "E1",
+    "E2",
+    "E3"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 90,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

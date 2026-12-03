@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "plat/audio.h"
+#include "plat/gpu.h"
 #include "plat/options.h"
 #include "plat_internal.h"
 
@@ -248,6 +249,9 @@ void plat_opt_set(const char* key, int value) {
     }
     if (changed && strcmp(key, PLAT_OPT_KEY_STEREO3D) == 0) {
         plat_stereo_option_changed(value != 0); /* the stereo master flag (stereo.c) */
+    }
+    if (changed && strcmp(key, PLAT_OPT_KEY_RESMODE) == 0 && !plat_switch_has("resmode")) {
+        plat_gpu_resmode_request(value); /* applies at the end of the next frame, or after Reboot Game (menu.c) */
     }
     if (changed && s_menu != NULL && s_menu->on_change != NULL) {
         s_menu->on_change(key, value);

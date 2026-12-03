@@ -485,6 +485,19 @@ The target is 512 wide (a sampled target is a power of two; 304 columns used) an
 Copies keep the game size and sample the smaller EFB with the linear filter. Console GPU ms: not measured
 (`console_session/efb400.json`, owner-gated).
 
+Status 2026-12-03 (VRAM table and run-time change): the EFB lives in two fixed zones of the VRAM table (colour 1424 KB in
+bank A, depth 936 KB at the start of bank B, the screen target behind the colour zone); a resolution mode lays its rows
+at the start of the zones and the rest of each zone is a texture arena. Performance: EFB colour 816 KB + depth 612 KB,
+texture tier 1940 KB (608 + 324 + 736 + 272); GC Native: 1248 + 936 KB, tier 1184 KB. The mode changes at run time
+(Options "Resolution", or the Debug switch `resmodeflip=F1,F2,..`): between two frames the GPU is synced, the table is
+built again, the tier gives back the arenas that changed (textures to their linear copies, epoch bump, sync), the EFB
+target is bound again in place and cleared, stereo frees its resources and the `gxone` pixel blocks are reset. Details
+and the tables: docs/PORT_3DS_QTM.md, "Resolution mode and the VRAM table". Azahar gates (6 runs): `resmode=0` identical to the base
+(pik_00 30 of 30; gor_01 18 of 18 around the flips); a boot in Performance with flips 4 -> 0 -> 4 -> 0 before the warp ends
+identical to GC Native; a 0 -> 4 flip in steady native frames drew the old geometry (gxsubmit's cached head, present and
+clear blocks): fixed by `s_ns_bok = 0` in `resmode_apply`, NOT re-run (run cap spent). Open: that re-run and the
+Performance pixels against the old build's `resmode=4`.
+
 ## 7. Risks
 
 | Risk | Effect | Control |

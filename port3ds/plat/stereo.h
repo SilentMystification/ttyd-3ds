@@ -32,6 +32,8 @@ typedef struct {
 } StereoInit;
 
 void stereo_init(const StereoInit* in);
+/* The EFB changed size (run-time resolution change; GPU idle, outside a frame): resources freed, the sizes taken from in. */
+void stereo_geometry(const StereoInit* in);
 /* vramtable: the VRAM the stereo targets need (right eye's screen target, depth sample target), after stereo_init;
  * and the table's blocks for them (NULL: allocate as before). Before the first stereo_begin. */
 void stereo_vram_need(uint32_t* right_bytes, uint32_t* dtarget_bytes);

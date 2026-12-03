@@ -272,6 +272,61 @@ coordinate of the 512x1024 layout (viewport, scissor, texel v, present quad) and
 VRAM free at boot (Azahar log line): 0: 1510 KB (largest 1024); efbpack=1: about 3366 KB; efbpack=2: 3678 KB (largest
 2112 KB: a 1024x512 RGBA8 copy target fits). A HUD `vramSpaceFree` reading on the console should match.
 
+### Resolution mode and the VRAM table (2026-12-03)
+
+Owner goal: the game's hot GPU data (EFB, textures) in fast memory like the GameCube's 3 MB of it, and none of it in
+FCRAM. Decision: in `resmode=4` "Performance" the EFB is 400x304 and the VRAM it frees goes to the texture tier; the
+mode can change at run time (Options "Resolution"), so the table is laid for a change.
+
+- **Zones, not blocks.** `efb_pack_create` (gpu.c) takes two zones once: the colour zone in bank A (the window's rows and
+  the view rows behind them: 1424 KB for GC Native) and the depth zone at the start of bank B (936 KB), and the screen
+  target behind the colour zone. A resolution mode lays its EFB rows at the start of the zones (`efb_layout`,
+  `efb_bind`: the mode's window rows, its view rows before them). The rest of each zone is a texture arena of the
+  table (tier blocks 0 and 1, memplace.c `vt_efb_rows`). GC Native fills the colour zone but 176 KB of view rows; the
+  depth zone entirely. Every mode's views are checked against the VRAM bounds, the other buffer and the screen
+  (`efb_layout`); a mode that does not fit the zones is refused at run time. The zones are GC Native's, or GC Wide's
+  when the game booted in it (its 800 window rows need 1600 + 1200 KB, then no other mode fits and GC Wide from or to
+  another boot mode applies after Reboot Game).
+- **Table, GC Native** (Azahar, stereo master on, `[VRAM]` lines of the build): EFB colour 1248 KB at A 624; depth 936 KB
+  at B 0; screen 281 KB at A 2048; copy targets 2112 KB at B 936; stereo right eye 281 KB at A 0, depth grid 60 KB at A
+  281; texture tier 176 (rest of the colour zone, A 1872) + 736 (A 2329) + 272 (A 341) = **1184 KB**.
+- **Table, Performance** (EFB 512x528 allocated, 400x304 drawn): EFB colour **816 KB** at A 624; depth **612 KB** at B 0;
+  the same fixed rows; texture tier 608 (rest of the colour zone, A 1440) + 324 (rest of the depth zone, B 612) + 736 + 272
+  = **1940 KB**. 756 KB more than GC Native. EFB and tier together are 3368 KB of the 6 MB, all in VRAM.
+- **Against the table before this change** (same Azahar scene): GC Native tier 704 + 256 + 128 = 1088 KB; Performance
+  1408 + 320 + 64 + 64 = 1856 KB. The boot-time Performance table was already small; this change keeps it at that size
+  while the mode can change, and the hole search (`vt_largest`) now steps by 16 KB instead of 64 KB, which gives +96 KB (GC
+  Native) and +84 KB (Performance). The two tiers beside the EFB are different arenas for vramtex.c (up to
+  `PLAT_VT_TIER_MAX` = 6); a texture is at most 256 KB (1024 KB with `vramtabledyn`), so the 608 KB and 324 KB arenas
+  hold what one 1.4 MB arena held.
+- **Run-time change** (`resmode_apply`, gpu.c, at the end of `plat_gpu_frame_end`, the recording thread): `plat_gpu_sync`;
+  `res_set` (every size and the clip window); `plat_vtable_build` again (the EFB rows and the first two tier blocks,
+  the table logged once more); `plat_vt_tier_changed` (vramtex.c: every arena that is not as the table has it gives its
+  textures back to the linear copies, epoch bump, as the copy-target take-back of `vramtabledyn`); `plat_gpu_sync`;
+  `efb_bind` (the EFB target's framebuffer is set again in place, the rows cleared); `efb_tex_set`; stereo frees its
+  resources (their sizes follow the EFB, `stereo_geometry`); `plat_gpu_one_reset` for the three `gxone` classes (the
+  pixel blocks hold the viewport and scissor words); `s_ns_synced = 0`; the screen target is cleared. Nothing is allocated
+  after boot. The GX layer is not told: a change between a wide and a narrow mode shows the old projection for the
+  frames until the game sets its camera again (TTYD does it every frame).
+- **Test hook** `resmodeflip=F1,F2,..` (Debug mode): flips GC Native <-> Performance at those game frames (after the
+  warp with `warprel`).
+
+- **Azahar gates** (dev CIA, `determ_ab`-style shots every 5 game frames from 50 to 195 after the warp, `seed=1`, 6 runs):
+  - `resmode=0`, old build against new: pik_00 30 of 30 identical; gor_01 the 10 shots before the first flip (50..95) and the
+    8 after the return to GC Native (140..175) identical to the old build (a run with `resmodeflip=97,137,177`).
+  - A run that booted in Performance and flipped 4 -> 0 -> 4 -> 0 before the warp (3 flips, no crash, table logged each
+    time, `vramtex: ... 2 arenas given back`) ended in a GC Native picture byte-identical to the old build's (30 of 30).
+  - **Found and fixed after the last run**: a flip 0 -> 4 in the middle of steady native (gxsubmit) frames drew the old
+    geometry (shots 100..135 and 180..195 matched neither the old resmode=0 nor the old resmode=4 shots): gxsubmit's head
+    block (frame buffer address, viewport), present block and clear blocks (`s_nsb`, captured once from citro3d's state)
+    were not captured again. `resmode_apply` now sets `s_ns_bok = 0`. **This fix has not been run**: the owner's cap of 6
+    Azahar runs was spent. First thing to run: `resmode=0 resmodeflip=97,137,177` on gor_01, shots 100..135 and 180..195
+    against an old `resmode=4` run (`determ_ab.py`, `warprel`).
+  - Old build, `resmode=4`, never ran with `vramstats`, so there is no "before" for the `textier` line in Performance. The
+    GC Native `textier` line at game frame 480 (gor_01): VRAM 807 KB, QTM 536 KB, linear 1369 KB bound per frame, 125 textures
+    without room (the tier of 1184 KB is full); the Performance windows of that run were cut by the flips and are not a
+    measurement.
+
 ### EFB format findings (investigate only)
 
 - **Colour must keep alpha.** The game writes destination alpha and blends with it: `shadowdrv.c:1397-1410` and `battle_stage.c:801-819` set `GXSetAlphaUpdate(GX_TRUE)` and then `GXSetBlendMode(GX_BM_BLEND, GX_BL_DSTALPHA, GX_BL_INVDSTALPHA, ...)`. RGBA copy targets read EFB alpha too. RGB8 would break shadows and battle stages.

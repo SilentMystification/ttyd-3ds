@@ -586,3 +586,36 @@ Next real cuts, in order: `gxcall` after the probe (the 42 K chunk words and the
 nanim 5.6 ms (204 draws), shadows 2.4 ms, immediate 1.4 ms. `ens` for them is 1.4 ms, which is what a character material record removes. Cheaper cuts were
 built first under `c2cut` (delta uniform rows for non-map draws, u16 nanim conversion): -1.05 ms in Azahar, same pixels. The material records still
 need the game-side key of 2.6 in `animdrv.c`.
+
+## Stage 5 status (2026-12-03, branch `plshadow`): not built, bound measured
+
+`plshadow` is not built. No code changed; this section is the evidence.
+
+State found. `gxmacro` is plain code since stage 1, so a shadow is already one call event (`w_macro`): one matrix, the TEV register 0 and the
+material colour as inputs, the three passes' constant state as baked deltas (`shvPass0..2`), the draws replayed from a recorded template.
+What stage 5 still adds over it is (1) the three deltas applied to `gx` lazily (`pl_sync`) and (2) a `pl_emit` on core 2 that sends
+prebuilt absolute blocks.
+
+Measured bound (Azahar, release CIA of the main checkout, gor_01, `seed=1`, windows 121..241 after the warp, same build, `ablate=shvol` skips the
+whole shadow loop: no matrix, no setters, no list calls), ms per frame:
+
+| Config | core 0 busy | core 2 dec |
+|---|---|---|
+| A `seed=1` | 17.2 | 16.9 |
+| B `seed=1 ablate=shvol` | 16.9 | 14.4 |
+
+- Core 0: all shadow work, including the three delta applies of `mac_state_g`, is 0.3 ms in Azahar. The lazy delta cannot reach 0.5 ms. It also
+  puts a debt check in every GX consumer for at most 0.1 ms, so it is not worth the risk.
+- Core 2: shadows are 2.5 ms (gxbprof owner `macro`: rows 0.74, emit 0.56, replay self 0.42, vsh 0.25, route 0.19, ens 0.15). Each shadow is three
+  batches (one per pass: 3 or 4 lists as one chunk), each with `w_begin` (`gx_draw_batch_begin`: ens, vsh_state, route, uniform rows) and
+  `w_close` (`plat_gpu_chunk_draw`), about 46 us a pass, the cost of a map part. Part of it (rows, emit) is cut by `c2cut=1` (macro 2.37 -> 1.87 ms in
+  the c2nonmap measurement), which is not stage 5 work. A further cut needs the `pl_emit` of 2.4: absolute blocks per (variant, pass) and the held
+  model (`s_om`, `s_vg`) set from the item. That is the same piece stage 3 part 2 found unbuilt, and it is the shared prerequisite of stages 3, 4 and 5.
+  A words memo keyed on the held state does not work for shadows: every shadow changes all four clip rows, and which rows are sent depends on
+  the held rows, so the sent-row pattern is not constant.
+- The `cb_shadow` console crash: commit 8d392e59 (`c2abort`) found a kernel prefetch abort at 08000000 on core 2, not a GX state fault; the
+  guards it added are in. The check "later draws see the same state with lazy deltas" is moot while the deltas stay eager. If `pl_sync` is built
+  later, run `plshadow=2` (GX state compare as `plmap=2`) and `gpu_cmd_diff.py` A against B of the frame after `shadowDisp`.
+
+Decision: build `pl_emit` once (blocks, held-model hand-over, `plmap=2`-style register compare through `pica_model`), then stages 3 to 5 each add
+items on it. Stage 5 alone is under the 0.5 ms rule on core 0 and has no cut on core 2 without it. Azahar runs used: 2 of 6.

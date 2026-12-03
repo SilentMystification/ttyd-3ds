@@ -797,11 +797,15 @@ uniform blocks that changed the texture-unit pattern (`vchg`), the entry writes,
   17-instruction `main_t0` entry is not built: `costvtx_min` hangs the GPU on the console, so no bound exists for it.
 - Entry offsets: picasso makes one DVLE per file, so `tools/port3ds/vsh_entries.py` assembles the source once per `.entry`
   at configure time and writes `gx_entries.h` (`VSH_ENTRY_ent0` ...); `gpu.c` includes it.
-- Gate (Azahar): the first `determ_ab.py` run (A "" against B "vshent=1", gor_01 and pik_00, 6 of 6 identical each) was
-  VACUOUS: the game log shows `vshent: ... off`, because picasso gave no DVLE per entry (the offsets were read from DVLE 1-4).
-  That used the 4 Azahar runs allowed, so the repaired build (offsets from `gx_entries.h`) compiles but is NOT
-  gated. Run `determ_ab.py --a "" --b "vshent=1" --scenes gor_01,pik_00` and check `vshent: entries at` in the log
-  before the console manifest `tools/port3ds/console_session/vshent.json` (OWNER-GATED).
+- Gate (Azahar, 3 runs after the first 4): defaults already are gxonehop=1 and gxstereo=0 (SP path), so A is "" and B is
+  "vshent=1". Run 1 (vacuous, 4 runs): `vshent` was off (offsets read from DVLE 1-4). Run 2: `vshent: entries at 403 417 431 445`;
+  gor_01 6 of 6 identical, pik_00 0 of 6 (about 3000 pixels, max channel difference 197, bbox x 85-607, y 84-309). Cause:
+  the entry write was only in two of the draw emitters; the chunk (`gxchunk`) call site did not write it, so chunk
+  draws ran the entry of the last single draw. Fix: `oh_ent_flush()` before `oh_unif_flush()` in `oh_draw` and at the chunk
+  call site. Run 3 (pik_00 B only, A shots reused): 6 of 6 identical, `vsh variants per frame` 86 pattern changes, 87 entry
+  writes, 1 unif op, 1 run (vshslim=1 had 37 ops and 37 runs on gor_01). gor_01 was NOT rerun after the fix (its identical
+  result is from the build before it), and `gx_perf_ab` was not run (no Azahar runs left): both go to the owner/next run.
+  Next: console manifest `tools/port3ds/console_session/vshent.json` (OWNER-GATED).
 
 Expected effect if the list overhead disappears and the vertex gain of `vshslim` stays: the default 28.5 ms becomes about
 28.5 - 5.5 = 23 ms GPU. The console decides.

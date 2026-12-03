@@ -4947,6 +4947,16 @@ static int oh_state(const PlatGpuState* st) {
     return pix;
 }
 
+/* vshent: the entry the last uniform block needs, when the record's words have not set it yet */
+static void oh_ent_flush(void) {
+    if (s_om.ent_want >= 0 && s_om.ent_want != s_om.ent_gpu) {
+        Record* r = oh_rec();
+        r->now = (u32)(enc_write(r->ow + r->now, GPUREG_VSH_ENTRYPOINT, 0x7FFF0000u | s_ent_off[s_om.ent_want]) - r->ow);
+        s_om.ent_gpu = s_om.ent_want;
+        s_ost.entw++;
+    }
+}
+
 static void oh_unif_flush(void) {
     if ((s_vg.pend[0] | s_vg.pend[1] | s_vg.pend[2]) == 0) {
         return;
@@ -5033,11 +5043,7 @@ static void oh_draw(const void* stream, u32 layout, u32 scales, u32 cull, const 
             r->now = (u32)(enc_write(r->ow + r->now, GPUREG_FACECULLING_CONFIG, (u32)vsh_cull(cull) & 3) - r->ow);
             s_om.v_cull = cull;
         }
-        if (s_om.ent_want >= 0 && s_om.ent_want != s_om.ent_gpu) {
-            r->now = (u32)(enc_write(r->ow + r->now, GPUREG_VSH_ENTRYPOINT, 0x7FFF0000u | s_ent_off[s_om.ent_want]) - r->ow);
-            s_om.ent_gpu = s_om.ent_want;
-            s_ost.entw++;
-        }
+        oh_ent_flush();
         oh_unif_flush();
         u32 pa = osConvertVirtToPhys(idx);
         if (pa < s_oh_base && plat_debug()) {
@@ -6345,6 +6351,7 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
                 s_ckhst.rows += (u32)__builtin_popcount(s_vg.pend[k] & s_ck.smask[k]);
             }
         }
+        oh_ent_flush();
         P2(OHUNIF, oh_unif_flush());
         u32* w = r->ow + r->now;
         if (call) {

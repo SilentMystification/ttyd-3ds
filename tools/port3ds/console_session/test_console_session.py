@@ -779,5 +779,73 @@ class CollectorTests(unittest.TestCase):
             self.assertIn("No gpuprobe.txt fetched", (res / "report.md").read_text())
 
 
+class GpuRebootTests(unittest.TestCase):
+    """A dead-GPU failure with a live dev server sends `devupdate reboot`; anything else does not."""
+
+    def make(self, tmp, answers, **kw):
+        s = S.Session(make_args(tmp, **kw))
+        s.nosv = True
+        s.sent = []
+
+        def dev(argv, timeout=120):
+            s.sent.append(argv)
+            return answers.get(argv[0], (0, "ok"))
+
+        s.devupdate = dev
+        return s
+
+    def test_signature_with_live_server_reboots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.make(tmp, {})
+            self.assertTrue(s.gpu_reboot("fail_on matched", "x\nthe GPU did not finish a frame\n"))
+            self.assertEqual([a[0] for a in s.sent], ["ping", "reboot"])
+            self.assertIn("devupdate reboot", (Path(tmp) / "session.log").read_text())
+
+    def test_each_signature(self):
+        for text in ("gxsplit: the decode thread is stuck", "HANG no P3D completion", "the GPU did not finish a frame"):
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertTrue(self.make(tmp, {}).gpu_reboot("", text), text)
+
+    def test_other_failures_do_not_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.make(tmp, {})
+            self.assertFalse(s.gpu_reboot("expected line missing", "[CRASH] data abort\n"))
+            self.assertEqual(s.sent, [])
+
+    def test_dead_server_no_reboot_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.make(tmp, {"ping": (2, "no connection")})
+            self.assertFalse(s.gpu_reboot("", "the GPU did not finish a frame"))
+            self.assertEqual([a[0] for a in s.sent], ["ping"])
+
+    def test_reboot_that_fails_and_the_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.make(tmp, {"reboot": (3, "no answer")}, max_gpu_reboots=1)
+            self.assertFalse(s.gpu_reboot("", "the GPU did not finish a frame"))
+            self.assertFalse(s.gpu_reboot("", "the GPU did not finish a frame"))
+            self.assertEqual([a[0] for a in s.sent].count("reboot"), 1)
+
+    def test_switch_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.make(tmp, {}, no_gpu_reboot=True)
+            self.assertFalse(s.gpu_reboot("", "the GPU did not finish a frame"))
+            self.assertEqual(s.sent, [])
+
+
+class RebootWaitTests(unittest.TestCase):
+    """devupdate.py reboot_wait: the old server must go away first, then the game must answer again."""
+
+    def test_waits_for_gone_then_back(self):
+        du = S.du
+        seq = iter([("pong",), None, ("pong2",)])
+        real = du.wait_ping
+        du.wait_ping = lambda args, seconds: (lambda r: r[0] if r else None)(next(seq))
+        try:
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(du.reboot_wait(argparse.Namespace(), 30), "pong2")
+        finally:
+            du.wait_ping = real
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

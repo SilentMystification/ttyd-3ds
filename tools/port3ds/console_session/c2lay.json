@@ -1,0 +1,60 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. c2lay: A/B of the core-2 cache and barrier layout changes (branch c2lay): decode-thread ring cursors in per-writer 32-byte lines (no false sharing with gx_split_thr and the game side's write cursor), one barrier instead of four per event in dec_main, PLD of the next ring lines, hot/cold function placement. Run this manifest with the baseline CIA (port3ds 6b0b24af) and with the c2lay CIA, and compare. gor_01 and pik_00, vsync=0. L2 = plain fps run (nothing instrumented: gxbprof2's SVC ticks inflate busy), L1 = gxthreadstats only, L3 = counters inst,stall_dep (IPC, data-dependency stall share), L4 = stall_ibuf,stall_lsu (instruction-fetch stalls), L5 = drmiss,imiss. Compare gxback busy, fps, IPC, stall_dep and stall_ibuf cycles per frame.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "L1": "vsync=0 gxthreadstats=60",
+  "L2": "vsync=0",
+  "L3": "vsync=0 gxthreadstats=60 gxbprof2=60 gxbprof2ev=inst,stall_dep pmu=60",
+  "L4": "vsync=0 gxthreadstats=60 gxbprof2=60 gxbprof2ev=stall_ibuf,stall_lsu pmu=60",
+  "L5": "vsync=0 gxthreadstats=60 gxbprof2=60 gxbprof2ev=drmiss,imiss pmu=60"
+ },
+ "steps": [
+  {
+   "id": "C2L",
+   "phase": "N",
+   "title": "c2lay: core-2 layout A/B in gor_01 and pik_00, vsync=0 (plain fps run plus PMU runs)",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "L2",
+    "L1",
+    "L3",
+    "L4",
+    "L5"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 420,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

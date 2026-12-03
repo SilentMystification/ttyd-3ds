@@ -87,19 +87,51 @@ enum { EV_STATE = 1, EV_IMM, EV_COPYTEX, EV_COPYDISP, EV_CALL, EV_CALLNS, EV_VER
 #define CALL_HDR_W (2u + CTX_W)                          /* header, fn, context */
 #define s_rw_copy ((u32)offsetof(GxState, copy_src) / 4u) /* the first word of the copy fields (sent with copy events) */
 
-static u32* s_ring;
-static u32 s_cap, s_mask, s_evmax; /* words; the largest event */
-static u32 s_wr;                   /* game side: the next write (monotonic) */
-static u32 s_rd;                   /* words side: the next read (monotonic); inline: the game thread's */
-static u32 s_wdirty;               /* the words side's dirty word (GXWD) */
+/* Cache-line ownership (c2lay): the ARM11 line is 32 bytes and the game threads and the decode thread (core 2) run on
+ * different cores, so a line one side writes and the other reads or writes is a coherency miss (SCU transfer) on every
+ * touch. These groups keep each line to one writer: R is written once at init, G only by the game side (the ring's write
+ * cursor), D only by the decode thread (its read cursor, the wake-up request the game leaves for it, its answer). */
+typedef struct {
+    u32* ring;
+    u32 cap, mask, evmax; /* words; the largest event */
+} __attribute__((aligned(32))) RingRO;
+typedef struct {
+    u32 wr;       /* game side: the next write (monotonic) */
+    u32 wr_pub;   /* published write index */
+    int sleeping; /* the decode thread is about to sleep or sleeps */
+} __attribute__((aligned(32))) RingG;
+typedef struct {
+    u32 rd;       /* words side: the next read (monotonic); inline: the game thread's */
+    u32 rd_pub;   /* published read index */
+    int want_on;  /* the game thread waits for rd_pub to reach want_pos (the game writes these two, rarely) */
+    u32 want_pos;
+    u32 wdirty;   /* the words side's dirty word (GXWD) */
+    u32 w_vtxv;   /* words side: the vtx version (S5's list cache reads it) */
+    int k;        /* the decoded draw's answer (GXI_*), read by the game side after a sync event */
+} __attribute__((aligned(32))) RingD;
+static RingRO s_ro;
+static RingG s_g;
+static RingD s_d;
+#define s_ring s_ro.ring
+#define s_cap s_ro.cap
+#define s_mask s_ro.mask
+#define s_evmax s_ro.evmax
+#define s_wr s_g.wr
+#define s_wr_pub s_g.wr_pub
+#define s_sleeping s_g.sleeping
+#define s_rd s_d.rd
+#define s_rd_pub s_d.rd_pub
+#define s_want_on s_d.want_on
+#define s_want_pos s_d.want_pos
+#define s_wdirty s_d.wdirty
+#define s_w_vtxv s_d.w_vtxv
+#define s_k s_d.k
 static u32 s_pend;                 /* inline: classes a direct draw took from gx_dirty since the last state event */
 static int s_abl;                  /* Debug tool gxsplitabl (with ablate=gxwords): 1 no state diff, 2 no slot copy */
 static int s_full = 1;             /* the next state event sends the whole state */
 static u32 s_m_xfv, s_m_vtxv, s_m_ver; /* game side: the versions the last state event carried */
 static u64 s_m_vdv;
-static u32 s_w_vtxv;          /* words side: the vtx version (S5's list cache reads it) */
 static PPCWGPipe* s_slots;    /* decode: the primitive's pipe slots, rebuilt from the event */
-static int s_k;               /* the decoded draw's answer (GXI_*), read by the game side after a sync event */
 static struct {
     u32 ev[EV_KINDS], bytes[EV_KINDS], wraps, big, drains, takes;
     u32 chk, chk_bad;
@@ -117,7 +149,7 @@ static struct {
     u32 vref, vrefbad; /* threaded: vertex events by reference (gxsplitref), and verify mismatches (gxsplitref=2) */
     u64 refbytes; /* the vertex bytes those events did not copy */
     u32 foreign;  /* threaded: words-side draw boundaries on the game thread (a bug: expected 0) */
-} s_st;
+} __attribute__((aligned(32))) s_st; /* the game side writes it on every commit: its own lines */
 /* words side, threaded: busy ticks (wake to sleep, spins included), sleeps; atomics (read by the game side's log) */
 static u64 s_d_busy;
 static u32 s_d_sleeps, s_d_events;
@@ -660,10 +692,6 @@ static u32 s_pl_tok, s_pl_tg; /* plmap: the batch of the item the next state eve
 
 /* ---- Threaded hand-off ---- */
 
-static u32 s_wr_pub, s_rd_pub;  /* published write and read indices */
-static int s_sleeping;          /* the decode thread is about to sleep or sleeps */
-static int s_want_on;           /* the game thread waits for s_rd_pub to reach s_want_pos */
-static u32 s_want_pos;
 static PlatEvent* s_ev_work;    /* game -> decode thread: events published */
 static PlatEvent* s_ev_done;    /* decode thread -> game: s_want_pos reached */
 static u32 s_spin = 4096;       /* polls before a wait sleeps (switch gxsplitspin) */
@@ -980,6 +1008,11 @@ static inline void dec_next(void) {
         return;
     }
     const u32 n = e[0] & 0xFFFFu;
+    /* PLD (ARM11: no stream prefetcher): the lines the game cores wrote, which sit in their L1 or the L2, are requested
+     * before the decode needs them: the rest of this entry (it is read from word 2 on) and the head of the next */
+    __builtin_prefetch(e + 8);
+    __builtin_prefetch(e + 16);
+    __builtin_prefetch(s_ring + ((s_rd + n) & s_mask));
     dec_one(e);
     s_rd += n;
 }
@@ -1029,8 +1062,12 @@ static void dec_main(void* arg) {
                 while (s_rd != w) {
                     dec_next();
                     nev++;
-                    if (load_sci(&s_want_on)) {
-                        store_sc(&s_rd_pub, s_rd); /* after the decode: the game may write over the entry now */
+                    /* per event: a relaxed read of the request (no barrier; ARMv6 turns a SEQ_CST load into a barrier before
+                     * and after it) and a release store of the read index (one barrier: the reads of the entry are done
+                     * before the game may write over it). A request seen late is seen at the next event or at the end of
+                     * the run, where the SEQ_CST pair below catches it. */
+                    if (__atomic_load_n(&s_want_on, __ATOMIC_RELAXED)) {
+                        __atomic_store_n(&s_rd_pub, s_rd, __ATOMIC_RELEASE); /* after the decode: the game may write over the entry now */
                         if (reached(s_rd, load_sc(&s_want_pos)) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
                             plat_event_signal(s_ev_done);
                         }
@@ -1038,7 +1075,7 @@ static void dec_main(void* arg) {
                         /* switch gxsplitpub (S8): the read index every N events (and below at the end of a run, and
                          * at once while the game waits); 0/1: after every event */
                         pk = 0;
-                        store_sc(&s_rd_pub, s_rd);
+                        __atomic_store_n(&s_rd_pub, s_rd, __ATOMIC_RELEASE);
                     }
                 }
                 store_sc(&s_rd_pub, s_rd);

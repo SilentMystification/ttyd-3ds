@@ -105,4 +105,28 @@ int pica_ret_check(const uint32_t* w, uint32_t n);
 uint32_t pica_f24(float v);
 uint32_t pica_f31(float v);
 
+/* THE f32 -> f24 rule of the port (docs/PORT_3DS_FP24.md): truncate the mantissa from 23 to 16 bits (drop the low
+ * 7 bits, toward zero), flush |v| < 2^-63 to a signed zero, clamp |v| >= 2^64 (and inf, NaN) to exponent 127 with
+ * mantissa 0. This is pica_f24's word read back as a float, bit for bit. libctru and citro3d truncate the same
+ * way; the GPU's own float32 uniform mode (config bit 31) and attribute fetch are taken to do the same. Every uniform row goes through it before it is
+ * compared, cached or written (vunif_u in gpu.c), so the cache, the direct rows and the citro3d rows all hold the
+ * value the shader will use. CPU code that places geometry meeting GPU-computed geometry (stage 10 `plui` quads,
+ * shadows, immediate mode) rounds its results through it too. Idempotent. */
+static inline float pica_f24_val(float v) {
+    union {
+        float f;
+        uint32_t u;
+    } x;
+    x.f = v;
+    uint32_t e = (x.u >> 23) & 0xFFu;
+    if (e < 64u) { /* |v| < 2^-63 (also denormals): signed zero */
+        x.u &= 0x80000000u;
+    } else if (e > 191u) { /* |v| >= 2^64 (also inf, NaN): exponent 127, mantissa 0 */
+        x.u = (x.u & 0x80000000u) | (191u << 23);
+    } else {
+        x.u &= ~0x7Fu;
+    }
+    return x.f;
+}
+
 #endif

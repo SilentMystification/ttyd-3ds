@@ -3066,6 +3066,11 @@ static inline void vunif_u(VUnif* u, int id, float x, float y, float z, float w)
     if (id < 0 || id >= 96) {
         return;
     }
+    /* the one f32 -> f24 rule (pica_f24_val): the cache compares, and every path writes, the shader's own values */
+    x = pica_f24_val(x);
+    y = pica_f24_val(y);
+    z = pica_f24_val(z);
+    w = pica_f24_val(w);
     /* the row's four bit patterns, compared and stored as words (no libc memcmp/memcpy call per row) */
     u32 b0, b1, b2, b3;
     memcpy(&b0, &x, 4);

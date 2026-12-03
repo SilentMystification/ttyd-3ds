@@ -692,7 +692,8 @@ static void wait_idle(void) {
 }
 
 static void render_record(Record* r);
-static void flkeye_frame(void);
+static void flkeye_frame(u32 present, u32 seq);
+static void fk_queue(u32 seq, int old);
 static u32 s_flkeye; /* switch flkeye=N (Debug only): presented frames between log lines, 0: off */
 static void gpu_reset_apply(void);
 static int gpu_reset_pending(void);
@@ -9009,6 +9010,9 @@ static int ns_frame(Record* r, u64 tw) {
         pace_before_present(r);
         C3D_FrameBufTransfer(&s_screen->frameBuf, GFX_TOP, GFX_LEFT, s_screen->transferFlags);
         s_ns_swap = 1;
+        if (s_flkeye) {
+            fk_queue(r->seq, 0); /* flkeye: the picture's downscale as the queue's next entry (never waited for here) */
+        }
     }
     GX_BindQueue((gxCmdQueue_s*)(void*)__C3D_Context);
     if (s_nq.numEntries != 0) {
@@ -9851,6 +9855,9 @@ eye_again:
         }
     } else if (r->present) {
         present(s_screen);
+        if (s_flkeye) {
+            fk_queue(r->seq, 1); /* flkeye: after the quad's list, before the frame's own screen transfer */
+        }
     }
 #undef STEREO_SPLIT
 #undef LEAVE_VSH
@@ -9928,8 +9935,8 @@ ns_done:
         }
         ns_log();
     }
-    if (r->present && s_flkeye) {
-        flkeye_frame();
+    if (s_flkeye) {
+        flkeye_frame(r->present, r->seq);
     }
     if (r->present && s_shots_every) {
         take_shot(r);
@@ -10207,16 +10214,16 @@ uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y) {
  *
  * Owner report: stray triangles for single frames, none of the code-level detectors fire. This looks at the symptom.
  * After each presented record the GPU copies the top screen target (240x400 RGB8, the picture as sent to the LCD) to a
- * small linear buffer with the transfer engine's 2x2 downscale (120x200, 72000 bytes); the CPU never writes VRAM.
- * A ring keeps the last 3 pictures. When picture k+1 arrives, pixel p of picture k is a spike pixel when
+ * small linear buffer (RGB565) with the transfer engine's 2x2 downscale (120x200, 48000 bytes); the CPU never writes VRAM.
+ * A ring of 4 keeps the last tested pictures and the ones in flight. When picture k+1 arrives, pixel p of picture k is a spike pixel when
  *   d(k,k-1) > FK_T and d(k,k+1) > FK_T and d(k+1,k-1) <= FK_T2   (d = largest channel difference)
  * i.e. k differs from both neighbours and the neighbours agree. More than FK_M spike pixels make a spike frame:
  * one log line and the three pictures as PPM (upright, 200x120) in flkeye/, at most FK_SETS sets.
- * The render thread waits for the GPU to finish the frame before the copy (the next record's begin waits for it as
- * well); the status line tells the cost. Nothing runs when the switch is absent. */
+ * The copy is an entry of the record's own GX queue and nothing waits for it; a picture is tested after the next record
+ * has waited for the GPU. The status line tells the cost. Nothing runs when the switch is absent. */
 #define FK_W 120
 #define FK_H 200
-#define FK_BYTES (FK_W * FK_H * 3)
+#define FK_BYTES (FK_W * FK_H * 2) /* RGB565: the linear heap has room for four of them, not four of RGB8 */
 #define FK_T 40  /* a pixel differs from a picture when a channel differs by more than this (of 255) */
 #define FK_T2 24 /* the two neighbours agree when no channel differs by more than this */
 #define FK_M 10  /* spike pixels (of 24000) that make a spike frame */
@@ -10224,10 +10231,20 @@ uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y) {
 #define FK_SETS 20
 static u8 s_fk_mask[FK_W * FK_H]; /* the spike pixels of the frame under test */
 static u32 s_fk_solid = 11;       /* switch flkeyem: a spike frame has more solid spike pixels than this */
-static u8* s_fk[3]; /* the ring of small pictures (linear memory) */
+static u8* s_fk[4]; /* the ring of small pictures (linear memory) */
 static u32 s_fk_warm, s_fk_n, s_fk_spikes, s_fk_sets, s_fk_xfer_us, s_fk_test_us, s_fk_log_n, s_fk_last_log;
 
-static inline u32 fk_d(const u8* a, const u8* b) {
+static inline void fk_rgb(u32 p, int* r, int* g, int* b) { /* RGB565 to 8 bits a channel */
+    u32 r5 = p >> 11, g6 = (p >> 5) & 63, b5 = p & 31;
+    *r = (int)(r5 << 3 | r5 >> 2);
+    *g = (int)(g6 << 2 | g6 >> 4);
+    *b = (int)(b5 << 3 | b5 >> 2);
+}
+
+static inline u32 fk_d(const u8* pa, const u8* pb) {
+    int a[3], b[3];
+    fk_rgb(*(const u16*)pa, &a[0], &a[1], &a[2]);
+    fk_rgb(*(const u16*)pb, &b[0], &b[1], &b[2]);
     int d0 = a[0] - b[0], d1 = a[1] - b[1], d2 = a[2] - b[2];
     d0 = d0 < 0 ? -d0 : d0;
     d1 = d1 < 0 ? -d1 : d1;
@@ -10236,63 +10253,110 @@ static inline u32 fk_d(const u8* a, const u8* b) {
 }
 
 static void fk_save(const u8* img, const char* path) {
-    u8* out = malloc(24 + FK_BYTES);
+    u8* out = malloc(24 + FK_W * FK_H * 3);
     if (out == NULL) {
         return;
     }
     size_t n = (size_t)sprintf((char*)out, "P6\n%d %d\n255\n", FK_H, FK_W);
     for (int y = 0; y < FK_W; y++) { /* upright: x = memory row, y from the top = 119 - memory column */
         for (int x = 0; x < FK_H; x++) {
-            const u8* p = img + ((u32)x * FK_W + (u32)(FK_W - 1 - y)) * 3; /* memory order B, G, R */
-            out[n++] = p[2];
-            out[n++] = p[1];
-            out[n++] = p[0];
+            int r, g, b;
+            fk_rgb(((const u16*)img)[(u32)x * FK_W + (u32)(FK_W - 1 - y)], &r, &g, &b);
+            out[n++] = (u8)r;
+            out[n++] = (u8)g;
+            out[n++] = (u8)b;
         }
     }
     plat_sd_write_file_own(path, out, n, 0);
 }
 
-static void flkeye_frame(void) {
+/* flkeye never waits for the GPU and never queues on citro3d's queue. fk_queue (render thread, inside ns_frame, queue
+ * s_nq bound) adds the downscale as the entry after the present's screen transfer; the queue runs it with the rest of the
+ * record. flkeye_frame (render thread, the end of every record) tests a picture once s_gpu_done_seq says its record is
+ * finished (the next record's wait for the GPU proved it). A present record that did not go the native way (old path,
+ * stereo) queues no picture: the run of pictures restarts after it. */
+#define FK_RING 4 /* up to 2 pictures in flight, 2 tested ones kept (the third of a test is the new one) */
+typedef struct {
+    u32 seq, gap;
+} FkPend;
+static FkPend s_fk_pend[FK_RING];
+static u32 s_fk_np, s_fk_q, s_fk_gap, s_fk_run, s_fk_last_seq;
+static u32 s_fk_hist[3]; /* the ring slots of the last three tested pictures, oldest first */
+
+/* old: citro3d's frame is open (the old path): its list so far becomes a queue entry first (C3D_FrameSplit), the
+ * transfer follows it. Else the native queue s_nq is bound. */
+static void fk_queue(u32 seq, int old) {
     if (s_fk[0] == NULL) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < FK_RING; i++) {
             s_fk[i] = linearAlloc(FK_BYTES);
             if (s_fk[i] == NULL) {
-                PLOG_W("flkeye: no linear memory (%lu KiB)", (unsigned long)(FK_BYTES >> 10));
-                s_flkeye = 0;
+                static u32 s_fk_warned;
+                if (s_fk_warned++ % 200 == 0) {
+                    PLOG_W("flkeye: no linear memory (%lu KiB x %d, slot %d, free %lu KiB) yet, retrying", (unsigned long)(FK_BYTES >> 10), FK_RING, i, (unsigned long)(linearSpaceFree() >> 10));
+                }
+                while (i-- > 0) {
+                    linearFree(s_fk[i]);
+                    s_fk[i] = NULL;
+                }
+                s_fk_gap = 1;
                 return;
             }
         }
         plat_sd_mkdir("flkeye");
     }
-    u64 t0 = svcGetSystemTick();
-    u8* cur = s_fk[s_fk_n % 3];
-    GSPGPU_InvalidateDataCache(cur, FK_BYTES);
-    if (!plat_gpu_xfer_sync(0, (u32*)s_screen->frameBuf.colorBuf, GX_BUFFER_DIM(240, 400), (u32*)cur,
-                            GX_BUFFER_DIM(240, 400), 0, /* the output dimension is the unscaled one: the engine halves it (120x200) */
-                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
-                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_XY))) {
-        s_fk_n = 0; /* a GPU reset came: the ring is not a run of frames any more */
+    if (s_fk_np >= 2 || (old ? s_gx_entries + 3 > 24 : s_nq.numEntries + 2u > s_nq.maxEntries)) {
+        s_fk_gap = 1; /* no room (a picture is not tested yet, or the queue is full): this frame has no picture */
         return;
     }
+    if (old && gpuCmdBufOffset != 0) {
+        C3D_FrameSplit(0);
+        s_gx_entries++;
+    }
+    if (old) {
+        s_gx_entries++;
+    }
+    u64 t0 = svcGetSystemTick();
+    u8* cur = s_fk[s_fk_q % FK_RING];
     GSPGPU_InvalidateDataCache(cur, FK_BYTES);
+    GX_DisplayTransfer((u32*)s_screen->frameBuf.colorBuf, GX_BUFFER_DIM(240, 400), (u32*)cur,
+                       GX_BUFFER_DIM(240, 400), /* the output dimension is the unscaled one: the engine halves it (120x200) */
+                       GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                           GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
+                           GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_XY));
+    s_fk_pend[s_fk_np++] = (FkPend){seq, s_fk_gap};
+    s_fk_gap = 0;
+    s_fk_q++;
+    s_fk_last_seq = seq;
+    s_fk_xfer_us += (u32)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000000u));
+}
+
+/* One finished picture (ring slot sl) joins the run and is tested against the two before it. */
+static void fk_test(u32 sl, u32 gap) {
+    if (gap) {
+        s_fk_run = 0; /* a present between the pictures queued none: not a run of frames */
+    }
+    u8* cur = s_fk[sl];
+    GSPGPU_InvalidateDataCache(cur, FK_BYTES); /* the GPU wrote it */
     u64 t1 = svcGetSystemTick();
     const u32 us = SYSCLOCK_ARM11 / 1000000u;
-    s_fk_xfer_us += (u32)((t1 - t0) / us);
+    s_fk_hist[0] = s_fk_hist[1];
+    s_fk_hist[1] = s_fk_hist[2];
+    s_fk_hist[2] = sl;
     s_fk_n++;
-    if (s_fk_n >= 3) { /* pictures k-1, k, k+1 = the three last ones */
-        const u8* a = s_fk[(s_fk_n - 3) % 3];
-        const u8* b = s_fk[(s_fk_n - 2) % 3];
+    s_fk_run++;
+    if (s_fk_run >= 3) { /* pictures k-1, k, k+1 = the three last ones */
+        const u8* a = s_fk[s_fk_hist[0]];
+        const u8* b = s_fk[s_fk_hist[1]];
         const u8* c = cur;
         u32 cnt = 0, x0 = 999, y0 = 999, x1 = 0, y1 = 0;
-        for (u32 i = 0; i < FK_W * FK_H; i++, a += 3, b += 3, c += 3) {
-            if ((i & 3) == 0) { /* four pixels are 12 bytes: three words; picture k equal to k-1 there: no spike pixel */
+        for (u32 i = 0; i < FK_W * FK_H; i++, a += 2, b += 2, c += 2) {
+            if ((i & 3) == 0) { /* four pixels are 8 bytes: two words; picture k equal to k-1 there: no spike pixel */
                 const u32 *wa = (const u32*)a, *wb = (const u32*)b;
-                if (wa[0] == wb[0] && wa[1] == wb[1] && wa[2] == wb[2]) {
+                if (wa[0] == wb[0] && wa[1] == wb[1]) {
                     i += 3;
-                    a += 9;
-                    b += 9;
-                    c += 9;
+                    a += 6;
+                    b += 6;
+                    c += 6;
                     continue;
                 }
             }
@@ -10331,7 +10395,7 @@ static void flkeye_frame(void) {
             }
             if (s_fk_sets < FK_SETS) {
                 char path[64];
-                const u8* im[3] = {s_fk[(s_fk_n - 3) % 3], s_fk[(s_fk_n - 2) % 3], cur};
+                const u8* im[3] = {s_fk[s_fk_hist[0]], s_fk[s_fk_hist[1]], cur};
                 for (int j = 0; j < 3; j++) {
                     snprintf(path, sizeof(path), "flkeye/s%02lu_f%lu_%d.ppm", (unsigned long)s_fk_sets, (unsigned long)k, j);
                     fk_save(im[j], path);
@@ -10339,14 +10403,33 @@ static void flkeye_frame(void) {
                 s_fk_sets++;
             }
         }
-        s_fk_test_us += (u32)((svcGetSystemTick() - t1) / us);
     }
+    s_fk_test_us += (u32)((svcGetSystemTick() - t1) / us);
     if (s_fk_n % s_flkeye == 0) {
-        PLOG_I("flkeye: frames %lu, spikes %lu, cost %lu us/frame (copy and wait %lu, test %lu; warm-up spikes %lu)",
+        PLOG_I("flkeye: frames %lu, spikes %lu, cost %lu us/frame (queue %lu, test %lu; warm-up spikes %lu)",
                (unsigned long)s_fk_n, (unsigned long)s_fk_spikes,
                (unsigned long)((s_fk_xfer_us + s_fk_test_us) / s_flkeye), (unsigned long)(s_fk_xfer_us / s_flkeye),
                (unsigned long)(s_fk_test_us / s_flkeye), (unsigned long)s_fk_warm);
         s_fk_xfer_us = s_fk_test_us = 0;
+    }
+}
+
+/* Render thread, the end of every record. */
+static void flkeye_frame(u32 present, u32 seq) {
+    if (present && s_fk_last_seq != seq) {
+        s_fk_gap = 1; /* this present queued no picture (old path, stereo) */
+    }
+    u32 done = __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE);
+    u32 i = 0;
+    while (i < s_fk_np && (s32)(done - s_fk_pend[i].seq) >= 0) {
+        fk_test((s_fk_q - s_fk_np + i) % FK_RING, s_fk_pend[i].gap);
+        i++;
+    }
+    if (i != 0) {
+        for (u32 j = i; j < s_fk_np; j++) {
+            s_fk_pend[j - i] = s_fk_pend[j];
+        }
+        s_fk_np -= i;
     }
 }
 

@@ -806,6 +806,21 @@ class GpuRebootTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 self.assertTrue(self.make(tmp, {}).gpu_reboot("", text), text)
 
+    def test_watchdog_crash_and_no_start_reboot(self):
+        for why, text in (("", "[CRASH] watchdog: no frame for 10 s\n"),
+                          ("", "[CRASH] x\ngpu: render phase 0 rec 1 busy 1 done 0 game frame 1 last gpu call frame_end\n"),
+                          ("loop result no start: no new boot line", "")):
+            with tempfile.TemporaryDirectory() as tmp:
+                s = self.make(tmp, {})
+                self.assertTrue(s.gpu_reboot(why, text), (why, text))
+                self.assertEqual([a[0] for a in s.sent], ["ping", "reboot"])
+
+    def test_crash_without_busy_render_does_not_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.make(tmp, {})
+            self.assertFalse(s.gpu_reboot("", "[CRASH] x\ngpu: render phase 0 rec 1 busy 0 done 0\n"))
+            self.assertEqual(s.sent, [])
+
     def test_other_failures_do_not_reboot(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = self.make(tmp, {})

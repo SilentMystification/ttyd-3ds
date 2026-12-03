@@ -16,7 +16,7 @@ import sys
 import zlib
 from pathlib import Path
 
-STATUS = re.compile(r"flkeye: frames (\d+), spikes (\d+), cost (\d+) us/frame(?: \(copy and wait (\d+), test (\d+)(?:; warm-up spikes (\d+))?\))?")
+STATUS = re.compile(r"flkeye: frames (\d+), spikes (\d+), cost (\d+) us/frame(?: \((?:copy and wait|queue) (\d+), test (\d+)(?:; warm-up spikes (\d+))?\))?")
 SPIKE = re.compile(r"flkeye: spike frame (\d+): (\d+) pixels, bbox ([\d,\-]+)")
 SWITCHES = re.compile(r"(?:switches|command line|args)[:=]\s*(.*)", re.I)
 

@@ -331,7 +331,7 @@ ablation bound is under 0.5 ms is not built.
 | 3 | Framework + map parts | `plmap` | -2.6 | -4 est. | 0 | large |
 | 4 | Character material records | `plchar` | -2.8 | -3.5 est. | 0 | large |
 | 5 | Shadows | `plshadow` (replaces `gxmacro`) | -1.5 to -2.5 est. | -2 est. | 0 | medium |
-| 6 | Shader entry points | `vshent` | 0 | +0.1 | -2 est. (bound 4.2) | medium |
+| 6 | Shader entry points (DONE, plain) | `vshent` | 0 | +0.1 | -2 est. (bound 4.2) | medium |
 | 7 | All bound textures in VRAM or QTM | `vramtabledyn` (removed, plain code) | 0 | 0 | -3.7 / -5.8 (gor_01 / pik_00 GPU ms, console) | medium |
 | 8 | CALL mode | `plcall` | 0 | -0.3 to -1.0 | 0 | small (built as `gxcall`) |
 | 9 | Pose vertex buffers kept while unchanged | `plcharv` | -0.3 est. | -1 est. | 0 | medium |
@@ -432,7 +432,9 @@ set-ups per camera (about 225 setters per frame) become three deltas applied by 
 Not covered: camera OFFSCREEN2 (bounding box), modes 0, 1 and 3 (rare).
 Gates: A, B, D. `gxmacro` is deleted when this wins.
 
-### Stage 6: `vshent` (vertex shader entry points)
+### Stage 6: vertex shader entry points (DONE 2026-12-03, plain code)
+
+Status: done. Console 2026-12-03 (build/console-session/vshent_1203d, vsync=0 gpuprof=32): gor_01 GPU default 23.98 ms, `vshslim=1` 30.3 ms, `vshent=1` 22.00 ms (-2.0 ms); pik_00 24.4 against 24.1 ms. No crash (mid-list GPUREG_VSH_ENTRYPOINT writes work); 36-85 pattern changes a frame, 1 run. Azahar: gor_01 and pik_00 6/6 identical. The entry points are the default; the `vshent` and `vshslim` switches are removed. The text below is the original plan.
 
 Bound: 52,743 vertices per frame at 172 ns (the one usable probe row) cost 9 ms. `vshslim` gave -1.7 ms on the D path.
 If the hypothesis of 1.3 holds (81 ns after `vshslim`, about 2 ns an instruction), the vertices cost 4.2 ms and a

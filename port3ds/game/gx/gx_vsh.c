@@ -500,7 +500,7 @@ static inline void put_s16(u8* p, f32 v, f32 sc) {
 }
 
 /* The stream's layout (pure: no allocation, no counters; any thread). 0 when buildable, else the reasons. */
-u32 gx_vsh_stream_prep(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
+__attribute__((optimize("Os"))) u32 gx_vsh_stream_prep(const GxVertex* v, u32 nv, const GxDlcDraw* d, u32 nd, const u8* vtx_desc,
                        const GxAttrFmt (*vat)[GX_VA_MAX_ATTR], u8 fmt_mask, GxVshPrep* p) {
     u32 why = 0;
     if (vtx_desc[GX_VA_PNMTXIDX] != GX_NONE) {

@@ -6015,7 +6015,7 @@ static int ma_plan(const PlatGpuChunkDraw* d, u32 n, const u32* c, const u32* mr
     return 1;
 }
 
-uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cull) {
+__attribute__((optimize("Os"))) uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cull) {
     PLAT_OWNER("plat_gpu_chunk_build");
     if (!s_chunk || n == 0 || n > CK_MAX_DRAWS) {
         s_ckst.never++;

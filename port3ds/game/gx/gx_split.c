@@ -248,7 +248,7 @@ static void pm_read_to(int b) {
     }
     s_pm_prev = x;
 }
-static void bp_charge(void) {
+static __attribute__((noinline)) void bp_charge(void) {
     const u64 t = plat_ticks();
     const u32 w = plat_gpu_words_now();
     const u32 b = s_bp_stk[s_bp_sp - 1u];
@@ -719,7 +719,7 @@ static inline int reached(u32 rd, u32 pos) { return (s32)(rd - pos) >= 0; }
 /* gxsplit=3: the state the words side holds equals the game side's. The copy fields are sent with the copy events
  * only (nothing else reads them), so a draw event checks the state below them and the EFB size; a copy event checks
  * the copy fields too. */
-static void dec_check(int copy) {
+static __attribute__((noinline, cold)) void dec_check(int copy) {
     s_st.chk++;
     const u8* a = (const u8*)&gx_split_w;
     const u8* b = (const u8*)&gx;
@@ -848,46 +848,9 @@ static void dec_pl(const u32* e) {
 }
 
 static int s_mac_in_w; /* words side: inside a macro event: the replayed draws run without a state compare each (S11) */
-static void dec_one(const u32* e) {
-    const u32 kind = e[0] >> 24, n = e[0] & 0xFFFFu, fl = e[0] >> 16 & 0xFFu;
-    u32 flx = fl;
-    if (flx != 0 && __builtin_expect(port_abl_nmapw & 2, 0) && gx_perf_frame_no() >= 700u) {
-        flx = 0; /* nmapwc: the context and after marks are skipped */
-    }
-    if (fl != 0 && flx != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
-        /* nmap steps that came before this entry (program order): the last item's after step, then the next item's
-         * context (the state it reads is the words side's state now) */
-        if (fl & (F_AFTER0 | F_AFTER1)) {
-            const int p = gx_bp_push(GBP_NAFTER);
-            gx_ret_w_after((fl & F_AFTER1) != 0);
-            gx_bp_pop(p);
-        }
-        if (fl & F_CTX) {
-            const int p = gx_bp_push(GBP_NCTX);
-            gx_ret_w_ctx();
-            gx_bp_pop(p);
-        }
-    }
-    if (kind == EV_STATE) {
-        if (__builtin_expect(s_abl & 32, 0) && gx_perf_frame_no() >= 800u) {
-            return; /* gxsplitabl=32 (with 16; Debug, timing only): the state events are not decoded either */
-        }
-        if (__builtin_expect(gx_bp_on, 0) && (fl & F_PL)) {
-            bp_owner_set(BPO_MAP);
-        }
-        const int p = gx_bp_push(GBP_STATE);
-        dec_state(e, n, fl);
-        gx_bp_pop(p);
-        if (fl & F_PL) {
-            dec_pl(e);
-            if (__builtin_expect(gx_bp_on, 0)) {
-                bp_charge();
-                s_bp_own = -1;
-            }
-        }
-        return;
-    }
-    if (__builtin_expect(gx_bp_on, 0)) {
+/* dec_one with gxbprof on (Debug): the event's time is filed under its bucket. Out of line: the decode thread's
+ * hot path keeps only the branch. */
+static __attribute__((noinline, cold)) void dec_one_prof(const u32* e, u32 kind) {
         const int b = kind == EV_IMM     ? GBP_IMM
                       : kind == EV_VERTS ? GBP_VERTS
                       : kind == EV_COPYTEX ? GBP_COPY
@@ -928,8 +891,68 @@ static void dec_one(const u32* e) {
             }
         }
         return;
+}
+
+static __attribute__((noinline, cold)) void dec_state_prof(const u32* e, u32 n, u32 fl) {
+    if (fl & F_PL) {
+        bp_owner_set(BPO_MAP);
+    }
+    const int p = gx_bp_push(GBP_STATE);
+    dec_state(e, n, fl);
+    gx_bp_pop(p);
+    if (fl & F_PL) {
+        dec_pl(e);
+        bp_charge();
+        s_bp_own = -1;
+    }
+}
+
+static void dec_one(const u32* e) {
+    const u32 kind = e[0] >> 24, n = e[0] & 0xFFFFu, fl = e[0] >> 16 & 0xFFu;
+    u32 flx = fl;
+    if (flx != 0 && __builtin_expect(port_abl_nmapw & 2, 0) && gx_perf_frame_no() >= 700u) {
+        flx = 0; /* nmapwc: the context and after marks are skipped */
+    }
+    if (fl != 0 && flx != 0 && !(__builtin_expect(s_abl & 16, 0) && gx_perf_frame_no() >= 800u)) {
+        /* nmap steps that came before this entry (program order): the last item's after step, then the next item's
+         * context (the state it reads is the words side's state now) */
+        if (fl & (F_AFTER0 | F_AFTER1)) {
+            const int p = gx_bp_push(GBP_NAFTER);
+            gx_ret_w_after((fl & F_AFTER1) != 0);
+            gx_bp_pop(p);
+        }
+        if (fl & F_CTX) {
+            const int p = gx_bp_push(GBP_NCTX);
+            gx_ret_w_ctx();
+            gx_bp_pop(p);
+        }
+    }
+    if (kind == EV_STATE) {
+        if (__builtin_expect(s_abl & 32, 0) && gx_perf_frame_no() >= 800u) {
+            return; /* gxsplitabl=32 (with 16; Debug, timing only): the state events are not decoded either */
+        }
+        if (__builtin_expect(gx_bp_on, 0)) {
+            dec_state_prof(e, n, fl);
+            return;
+        }
+        dec_state(e, n, fl);
+        if (fl & F_PL) {
+            dec_pl(e);
+        }
+        return;
+    }
+    if (__builtin_expect(gx_bp_on, 0)) {
+        dec_one_prof(e, kind);
+        return;
     }
     dec_one_body(e, kind);
+}
+
+static __attribute__((noinline, cold)) void dec_vref_check(const u32* e, const GxVertex* rv) {
+    if (vert_hash(rv, e[2]) != e[4 + CTX_W] && s_st.vrefbad++ < 8) {
+        PLOG_E("gxsplitref: vertices %p x%lu changed before the words side read them (frame %lu)", (void*)rv,
+               (unsigned long)e[2], (unsigned long)gx_perf_frame_no());
+    }
 }
 
 static void dec_one_body(const u32* e, u32 kind) {
@@ -983,11 +1006,8 @@ static void dec_one_body(const u32* e, u32 kind) {
         if (e[1] & VREF_FLAG) {
             /* by reference: the entry's own vertices (stable until its free, which waits for this event) */
             const GxVertex* rv = (const GxVertex*)e[3 + CTX_W];
-            if (__builtin_expect(e[1] & VREF_CHECK, 0) && vert_hash(rv, e[2]) != e[4 + CTX_W]) {
-                if (s_st.vrefbad++ < 8) {
-                    PLOG_E("gxsplitref: vertices %p x%lu changed before the words side read them (frame %lu)", (void*)rv,
-                           (unsigned long)e[2], (unsigned long)gx_perf_frame_no());
-                }
+            if (__builtin_expect(e[1] & VREF_CHECK, 0)) {
+                dec_vref_check(e, rv);
             }
             gx_draw_vertices((u8)e[1], rv, e[2]);
         } else {
@@ -1038,6 +1058,17 @@ static void ring_drain(void) {
 static PlatThread* s_dec_thread;
 static volatile int s_dec_quit; /* gx_split_stop: the decode thread returns once the ring is empty */
 
+static __attribute__((noinline, cold)) void dec_bp_begin(u64 t0) {
+    s_bp_t = t0; /* the sleep is charged to nothing */
+    s_bp_w = plat_gpu_words_now();
+    if (s_pm_ok) {
+        pm_read_to(-1);
+    }
+}
+static __attribute__((noinline, cold)) void dec_bp_end(void) {
+    bp_charge(); /* the loop and its spins: GBP_IDLE */
+}
+
 static void dec_main(void* arg) {
     (void)arg;
     gx_split_dec = 1;
@@ -1051,11 +1082,7 @@ static void dec_main(void* arg) {
             u32 nev = 0;
             plat_pmu_begin(PLAT_PMU_DECODE); /* pmu=N: this thread's counters over the wake (core 2) */
             if (__builtin_expect(gx_bp_on, 0)) {
-                s_bp_t = t0; /* the sleep is charged to nothing */
-                s_bp_w = plat_gpu_words_now();
-                if (s_pm_ok) {
-                    pm_read_to(-1);
-                }
+                dec_bp_begin(t0);
             }
             for (;;) {
                 u32 pk = 0;
@@ -1088,7 +1115,7 @@ static void dec_main(void* arg) {
                 }
             }
             if (__builtin_expect(gx_bp_on, 0)) {
-                bp_charge(); /* the loop and its spins: GBP_IDLE */
+                dec_bp_end();
             }
             plat_pmu_end(PLAT_PMU_DECODE);
             __atomic_fetch_add(&s_d_busy, plat_ticks() - t0, __ATOMIC_RELAXED);

@@ -304,14 +304,6 @@ extern u64 gx_vdesc_ver;
  * transform's flags, the uniform block): `gxdirty verify` lines. */
 extern int gx_opt_dirty;
 extern int gx_nmapfast; /* switch nmapfast (gx_ret.c): the native map parts' shortcuts */
-/* switch c2cut (TEMPORARY; docs/PORT_3DS_60FPS_PATH.md, "Core 2 non-map cut"): 1 = all cuts, or the bits. */
-extern int gx_c2cut;
-enum {
-    C2_ROWS = 1,    /* the uniform block of an immediate, indexed or list draw goes by its changed parts (nmapfast's) */
-    C2_CONV = 2,    /* a nanim mesh is converted from its u16 tuples, with no widen pass */
-    C2_ALL = C2_ROWS | C2_CONV,
-    C2_VERIFY = 16, /* with the bits: compare the cut's result with the old path's (Debug) */
-};
 extern u32 gx_dirty;
 /* gxsplit: the setters set gx_dirty (game side); the words side reads and clears GXWD. Off: GXWD is gx_dirty. On:
  * GXWD is the words side's own word; outside an event's decode it first takes the bits gx_dirty holds (a draw the
@@ -801,41 +793,7 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n); /* GXI_*; GXI_S
 void* gx_imm_plan(u8 fmt, u32* vwhy);
 void gx_imm_convert_plan(void* plan, const PPCWGPipe* sl, u32 n, u8* out, u8 attr_slot[8]);
 /* Retained objects (switch nanim, gx_nobj.c): a baked mesh drawn as one gximmfl draw (GXI_*), the pipe readied */
-/* sl NULL (c2cut conv bit): the tuples t16 (u16, n vertices of the plan's slots) are converted as they are */
-int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, const u16* t16, u32 n, const u16* idx, u32 nidx, const void* ident,
-                       u32* why);
-/* c2cut conv bit: a plan with index steps only reads u16 tuples; the same bytes as gx_imm_convert_plan of the widened slots */
-int gx_imm_plan_idx16(void* plan);
-void gx_imm_convert_plan16(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8]);
-
-/* c2par (switch, docs/PORT_3DS_60FPS_PATH.md "Core 2 split"): the vertex conversion of a baked mesh as a job for a worker. */
-enum { IS_SKIP, IS_COMP, IS_COMP_IDX, IS_CLR, IS_CLR_IDX };
-typedef struct {
-    u8 op;
-    u8 type;  /* GXCompType, or the colour format */
-    u8 n;     /* components (IS_COMP*), slots skipped (IS_SKIP) */
-    u8 idx16; /* the index is u16 */
-    s16 dst;  /* byte offset in the vertex */
-    u8 rgb;   /* colour: alpha forced to 255 */
-    u8 so;    /* the step's first slot in a vertex */
-    f32 sc;
-    const u8* base;
-    u32 stride;
-} ImmStep;
-#define C2P_MAXSTEPS 12
-typedef struct GxConvJob {
-    u8 ns, vs, nf;
-    u32 stride, n;
-    const u16* t;
-    u8* out;
-    u8 fw[16];
-    u32 fv[16];
-    ImmStep st[C2P_MAXSTEPS];
-} GxConvJob;
-int gx_imm_conv16_job(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8], GxConvJob* j);
-void gx_conv16_job_run(const GxConvJob* j); /* pure; any thread */
-void gx_imm_conv16_check(void* plan, const u16* t, u32 n, const u8* got); /* c2cut verify */
-void gx_c2_log(void);
+int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident, u32* why);
 int gx_pipe_native_begin(const void* ident);
 /* Core-split S1 (docs/PORT_3DS_CORESPLIT.md; Debug mode only, port3ds/game/gx/gx_draw.c): gx_split_dbg bit 0 is
  * ablate=gxwords (the words side returns early at the draw boundary), bit 1 is gxsplitcnt=1 (the counters). */
@@ -938,10 +896,10 @@ enum {
     GBP_BEND,   /* gx_draw_batch_end (route counts, fog counts) */
     GBP_ENS0,   /* ensure_state with no dirty class (GBP_ENS: with one) */
     GBP_VSH0,   /* vsh_state with nothing to rebuild (GBP_VSH: with a part rebuilt) */
-    GBP_IBEG,   /* plat_gpu_imm_begin (with the c2cut rows bit: the light and uniform block before it; inside GBP_EMIT) */
+    GBP_IBEG,   /* plat_gpu_imm_begin (inside GBP_EMIT) */
     GBP_IIDX,   /* the nanim index rebase (inside GBP_EMIT) */
     GBP_IEND,   /* plat_gpu_imm_end (inside GBP_EMIT) */
-    GBP_WIDEN,  /* w_nanim: the tuples widened to pipe slots (a switch off c2cut conv) */
+    GBP_WIDEN,  /* w_nanim: the tuples widened to pipe slots */
     GBP_FN0,    /* EV_CALL / EV_CALLNS: one bucket per function (the first GBP_NFN seen), the rest in the last */
     GBP_NFN = 12,
     GBP_CAL = GBP_FN0 + GBP_NFN, /* calibration */
@@ -957,6 +915,42 @@ static inline void gx_bp_pop(int p) {
     }
 }
 GxSplitFn gx_nobj_w_nanim_fn(void); /* gxbprof: the owner of a call event */
+/* Debug tool gxbprof2=N (Debug mode only; implies gxbprof=N): a second level under the stages above. A sub-bucket is a
+ * call timed from its begin to its end (svcGetSystemTick, wall time with nothing taken off for inner stages: wrap calls
+ * that hold no stage push), filed under the stage on top of the stack at its end. Off: one load and branch per site. */
+#define GX_B2_LIST(X)                                                                                                  \
+    X(E_ASSIGN, "assign") X(E_TEV, "tev") X(E_TEX, "tex") X(E_CHAN, "chan") X(E_PIX, "pix") X(E_TEVB, "tevb")           \
+    X(E_SET, "set_state") X(V_COLOR, "color") X(V_TEX, "tex") X(V_CLIP, "clip") X(V_SYNC, "sync") X(V_NEW, "new")      \
+    X(V_CMP, "cmp") X(R_GROUP, "group") X(R_REC, "rec") X(R_TOUCH, "touch") X(R_DECAL, "decal") X(W_LIGHT, "light")     \
+    X(W_CONST, "const") X(W_CONSTD, "const_d") X(M_DRAW, "vsh_draw") X(M_DRAWL, "vsh_drawl") X(M_COMMIT, "commit")      \
+    X(M_IEMIT, "imm_emit") X(M_DRAWP, "drawp") X(C_FILL, "fill") X(C_COMP, "comp") X(C_CLR, "colour")                   \
+    X(S_APPLY, "apply") X(N_FIND, "find") X(N_INST, "install") X(N_BUILD, "build") X(N_CAP, "capture") X(N_PUT, "put")  \
+    X(N_CTXID, "ctx_id") X(N_CTXF, "ctx_fields") X(P_FLUSH, "flush_seg") X(P_ROOM, "oh_room")                          \
+    X(P_IDXCPY, "idx_copy") X(P_OHDRAW, "oh_draw") X(P_OHCONST, "oh_const") X(P_OHLIGHT, "oh_light")                   \
+    X(P_OHSTATE, "oh_state") X(P_OHUNIF, "oh_unif") X(P_OHLAY, "oh_lay") X(P_OHROWS, "oh_rows")                        \
+    X(P_OHSTEREO, "oh_stereo") X(P_VIRT, "virt2phys") X(P_SCAN, "finite_scan") X(P_RECPUT, "rec_put")
+enum {
+#define X(id, nm) B2_##id,
+    GX_B2_LIST(X)
+#undef X
+    B2_N
+};
+extern int gx_bp2_on;
+u32 gx_bp2_begin_slow(void);
+void gx_bp2_end_slow(int id, u32 t0);
+static inline u32 gx_bp2_begin(void) { return __builtin_expect(gx_bp2_on, 0) ? gx_bp2_begin_slow() : 0u; }
+static inline void gx_bp2_end(int id, u32 t0) {
+    if (__builtin_expect(gx_bp2_on, 0)) {
+        gx_bp2_end_slow(id, t0);
+    }
+}
+#define GX_B2(id, ...)                                                                                                \
+    do {                                                                                                               \
+        const u32 b2t_ = gx_bp2_begin();                                                                               \
+        __VA_ARGS__;                                                                                                   \
+        gx_bp2_end(B2_##id, b2t_);                                                                                     \
+    } while (0)
+
 void gx_split_direct_slow(const void* site);
 /* a words-side draw boundary outside an event (counted, first sites logged) */
 static inline void gx_split_direct(const void* site) {
@@ -1042,17 +1036,4 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
                         u32* cull);
 void gx_draw_batch_end(void* group, u32 n, u32 verts, u32 idx);
 
-#endif
-
-/* c2par (gx_c2par.c): the conversion worker. gx_split.c side: the decode thread's ring position, the republish after a job. */
-#ifndef GX_C2PAR_DECL
-#define GX_C2PAR_DECL
-extern int gx_c2par; /* switch c2par: 0 off, 1 worker, 2 verify (Debug) */
-void gx_c2par_init(void);
-int gx_c2par_conv16(void* plan, const u16* t, u32 n, u8* out, u8 attr_slot[8]); /* 1: queued, out is written later */
-void gx_c2par_barrier(void);
-u32 gx_c2par_floor(u32 dec);
-void gx_c2par_stats(u32 frames, char* out, u32 cap);
-u32 gx_split_dec_pos(void);
-void gx_split_rd_changed(void);
 #endif

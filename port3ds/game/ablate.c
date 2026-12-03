@@ -15,6 +15,7 @@ int port_abl_on = -1;
 int port_abl_gxw;  /* ablate=gxwords: the GX words side returns early (docs/PORT_3DS_CORESPLIT.md, S1) */
 int port_abl_nmapw; /* ablate=nmapw (1) / nmapwc (3): warm native-part batch opens skip ens/vsh/rows (and the class marks) */
 int port_abl_shvol; /* ablate=shvol (1: no volume passes) / shvols (2: list calls only, no setters) */
+int port_abl_ui2d; /* ablate=ui2d: 4-vertex GX_QUADS (2D sprites, glyphs) are not drawn; their setters stay (stage 10 bound) */
 int port_abl_pose; /* ablate=poseeval: animPoseMain does nothing inside the camDraw window */
 int port_abl_nmapgx; /* ablate=nmapfmt / nmapdyn / nmapgx: nmap parts that fall back to GX for `format` (1) / `dyn` (2) are not drawn */
 unsigned port_abl_cbm;
@@ -83,6 +84,8 @@ int port_abl_probe(void) {
         } else if (strcmp(tok, "shvols") == 0) {
             port_abl_shvol |= 2;
             hit = 1;
+        } else if (strcmp(tok, "ui2d") == 0) {
+            port_abl_ui2d = hit = 1;
         } else if (strcmp(tok, "poseeval") == 0) {
             port_abl_pose = hit = 1;
         } else if (strncmp(tok, "pc_", 3) == 0) {

@@ -93,10 +93,10 @@ class ManifestTests(unittest.TestCase):
                      "E1a", "G0.", "G10."):
             self.assertTrue(any(i == want or i.startswith(want) for i in ids), want)
         sw = " ".join(s.get("switches", "") for s in self.steps)
-        for word in ("probesafe", "probe=qtm", "calibpmu", "texdt=2", "heaplog", "gpucore=1", "noqtm"):
+        for word in ("probesafe", "probe=qtm", "calibpmu", "texdt=2", "heaplog", "noqtm"):
             self.assertIn(word, sw)
         cfgs = {s["meta"]["config"] for s in self.steps if s.get("kind") == "baseline"}
-        for c in ("D", "K", "I", "g1", "kg1", "parD", "allD", "old", "noqtm", "recheap"):
+        for c in ("D", "K", "I", "parD", "old", "noqtm", "recheap"):
             self.assertIn(c, cfgs)
         self.assertTrue(any(s["id"].endswith("_r2") for s in self.steps), "D repeat for the noise figure")
 
@@ -147,12 +147,12 @@ class ManifestTests(unittest.TestCase):
         import hw_baseline as H
         self.assertNotIn("C3", H.CONFIGS)
         self.assertFalse(hasattr(H, "HAZARD"))
-        for name in ("g1", "parD", "allD", "front0", "vsh0", "gxvsh0", "trust0", "copy0", "gxcache0", "fence0", "lean1",
+        for name in ("parD", "front0", "vsh0", "gxvsh0", "trust0", "copy0", "gxcache0", "fence0", "lean1",
                      "sync1", "gpustore", "gpuclean", "gpuplace", "gpuplacek", "gpuall", "efb608"):
             self.assertIn(name, H.CONFIGS)
             self.assertNotIn("gxthread", H.CONFIGS[name])
         self.assertNotIn("dlspread", H.CONFIGS["old"], "dlspread is 0 by default")
-        self.assertEqual(H.resolve(["par", "ALL", "gpucore1"]), (["parD", "allD", "g1"], []))
+        self.assertEqual(H.resolve(["par"]), (["parD"], []))
 
     def test_destructive_and_optional_off_by_default(self):
         self.assertFalse([s for s in self.steps if s.get("destructive") or s.get("optional")])

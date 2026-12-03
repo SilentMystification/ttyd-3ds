@@ -128,18 +128,20 @@ int plat_is_dev_build(void) {
     return s_dev;
 }
 
-/* The ctr-devkit supervisor link (boot ensure, the heartbeat thread): part of Debug mode, with the update
- * server (the unattended console session needs both; Debug mode off has neither, see plat_devupdate_enabled).
+/* The ctr-devkit supervisor link (boot ensure, the heartbeat thread) is OPT-IN (incident 2026-12-03, docs/CTR_DEVKIT_PLAN.md
+ * "Supervisor: boot safety"): it needs all of: the switch "supervisor" (or "svon"), Debug mode (the update server's
+ * rule, see plat_devupdate_enabled), and no kill switch (sdmc:/3ds/ttyd/nosupervisor or sdmc:/3ds/ctrdk/nosupervisor).
+ * Default: nothing. No ensure, no heartbeat thread, no pm:app, AM or srv lookup for the supervisor.
  * Decided once: a heartbeat that stops would look like a hang to the supervisor. */
 static int supervisor_wanted(void) {
     static int s_on = -1;
     if (s_on < 0) {
-        s_on = plat_devupdate_enabled();
-        /* The owner's kill switch (any file manager can make it): no ensure, no heartbeat thread, so
+        s_on = (plat_switch_has("supervisor") || plat_switch_has("svon")) && plat_devupdate_enabled();
+        /* The owner's kill switches (any file manager can make them): no ensure, no heartbeat thread, so
          * nothing in this app starts the supervisor. */
-        if (s_on && access(DATA_DIR "/nosupervisor", F_OK) == 0) {
+        if (s_on && (access(DATA_DIR "/nosupervisor", F_OK) == 0 || access("sdmc:/3ds/ctrdk/nosupervisor", F_OK) == 0)) {
             s_on = 0;
-            PLOG_W("boot: supervisor: off (kill switch %s/nosupervisor)", DATA_DIR);
+            PLOG_W("boot: supervisor: off (kill switch nosupervisor in %s or sdmc:/3ds/ctrdk)", DATA_DIR);
         }
     }
     return s_on;
@@ -419,7 +421,11 @@ int main(int argc, char** argv) {
     PLOG_I("TTYD 3DS v%s build %s, switches \"%s\"", PORT3DS_VERSION, PORT3DS_BUILD_STRING, plat_switches_text());
     PLOG_I("boot: argc %d argv[0] \"%s\" 3dslink_host 0x%08lx netload %d", argc,
            (argc > 0 && argv[0] != NULL) ? argv[0] : "(null)", (unsigned long)__3dslink_host.s_addr, s_netload);
-    if (supervisor_wanted()) {
+    /* The explicit actions (svinstall, svuninstall, svclear) work in Debug mode without the opt-in switch; the
+     * ensure and the heartbeat need it (supervisor_wanted). */
+    int sv_action = plat_devupdate_enabled() &&
+                    (plat_switch_has("svinstall") || plat_switch_has("svuninstall") || plat_switch_has("svclear"));
+    if (supervisor_wanted() || sv_action) {
         /* Boot safety (docs/CTR_DEVKIT_PLAN.md "Supervisor: boot safety"): a module loader cannot load
          * stops the whole console, so every start is guarded by ctr-devkit (kill switch, a marker for a
          * start that never returned, a preflight). This app adds its own kill switch, nosupervisor in
@@ -438,6 +444,9 @@ int main(int argc, char** argv) {
             ctrdk_supervisor_clear_block();
             PLOG_I("boot: svclear: supervisor block files removed");
         }
+        if (plat_switch_has("svinstall") && !supervisor_wanted()) {
+            PLOG_I("boot: svinstall without the switch supervisor: installed only, nothing is started");
+        }
         ctrdk_supervisor_status(&st);
         PLOG_I("boot: supervisor route %d (sd file %d, luma external modules %d, nand title %d) block %d %s",
                st.route, st.sd_cxi, st.luma_ext_modules, st.nand_installed, st.blocked, st.why);
@@ -447,9 +456,11 @@ int main(int argc, char** argv) {
             ctrdk_supervisor_install("sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia", tid, 0, &res);
             PLOG_I("boot: svinstall: %s %08lx%s", res.stage ? res.stage : "ok", (unsigned long)res.result,
                    res.reboot_needed ? " (installed, not started)" : "");
-        } else {
+        }
+        if (supervisor_wanted()) {
             /* Before the GPU, audio and the disc: a build that hangs later still brings the supervisor up
-             * (nothing happens when it is not installed or blocked). */
+             * (nothing happens when it is not installed or blocked). This also writes enabled=1: without it
+             * the module ends at once. */
             PLOG_I("boot: supervisor ensure: %08lx", (unsigned long)ctrdk_supervisor_ensure());
         }
     }

@@ -53,6 +53,7 @@
 #include <string.h>
 
 #include "gx_internal.h"
+#include "plat/pmu.h"
 #include "gx_ret_delta.h"
 #include "plat/owner.h"
 #include "plat/plat.h"
@@ -161,6 +162,52 @@ static void bp_owner_set(int o) {
         s_bp_pend_lap[b] = 0;
     }
 }
+/* gxbprof2: the second level (sub-buckets by the stage on top), and the ARM11 counters per stage (pm_*) */
+int gx_bp2_on;
+static u64 s_b2_tk[GBP_N][B2_N];
+static u32 s_b2_n[GBP_N][B2_N];
+static u32 s_b2_cal_in;   /* ticks x 1000 of an empty begin/end pair as the pair measures it */
+static u32 s_b2_cal_full; /* ticks x 1000 one pair costs the stage around it */
+static const char* const s_b2_nm[B2_N] = {
+#define X(id, nm) nm,
+    GX_B2_LIST(X)
+#undef X
+};
+static const char* const s_bp_nm[GBP_FN0] = {"idle", "state", "nctx", "nafter", "ncls", "imm", "verts", "copy", "disp",
+                                             "ens", "vsh", "route", "rows", "emit", "chunkb", "replay", "conv", "cpu",
+                                             "chunk", "bend", "ens0", "vsh0", "ibeg", "iidx", "iend", "widen"};
+_Static_assert(B2_P_RECPUT - B2_P_FLUSH + 1 == PLAT_GPU_P2_N, "plat sub-timer ids");
+_Static_assert(B2_P_FLUSH == B2_N - PLAT_GPU_P2_N, "plat sub-timers last");
+u32 gx_bp2_begin_slow(void) { return gx_split_dec ? (u32)plat_ticks() : 0u; }
+void gx_bp2_end_slow(int id, u32 t0) {
+    if (!gx_split_dec) {
+        return;
+    }
+    const u32 dt = (u32)plat_ticks() - t0;
+    const u32 st = s_bp_stk[s_bp_sp - 1u];
+    s_b2_tk[st][id] += dt;
+    s_b2_n[st][id]++;
+}
+static uint32_t b2_plat_begin(void) { return gx_bp2_begin_slow(); }
+static void b2_plat_end(int id, uint32_t t0) { gx_bp2_end_slow(B2_P_FLUSH + id, t0); }
+/* the counters: one read per charge on gxback (core 2); the delta since the last read goes to the stage charged */
+static int s_pm_ok, s_pm_ext, s_pm_tried, s_pm_genchg;
+static PlatPmuCore s_pm_prev;
+static u64 s_pm_cyc[GBP_N], s_pm_e0[GBP_N], s_pm_e1[GBP_N];
+static u32 s_pm_cal[3]; /* cycles, event 0, event 1 of one charge, x 1000 */
+static void pm_read_to(int b) {
+    PlatPmuCore x;
+    plat_pmu_core_read(&x);
+    if (x.valid && s_pm_prev.valid && x.gen != s_pm_prev.gen) {
+        s_pm_genchg = 1; /* pmu.c changed the events inside the window */
+    }
+    if (x.valid && s_pm_prev.valid && x.gen == s_pm_prev.gen && b >= 0) {
+        s_pm_cyc[b] += x.cyc - s_pm_prev.cyc;
+        s_pm_e0[b] += x.e0 - s_pm_prev.e0;
+        s_pm_e1[b] += x.e1 - s_pm_prev.e1;
+    }
+    s_pm_prev = x;
+}
 static void bp_charge(void) {
     const u64 t = plat_ticks();
     const u32 w = plat_gpu_words_now();
@@ -181,6 +228,9 @@ static void bp_charge(void) {
     }
     s_bp_t = t;
     s_bp_w = w;
+    if (__builtin_expect(s_pm_ok, 0)) {
+        pm_read_to((int)b);
+    }
 }
 int gx_bp_push_slow(int st) {
     bp_charge();
@@ -219,6 +269,21 @@ static void bp_calibrate(void) {
     }
     bp_charge();
     s_bp_cal = (s_bp_t - t0) * 1000u / 4001u;
+    if (gx_bp2_on) {
+        /* a begin/end pair: what it measures of itself, and what it costs the stage around it */
+        memset(s_b2_tk, 0, sizeof(s_b2_tk));
+        memset(s_b2_n, 0, sizeof(s_b2_n));
+        const u64 c0 = plat_ticks();
+        for (int i = 0; i < 2000; i++) {
+            const u32 a = gx_bp2_begin_slow();
+            gx_bp2_end_slow(B2_E_ASSIGN, a);
+        }
+        const u64 c1 = plat_ticks();
+        s_b2_cal_full = (u32)((c1 - c0) * 1000u / 2000u);
+        s_b2_cal_in = (u32)(s_b2_tk[GBP_IDLE][B2_E_ASSIGN] * 1000u / 2000u);
+        memset(s_b2_tk, 0, sizeof(s_b2_tk));
+        memset(s_b2_n, 0, sizeof(s_b2_n));
+    }
     memset(s_bp_tk, 0, sizeof(s_bp_tk));
     memset(s_bp_laps, 0, sizeof(s_bp_laps));
     memset(s_bp_cnt, 0, sizeof(s_bp_cnt));
@@ -231,10 +296,175 @@ static void bp_calibrate(void) {
     s_bp_own = -1;
     gx_split_dec = save;
 }
+
+/* gxbprof2: per stage with sub-buckets, the sub-buckets: us per frame / calls per frame / us per call / share of the stage.
+ * The stage's own time has the sub-buckets' pair cost taken off (calls x s_b2_cal_full); each sub-bucket has the part
+ * its own pair measures of itself taken off (calls x s_b2_cal_in). "self" is what no sub-bucket covers. */
+static void bp2_log(u32 f) {
+    const u64 tps = PLAT_TICKS_PER_SEC / 1000000u;
+    for (int b = 0; b < GBP_CAL; b++) {
+        u64 sub_tk = 0, sub_n = 0;
+        for (int i = 0; i < B2_N; i++) {
+            sub_tk += s_b2_tk[b][i] > (u64)s_b2_n[b][i] * s_b2_cal_in / 1000u ? s_b2_tk[b][i] - (u64)s_b2_n[b][i] * s_b2_cal_in / 1000u : 0;
+            sub_n += s_b2_n[b][i];
+        }
+        if (sub_n == 0) {
+            continue;
+        }
+        const u64 cal = (u64)s_bp_laps[b] * s_bp_cal / 1000u + sub_n * s_b2_cal_full / 1000u;
+        const u64 stage = s_bp_tk[b] > cal ? s_bp_tk[b] - cal : 0;
+        char nmb[16];
+        if (b < GBP_FN0) {
+            snprintf(nmb, sizeof(nmb), "%s", s_bp_nm[b]);
+        } else {
+            snprintf(nmb, sizeof(nmb), "fn%d", b - GBP_FN0);
+        }
+        char line[400];
+        u32 o = (u32)snprintf(line, sizeof(line), "gxbprof2 frame %lu stage %s %lu us/frame, %lu calls/frame; sub us/calls/us per call/share:",
+                              (unsigned long)gx_perf_frame_no(), nmb, (unsigned long)(stage / tps / f),
+                              (unsigned long)(s_bp_cnt[b] / f));
+        PLOG_I("%s", line);
+        o = 0;
+        line[0] = 0;
+        for (int i = 0; i < B2_N; i++) {
+            const u32 n = s_b2_n[b][i];
+            if (n == 0) {
+                continue;
+            }
+            const u64 net = s_b2_tk[b][i] > (u64)n * s_b2_cal_in / 1000u ? s_b2_tk[b][i] - (u64)n * s_b2_cal_in / 1000u : 0;
+            const u32 us10 = (u32)(net * 10u / tps / f);                      /* us per frame x 10 */
+            const u32 pc100 = (u32)(net * 100u / tps / n);                    /* us per call x 100 */
+            const u32 sh = stage != 0 ? (u32)(net * 1000u / stage) : 0;       /* share x 10 (%) */
+            const int k = snprintf(line + o, sizeof(line) - o, " %s %lu.%lu/%lu.%lu/%lu.%02lu/%lu.%lu%%", s_b2_nm[i],
+                                   (unsigned long)(us10 / 10u), (unsigned long)(us10 % 10u), (unsigned long)(n * 10u / f / 10u),
+                                   (unsigned long)(n * 10u / f % 10u), (unsigned long)(pc100 / 100u),
+                                   (unsigned long)(pc100 % 100u), (unsigned long)(sh / 10u), (unsigned long)(sh % 10u));
+            if (k < 0 || o + (u32)k >= sizeof(line) - 1u) {
+                break;
+            }
+            o += (u32)k;
+            if (o > 220u) {
+                PLOG_I("gxbprof2   %s", line);
+                o = 0;
+                line[0] = 0;
+            }
+        }
+        if (o != 0) {
+            PLOG_I("gxbprof2   %s", line);
+        }
+        const u32 self = (u32)(stage > sub_tk ? stage - sub_tk : 0);
+        PLOG_I("gxbprof2   %s: sub-buckets cover %lu us of %lu us/frame, self %lu us", nmb, (unsigned long)(sub_tk / tps / f),
+               (unsigned long)(stage / tps / f), (unsigned long)(self / tps / f));
+    }
+}
+
+/* gxbprof2 with the ARM11 counters: per stage, per frame (the cost of the reads taken off): Kcycles, event 0, event 1,
+ * and the events per 1000 cycles. The pair changes every window. */
+static void pm_log(u32 f) {
+    const char *ev0, *ev1;
+    plat_pmu_core_names(&ev0, &ev1);
+    PLOG_I("gxbprof2 pmu frame %lu [%s %s] per frame, core 2, reads' cost taken off (%lu.%03lu cyc/%lu.%03lu/%lu.%03lu per charge):",
+           (unsigned long)gx_perf_frame_no(), ev0, ev1,
+           (unsigned long)(s_pm_cal[0] / 1000u), (unsigned long)(s_pm_cal[0] % 1000u), (unsigned long)(s_pm_cal[1] / 1000u),
+           (unsigned long)(s_pm_cal[1] % 1000u), (unsigned long)(s_pm_cal[2] / 1000u), (unsigned long)(s_pm_cal[2] % 1000u));
+    if (s_pm_genchg) {
+        PLOG_W("gxbprof2 pmu: the events changed inside this window (pmu.c rotates them): only the part after the change counts");
+        s_pm_genchg = 0;
+    }
+    char line[400];
+    u32 o = 0;
+    line[0] = 0;
+    u64 tc = 0, t0 = 0, t1 = 0;
+    for (int b = 0; b < GBP_CAL; b++) {
+        if (s_bp_laps[b] == 0) {
+            continue;
+        }
+        const u64 l = s_bp_laps[b];
+        const u64 cy = s_pm_cyc[b] > l * s_pm_cal[0] / 1000u ? s_pm_cyc[b] - l * s_pm_cal[0] / 1000u : 0;
+        const u64 e0 = s_pm_e0[b] > l * s_pm_cal[1] / 1000u ? s_pm_e0[b] - l * s_pm_cal[1] / 1000u : 0;
+        const u64 e1 = s_pm_e1[b] > l * s_pm_cal[2] / 1000u ? s_pm_e1[b] - l * s_pm_cal[2] / 1000u : 0;
+        tc += cy;
+        t0 += e0;
+        t1 += e1;
+        if (cy / f < 2000u) { /* under 2 Kcycles a frame: left out of the list, in the total */
+            continue;
+        }
+        char nmb[16];
+        if (b < GBP_FN0) {
+            snprintf(nmb, sizeof(nmb), "%s", s_bp_nm[b]);
+        } else {
+            snprintf(nmb, sizeof(nmb), "fn%d", b - GBP_FN0);
+        }
+        const int k = snprintf(line + o, sizeof(line) - o, " %s %luK/%lu/%lu (%lu,%lu per Kcyc)", nmb,
+                               (unsigned long)(cy / f / 1000u), (unsigned long)(e0 / f), (unsigned long)(e1 / f),
+                               (unsigned long)(cy != 0 ? e0 * 1000u / cy : 0), (unsigned long)(cy != 0 ? e1 * 1000u / cy : 0));
+        if (k < 0 || o + (u32)k >= sizeof(line) - 1u) {
+            break;
+        }
+        o += (u32)k;
+        if (o > 220u) {
+            PLOG_I("gxbprof2 pmu%s", line);
+            o = 0;
+            line[0] = 0;
+        }
+    }
+    if (o != 0) {
+        PLOG_I("gxbprof2 pmu%s", line);
+    }
+    PLOG_I("gxbprof2 pmu total: %lu Kcyc, %lu / %lu per frame (%lu, %lu per Kcyc)", (unsigned long)(tc / f / 1000u),
+           (unsigned long)(t0 / f), (unsigned long)(t1 / f), (unsigned long)(tc != 0 ? t0 * 1000u / tc : 0),
+           (unsigned long)(tc != 0 ? t1 * 1000u / tc : 0));
+}
+
+/* the next event pair, and the cost of one charge in it (on gxback: the loop pushes and pops GBP_CAL) */
+static void pm_rotate_cal(int rotate) {
+    if (rotate) {
+        plat_pmu_core_rotate();
+    }
+    memset(s_pm_cyc, 0, sizeof(s_pm_cyc));
+    memset(s_pm_e0, 0, sizeof(s_pm_e0));
+    memset(s_pm_e1, 0, sizeof(s_pm_e1));
+    const int save = gx_split_dec;
+    gx_split_dec = 1;
+    s_pm_prev.valid = 0;
+    s_bp_t = plat_ticks();
+    gx_bp_pop(gx_bp_push(GBP_CAL)); /* the first read after a change of events programs the core: not counted */
+    memset(s_pm_cyc, 0, sizeof(s_pm_cyc));
+    memset(s_pm_e0, 0, sizeof(s_pm_e0));
+    memset(s_pm_e1, 0, sizeof(s_pm_e1));
+    for (int i = 0; i < 500; i++) {
+        gx_bp_pop(gx_bp_push(GBP_CAL));
+    }
+    s_pm_cal[0] = (u32)(s_pm_cyc[GBP_CAL] * 1000u / 1000u);
+    s_pm_cal[1] = (u32)(s_pm_e0[GBP_CAL] * 1000u / 1000u);
+    s_pm_cal[2] = (u32)(s_pm_e1[GBP_CAL] * 1000u / 1000u);
+    gx_split_dec = save;
+    memset(s_pm_cyc, 0, sizeof(s_pm_cyc));
+    memset(s_pm_e0, 0, sizeof(s_pm_e0));
+    memset(s_pm_e1, 0, sizeof(s_pm_e1));
+    s_pm_prev.valid = 0;
+}
+
+/* gxback, at its start: the counters of this core (the call may fail: then the profile runs without them) */
+static void pm_start(void) {
+    s_pm_tried = 1;
+    if (!gx_bp2_on) {
+        return;
+    }
+    int ext = 0;
+    if (!plat_pmu_core_open(&ext)) {
+        PLOG_I("gxbprof2: ARM11 counters not available: no per-stage counters");
+        return;
+    }
+    s_pm_ok = 1;
+    s_pm_ext = ext;
+    pm_rotate_cal(0);
+    PLOG_I("gxbprof2: ARM11 counters on via %s (%s): per-stage cycles and events", plat_pmu_core_backend(),
+           ext ? "the events of the pmu switch" : "the event pair changes every window");
+}
+
 static void bp_log(void) {
-    static const char* const nm[GBP_FN0] = {"idle", "state", "nctx", "nafter", "ncls", "imm", "verts", "copy", "disp",
-                                            "ens", "vsh", "route", "rows", "emit", "chunkb", "replay", "conv", "cpu",
-                                            "chunk", "bend", "ens0", "vsh0", "ibeg", "iidx", "iend", "widen"};
+    const char* const* const nm = s_bp_nm;
     const u32 f = s_bp_frames;
     u64 tot = 0;
     for (int b = 0; b < GBP_CAL; b++) {
@@ -283,6 +513,12 @@ static void bp_log(void) {
         o += (u32)snprintf(line + o, sizeof(line) - o, " fn%d=%p", i, (void*)s_bp_fn[i]);
     }
     PLOG_I("gxbprof functions:%s", line);
+    if (gx_bp2_on) {
+        bp2_log(f);
+        if (s_pm_ok) {
+            pm_log(f);
+        }
+    }
     /* by owner: net us per frame, events per frame, then the stages above 20 us */
     for (int ow = 0; ow < BPO_N; ow++) {
         if (s_bpo_ev[ow] == 0) {
@@ -327,7 +563,23 @@ static void bp_log(void) {
     memset(s_bp_laps, 0, sizeof(s_bp_laps));
     memset(s_bp_cnt, 0, sizeof(s_bp_cnt));
     memset(s_bp_wd, 0, sizeof(s_bp_wd));
+    memset(s_b2_tk, 0, sizeof(s_b2_tk));
+    memset(s_b2_n, 0, sizeof(s_b2_n));
+    if (s_pm_ok) {
+        pm_rotate_cal(!s_pm_ext); /* its charges ran: cleared again here */
+        memset(s_bp_tk, 0, sizeof(s_bp_tk));
+        memset(s_bp_laps, 0, sizeof(s_bp_laps));
+        memset(s_bp_cnt, 0, sizeof(s_bp_cnt));
+        memset(s_bp_wd, 0, sizeof(s_bp_wd));
+        memset(s_bpo_tk, 0, sizeof(s_bpo_tk));
+        memset(s_bpo_lap, 0, sizeof(s_bpo_lap));
+        memset(s_bp_pend, 0, sizeof(s_bp_pend));
+        memset(s_bp_pend_lap, 0, sizeof(s_bp_pend_lap));
+    }
     s_bp_frames = 0;
+    if (!s_pm_tried && gx_bp2_on) {
+        pm_start(); /* after the first window: plat/pmu.c starts on the game thread's first frame */
+    }
 }
 /* Debug tool gxsplitstat=1 (Debug mode only; measurement, TEMPORARY): state words copied per region, and how many of them
  * differ from what the words side holds (gx_split_w, still the previous state when the event is built: inline decode). */
@@ -388,8 +640,6 @@ static u32 s_pl_tok, s_pl_tg; /* plmap: the batch of the item the next state eve
 /* ---- Threaded hand-off ---- */
 
 static u32 s_wr_pub, s_rd_pub;  /* published write and read indices */
-static u32 s_rd_dec;            /* c2par: the decode thread's read index (s_rd_pub is held below it by unfinished jobs) */
-static int s_c2p;               /* c2par is on (gx_c2par_init) */
 static int s_sleeping;          /* the decode thread is about to sleep or sleeps */
 static int s_want_on;           /* the game thread waits for s_rd_pub to reach s_want_pos */
 static u32 s_want_pos;
@@ -414,37 +664,6 @@ static inline void store_sc(u32* p, u32 v) { __atomic_store_n(p, v, __ATOMIC_SEQ
 static inline int load_sci(const int* p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 static inline void store_sci(int* p, int v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
 static inline int reached(u32 rd, u32 pos) { return (s32)(rd - pos) >= 0; }
-
-/* c2par (gx_c2par.c): the read index the game side sees is the decode thread's, held at the oldest unfinished conversion
- * job's event. Any thread (the decode thread after an event, the worker after a job); the published index never goes
- * back. A game thread waiting for a position is woken when it is reached. */
-void gx_split_rd_changed(void) {
-    const u32 dec = load_sc(&s_rd_dec);
-    const u32 fl = gx_c2par_floor(dec);
-    u32 cur = load_sc(&s_rd_pub);
-    while (!reached(cur, fl)) {
-        if (__atomic_compare_exchange_n(&s_rd_pub, &cur, fl, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-            break;
-        }
-    }
-    if (load_sci(&s_want_on) && reached(load_sc(&s_rd_pub), load_sc(&s_want_pos)) &&
-        __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
-        plat_event_signal(s_ev_done);
-    }
-}
-
-/* The decode thread's index after an event (or a run): published, held back by c2par jobs */
-static inline void rd_publish(void) {
-    if (__builtin_expect(!s_c2p, 1)) {
-        store_sc(&s_rd_pub, s_rd);
-        return;
-    }
-    store_sc(&s_rd_dec, s_rd);
-    gx_split_rd_changed();
-}
-
-/* c2par: the ring position of the event the decode thread is in (a job's source stays in it until the job is done) */
-u32 gx_split_dec_pos(void) { return s_rd; }
 
 /* ---- Words side (decode) ---- */
 
@@ -550,7 +769,9 @@ static void dec_pl(const u32* e) {
     u32 nw, dirty, fx;
     const u32* dl = gx_ret_state_delta(it->st, &nw, &dirty, &fx);
     int p = gx_bp_push(GBP_STATE);
-    if (gxrd_apply((u32*)&gx_split_w, dl, nw)) {
+    int ap_;
+    GX_B2(S_APPLY, ap_ = gxrd_apply((u32*)&gx_split_w, dl, nw));
+    if (ap_) {
         gx_split_w.version++;
         if (fx & GX_RET_FX_XF) {
             gx_split_w_xfv++;
@@ -653,6 +874,9 @@ static void dec_one(const u32* e) {
             bp_log();
             s_bp_t = plat_ticks(); /* the log's own time is charged to nothing */
             s_bp_w = plat_gpu_words_now();
+            if (s_pm_ok) {
+                pm_read_to(-1);
+            }
         }
         return;
     }
@@ -765,9 +989,13 @@ static void dec_main(void* arg) {
         if (w != s_rd) {
             u64 t0 = plat_ticks();
             u32 nev = 0;
+            plat_pmu_begin(PLAT_PMU_DECODE); /* pmu=N: this thread's counters over the wake (core 2) */
             if (__builtin_expect(gx_bp_on, 0)) {
                 s_bp_t = t0; /* the sleep is charged to nothing */
                 s_bp_w = plat_gpu_words_now();
+                if (s_pm_ok) {
+                    pm_read_to(-1);
+                }
             }
             for (;;) {
                 u32 pk = 0;
@@ -775,19 +1003,18 @@ static void dec_main(void* arg) {
                     dec_next();
                     nev++;
                     if (load_sci(&s_want_on)) {
-                        rd_publish(); /* after the decode: the game may write over the entry now */
-                        if (!s_c2p && reached(s_rd, load_sc(&s_want_pos)) &&
-                            __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
+                        store_sc(&s_rd_pub, s_rd); /* after the decode: the game may write over the entry now */
+                        if (reached(s_rd, load_sc(&s_want_pos)) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
                             plat_event_signal(s_ev_done);
                         }
                     } else if (++pk >= s_pub) {
                         /* switch gxsplitpub (S8): the read index every N events (and below at the end of a run, and
                          * at once while the game waits); 0/1: after every event */
                         pk = 0;
-                        rd_publish();
+                        store_sc(&s_rd_pub, s_rd);
                     }
                 }
-                rd_publish();
+                store_sc(&s_rd_pub, s_rd);
                 /* a short spin before the sleep: the game thread writes the next events soon */
                 u32 k = 0;
                 while ((w = load_sc(&s_wr_pub)) == s_rd && ++k < s_spin) {
@@ -799,13 +1026,12 @@ static void dec_main(void* arg) {
             if (__builtin_expect(gx_bp_on, 0)) {
                 bp_charge(); /* the loop and its spins: GBP_IDLE */
             }
+            plat_pmu_end(PLAT_PMU_DECODE);
             __atomic_fetch_add(&s_d_busy, plat_ticks() - t0, __ATOMIC_RELAXED);
             __atomic_fetch_add(&s_d_events, nev, __ATOMIC_RELAXED);
             continue;
         }
-        if (s_c2p) {
-            gx_split_rd_changed(); /* a wait for a position the jobs may still hold: the worker signals when it is reached */
-        } else if (load_sci(&s_want_on) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
+        if (load_sci(&s_want_on) && __atomic_exchange_n(&s_want_on, 0, __ATOMIC_SEQ_CST)) {
             plat_event_signal(s_ev_done); /* (a wait for a position already reached) */
         }
         store_sci(&s_sleeping, 1);
@@ -1922,7 +2148,7 @@ void gx_split_ring_init(void) {
     s_cap = bytes / 4u;
     s_mask = s_cap - 1u;
     s_evmax = s_cap / 2u < EV_LEN_MAX ? s_cap / 2u : EV_LEN_MAX;
-    s_wr = s_rd = s_wr_pub = s_rd_pub = s_rd_dec = 0;
+    s_wr = s_rd = s_wr_pub = s_rd_pub = 0;
     s_abl = plat_debug() ? plat_switch_int("gxsplitabl", 0) : 0;
     s_stat = plat_debug() ? plat_switch_int("gxsplitstat", 0) : 0;
     gx_imm_layout_init(); /* the shared conversion layout, before two threads read it */
@@ -1940,13 +2166,28 @@ void gx_split_ring_init(void) {
         }
         const int pb = plat_switch_int("gxsplitpub", 0);
         s_pub = pb <= 1 ? 1u : (u32)pb;
-        const int bp = plat_debug() ? plat_switch_int("gxbprof", 0) : 0;
+        int bp = plat_debug() ? plat_switch_int("gxbprof", 0) : 0;
+        const int bp2 = plat_debug() ? plat_switch_int("gxbprof2", 0) : 0;
+        if (bp2 > 0) {
+            if (bp <= 0) {
+                bp = bp2; /* the second level needs the first */
+            }
+            gx_bp2_on = 1;
+            plat_gpu_p2_begin_fn = b2_plat_begin;
+            plat_gpu_p2_end_fn = b2_plat_end;
+            plat_gpu_p2_on = 1;
+        }
         if (bp > 0) {
             s_bp_win = (u32)bp;
             gx_bp_on = 1;
             bp_calibrate();
             PLOG_I("gxbprof=%d: gxback stage profile, one charge %lu.%03lu ticks", bp, (unsigned long)(s_bp_cal / 1000u),
                    (unsigned long)(s_bp_cal % 1000u));
+            if (gx_bp2_on) {
+                PLOG_I("gxbprof2=%d: sub-buckets; one begin/end pair costs %lu.%03lu ticks (measures %lu.%03lu of itself)", bp2,
+                       (unsigned long)(s_b2_cal_full / 1000u), (unsigned long)(s_b2_cal_full % 1000u),
+                       (unsigned long)(s_b2_cal_in / 1000u), (unsigned long)(s_b2_cal_in % 1000u));
+            }
         }
         s_ev_work = plat_event_create();
         s_ev_done = plat_event_create();
@@ -1963,10 +2204,6 @@ void gx_split_ring_init(void) {
             m = 2;
             PLOG_W("gxsplit=1: no gxback thread on core 2: inline (2)");
         }
-    }
-    if (thr) {
-        gx_c2par_init(); /* switch c2par: the conversion worker (needs the decode thread above) */
-        s_c2p = gx_c2par != 0;
     }
     s_wdirty = gx_dirty;
     gx_dirty = thr ? GXD_ALL : 0; /* threaded: the first state event carries every class to the words side */
@@ -2004,17 +2241,11 @@ void gx_split_frame_stats(u32 frames, char* out, u32 cap) {
         by += s_st.bytes[k];
     }
     const u64 busy = __atomic_exchange_n(&s_d_busy, 0, __ATOMIC_RELAXED);
-    char c2[160];
-    gx_c2par_stats(frames, c2, sizeof(c2));
     snprintf(out, cap, " busy %lu wait %lu syncs %lu fences %lu full %lu sleeps %lu events %lu kb %lu fullus %lu refkb %lu",
              (unsigned long)us_of(busy, f), (unsigned long)us_of(s_st.t_wait, f), (unsigned long)(s_st.syncs / f),
              (unsigned long)(s_st.fences / f), (unsigned long)(s_st.fullw / f), (unsigned long)(s_st.sleeps / f),
              (unsigned long)(ev / f), (unsigned long)(by / f / 1024u), (unsigned long)us_of(s_st.t_full, f),
              (unsigned long)(s_st.refbytes / f / 1024u));
-    const size_t used = strlen(out);
-    if (c2[0] != 0 && used + 1 < cap) {
-        snprintf(out + used, cap - used, "%s", c2);
-    }
 }
 
 void gx_split_log(u32 frames) {

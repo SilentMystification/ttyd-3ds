@@ -644,6 +644,11 @@ static void sv_refresh(void) {
     s_sv_known = 1;
 }
 static void v_supervisor(char* o, int n) {
+    if (!s_sv_known && !plat_supervisor_link()) {
+        /* Opt-in (switch supervisor): no AM, PM or process-list call just for drawing this row */
+        snprintf(o, (size_t)n, "off (switch supervisor)");
+        return;
+    }
     if (!s_sv_known) {
         sv_refresh();
     }
@@ -667,6 +672,9 @@ static void a_supervisor(int dir) {
         ctrdk_supervisor_uninstall(&res);
     } else {
         ctrdk_supervisor_install(SV_CIA, tid, 0, &res);
+        if (res.stage == NULL && plat_supervisor_link()) {
+            ctrdk_supervisor_ensure(); /* opted in (switch supervisor): enable and start it */
+        }
     }
     char msg[41];
     snprintf(msg, sizeof(msg), "%s: %s %08lx%s", was ? "remove" : "install", res.stage ? res.stage : "ok",

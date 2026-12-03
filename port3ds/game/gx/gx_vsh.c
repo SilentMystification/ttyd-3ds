@@ -642,6 +642,9 @@ static GxVshStream* stream_alloc(const GxVshPrep* p, u32 nv, u32* reason) {
         s_st.build_reason[6]++;
         return NULL;
     }
+    if (plat_debug()) {
+        plat_gpu_stream_uncommit(s_seg[seg].base + first * p->stride, nv * p->stride); /* flicker detector: not committed yet */
+    }
     s->seg = (u32)seg;
     s->first = first;
     s->nverts = nv;
@@ -833,6 +836,9 @@ int gx_vsh_imm_room(u32 n) {
             fl_check(1, s_imm[i].seq, s_imm[i].base, (u32)i, s_imm[i].used);
             s_imm_cur = i;
             s_imm[i].used = 0;
+            if (plat_debug()) {
+                plat_gpu_stream_uncommit(s_imm[i].base, IMM_CHUNK_VERTS * s_imm_stride); /* flicker detector */
+            }
             return 1;
         }
     }
@@ -1288,7 +1294,8 @@ static void decal_link(Group* g, u32 reasons, int path, int imm) {
 }
 
 int gx_vsh_route(u32 pnmtx, u32 reasons, const void* list, u32 nbytes, u32 nverts, int imm) {
-    Group* g = group_for(pnmtx);
+    Group* g;
+    GX_B2(R_GROUP, g = group_for(pnmtx));
     if (g == NULL) {
         s_st.draws_inelig++;
         s_st.reason_draws[14]++;
@@ -1316,11 +1323,14 @@ int gx_vsh_route(u32 pnmtx, u32 reasons, const void* list, u32 nbytes, u32 nvert
             s_st.reason_draws[b] += (reasons >> b) & 1;
         }
         if (list != NULL) {
-            touch(rec_for(list, nbytes), g);
+            u32 r_;
+            GX_B2(R_REC, r_ = rec_for(list, nbytes));
+            GX_B2(R_TOUCH, touch(r_, g));
         }
     } else {
-        u32 r = rec_for(list, nbytes);
-        touch(r, g);
+        u32 r;
+        GX_B2(R_REC, r = rec_for(list, nbytes));
+        GX_B2(R_TOUCH, touch(r, g));
         if (g->first_rec == 0) {
             g->first_rec = r ? r : ~0u;
             g->first_list = list;
@@ -1336,7 +1346,7 @@ int gx_vsh_route(u32 pnmtx, u32 reasons, const void* list, u32 nbytes, u32 nvert
         }
     }
     if (decal_like()) {
-        decal_link(g, reasons, path, imm);
+        GX_B2(R_DECAL, decal_link(g, reasons, path, imm));
     }
     return path;
 }
@@ -1382,7 +1392,8 @@ int gx_vsh_rec_decided(u32* hint, const void* list, u32 nbytes, u32 bat) {
  * batch's touch); NULL when the members must be routed one by one (nothing was changed that the per-list route
  * would not change too). */
 void* gx_vsh_batch_route(u32 pnmtx, u32 bat, const void* list0, u32 nbytes0, u32* hint0) {
-    Group* g = group_for(pnmtx);
+    Group* g;
+    GX_B2(R_GROUP, g = group_for(pnmtx));
     if (g == NULL || s_nbtouch == BTOUCH_MAX) {
         return NULL;
     }
@@ -1390,7 +1401,8 @@ void* gx_vsh_batch_route(u32 pnmtx, u32 bat, const void* list0, u32 nbytes0, u32
         return NULL;
     }
     if (g->first_rec == 0) {
-        u32 r = rec_find(hint0, list0, nbytes0);
+        u32 r;
+        GX_B2(R_REC, r = rec_find(hint0, list0, nbytes0));
         if (r == 0 || !s_rec[r - 1].decision) {
             return NULL;
         }
@@ -1592,6 +1604,10 @@ void gx_vsh_log(u32 frames) {
            (unsigned long)s_switch_total, (unsigned long)a->splits, (unsigned long)s_split_total,
            (unsigned long)gs.vsh_draws, (unsigned long)gs.vsh_calls, (unsigned long)gs.vsh_consts);
     if (plat_debug()) {
+        u32 fk[5];
+        plat_gpu_flk_stats(fk);
+        PLOG_I("gxstats   flicker detector 2: index range %lu checks, %lu bad; commit coverage %lu checks, %lu uncommitted; draws dropped below the attribute base %lu",
+               (unsigned long)fk[0], (unsigned long)fk[1], (unsigned long)fk[2], (unsigned long)fk[3], (unsigned long)fk[4]);
         PLOG_I("gxstats   flicker detector: stream ranges %lu checks, %lu early reuses (worst %lu records); ring chunks %lu checks, %lu early reuses (worst %lu)",
                (unsigned long)s_fl_checks[0], (unsigned long)s_fl_bad[0], (unsigned long)s_fl_worst[0],
                (unsigned long)s_fl_checks[1], (unsigned long)s_fl_bad[1], (unsigned long)s_fl_worst[1]);

@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "OWNER-GATED: do not run without the owner's go. Flicker hunt (owner report: stray triangles for one frame on the console, gor_01 and pik_00, vsync=0). Configs: default SP, gxsplitref=2 (hash check of by-reference vertex arrays), c2par=1, gpucore=1, c2cut=1. Debug build: the flicker detector in gx_vsh.c logs 'flicker detector: ... reused while record N is not done on the GPU' and a 'gxstats flicker detector' counter line; gxsplitref=2 logs 'gxsplitref: vertices ... changed'. Deciders: any of those lines (a stream range or ring chunk reused before the GPU finished, or a by-reference array changed), plus the owner's eye on the shots. Not run.",
+ "note": "OWNER-GATED: do not run without the owner's go. Flicker hunt (owner report: stray triangles for one frame on the console, gor_01 and pik_00, vsync=0). Round 1 (gor_01): 0 early reuses of stream ranges or ring chunks, gxsplitref=2 hash check silent. Round 2 adds Debug detectors in plat/gpu.c (plat_gpu_vsh_draw, oh_draw) and uses the always-on 'gx fault' guard: 'flicker detector: index range' (a draw uses a vertex beyond its stream block), 'flicker detector: commit coverage' (a draw reads vertices that no commit/flush range covers), 'flicker detector: draw dropped' (index array below the attribute base, silently skipped by oh_draw). The gxstats lines 'flicker detector: stream ranges ...' and 'flicker detector 2: ...' are normal counters, not errors. Configs: default SP; gxsplitref=2; gxpath=d (tell SP-only from shared causes); gxflushrender=0 (flush on the recording thread: a cross-core cache-clean cause would vanish); gpuclean=1 (heap store instead of the GSP whole-heap flush). Deciders: any error line below, or the owner's eye on the shots. Not run. (c2par, gpucore and c2cut were removed 2026-12-03.)",
  "after_warp": 120,
  "defaults": {
   "timeout_s": 300,
@@ -25,32 +25,34 @@
  "extra_configs": {
   "F0": "vsync=0 gxstats=60",
   "F1": "vsync=0 gxstats=60 gxsplitref=2",
-  "F2": "vsync=0 gxstats=60 c2par=1",
-  "F3": "vsync=0 gxstats=60 gpucore=1",
-  "F4": "vsync=0 gxstats=60 c2cut=1"
+  "F5": "vsync=0 gxstats=60 gxpath=d",
+  "F6": "vsync=0 gxstats=60 gxflushrender=0",
+  "F7": "vsync=0 gxstats=60 gpuclean=1"
  },
  "steps": [
   {
    "id": "FLK",
    "phase": "N",
-   "title": "flicker: default, gxsplitref=2, c2par=1, gpucore=1, c2cut=1 in gor_01 and pik_00, vsync=0 (detector lines)",
+   "title": "flicker: default, gxsplitref=2, gxpath=d, gxflushrender=0, gpuclean=1 in gor_01 and pik_00, vsync=0 (detector lines)",
    "type": "baseline",
    "scenes": "gor_01,pik_00",
    "configs": [
     "F0",
     "F1",
-    "F2",
-    "F3",
-    "F4"
+    "F5",
+    "F6",
+    "F7"
    ],
    "windows": 2,
    "timeout_s": 180,
-   "est_s": 120,
+   "est_s": 200,
    "fail_on": [
     "\\[CRASH\\]",
     "GPU hang|fence wait for seq",
     "gxsplit: the decode thread is stuck",
-    "flicker detector: (stream range|ring chunk)",
+    "reused while record",
+    "flicker detector: (index range|commit coverage|draw dropped)",
+    "gx fault [0-9]+:",
     "gxsplitref: vertices"
    ],
    "collect_dirs": [

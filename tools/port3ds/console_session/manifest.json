@@ -49,7 +49,7 @@
       "R2": {"switches": "fastboot map=gor_01 story=30 retail=1 {KEEP} bench=61,121 devupdate", "until": "bench 61-121:", "expect": ["bench 61-121:"], "timeout_s": 150},
       "Z1": {"timeout_s": 150}, "E1b": {"timeout_s": 150}
     },
-    "baseline": {"A4": {"scenes": ["gor_01"], "configs": ["D"]}, "D1": {"scenes": ["gor_01"], "configs": ["D", "K", "g1"]}},
+    "baseline": {"A4": {"scenes": ["gor_01"], "configs": ["D"]}, "D1": {"scenes": ["gor_01"], "configs": ["D", "K"]}},
     "extra_steps": [
       {"id": "X1", "phase": "X", "title": "forced failure: a crash screen and an expected line that never comes (retry, recovery, then on)", "kind": "drill",
        "switches": "crashtest=segv crashwait=30 livelog", "until": "\\[CRASH\\]", "timeout_s": 60, "expect": ["NEVER APPEARS"], "expect_crash": true, "retries": 1}
@@ -102,8 +102,8 @@
      "hang_regex": "GPU hang|fence wait for seq", "until": "gxthread \\d frame 901:|no more resets|\\[CRASH\\]", "timeout_s": 240,
      "collect_dirs": ["gpuhang"]},
 
-    {"id": "D1", "phase": "D", "title": "A/B pairs: D (twice, the noise), K, I, g1, kg1, parD, allD (all on D)", "type": "baseline",
-     "scenes": "{S4}", "configs": ["D", "D#2", "K", "I", "g1", "kg1", "parD", "allD"]},
+    {"id": "D1", "phase": "D", "title": "A/B pairs: D (twice, the noise), K, I, parD (all on D)", "type": "baseline",
+     "scenes": "{S4}", "configs": ["D", "D#2", "K", "I", "parD"]},
     {"id": "D1v", "phase": "D", "title": "verify modes gxchunk=2 gximmfl=2 on the console", "kind": "verify",
      "switches": "fastboot map=gor_01 story=30 gxone=1 gxchunk=2 gximmfl=2 gxthreadstats=60 livelog",
      "until": "gxthread 0 frame 901:", "timeout_s": 300,

@@ -1583,8 +1583,8 @@ static void bat_close_w(Batch* b, u32 p) {
         u32 m0 = i ? d[i - 1].m_end : 0;
         u32 mend = d[i].m_end < p ? d[i].m_end : p;
         u32 end = m[mend - 1].idx_end;
-        plat_gpu_vsh_drawp(d[i].stream, d[i].layout, d[i].scales, s_act_cull, src + (first - d[i].idx_first), end - first,
-                           mend - m0);
+        GX_B2(M_DRAWP, plat_gpu_vsh_drawp(d[i].stream, d[i].layout, d[i].scales, s_act_cull, src + (first - d[i].idx_first),
+                                          end - first, mend - m0));
     }
     gx_bp_pop(bp);
     if (s_chunk_on && !drawn && b->chunk == 0 && p == b->n) {

@@ -88,19 +88,22 @@ PlatThread* plat_thread_create(void (*entry)(void* arg), void* arg, uint32_t sta
     return t;
 }
 
-void plat_thread_join(PlatThread* t) {
+/* Bounded: a thread stuck behind a hung service must not hold the exit. Past the time the thread is left
+ * (its memory too: it may still run) and the caller goes on. Returns 1 when the thread ended. */
+int plat_thread_join_ms(PlatThread* t, uint32_t ms) {
     if (t == NULL) {
-        return;
+        return 1;
     }
-    /* Bounded: a thread stuck behind a hung service must not hold the exit. Past 10 s the thread is left
-     * (its memory too: it may still run) and the caller goes on. */
-    if (threadJoin(t->thread, 10000000000ULL) != 0) {
-        PLOG_W("thread %s: did not end in 10 s, left running", t->name);
-        return;
+    if (threadJoin(t->thread, (u64)ms * 1000000ULL) != 0) {
+        PLOG_W("thread %s: did not end in %lu ms, left running", t->name, (unsigned long)ms);
+        return 0;
     }
     threadFree(t->thread);
     free(t);
+    return 1;
 }
+
+void plat_thread_join(PlatThread* t) { plat_thread_join_ms(t, 10000); }
 
 void plat_lock(PlatLock* l) { LightLock_Lock((LightLock*)&l->v); }
 void plat_unlock(PlatLock* l) { LightLock_Unlock((LightLock*)&l->v); }

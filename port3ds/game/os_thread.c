@@ -174,7 +174,32 @@ static void host_entry(void* arg) {
     plat_mutex_unlock(s_lock);
 }
 
+/* Exit path (plat_quit hook, first): every other OS thread is cancelled (they leave through their exit path, as
+ * OSCancelThread does) and its host thread joined. All are marked before any is woken, so a thread the exit of
+ * another one hands the baton to leaves at once instead of running game code. The calling thread is skipped. */
+static void host_threads_stop(void) {
+    for (int i = 1; i < MAX_THREADS; i++) {
+        ThreadInfo* ti = &s_info[i];
+        if (ti->host != NULL && ti->os != s_self) {
+            ti->cancelled = 1;
+        }
+    }
+    for (int i = 1; i < MAX_THREADS; i++) {
+        ThreadInfo* ti = &s_info[i];
+        if (ti->host != NULL && ti->os != s_self) {
+            plat_event_signal(ti->baton);
+        }
+    }
+    for (int i = 1; i < MAX_THREADS; i++) {
+        ThreadInfo* ti = &s_info[i];
+        if (ti->host != NULL && ti->os != s_self && plat_thread_join_ms(ti->host, 1000)) {
+            ti->host = NULL;
+        }
+    }
+}
+
 void port_thread_init(void) {
+    plat_quit_hook_add(host_threads_stop);
     s_lock = plat_mutex_create();
     memset(&s_main_thread, 0, sizeof(s_main_thread));
     ThreadInfo* ti = &s_info[0];

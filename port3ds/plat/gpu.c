@@ -344,8 +344,9 @@ static int s_cur;
 static LightEvent s_submit, s_done;
 static volatile int s_busy;
 static int s_render_idx; /* record the render thread replays; set before s_busy */
-static Thread s_thread;
+static Thread s_thread, s_gp_thread;
 static int s_threaded;
+static volatile int s_render_quit; /* exit path: the render thread and the sampler return (also from a park) */
 static C3D_RenderTarget* s_efb;
 static DVLB_s* s_dvlb;
 static shaderProgram_s s_prog;
@@ -636,7 +637,11 @@ static void dead_park(void) {
     }
     __atomic_store_n(&s_dead_parked, 1, __ATOMIC_RELEASE);
     for (;;) {
-        svcSleepThread(1000000000LL);
+        if (__atomic_load_n(&s_render_quit, __ATOMIC_ACQUIRE) && s_thread != NULL && threadGetCurrent() == s_thread) {
+            plat_threadreg_ending(); /* the exit path: the render thread leaves instead of parking */
+            threadExit(0);
+        }
+        svcSleepThread(50000000LL);
     }
 }
 
@@ -7777,6 +7782,9 @@ static void gp_sampler(void* arg) {
     int fin = 0, started = 0;
     for (;;) {
         svcSleepThread(100000);
+        if (__atomic_load_n(&s_render_quit, __ATOMIC_ACQUIRE)) {
+            return;
+        }
         const gxCmdQueue_s* q = hl_queue();
         u32 ep = __atomic_load_n(&s_hl_epoch, __ATOMIC_ACQUIRE);
         if (ep != my_ep) {
@@ -10139,8 +10147,14 @@ static void render_thread(void* arg) {
     plat_thread_register("render", 64 * 1024);
     for (;;) {
         LightEvent_Wait(&s_submit);
+        if (__atomic_load_n(&s_render_quit, __ATOMIC_ACQUIRE)) {
+            return;
+        }
         while (s_dead) {
-            svcSleepThread(1000000000LL);
+            if (__atomic_load_n(&s_render_quit, __ATOMIC_ACQUIRE)) {
+                return;
+            }
+            svcSleepThread(50000000LL);
         }
         Record* rr = &s_rec[__atomic_load_n(&s_render_idx, __ATOMIC_ACQUIRE)];
         if (render_gate()) {
@@ -10621,6 +10635,26 @@ void plat_gpu_exit_release(const char* why) {
     }
     if (!__atomic_load_n(&s_rel_done, __ATOMIC_ACQUIRE)) {
         PLOG_W("gpu: exit (%s): the GPU hand-back did not finish in 2.5 s (GSP stuck?), exiting without it", s_rel_why);
+    } else if (threadJoin(t, 500000000ULL) == 0) {
+        threadFree(t); /* the helper has ended */
+    }
+}
+
+/* Exit path (plat_quit), after gpu_shutdown or plat_gpu_exit_release: the render thread (and the debug sampler) end and
+ * are joined, bounded. A render thread stuck inside a hung GPU wait stays (it is listed by the exit report). */
+void plat_gpu_stop_threads(void) {
+    if (s_thread == NULL && s_gp_thread == NULL) {
+        return;
+    }
+    __atomic_store_n(&s_render_quit, 1, __ATOMIC_RELEASE);
+    LightEvent_Signal(&s_submit);
+    if (s_thread != NULL && threadGetCurrent() != s_thread && threadJoin(s_thread, 1500000000ULL) == 0) {
+        threadFree(s_thread);
+        s_thread = NULL;
+    }
+    if (s_gp_thread != NULL && threadJoin(s_gp_thread, 500000000ULL) == 0) {
+        threadFree(s_gp_thread);
+        s_gp_thread = NULL;
     }
 }
 
@@ -10670,6 +10704,9 @@ static void gpu_shutdown(void) {
         while (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE) && svcGetSystemTick() - t1 < 4ull * SYSCLOCK_ARM11) {
             svcSleepThread(5000000LL);
         }
+    }
+    if (t != NULL && __atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE) && threadJoin(t, 500000000ULL) == 0) {
+        threadFree(t); /* the helper has ended */
     }
     if (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE)) {
         PLOG_W("gpu: C3D_Fini did not finish in 4 s (a frame is still in flight): GPU reset and gfxExit");
@@ -11255,7 +11292,7 @@ void plat_gpu_init(void) {
         }
         if (pn > 0) {
             s_gp_on = 1;
-            Thread gt = threadCreate(gp_sampler, NULL, 16 * 1024, 0x1F, -2, false);
+            Thread gt = s_gp_thread = threadCreate(gp_sampler, NULL, 16 * 1024, 0x1F, -2, false);
             PLOG_W("gpuprof=%d: GPU time per chunk of %lu draws, a line set every 60 frames%s", pn, (unsigned long)s_hl_n,
                    gt != NULL ? "" : " (sampler thread failed: no times)");
         }

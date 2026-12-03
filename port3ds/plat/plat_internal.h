@@ -42,6 +42,21 @@ void plat_thread_register(const char* name, unsigned stack_bytes); /* call at a 
 Result plat_thread_refusal(int priority, int core); /* thread.c: the Result of a refused threadCreate */
 void plat_set_audio_abort(void (*fn)(void)); /* DSP release for the crash exit (no waiting on the audio thread) */
 void plat_wd_quiesce(void);
+void plat_wd_stop_threads(void);     /* exit path: the watchdog monitor and the guard thread end (joined) */
+
+/* thread_reg.c: every threadCreate is recorded (sdio.c wrap); the exit path reports the ones that did not end. */
+int plat_threadreg_add(void (*entry)(void*));
+void plat_threadreg_begin(int slot);
+void plat_threadreg_end(int slot);
+void plat_threadreg_name_self(const char* name);
+void plat_threadreg_ending(void);    /* a thread that leaves through threadExit says so first */
+void plat_threadreg_baseline(void);  /* boot: the threads so far are the system's, not counted */
+void plat_threadreg_report(const char* why);
+void plat_sd_stop(void);             /* sdio.c: flush, end the worker thread (joined) */
+void plat_job_stop(void);            /* job.c: end the worker threads (joined) */
+void plat_disc_stop(void);           /* disc.c: end the file thread (joined) */
+void plat_audio_stop(void);          /* audio.c: end the audio thread, release the DSP (same as the atexit handler) */
+void plat_gpu_stop_threads(void);    /* gpu.c: end the render thread (joined) */
 uint32_t plat_wd_frames(void);       /* plat_wd_progress calls so far */
 
 const char* plat_get_phase(void);    /* the last plat_set_phase text (what the game thread says it is doing) */

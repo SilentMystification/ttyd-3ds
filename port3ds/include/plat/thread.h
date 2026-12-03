@@ -19,7 +19,8 @@ typedef struct PlatMutex PlatMutex;   /* recursive mutex */
  * Returns NULL when the system refuses the thread. */
 PlatThread* plat_thread_create(void (*entry)(void* arg), void* arg, uint32_t stack_bytes, int priority, int core,
                                const char* name);
-void plat_thread_join(PlatThread* t);
+void plat_thread_join(PlatThread* t);                    /* waits up to 10 s, then leaves the thread running */
+int plat_thread_join_ms(PlatThread* t, uint32_t ms);      /* 1: the thread ended and is freed; 0: left running */
 void plat_thread_yield(void);
 void plat_thread_sleep_ns(int64_t ns);
 int plat_thread_core(void); /* the core the caller runs on (unreliable in Azahar) */

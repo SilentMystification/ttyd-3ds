@@ -28,9 +28,11 @@ static void alarm_unlink(OSAlarm* a) {
     a->next = a->prev = NULL;
 }
 
+static volatile int s_alarm_quit; /* alarm_stop */
+
 static void alarm_thread(void* arg) {
     (void)arg;
-    for (;;) {
+    while (!s_alarm_quit) {
         port_irq_enter();
         OSTime now = OSGetTime();
         OSAlarm* due = NULL;
@@ -75,6 +77,18 @@ void OSCreateAlarm(OSAlarm* alarm) {
     memset(alarm, 0, sizeof(*alarm));
 }
 
+/* Exit path (plat_quit hook): the timer thread ends and is joined. */
+static void alarm_stop(void) {
+    if (s_alarm_thread == NULL) {
+        return;
+    }
+    s_alarm_quit = 1;
+    plat_event_signal(s_alarm_wake);
+    if (plat_thread_join_ms(s_alarm_thread, 2000)) {
+        s_alarm_thread = NULL;
+    }
+}
+
 static void alarm_insert(OSAlarm* alarm, OSTime fire, OSTime period, OSAlarmHandler handler) {
     BOOL level = OSDisableInterrupts();
     if (s_alarm_thread == NULL) {
@@ -83,6 +97,7 @@ static void alarm_insert(OSAlarm* alarm, OSTime fire, OSTime period, OSAlarmHand
         if (s_alarm_thread == NULL) {
             plat_fatal("OSSetAlarm: no timer thread");
         }
+        plat_quit_hook_add(alarm_stop);
     }
     alarm_unlink(alarm);
     alarm->handler = handler;

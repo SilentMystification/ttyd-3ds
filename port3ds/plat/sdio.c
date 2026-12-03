@@ -71,6 +71,7 @@ typedef struct {
     ThreadFunc entry;
     void* arg;
     int core;
+    int slot; /* thread_reg.c */
 } Tramp;
 
 Thread __real_threadCreate(ThreadFunc entrypoint, void* arg, size_t stack_size, int prio, int affinity, bool detached);
@@ -78,22 +79,28 @@ Thread __real_threadCreate(ThreadFunc entrypoint, void* arg, size_t stack_size, 
 static void tramp_entry(void* p) {
     Tramp t = *(Tramp*)p;
     free(p);
-    uint32_t i = __atomic_fetch_add(&s_tab_n, 1, __ATOMIC_RELAXED) % THREAD_TAB;
-    s_tab[i].core = t.core;
-    __atomic_store_n(&s_tab[i].t, threadGetCurrent(), __ATOMIC_RELEASE);
+    if (t.core >= 0 && t.core <= 3) {
+        uint32_t i = __atomic_fetch_add(&s_tab_n, 1, __ATOMIC_RELAXED) % THREAD_TAB;
+        s_tab[i].core = t.core;
+        __atomic_store_n(&s_tab[i].t, threadGetCurrent(), __ATOMIC_RELEASE);
+    }
+    plat_threadreg_begin(t.slot);
     t.entry(t.arg);
+    plat_threadreg_end(t.slot); /* the entry function returned: the thread ends */
 }
 
 Thread __wrap_threadCreate(ThreadFunc entrypoint, void* arg, size_t stack_size, int prio, int affinity, bool detached) {
-    Tramp* t = affinity >= 0 && affinity <= 3 ? malloc(sizeof(*t)) : NULL;
+    Tramp* t = malloc(sizeof(*t));
     if (t == NULL) {
         return __real_threadCreate(entrypoint, arg, stack_size, prio, affinity, detached);
     }
     t->entry = entrypoint;
     t->arg = arg;
     t->core = affinity;
+    t->slot = plat_threadreg_add(entrypoint);
     Thread th = __real_threadCreate(tramp_entry, t, stack_size, prio, affinity, detached);
     if (th == NULL) {
+        plat_threadreg_end(t->slot);
         free(t);
     }
     return th;
@@ -377,6 +384,8 @@ static void stats_tick(void) {
 
 /* ---- The worker and the queue ---- */
 
+static volatile int s_quit; /* plat_sd_stop: the worker returns when its queue is empty */
+
 static void worker(void* arg) {
     (void)arg;
     plat_crash_install_thread();
@@ -385,6 +394,9 @@ static void worker(void* arg) {
         LightLock_Lock(&s_lock);
         while (s_head == s_tail) {
             LightLock_Unlock(&s_lock);
+            if (s_quit) {
+                return;
+            }
             LightEvent_WaitTimeout(&s_event, 250000000LL);
             stats_tick();
             LightLock_Lock(&s_lock);
@@ -552,6 +564,24 @@ void plat_sd_flush(void) {
         __atomic_store_n(&s_flush_dead, 1, __ATOMIC_RELEASE);
     }
     LightLock_Unlock(&s_flush_lock);
+}
+
+/* Exit path (plat_quit): the queue is flushed, then the worker is told to end and joined (bounded). Later requests run
+ * on the calling thread, as before the worker existed. A worker that does not end (a hung card) is left. */
+void plat_sd_stop(void) {
+    if (!s_started) {
+        return;
+    }
+    plat_sd_flush();
+    s_quit = 1;
+    LightEvent_Signal(&s_event);
+    if (threadJoin(s_thread, 2000000000ULL) == 0) {
+        threadFree(s_thread);
+        s_thread = NULL;
+        s_started = 0;
+    } else {
+        PLOG_W("sd: worker did not end in 2 s, left running");
+    }
 }
 
 void* plat_sd_read_file(const char* path, size_t* n) {

@@ -976,6 +976,18 @@ void plat_vt_note_target(const void* tex) {
  * tier saw no frame step after the first native frame: no census line, no promotion, no eviction. The census, the heat
  * smoothing and the zombie reaping run for every native record; promotion and lending only with vramtabledyn=1 (the
  * default keeps the tier as it was). */
+/* Bytes of live textures in the QTM pool now (the stats overlay; an unlocked scan, a display value only). */
+u32 plat_vt_qtm_live_bytes(void) {
+    u32 n = 0;
+    for (u32 i = 0; i < VT_SLOTS; i++) {
+        const VtEnt* e = &s_ent[i];
+        if (e->tex != NULL && vt_in_qtm(e)) {
+            n += e->bytes;
+        }
+    }
+    return n;
+}
+
 void plat_vt_frame_native(void) {
     if (vt_on() != 0) {
         LightLock_Lock(&s_lock);

@@ -122,6 +122,19 @@ void plat_qtm_usage(uint32_t* used, uint32_t* total) {
     *total = s_qtm ? QTM_BYTES : 0;
 }
 
+/* What the QTM holds now: the fixed placements plus the live textures of the texture pool (the pool itself is
+ * reserved at boot, so plat_qtm_usage always reports it as taken). pool: the texture pool's size, 0 without texqtm. */
+void plat_qtm_usage_live(uint32_t* used, uint32_t* total, uint32_t* pool) {
+    if (!s_qtm) {
+        *used = *total = *pool = 0;
+        return;
+    }
+    u32 fixed = s_qtmtex_base != NULL ? (u32)(s_qtmtex_base - (u8*)QTM_VADDR) : s_qtm_next;
+    *pool = s_qtmtex_base != NULL ? s_qtmtex_bytes : 0;
+    *used = fixed + (*pool ? plat_vt_qtm_live_bytes() : 0);
+    *total = QTM_BYTES;
+}
+
 static int qtm_mapped(void) {
     MemInfo mi;
     PageInfo pi;

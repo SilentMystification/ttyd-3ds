@@ -57,7 +57,13 @@ NOSV_SKIP = "SKIPPED(no supervisor)"
 INFRA = ("push failed", "launch failed", "no start")
 # A dead GPU (only a reboot revives it; the game process and its dev server may still answer).
 GPU_DEAD = (r"the GPU did not finish a frame", r"gxsplit: the decode thread is stuck", r"HANG no P3D completion",
-            r"\[GPU\][^\n]*(?:hang|dead|did not finish)")
+            r"\[GPU\][^\n]*(?:hang|dead|did not finish)",
+            # the game's watchdog fired (no frame for 10 s): the render thread is stuck in the GPU
+            r"watchdog: no frame for",
+            # a crash report whose phase line shows the render thread busy
+            r"\[CRASH\](?s:.*)render phase \d+ rec \d+ busy 1",
+            # the game never printed its boot line, yet the dev server answers (the crash screen, or a dead GPU)
+            r"no start: no new boot line")
 
 
 def load_manifest(path):

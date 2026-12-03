@@ -398,6 +398,17 @@ typedef struct {
 int plat_gpu_chunk_active(void); /* 0 off, 1 on, 2 verify */
 /* Debug tool gxbprof (gx_split.c): the words written into the record being built so far (PICA words + command bytes / 4) */
 uint32_t plat_gpu_words_now(void);
+/* Debug tool gxbprof2 (gx_split.c): sub-timers inside the back end's draw functions. The profiler sets plat_gpu_p2_on and
+ * the two hooks; off, a site is one load and branch. The hooks time only the thread the profiler watches. The ids are
+ * the profiler's PLAT_GPU_P2_* in this order. */
+enum {
+    PLAT_GPU_P2_FLUSH, PLAT_GPU_P2_ROOM, PLAT_GPU_P2_IDXCPY, PLAT_GPU_P2_OHDRAW, PLAT_GPU_P2_OHCONST, PLAT_GPU_P2_OHLIGHT,
+    PLAT_GPU_P2_OHSTATE, PLAT_GPU_P2_OHUNIF, PLAT_GPU_P2_OHLAY, PLAT_GPU_P2_OHROWS, PLAT_GPU_P2_OHSTEREO,
+    PLAT_GPU_P2_VIRT, PLAT_GPU_P2_SCAN, PLAT_GPU_P2_RECPUT, PLAT_GPU_P2_N
+};
+extern int plat_gpu_p2_on;
+extern uint32_t (*plat_gpu_p2_begin_fn)(void);
+extern void (*plat_gpu_p2_end_fn)(int id, uint32_t t0);
 /* A chunk for n draws with cull mode `cull`: its id, 0 when it cannot be built yet (an attribute setup not known
  * yet: try again at a later use), PLAT_GPU_CHUNK_NEVER when it cannot be built at all. */
 uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cull);

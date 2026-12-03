@@ -475,8 +475,9 @@ static u32 ret_ctx(void) {
     }
     u32 key[GXRC_CTX_W];
     memset(key, 0, sizeof(key));
-    ctx_fields((u8*)key, NULL);
-    u32 id = gxrc_ctx_id(s_ctx, key);
+    GX_B2(N_CTXF, ctx_fields((u8*)key, NULL));
+    u32 id;
+    GX_B2(N_CTXID, id = gxrc_ctx_id(s_ctx, key));
     s_cs.interned++;
     s_ctx_id = id;
     s_ctx_ok = 1;
@@ -499,9 +500,14 @@ static void ret_classes(GxRetCls* cls, u32 ctx) {
     u32 kc;
     memcpy(&kc, &GXW.tev_kcolor[0], 4);
     if (s_cls_ok) {
-        GxClsRec* r = gxrc_find(sl, ctx, kc, gx_cls_epoch);
+        GxClsRec* r;
+        GX_B2(N_FIND, r = gxrc_find(sl, ctx, kc, gx_cls_epoch));
         u32 d_ = GXWD & GXD_STATE;
-        if (r != NULL && gx_cls_install(r)) {
+        int inst_ = 0;
+        if (r != NULL) {
+            GX_B2(N_INST, inst_ = gx_cls_install(r));
+        }
+        if (inst_) {
             if (__builtin_expect(gx_split_dbg & 2, 0)) {
                 gx_split_note_dirty(d_); /* a record put in force: the dirty classes the build would have read */
             }
@@ -510,11 +516,12 @@ static void ret_classes(GxRetCls* cls, u32 ctx) {
             return;
         }
     }
-    gx_cls_build(); /* build_one from the GX state, as the batch's open would */
+    GX_B2(N_BUILD, gx_cls_build()); /* build_one from the GX state, as the batch's open would */
     if (s_cls_ok) {
-        GxClsRec* r = gx_cls_capture();
+        GxClsRec* r;
+        GX_B2(N_CAP, r = gx_cls_capture());
         if (r != NULL) {
-            gxrc_put(sl, ctx, kc, gx_cls_epoch, r);
+            GX_B2(N_PUT, gxrc_put(sl, ctx, kc, gx_cls_epoch, r));
         }
         s_cs.miss++;
     }

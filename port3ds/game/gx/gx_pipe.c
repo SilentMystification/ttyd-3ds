@@ -647,6 +647,7 @@ static inline __attribute__((always_inline)) int imm_run(ImmPlan* pl, const GxSt
      * write disjoint bytes of a vertex, so the order changes nothing in the result; each component is converted
      * with read_vertex's expression, and a float component is copied as its bits (a load and store of the f32
      * writes the same bytes). */
+    const u32 b2f_ = gx_bp2_begin();
     {
         const u32 nf = pl->nfill;
         const u8* fw = pl->fill_w;
@@ -658,7 +659,9 @@ static inline __attribute__((always_inline)) int imm_run(ImmPlan* pl, const GxSt
             }
         }
     }
+    gx_bp2_end(B2_C_FILL, b2f_);
     for (u32 k = 0; k < ns; k++) {
+        const u32 b2s_ = gx_bp2_begin();
         const ImmStep* p = &st[k];
         const PPCWGPipe* s0 = sl + p->so;
         u8* q0 = out + p->dst;
@@ -780,6 +783,7 @@ static inline __attribute__((always_inline)) int imm_run(ImmPlan* pl, const GxSt
             break;
         }
         }
+            gx_bp2_end((p->op == IS_COMP || p->op == IS_COMP_IDX) ? B2_C_COMP : B2_C_CLR, b2s_);
     }
     return 1;
 }

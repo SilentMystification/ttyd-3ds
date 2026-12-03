@@ -1363,10 +1363,27 @@ static void finite_log(const char* what) {
     }
 }
 
+/* Debug tool gxbprof2: a sub-timer around one call (the hooks are the profiler's; off: one load and branch) */
+int plat_gpu_p2_on;
+uint32_t (*plat_gpu_p2_begin_fn)(void);
+void (*plat_gpu_p2_end_fn)(int id, uint32_t t0);
+#define P2(id, ...)                                                                                                   \
+    do {                                                                                                               \
+        const uint32_t p2t_ = __builtin_expect(plat_gpu_p2_on, 0) ? plat_gpu_p2_begin_fn() : 0u;                       \
+        __VA_ARGS__;                                                                                                   \
+        if (__builtin_expect(plat_gpu_p2_on, 0)) {                                                                     \
+            plat_gpu_p2_end_fn(PLAT_GPU_P2_##id, p2t_);                                                                \
+        }                                                                                                              \
+    } while (0)
+
 void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id) {
     PlatGpuVshConst fixed;
     enum { REST = (offsetof(PlatGpuVshConst, flags) - offsetof(PlatGpuVshConst, tex)) / 4 };
-    if (s_finite_on && (vsh_words_bad((const u32*)c->clip, 16, 0xBFu) || vsh_words_bad((const u32*)c->tex, REST, 0xFFu))) {
+    int bad_ = 0;
+    if (s_finite_on) {
+        P2(SCAN, bad_ = vsh_words_bad((const u32*)c->clip, 16, 0xBFu) || vsh_words_bad((const u32*)c->tex, REST, 0xFFu));
+    }
+    if (bad_) {
         fixed = *c; /* only for a bad block: the scan above reads, the copy is rare */
         int clip_bad = vsh_words_fix((u32*)fixed.clip, 16, 0xBFu);
         if (clip_bad) {
@@ -1385,11 +1402,11 @@ void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id) {
         s_last_vconst_id = id;
         s_last_vconst_valid = 1;
         s_stats_frame.vsh_consts++;
-        oh_const(c);
+        P2(OHCONST, oh_const(c));
         return;
     }
     if (s_onehop) {
-        oh_const(c);
+        P2(OHCONST, oh_const(c));
     }
     PlatGpuVshConst* d = rec_put(CMD_VSH_CONST, sizeof(*c));
     if (d != NULL) {
@@ -1418,11 +1435,11 @@ void plat_gpu_vsh_light(const PlatGpuVshLight* l, uint32_t id) {
     if (s_onehop == 1) {
         s_last_vlight = *l;
         s_last_vlight_id = id;
-        oh_light(l);
+        P2(OHLIGHT, oh_light(l));
         return;
     }
     if (s_onehop) {
-        oh_light(l);
+        P2(OHLIGHT, oh_light(l));
     }
     PlatGpuVshLight* d = rec_put(CMD_VSH_LIGHT, sizeof(*l));
     if (d != NULL) {
@@ -1440,11 +1457,11 @@ void plat_gpu_vsh_draw(const void* stream, uint32_t layout, uint32_t scales, uin
     nidx -= nidx % 3;
     Record* r = &s_rec[s_cur];
     if (r->nidx + nidx > INDEX_ARENA || r->used + sizeof(CmdHead) + sizeof(VshDraw) + 64 > RECORD_BYTES) {
-        flush_segment();
+        P2(FLUSH, flush_segment());
         r = &s_rec[s_cur];
     }
     if (s_onehop) {
-        oh_need_room(0, 0);
+        P2(ROOM, oh_need_room(0, 0));
         r = &s_rec[s_cur];
     }
     if (!s_last_vconst_valid) {
@@ -1452,7 +1469,7 @@ void plat_gpu_vsh_draw(const void* stream, uint32_t layout, uint32_t scales, uin
     }
     u32 first = r->nidx;
     if (idx != r->idx + first) { /* plat_gpu_vsh_idx_reserve'd indices are in the arena already */
-        memcpy(r->idx + first, idx, nidx * sizeof(u16));
+        P2(IDXCPY, memcpy(r->idx + first, idx, nidx * sizeof(u16)));
     }
     if (plat_debug()) {
         fl_draw_check(stream, layout, r->idx + first, nidx);
@@ -1469,7 +1486,7 @@ void plat_gpu_vsh_draw(const void* stream, uint32_t layout, uint32_t scales, uin
         if (!merged) {
             s_stats_frame.vsh_draws++;
         }
-        oh_draw(stream, layout, scales, cull, r->idx + first, nidx, 0, merged);
+        P2(OHDRAW, oh_draw(stream, layout, scales, cull, r->idx + first, nidx, 0, merged));
         return;
     }
     VshDraw* l = s_last_vdraw;
@@ -1477,14 +1494,15 @@ void plat_gpu_vsh_draw(const void* stream, uint32_t layout, uint32_t scales, uin
         l->first + l->count == first) {
         l->count += nidx; /* same uniforms, stream and scales, nothing recorded since: one draw */
         if (s_onehop) {
-            oh_draw(stream, layout, scales, cull, r->idx + first, nidx, 0, 1);
+            P2(OHDRAW, oh_draw(stream, layout, scales, cull, r->idx + first, nidx, 0, 1));
         }
         return;
     }
     if (s_onehop) {
-        oh_draw(stream, layout, scales, cull, r->idx + first, nidx, 0, 0);
+        P2(OHDRAW, oh_draw(stream, layout, scales, cull, r->idx + first, nidx, 0, 0));
     }
-    VshDraw* d = rec_put(CMD_VSH_DRAW, sizeof(VshDraw));
+    VshDraw* d;
+    P2(RECPUT, d = rec_put(CMD_VSH_DRAW, sizeof(VshDraw)));
     if (d != NULL) {
         *d = (VshDraw){stream, layout, scales, cull, first, nidx};
         s_last_vdraw = d;
@@ -1562,10 +1580,10 @@ void plat_gpu_vsh_drawp(const void* stream, uint32_t layout, uint32_t scales, ui
     }
     Record* r = &s_rec[s_cur];
     if (r->used + sizeof(CmdHead) + sizeof(VshDrawP) + 64 > RECORD_BYTES) {
-        flush_segment();
+        P2(FLUSH, flush_segment());
     }
     if (s_onehop) {
-        oh_need_room(0, 0);
+        P2(ROOM, oh_need_room(0, 0));
     }
     if (!s_last_vconst_valid) {
         return; /* no uniform block in this record (cannot happen: end_segment puts it back) */
@@ -1574,13 +1592,14 @@ void plat_gpu_vsh_drawp(const void* stream, uint32_t layout, uint32_t scales, ui
     s_stats_frame.vsh_indices += nidx;
     bw_note();
     if (s_onehop) {
-        oh_draw(stream, layout, scales, cull, idx, nidx, 1, 0);
+        P2(OHDRAW, oh_draw(stream, layout, scales, cull, idx, nidx, 1, 0));
         if (s_onehop == 1) {
             s_stats_frame.vsh_draws++;
             return;
         }
     }
-    VshDrawP* d = rec_put(CMD_VSH_DRAWP, sizeof(VshDrawP));
+    VshDrawP* d;
+    P2(RECPUT, d = rec_put(CMD_VSH_DRAWP, sizeof(VshDrawP)));
     if (d != NULL) {
         *d = (VshDrawP){stream, layout, scales, cull, idx, nidx};
         s_stats_frame.vsh_draws++;
@@ -1595,10 +1614,10 @@ void plat_gpu_vsh_drawl(const void* stream, uint32_t layout, uint32_t scales, ui
     }
     Record* r = &s_rec[s_cur];
     if (r->used + sizeof(CmdHead) + sizeof(VshDrawP) + 64 > RECORD_BYTES) {
-        flush_segment();
+        P2(FLUSH, flush_segment());
     }
     if (s_onehop) {
-        oh_need_room(0, 0);
+        P2(ROOM, oh_need_room(0, 0));
     }
     if (!s_last_vconst_valid) {
         return; /* no uniform block in this record (cannot happen: end_segment puts it back) */
@@ -1613,7 +1632,7 @@ void plat_gpu_vsh_drawl(const void* stream, uint32_t layout, uint32_t scales, ui
         if (!merged) {
             s_stats_frame.vsh_draws++;
         }
-        oh_draw(stream, layout, scales, cull, idx, nidx, 2, merged);
+        P2(OHDRAW, oh_draw(stream, layout, scales, cull, idx, nidx, 2, merged));
         return;
     }
     VshDrawP* l = s_last_vdrawp;
@@ -1621,14 +1640,15 @@ void plat_gpu_vsh_drawl(const void* stream, uint32_t layout, uint32_t scales, ui
         l->idx + l->count == idx) {
         l->count += nidx; /* the next range follows in the index memory: one draw */
         if (s_onehop) {
-            oh_draw(stream, layout, scales, cull, idx, nidx, 2, 1);
+            P2(OHDRAW, oh_draw(stream, layout, scales, cull, idx, nidx, 2, 1));
         }
         return;
     }
     if (s_onehop) {
-        oh_draw(stream, layout, scales, cull, idx, nidx, 2, 0);
+        P2(OHDRAW, oh_draw(stream, layout, scales, cull, idx, nidx, 2, 0));
     }
-    VshDrawP* d = rec_put(CMD_VSH_DRAWP, sizeof(VshDrawP));
+    VshDrawP* d;
+    P2(RECPUT, d = rec_put(CMD_VSH_DRAWP, sizeof(VshDrawP)));
     if (d != NULL) {
         *d = (VshDrawP){stream, layout, scales, cull, idx, nidx};
         s_last_vdrawp = d;
@@ -6118,9 +6138,9 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
     /* plat_gpu_vsh_drawp's room checks, once for the whole chunk */
     Record* r = oh_rec();
     if (r->used + sizeof(CmdHead) + sizeof(VshDrawP) + 64 > RECORD_BYTES) {
-        flush_segment();
+        P2(FLUSH, flush_segment());
     }
-    oh_need_room(0, nw + PICA_LIST_END_MAX + 4);
+    P2(ROOM, oh_need_room(0, nw + PICA_LIST_END_MAX + 4));
     if (!s_last_vconst_valid) {
         return 1;
     }
@@ -6148,7 +6168,9 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
         s_ost.flushes++;
     }
     if (s_oh_state_pending || s_om.gpu_valid != 7) {
-        if (oh_state_one(&s_last_state)) {
+        int st_;
+        P2(OHSTATE, st_ = oh_state_one(&s_last_state));
+        if (st_) {
             s_om.v_cull = 0;
         }
         s_oh_state_pending = 0;
@@ -6168,7 +6190,7 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
                 s_ckhst.rows += (u32)__builtin_popcount(s_vg.pend[k] & s_ck.smask[k]);
             }
         }
-        oh_unif_flush();
+        P2(OHUNIF, oh_unif_flush());
         u32* w = r->ow + r->now;
         if (call) {
             /* gxcall: the whole chunk is called; its words stay where they are (the continuation's size is patched
@@ -6338,9 +6360,9 @@ uint16_t* plat_gpu_imm_begin(const PlatGpuVshConst* c, uint32_t cid, const PlatG
     }
     Record* r = &s_rec[s_cur];
     if (r->nidx + nidx > INDEX_ARENA || r->used + sizeof(CmdHead) + sizeof(VshDraw) + 64 > RECORD_BYTES) {
-        flush_segment();
+        P2(FLUSH, flush_segment());
     }
-    oh_need_room(0, 0);
+    P2(ROOM, oh_need_room(0, 0));
     if (!s_last_vconst_valid) {
         s_imst.none++;
         return NULL;
@@ -6429,7 +6451,9 @@ void plat_gpu_imm_end(const void* stream, uint32_t layout, uint32_t scales, uint
         s_ost.flushes++;
     }
     if (s_oh_state_pending || s_om.gpu_valid != 7) {
-        if (oh_state_one(&s_last_state)) {
+        int st_;
+        P2(OHSTATE, st_ = oh_state_one(&s_last_state));
+        if (st_) {
             s_om.v_cull = 0;
         }
         s_oh_state_pending = 0;
@@ -6437,7 +6461,7 @@ void plat_gpu_imm_end(const void* stream, uint32_t layout, uint32_t scales, uint
     u32* packet = NULL;
     if (!s_om.scissor_empty) {
         if (!s_om.lay_valid || stream != s_om.v_stream || layout != s_om.v_layout) {
-            oh_lay(stream, layout);
+            P2(OHLAY, oh_lay(stream, layout));
             s_om.lay_valid = 1;
             s_om.v_stream = stream;
             s_om.v_layout = layout;
@@ -6454,7 +6478,7 @@ void plat_gpu_imm_end(const void* stream, uint32_t layout, uint32_t scales, uint
             s_om.v_cull = cull;
         }
         if ((s_vg.pend[0] | s_vg.pend[1] | s_vg.pend[2]) != 0) {
-            w = oh_rows(w, s_vg.pend);
+            P2(OHROWS, w = oh_rows(w, s_vg.pend));
             s_vg.pend[0] = s_vg.pend[1] = s_vg.pend[2] = 0;
         }
         u32 ai = (u32)(r - s_rec) & 1u;
@@ -6463,7 +6487,8 @@ void plat_gpu_imm_end(const void* stream, uint32_t layout, uint32_t scales, uint
              * not: there (place=) the address is converted per draw (1 marks it) */
             s_im_pa[ai] = (uintptr_t)r->idx >= 0x14000000u ? osConvertVirtToPhys(r->idx) : 1u;
         }
-        u32 pa = s_im_pa[ai] != 1u ? s_im_pa[ai] + first * 2u : osConvertVirtToPhys(idx);
+        u32 pa;
+        P2(VIRT, pa = s_im_pa[ai] != 1u ? s_im_pa[ai] + first * 2u : osConvertVirtToPhys(idx));
         if (pa >= s_oh_base && plat_gpudump_draw_filter(s_frame_counter, s_om.seq, s_om.gdraw++)) {
             packet = w;
             memcpy(packet, s_tpl, s_tpl_n * 4);
@@ -6478,7 +6503,7 @@ void plat_gpu_imm_end(const void* stream, uint32_t layout, uint32_t scales, uint
             r->ckend[g->e * 2] = r->now;
         }
     }
-    oh_stereo_after(cls, s_last_state.depth_write);
+    P2(OHSTEREO, oh_stereo_after(cls, s_last_state.depth_write));
     s_om.packet = packet;
     s_imv_pkt = packet;
     s_oh_md = (VshDraw){stream, layout, scales, cull, 0, 0};

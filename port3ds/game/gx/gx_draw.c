@@ -1103,28 +1103,27 @@ static void build_one(u32 d) {
         d |= GXD_PIX; /* the fog ramp takes a stage and a unit, or the PICA fog does */
     }
     if (d & GXD_TEV) {
-        assign_units();
-        one_tev(st);
+        GX_B2(E_ASSIGN, assign_units());
+        GX_B2(E_TEV, one_tev(st));
         regions |= PLAT_GPU_R_TEV;
     }
     if (d & (GXD_TEV | GXD_TEX)) {
         memset(st->tex, 0, sizeof(st->tex));
-        build_tex_units(st);
-        one_tex(st);
+        GX_B2(E_TEX, build_tex_units(st); one_tex(st));
         regions |= PLAT_GPU_R_TEX;
     }
     if (d & (GXD_TEV | GXD_CHAN)) {
-        build_chan_flags();
+        GX_B2(E_CHAN, build_chan_flags());
     }
     if (d & (GXD_PIX | GXD_SCI)) {
-        one_pix(st, d);
+        GX_B2(E_PIX, one_pix(st, d));
         regions |= (d & GXD_PIX ? PLAT_GPU_R_PIX : 0) | (d & GXD_SCI ? PLAT_GPU_R_SCI : 0);
     }
     if (d & (GXD_TEV | GXD_PIX)) {
-        one_tevb(st);
+        GX_B2(E_TEVB, one_tevb(st));
     }
     if (regions != 0) {
-        plat_gpu_set_state_one(st, regions, s_one_ids);
+        GX_B2(E_SET, plat_gpu_set_state_one(st, regions, s_one_ids));
     }
     s_dv.builds++;
     for (int k = 0; k < 5; k++) {
@@ -2912,13 +2911,13 @@ static void vsh_state_dirty(void) {
     int part_t = (d & (GXD_TEV | GXD_CHAN | GXD_TEXROW)) || nrm_changed || (s_vw_tex_pos && (d & GXD_CLIP));
     int part_p = (d & GXD_CLIP) != 0;
     if (part_c) {
-        vsh_part_color(c, &s_vw_why_c);
+        GX_B2(V_COLOR, vsh_part_color(c, &s_vw_why_c));
     }
     if (part_t) {
-        vsh_part_tex(c, &s_vw_why_t, has_nrm);
+        GX_B2(V_TEX, vsh_part_tex(c, &s_vw_why_t, has_nrm));
     }
     if (part_p) {
-        vsh_part_clip(c);
+        GX_B2(V_CLIP, vsh_part_clip(c));
     }
     if (part_c || part_p) {
         c->flags = (GXW.proj[0] == (f32)GX_PERSPECTIVE ? 0u : PLAT_VSH_ORTHO) | (s_vsh_lit ? PLAT_VSH_LIT : 0u);
@@ -2930,9 +2929,10 @@ static void vsh_state_dirty(void) {
         if (gx_nmapfast && s_vsh_const_id != 0) {
             /* the kept block equals the published one outside the parts rebuilt: only those are compared and copied, and
              * the id's parts are the ones that really changed (nmapfast; =2 compares the whole block) */
-            u32 ch = vsh_const_sync(c, mask);
+            u32 ch;
+            GX_B2(V_SYNC, ch = vsh_const_sync(c, mask));
             if (ch != 0) {
-                vsh_const_new(ch);
+                GX_B2(V_NEW, vsh_const_new(ch));
             }
             if (gx_nmapfast == 2) {
                 s_dv.vchecks++;
@@ -2946,9 +2946,13 @@ static void vsh_state_dirty(void) {
                     vsh_const_new(PLAT_VSH_R_ALL);
                 }
             }
-        } else if (s_vsh_const_id == 0 || !gx_mem_equal(c, &s_vsh_const, sizeof(*c))) {
-            s_vsh_const = *c;
-            vsh_const_new(mask);
+        } else {
+            int differ;
+            GX_B2(V_CMP, differ = s_vsh_const_id == 0 || !gx_mem_equal(c, &s_vsh_const, sizeof(*c)));
+            if (differ) {
+                s_vsh_const = *c;
+                GX_B2(V_NEW, vsh_const_new(mask));
+            }
         }
     }
 }
@@ -3085,9 +3089,9 @@ static int draw_vsh_imm(u8 prim, const GxVertex* v, u32 n, const void* ident, u3
         scales |= (slot < 3 ? PLAT_VSH_UNIT(slot, 0) : PLAT_VSH_UNIT(3, 0)) << (8 + 8 * u);
     }
     if (s_vsh_lit) {
-        plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
+        GX_B2(W_LIGHT, plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id));
     }
-    plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    GX_B2(W_CONST, plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id));
     plat_gpu_vsh_draw(im->base, im->layout, scales, vsh_cull(), im->idx, im->nidx);
     if (s_vsh_emu) {
         vsh_emu_check(&s_vsh_const, &s_vsh_light, s_vsh_lit, v, n, vsh_emu_fresh());
@@ -3475,9 +3479,9 @@ void gx_draw_imm_shader(const GxVshImm* im, u32 n) {
         scales |= (slot < 3 ? PLAT_VSH_UNIT(slot, 0) : PLAT_VSH_UNIT(3, 0)) << (8 + 8 * u);
     }
     if (s_vsh_lit) {
-        plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
+        GX_B2(W_LIGHT, plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id));
     }
-    plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    GX_B2(W_CONST, plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id));
     plat_gpu_vsh_draw(im->base, im->layout, scales, vsh_cull(), im->idx, im->nidx);
     gx_vsh_count_shader(n, im->nidx);
     gx_stat_draws++;
@@ -3567,7 +3571,8 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
     gx_bp_pop(bp);
     bp = gx_bp_push(GBP_EMIT);
     u32 first, layout;
-    const void* base = gx_vsh_imm_commit(n, &first, &layout);
+    const void* base;
+    GX_B2(M_COMMIT, base = gx_vsh_imm_commit(n, &first, &layout));
     u32 scales = 0;
     for (int u = 0; u < 3; u++) {
         u8 a = s_vsh_unit_attr[u];
@@ -3579,7 +3584,7 @@ int gx_draw_imm_fl(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n) {
                                  layout, nidx);
     gx_bp_pop(bpi);
     if (ix != NULL) {
-        gx_vsh_imm_emit(prim, first, n, ix);
+        GX_B2(M_IEMIT, gx_vsh_imm_emit(prim, first, n, ix));
         if (gx_opt_immfl == 2 && s_ifv_idx == NULL) {
             s_ifv_idx = malloc(4096u * 6u * sizeof(u16)); /* NULL: the index check is skipped (counted) */
         }
@@ -3661,7 +3666,8 @@ int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 n
     PC_ADD(PC_CONV, pc_tc);
     bp = gx_bp_push(GBP_EMIT);
     u32 first, layout;
-    const void* base = gx_vsh_imm_commit(n, &first, &layout);
+    const void* base;
+    GX_B2(M_COMMIT, base = gx_vsh_imm_commit(n, &first, &layout));
     u32 scales = 0;
     for (int u = 0; u < 3; u++) {
         u8 a = s_vsh_unit_attr[u];
@@ -3755,7 +3761,7 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
     }
     bp = gx_bp_push(GBP_ROWS);
     if (s_vsh_lit) {
-        plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
+        GX_B2(W_LIGHT, plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id));
         mc_lap_rl(MC_BB_LIGHT);
     }
     if (gx_nmapfast && gx_opt_vshpal == 0) {
@@ -3766,9 +3772,9 @@ int gx_draw_batch_begin(const u8 unit_attr[3], u32 bat, const void* list0, u32 n
                 ch |= s_vsh_cmask[k & 63u];
             }
         }
-        plat_gpu_vsh_const_d(&s_vsh_const, cur, from, ch, gx_nmapfast == 2);
+        GX_B2(W_CONSTD, plat_gpu_vsh_const_d(&s_vsh_const, cur, from, ch, gx_nmapfast == 2));
     } else {
-        plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+        GX_B2(W_CONST, plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id));
     }
     gx_bp_pop(bp);
     mc_lap_rl(MC_BB_CONST);
@@ -3842,15 +3848,15 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
     }
     bp = gx_bp_push(GBP_ROWS);
     if (s_vsh_lit) {
-        plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id);
+        GX_B2(W_LIGHT, plat_gpu_vsh_light(&s_vsh_light, s_vsh_light_id));
     }
-    plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id);
+    GX_B2(W_CONST, plat_gpu_vsh_const(&s_vsh_const, s_vsh_const_id));
     gx_bp_pop(bp);
     bp = gx_bp_push(GBP_EMIT);
     if (s->lidx != NULL) {
-        plat_gpu_vsh_drawl(gx_vsh_stream_base(s), s->layout, scales, vsh_cull(), s->lidx, s->nidx); /* drawn in place */
+        GX_B2(M_DRAWL, plat_gpu_vsh_drawl(gx_vsh_stream_base(s), s->layout, scales, vsh_cull(), s->lidx, s->nidx)); /* drawn in place */
     } else {
-        plat_gpu_vsh_draw(gx_vsh_stream_base(s), s->layout, scales, vsh_cull(), s->idx, s->nidx);
+        GX_B2(M_DRAW, plat_gpu_vsh_draw(gx_vsh_stream_base(s), s->layout, scales, vsh_cull(), s->idx, s->nidx));
     }
     gx_bp_pop(bp);
     if (s_vsh_emu && v != NULL) {

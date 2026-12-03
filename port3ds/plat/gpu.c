@@ -681,6 +681,8 @@ static void wait_idle(void) {
 }
 
 static void render_record(Record* r);
+static void flkeye_frame(void);
+static u32 s_flkeye; /* switch flkeye=N (Debug only): presented frames between log lines, 0: off */
 static void gpu_reset_apply(void);
 static int gpu_reset_pending(void);
 
@@ -9903,6 +9905,9 @@ ns_done:
         }
         ns_log();
     }
+    if (r->present && s_flkeye) {
+        flkeye_frame();
+    }
     if (r->present && s_shots_every) {
         take_shot(r);
         if (s_shot_due) {
@@ -10167,6 +10172,153 @@ uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y) {
     }
     u32 v = buf[idx]; /* RGBA8: R in the top byte */
     return (v & 0xFF) << 24 | v >> 8;
+}
+
+/* ---- Switch flkeye=N (Debug only): finds one-frame picture spikes on the console ----
+ *
+ * Owner report: stray triangles for single frames, none of the code-level detectors fire. This looks at the symptom.
+ * After each presented record the GPU copies the top screen target (240x400 RGB8, the picture as sent to the LCD) to a
+ * small linear buffer with the transfer engine's 2x2 downscale (120x200, 72000 bytes); the CPU never writes VRAM.
+ * A ring keeps the last 3 pictures. When picture k+1 arrives, pixel p of picture k is a spike pixel when
+ *   d(k,k-1) > FK_T and d(k,k+1) > FK_T and d(k+1,k-1) <= FK_T2   (d = largest channel difference)
+ * i.e. k differs from both neighbours and the neighbours agree. More than FK_M spike pixels make a spike frame:
+ * one log line and the three pictures as PPM (upright, 200x120) in flkeye/, at most FK_SETS sets.
+ * The render thread waits for the GPU to finish the frame before the copy (the next record's begin waits for it as
+ * well); the status line tells the cost. Nothing runs when the switch is absent. */
+#define FK_W 120
+#define FK_H 200
+#define FK_BYTES (FK_W * FK_H * 3)
+#define FK_T 40  /* a pixel differs from a picture when a channel differs by more than this (of 255) */
+#define FK_T2 24 /* the two neighbours agree when no channel differs by more than this */
+#define FK_M 10  /* spike pixels (of 24000) that make a spike frame */
+#define FK_WARM 360 /* the first presented frames are warm-up: spikes in them are counted apart, not saved */
+#define FK_SETS 20
+static u8 s_fk_mask[FK_W * FK_H]; /* the spike pixels of the frame under test */
+static u32 s_fk_solid = 11;       /* switch flkeyem: a spike frame has more solid spike pixels than this */
+static u8* s_fk[3]; /* the ring of small pictures (linear memory) */
+static u32 s_fk_warm, s_fk_n, s_fk_spikes, s_fk_sets, s_fk_xfer_us, s_fk_test_us, s_fk_log_n, s_fk_last_log;
+
+static inline u32 fk_d(const u8* a, const u8* b) {
+    int d0 = a[0] - b[0], d1 = a[1] - b[1], d2 = a[2] - b[2];
+    d0 = d0 < 0 ? -d0 : d0;
+    d1 = d1 < 0 ? -d1 : d1;
+    d2 = d2 < 0 ? -d2 : d2;
+    return (u32)(d0 > d1 ? (d0 > d2 ? d0 : d2) : (d1 > d2 ? d1 : d2));
+}
+
+static void fk_save(const u8* img, const char* path) {
+    u8* out = malloc(24 + FK_BYTES);
+    if (out == NULL) {
+        return;
+    }
+    size_t n = (size_t)sprintf((char*)out, "P6\n%d %d\n255\n", FK_H, FK_W);
+    for (int y = 0; y < FK_W; y++) { /* upright: x = memory row, y from the top = 119 - memory column */
+        for (int x = 0; x < FK_H; x++) {
+            const u8* p = img + ((u32)x * FK_W + (u32)(FK_W - 1 - y)) * 3; /* memory order B, G, R */
+            out[n++] = p[2];
+            out[n++] = p[1];
+            out[n++] = p[0];
+        }
+    }
+    plat_sd_write_file_own(path, out, n, 0);
+}
+
+static void flkeye_frame(void) {
+    if (s_fk[0] == NULL) {
+        for (int i = 0; i < 3; i++) {
+            s_fk[i] = linearAlloc(FK_BYTES);
+            if (s_fk[i] == NULL) {
+                PLOG_W("flkeye: no linear memory (%lu KiB)", (unsigned long)(FK_BYTES >> 10));
+                s_flkeye = 0;
+                return;
+            }
+        }
+        plat_sd_mkdir("flkeye");
+    }
+    u64 t0 = svcGetSystemTick();
+    u8* cur = s_fk[s_fk_n % 3];
+    GSPGPU_InvalidateDataCache(cur, FK_BYTES);
+    if (!plat_gpu_xfer_sync(0, (u32*)s_screen->frameBuf.colorBuf, GX_BUFFER_DIM(240, 400), (u32*)cur,
+                            GX_BUFFER_DIM(240, 400), 0, /* the output dimension is the unscaled one: the engine halves it (120x200) */
+                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_XY))) {
+        s_fk_n = 0; /* a GPU reset came: the ring is not a run of frames any more */
+        return;
+    }
+    GSPGPU_InvalidateDataCache(cur, FK_BYTES);
+    u64 t1 = svcGetSystemTick();
+    const u32 us = SYSCLOCK_ARM11 / 1000000u;
+    s_fk_xfer_us += (u32)((t1 - t0) / us);
+    s_fk_n++;
+    if (s_fk_n >= 3) { /* pictures k-1, k, k+1 = the three last ones */
+        const u8* a = s_fk[(s_fk_n - 3) % 3];
+        const u8* b = s_fk[(s_fk_n - 2) % 3];
+        const u8* c = cur;
+        u32 cnt = 0, x0 = 999, y0 = 999, x1 = 0, y1 = 0;
+        for (u32 i = 0; i < FK_W * FK_H; i++, a += 3, b += 3, c += 3) {
+            if ((i & 3) == 0) { /* four pixels are 12 bytes: three words; picture k equal to k-1 there: no spike pixel */
+                const u32 *wa = (const u32*)a, *wb = (const u32*)b;
+                if (wa[0] == wb[0] && wa[1] == wb[1] && wa[2] == wb[2]) {
+                    i += 3;
+                    a += 9;
+                    b += 9;
+                    c += 9;
+                    continue;
+                }
+            }
+            if (fk_d(b, a) > FK_T && fk_d(b, c) > FK_T && fk_d(c, a) <= FK_T2) {
+                u32 x = i / FK_W, y = FK_W - 1 - i % FK_W; /* upright coordinates, 200x120 */
+                cnt++;
+                s_fk_mask[i] = 1;
+                x0 = x < x0 ? x : x0;
+                x1 = x > x1 ? x : x1;
+                y0 = y < y0 ? y : y0;
+                y1 = y > y1 ? y : y1;
+            }
+        }
+        /* A triangle is solid; a one-pixel jitter of a moving edge (a walk in gor_01: 50 to 250 spike pixels per frame)
+         * is thin. Solid pixel: a spike pixel whose four neighbours are spike pixels too. */
+        u32 solid = 0;
+        if (cnt > FK_M) {
+            for (u32 i = FK_W; i < FK_W * (FK_H - 1); i++) {
+                solid += s_fk_mask[i] && s_fk_mask[i - 1] && s_fk_mask[i + 1] && s_fk_mask[i - FK_W] && s_fk_mask[i + FK_W];
+            }
+        }
+        if (cnt != 0) {
+            memset(s_fk_mask, 0, sizeof(s_fk_mask));
+        }
+        if (solid > s_fk_solid && s_fk_n - 1 < FK_WARM) {
+            s_fk_warm++; /* the map load and its fade-in (bars, HUD) change the picture in jumps: not counted */
+        } else if (solid > s_fk_solid) {
+            s_fk_spikes++;
+            u32 k = s_fk_n - 1; /* picture k is the one before the latest */
+            if (s_fk_log_n < 40 && (s_fk_last_log == 0 || k - s_fk_last_log >= 30)) {
+                s_fk_log_n++;
+                s_fk_last_log = k;
+                PLOG_I("flkeye: spike frame %lu: %lu pixels, bbox %lu,%lu-%lu,%lu (of 200x120, %lu solid)", (unsigned long)k,
+                       (unsigned long)cnt, (unsigned long)x0, (unsigned long)y0, (unsigned long)x1, (unsigned long)y1,
+                       (unsigned long)solid);
+            }
+            if (s_fk_sets < FK_SETS) {
+                char path[64];
+                const u8* im[3] = {s_fk[(s_fk_n - 3) % 3], s_fk[(s_fk_n - 2) % 3], cur};
+                for (int j = 0; j < 3; j++) {
+                    snprintf(path, sizeof(path), "flkeye/s%02lu_f%lu_%d.ppm", (unsigned long)s_fk_sets, (unsigned long)k, j);
+                    fk_save(im[j], path);
+                }
+                s_fk_sets++;
+            }
+        }
+        s_fk_test_us += (u32)((svcGetSystemTick() - t1) / us);
+    }
+    if (s_fk_n % s_flkeye == 0) {
+        PLOG_I("flkeye: frames %lu, spikes %lu, cost %lu us/frame (copy and wait %lu, test %lu; warm-up spikes %lu)",
+               (unsigned long)s_fk_n, (unsigned long)s_fk_spikes,
+               (unsigned long)((s_fk_xfer_us + s_fk_test_us) / s_flkeye), (unsigned long)(s_fk_xfer_us / s_flkeye),
+               (unsigned long)(s_fk_test_us / s_flkeye), (unsigned long)s_fk_warm);
+        s_fk_xfer_us = s_fk_test_us = 0;
+    }
 }
 
 /* ---- Screenshots (switch shots=N: every Nth frame to shots/NNNNN.ppm) ---- */
@@ -10882,6 +11034,8 @@ void plat_gpu_init(void) {
     }
     memset(&s_last_state, 0xFF, sizeof(s_last_state));
     s_shots_every = (u32)plat_switch_int("shots", 0);
+    s_flkeye = (u32)plat_switch_int("flkeye", 0);
+    s_fk_solid = (u32)plat_switch_int("flkeyem", 11);
     s_shots_left = (u32)plat_switch_int("shotmax", 200);
     s_depth_shots = plat_switch_has("gxdepthshot");
     s_shot_rel = plat_switch_has("warprel");

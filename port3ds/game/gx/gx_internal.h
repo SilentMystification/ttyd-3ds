@@ -957,6 +957,42 @@ static inline void gx_bp_pop(int p) {
     }
 }
 GxSplitFn gx_nobj_w_nanim_fn(void); /* gxbprof: the owner of a call event */
+/* Debug tool gxbprof2=N (Debug mode only; implies gxbprof=N): a second level under the stages above. A sub-bucket is a
+ * call timed from its begin to its end (svcGetSystemTick, wall time with nothing taken off for inner stages: wrap calls
+ * that hold no stage push), filed under the stage on top of the stack at its end. Off: one load and branch per site. */
+#define GX_B2_LIST(X)                                                                                                  \
+    X(E_ASSIGN, "assign") X(E_TEV, "tev") X(E_TEX, "tex") X(E_CHAN, "chan") X(E_PIX, "pix") X(E_TEVB, "tevb")           \
+    X(E_SET, "set_state") X(V_COLOR, "color") X(V_TEX, "tex") X(V_CLIP, "clip") X(V_SYNC, "sync") X(V_NEW, "new")      \
+    X(V_CMP, "cmp") X(R_GROUP, "group") X(R_REC, "rec") X(R_TOUCH, "touch") X(R_DECAL, "decal") X(W_LIGHT, "light")     \
+    X(W_CONST, "const") X(W_CONSTD, "const_d") X(M_DRAW, "vsh_draw") X(M_DRAWL, "vsh_drawl") X(M_COMMIT, "commit")      \
+    X(M_IEMIT, "imm_emit") X(M_DRAWP, "drawp") X(C_FILL, "fill") X(C_COMP, "comp") X(C_CLR, "colour")                   \
+    X(S_APPLY, "apply") X(N_FIND, "find") X(N_INST, "install") X(N_BUILD, "build") X(N_CAP, "capture") X(N_PUT, "put")  \
+    X(N_CTXID, "ctx_id") X(N_CTXF, "ctx_fields") X(P_FLUSH, "flush_seg") X(P_ROOM, "oh_room")                          \
+    X(P_IDXCPY, "idx_copy") X(P_OHDRAW, "oh_draw") X(P_OHCONST, "oh_const") X(P_OHLIGHT, "oh_light")                   \
+    X(P_OHSTATE, "oh_state") X(P_OHUNIF, "oh_unif") X(P_OHLAY, "oh_lay") X(P_OHROWS, "oh_rows")                        \
+    X(P_OHSTEREO, "oh_stereo") X(P_VIRT, "virt2phys") X(P_SCAN, "finite_scan") X(P_RECPUT, "rec_put")
+enum {
+#define X(id, nm) B2_##id,
+    GX_B2_LIST(X)
+#undef X
+    B2_N
+};
+extern int gx_bp2_on;
+u32 gx_bp2_begin_slow(void);
+void gx_bp2_end_slow(int id, u32 t0);
+static inline u32 gx_bp2_begin(void) { return __builtin_expect(gx_bp2_on, 0) ? gx_bp2_begin_slow() : 0u; }
+static inline void gx_bp2_end(int id, u32 t0) {
+    if (__builtin_expect(gx_bp2_on, 0)) {
+        gx_bp2_end_slow(id, t0);
+    }
+}
+#define GX_B2(id, ...)                                                                                                \
+    do {                                                                                                               \
+        const u32 b2t_ = gx_bp2_begin();                                                                               \
+        __VA_ARGS__;                                                                                                   \
+        gx_bp2_end(B2_##id, b2t_);                                                                                     \
+    } while (0)
+
 void gx_split_direct_slow(const void* site);
 /* a words-side draw boundary outside an event (counted, first sites logged) */
 static inline void gx_split_direct(const void* site) {

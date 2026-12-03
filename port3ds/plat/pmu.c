@@ -30,7 +30,7 @@ static u32 s_frames, s_frame_no;
 static int s_rotate, s_pair;
 static CtrdkPerfSample s_game_prev;
 
-static const char* const k_slot_name[PLAT_PMU_SLOTS] = {"game", "render"};
+static const char* const k_slot_name[PLAT_PMU_SLOTS] = {"game", "render", "decode"};
 
 static const int k_pairs[][2] = {
     {CTRDK_EV_DCACHE_READ_MISS, CTRDK_EV_ICACHE_MISS},   {CTRDK_EV_STALL_DATA_DEP, CTRDK_EV_STALL_IBUF},
@@ -202,5 +202,53 @@ void plat_pmu_frame(void) {
         set_pair(s_pair + 1);
     }
 }
+
+/* ---- the calling core's counters for a per-stage profiler ---- */
+static int s_core_own; /* plat_pmu_core_open started the counters itself */
+
+int plat_pmu_core_open(int* external) {
+    *external = 0;
+    if (plat_pmu_on()) {
+        *external = 1;
+        return 1;
+    }
+    CtrdkPerfConfig cfg;
+    ctrdk_perf_defaults(&cfg);
+    cfg.nscu = 0;
+    cfg.pmn0_event = k_pairs[0][0];
+    cfg.pmn1_event = k_pairs[0][1];
+    int32_t rc = ctrdk_perf_init(&cfg);
+    if (rc != 0 || !ctrdk_perf_available()) {
+        PLOG_I("pmu: core counters not available (rc %08lX)", (unsigned long)rc);
+        return 0;
+    }
+    s_core_own = 1;
+    s_pair = 0;
+    return 1;
+}
+
+void plat_pmu_core_read(PlatPmuCore* o) {
+    CtrdkPerfSample x;
+    ctrdk_perf_read_core(&x);
+    o->valid = (x.valid & 1u) != 0;
+    o->cyc = (uint32_t)x.cycles;
+    o->e0 = (uint32_t)x.pmn0;
+    o->e1 = (uint32_t)x.pmn1;
+    o->gen = x.gen;
+}
+
+void plat_pmu_core_rotate(void) {
+    if (s_core_own) {
+        set_pair(s_pair + 1);
+    }
+}
+
+void plat_pmu_core_names(const char** a, const char** b) {
+    const CtrdkPerfConfig* c = ctrdk_perf_config();
+    *a = ctrdk_perf_event_name(c->pmn0_event);
+    *b = ctrdk_perf_event_name(c->pmn1_event);
+}
+
+const char* plat_pmu_core_backend(void) { return ctrdk_perf_backend_name(); }
 
 #endif /* TTYD_RETAIL */

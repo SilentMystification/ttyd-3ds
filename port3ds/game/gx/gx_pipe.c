@@ -635,6 +635,7 @@ static inline __attribute__((always_inline)) int imm_run(ImmPlan* pl, const GxSt
      * write disjoint bytes of a vertex, so the order changes nothing in the result; each component is converted
      * with read_vertex's expression, and a float component is copied as its bits (a load and store of the f32
      * writes the same bytes). */
+    const u32 b2f_ = gx_bp2_begin();
     {
         const u32 nf = pl->nfill;
         const u8* fw = pl->fill_w;
@@ -646,7 +647,9 @@ static inline __attribute__((always_inline)) int imm_run(ImmPlan* pl, const GxSt
             }
         }
     }
+    gx_bp2_end(B2_C_FILL, b2f_);
     for (u32 k = 0; k < ns; k++) {
+        const u32 b2s_ = gx_bp2_begin();
         const ImmStep* p = &st[k];
         const PPCWGPipe* s0 = sl + p->so;
         u8* q0 = out + p->dst;
@@ -768,6 +771,7 @@ static inline __attribute__((always_inline)) int imm_run(ImmPlan* pl, const GxSt
             break;
         }
         }
+            gx_bp2_end((p->op == IS_COMP || p->op == IS_COMP_IDX) ? B2_C_COMP : B2_C_CLR, b2s_);
     }
     return 1;
 }
@@ -813,6 +817,7 @@ int gx_imm_plan_idx16(void* plan) {
  * decode thread, or on the c2par worker for a job (the same code, so the same bytes). */
 static void conv16_run(const ImmStep* st, u32 ns, u32 vs, u32 nf, const u8* fw, const u32* fv, const u16* t, u32 n, u8* out,
                        u32 stride) {
+    const u32 b2f_ = gx_bp2_begin();
     {
         u8* o = out;
         for (u32 v = 0; v < n; v++, o += stride) {
@@ -821,7 +826,9 @@ static void conv16_run(const ImmStep* st, u32 ns, u32 vs, u32 nf, const u8* fw, 
             }
         }
     }
+    gx_bp2_end(B2_C_FILL, b2f_);
     for (u32 k = 0; k < ns; k++) {
+        const u32 b2s_ = gx_bp2_begin();
         const ImmStep* p = &st[k];
         const u16* s0 = t + p->so;
         u8* q0 = out + p->dst;
@@ -878,6 +885,7 @@ static void conv16_run(const ImmStep* st, u32 ns, u32 vs, u32 nf, const u8* fw, 
                 put_color(q0, mem_color(base + (u32)(*s0 & imask) * as, p->type), p->rgb);
             }
         }
+            gx_bp2_end((p->op == IS_COMP || p->op == IS_COMP_IDX) ? B2_C_COMP : B2_C_CLR, b2s_);
     }
 }
 

@@ -1,0 +1,52 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. c2prof: per-function time profile of the core-2 decode thread (gxback) on the console: gxbprof=60 gxbprof2=60 (sub-buckets under each stage, and ARM11 per-stage cycles and cache-miss/stall events through ctrdk_perf, the event pair rotating each window) with pmu=60 (the log must show 'pmu: on via ...' and 'gxbprof2: per-stage counters on the pmu switch's events'; without counters the sub-buckets still print). gor_01 and pik_00, vsync=0, two windows each. Goal: why the console core 2 runs 1.5-1.7 times Azahar's (cache misses / FCRAM waits?). The first counter call needs the ExHeader to allow svcControlPerformanceCounter or svcBackdoor. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "P0": "vsync=0 gxbprof=60 gxbprof2=60 pmu=60"
+ },
+ "steps": [
+  {
+   "id": "C2P",
+   "phase": "N",
+   "title": "c2prof: gxbprof2 sub-buckets and per-stage PMU in gor_01 and pik_00, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "P0"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 90,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

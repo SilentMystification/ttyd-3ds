@@ -624,7 +624,7 @@ int plat_place_retry(int handle) {
  *     memory, as without the table;
  *   - stereo: the right eye's screen target and the depth sample target, reserved whether or not the slider is up;
  *   - the texture tier: every block the holes still give (up to PLAT_VT_TIER_MAX), the arenas vramtex.c sub-allocates.
- * The blocks are fixed for the whole run: the tier never gives its VRAM back, a copy target never takes the tier's. */
+ * The blocks are fixed for the whole run: the tier never gives its VRAM back; a copy target takes back a slot lent to the tier (vramtex.c). */
 #define VT_ROWS 16
 #define VT_CLASSES 10 /* slot sizes 4 KB .. 2 MB */
 #define VT_SLOTS_MAX 64
@@ -644,7 +644,7 @@ typedef struct {
     u32 off;
     u8 cls;
     u8 used;
-    u8 lent; /* vramtabledyn: idle, lent to the texture tier (vramtex.c) until a copy target needs it */
+    u8 lent; /* idle, lent to the texture tier (vramtex.c) until a copy target needs it */
 } VtSlot;
 
 static VtRow s_vt_rows[VT_ROWS];
@@ -744,7 +744,7 @@ static u32 vt_largest(void) {
 
 static inline int vt_slot_big(const VtSlot* s) { return s->cls >= 7; } /* 512 KB and up: worth lending */
 
-/* vramtabledyn: the k-th big slot (k from 0). -1 no such slot, 0 in use by a copy target, 1 idle, 2 lent. */
+/* The k-th big slot (k from 0). -1 no such slot, 0 in use by a copy target, 1 idle, 2 lent. */
 int plat_vtable_lend_state(int k) {
     int r = -1;
     if (!s_vt_built) {

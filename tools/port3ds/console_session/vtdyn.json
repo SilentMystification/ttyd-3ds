@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "OWNER-GATED: do not run without the owner's go. vramtabledyn (docs/PORT_3DS_PICA_RENDER_DESIGN.md, 'Stage 7 status'): SP vsync=0 against SP vsync=0 vramtabledyn=1 (idle copy-target slots lend their 2 MB of VRAM to the texture tier: every bound texture in VRAM or QTM), gor_01 and pik_00, vsync=0, two windows each, vramstats=60 for the textier line. Deciders: GPU ms in the gxthread lines, the real fps, KB bound from linear in the textier line. Not run.",
+ "note": "DONE 2026-12-03 (vtdyn_1203c; switch removed, lending is the default, V1 is now the same as V0): vramtabledyn (docs/PORT_3DS_PICA_RENDER_DESIGN.md, 'Stage 7 status'): SP vsync=0 against SP vsync=0 vramtabledyn=1 (idle copy-target slots lend their 2 MB of VRAM to the texture tier: every bound texture in VRAM or QTM), gor_01 and pik_00, vsync=0, two windows each, vramstats=60 for the textier line. Deciders: GPU ms in the gxthread lines, the real fps, KB bound from linear in the textier line. Run.",
  "after_warp": 120,
  "defaults": {
   "timeout_s": 300,

@@ -62,7 +62,7 @@
 #define VT_ZOMBIES 128
 #define VT_VARENAS PLAT_VT_TIER_MAX /* VRAM arenas */
 #define VT_QARENA VT_VARENAS        /* texqtm: the QTM pool is the last arena */
-#define VT_NLENT 2                  /* vramtabledyn: the arenas over idle copy-target slots (memplace.c) */
+#define VT_NLENT 2                  /* the arenas over idle copy-target slots (memplace.c) */
 #define VT_LENT0 (VT_VARENAS + 1)
 #define VT_ARENAS (VT_VARENAS + 1 + VT_NLENT)
 #define VT_LEND_IDLE 120u           /* frames a slot has no live copy target before it is lent */
@@ -118,7 +118,6 @@ static volatile int s_pressure;
 static u32 s_pause_until;
 static u32 s_reserve, s_cap, s_rate, s_budget;
 static u32 s_stats_every;
-static int s_dyn;          /* vramtabledyn: idle copy-target slots lend their VRAM to the tier */
 static u32 s_lend_idle[VT_NLENT];
 static u32 s_lent_n, s_taken_n;
 static int s_qtm_want;     /* texqtm: the QTM pool is on */
@@ -168,8 +167,7 @@ static void vt_init(void) {
         on = 0;
     }
     s_reserve = (u32)plat_switch_int("vramtexreserve", 512) << 10;
-    s_dyn = plat_switch_int("vramtabledyn", 0) != 0 && s_table_want;
-    s_cap = (u32)plat_switch_int("vramtexmax", s_dyn ? 1024 : 256);
+    s_cap = (u32)plat_switch_int("vramtexmax", 1024);
     if (s_cap > 1024) {
         s_cap = 1024; /* the stereo colour snapshot (2 MiB, written by the GPU) must never qualify */
     }
@@ -198,9 +196,7 @@ static void vt_init(void) {
         }
     }
     if (mode == 2) {
-        if (s_dyn) {
-            PLOG_I("vramtex: vramtabledyn: idle copy-target slots lend their VRAM to the tier after %u frames", VT_LEND_IDLE);
-        }
+        PLOG_I("vramtex: idle copy-target slots lend their VRAM to the tier after %u frames", VT_LEND_IDLE);
         PLOG_I("vramtex: on, reserve %lu KB, textures up to %lu KB, %lu KB copied per frame at most",
                (unsigned long)(s_reserve >> 10), (unsigned long)(s_cap >> 10), (unsigned long)(s_rate >> 10));
     }
@@ -714,7 +710,7 @@ static void vt_use(int unit, C3D_Tex* tex) {
 /* Rank of a candidate. Default: binds per frame. vramtable: bytes sampled per frame (binds x texture size). */
 static inline u64 vt_score(const VtEnt* e) { return s_wide ? (u64)e->heat * e->bytes : e->heat; }
 
-/* vramtabledyn: back to the linear copies for every texture in lent arena a, and the arena is gone (s_lock held). The
+/* Lent slots: back to the linear copies for every texture in lent arena a, and the arena is gone (s_lock held). The
  * caller has waited for the GPU before (plat_gpu_sync) and waits again after: no list in flight names this memory. */
 static void vt_arena_drop(u32 a) {
     u32 n = 0;
@@ -761,7 +757,8 @@ int plat_vt_slot_reclaim(const void* base) {
 /* The table's tier blocks changed (memplace.c plat_vtable_build after a resolution change: the EFB's rows grew or shrank
  * and the rest of its zones with them). Every arena the table no longer has as it was gives its textures back to their
  * linear copies (the take-back sequence of plat_vt_slot_reclaim: the caller waited for the GPU before and waits after),
- * and the arenas are made again from the table at the next promotion. Game thread or recording thread, GPU idle. */
+ * and the arenas are made again from the table at the next promotion. The lent arenas (copy-target slots) are not
+ * touched: the copy-target region is built once and a resolution change moves only the EFB rows. Game thread or recording thread, GPU idle. */
 void plat_vt_tier_changed(void) {
     if (vt_on() != 2) {
         return;
@@ -785,7 +782,7 @@ void plat_vt_tier_changed(void) {
     PLOG_I("vramtex: the table's tier blocks changed: %lu arenas given back (textures to their linear copies)", (unsigned long)n);
 }
 
-/* vramtabledyn (render thread, in vt_frame): a big slot with no live copy target for VT_LEND_IDLE frames becomes an arena. */
+/* Lending (render thread, in vt_frame): a big slot with no live copy target for VT_LEND_IDLE frames becomes an arena. */
 static void vt_lend_step(void) {
     for (u32 k = 0; k < VT_NLENT; k++) {
         if (s_arena[VT_LENT0 + k].base != NULL) {
@@ -811,12 +808,12 @@ static void vt_lend_step(void) {
 }
 
 /* A frame was queued to the GPU (render thread, outside a frame). */
-static void vt_frame(int promote) {
+static void vt_frame(void) {
     u32 done = s_frame; /* the frame the binds since the last call belong to */
     s_frame++;
     s_st.frames++;
     vt_zombies_reap();
-    if (promote && s_dyn && s_mode == 2 && s_arenas_made) {
+    if (s_mode == 2 && s_arenas_made) {
         vt_lend_step();
     }
     if (s_pressure) {
@@ -845,7 +842,7 @@ static void vt_frame(int promote) {
         }
         e->heat = e->heat - (e->heat >> 3) + ((u32)e->frame_binds << 5);
         e->frame_binds = 0;
-        if (!promote || s_mode != 2 || e->vram != NULL || e->bytes > s_cap || e->bytes < 16) {
+        if (s_mode != 2 || e->vram != NULL || e->bytes > s_cap || e->bytes < 16) {
             continue;
         }
         if (s_wide) {
@@ -869,7 +866,7 @@ static void vt_frame(int promote) {
         }
     }
     /* no GPU copies while the application does not hold the GPU (suspended, sleeping) */
-    if (promote && s_mode == 2 && best[0] != NULL && (s32)(s_frame - s_pause_until) >= 0 && gspHasGpuRight()) {
+    if (s_mode == 2 && best[0] != NULL && (s32)(s_frame - s_pause_until) >= 0 && gspHasGpuRight()) {
         if (!s_arenas_made) {
             vt_make_arenas();
         }
@@ -985,7 +982,7 @@ void __wrap_C3D_FrameEnd(u8 flags) {
     if (vt_on() != 0) {
         LightLock_Lock(&s_lock);
         s_st.cmdbuf += C3D_GetCmdBufUsage();
-        vt_frame(1);
+        vt_frame();
         LightLock_Unlock(&s_lock);
     }
 }
@@ -1001,9 +998,8 @@ void plat_vt_note_target(const void* tex) {
 }
 
 /* gpu.c: a native record (gxsubmit) was queued to the GPU. Those frames never reach C3D_FrameEnd, so without this the
- * tier saw no frame step after the first native frame: no census line, no promotion, no eviction. The census, the heat
- * smoothing and the zombie reaping run for every native record; promotion and lending only with vramtabledyn=1 (the
- * default keeps the tier as it was). */
+ * tier saw no frame step after the first native frame: no census line, no promotion, no eviction. The full frame step
+ * (census, heat smoothing, zombie reaping, promotion, eviction, lending) runs for every native record. */
 /* Bytes of live textures in the QTM pool now (the stats overlay; an unlocked scan, a display value only). */
 u32 plat_vt_qtm_live_bytes(void) {
     u32 n = 0;
@@ -1019,7 +1015,7 @@ u32 plat_vt_qtm_live_bytes(void) {
 void plat_vt_frame_native(void) {
     if (vt_on() != 0) {
         LightLock_Lock(&s_lock);
-        vt_frame(s_dyn);
+        vt_frame();
         LightLock_Unlock(&s_lock);
     }
 }

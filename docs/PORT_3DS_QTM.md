@@ -297,12 +297,12 @@ mode can change at run time (Options "Resolution"), so the table is laid for a c
   1408 + 320 + 64 + 64 = 1856 KB. The boot-time Performance table was already small; this change keeps it at that size
   while the mode can change, and the hole search (`vt_largest`) now steps by 16 KB instead of 64 KB, which gives +96 KB (GC
   Native) and +84 KB (Performance). The two tiers beside the EFB are different arenas for vramtex.c (up to
-  `PLAT_VT_TIER_MAX` = 6); a texture is at most 256 KB (1024 KB with `vramtabledyn`), so the 608 KB and 324 KB arenas
+  `PLAT_VT_TIER_MAX` = 6); a texture is at most 256 KB (1024 KB), so the 608 KB and 324 KB arenas
   hold what one 1.4 MB arena held.
 - **Run-time change** (`resmode_apply`, gpu.c, at the end of `plat_gpu_frame_end`, the recording thread): `plat_gpu_sync`;
   `res_set` (every size and the clip window); `plat_vtable_build` again (the EFB rows and the first two tier blocks,
   the table logged once more); `plat_vt_tier_changed` (vramtex.c: every arena that is not as the table has it gives its
-  textures back to the linear copies, epoch bump, as the copy-target take-back of `vramtabledyn`); `plat_gpu_sync`;
+  textures back to the linear copies, epoch bump, as the copy-target take-back); `plat_gpu_sync`;
   `efb_bind` (the EFB target's framebuffer is set again in place, the rows cleared); `efb_tex_set`; stereo frees its
   resources (their sizes follow the EFB, `stereo_geometry`); `plat_gpu_one_reset` for the three `gxone` classes (the
   pixel blocks hold the viewport and scissor words); `s_ns_synced = 0`; the screen target is cleared. Nothing is allocated

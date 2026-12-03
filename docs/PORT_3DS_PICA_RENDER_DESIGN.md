@@ -731,3 +731,77 @@ Reading. gor_01 (14 to 33 sprites) is under the 0.5 ms rule on both cores: `plui
 less than the bound: the quads still draw (vertices and indices stay; only draws and matrix events merge, 251 draws -> about 12 % fewer by nspr, more
 with CPU placement). Azahar runs used: 4 of 6 (2 scenes x A/B). Not enough runs left for the determ A/B and measurement of a built `plui`.
 Decision: stop at the bound. Revisit only if the pause menu or a text-heavy battle UI becomes a console 60 fps limit.
+
+## Stage 6 status (2026-12-03)
+
+### Console numbers (build #1184, `gpuprobe=cost`, repaired rows, `stage0_1203c`)
+
+| Case (30,000 zero-area triangle vertices) | ns per vertex |
+|---|---|
+| unlit, 3 texture units | 169 |
+| lit | 304 |
+| `vshslim`, 1 unit | 78 |
+| `vshslim`, no unit | 49 |
+| `vshslim`, lit, 1 unit | 212 |
+| lit, no unit | 174 |
+| vertex buffer in linear memory / in VRAM | 78 / 78 (the place does not matter) |
+| `idx_reuse` (3 x index reuse) | 26 (a post-transform vertex cache exists: 3 x reuse costs 1/3) |
+
+The QTM vertex buffer (probe step P3) and the 17-instruction `costvtx_min` shader (P4) HUNG the GPU. Do not run them
+again: the stage 6 bound comes from the `vshslim` rows (78 and 49 ns), not from `costvtx_min`.
+
+In the game (SP default path, gor_01, `vsync=0 gpuprof=32`): default GPU 28.5 ms (26.2 fps); `vshslim=1` GPU 33.3 ms
+(23.9 fps). gor_01 draws about 52.7K vertices a frame: 8.9 ms at 169 ns, 4.1 ms at 78 ns.
+
+### Why `vshslim` loses on SP (cause, from the logs)
+
+The shader is faster; the list is not. The gpuprof pass tables of V1.gor_01.SPA and SPB (per frame):
+
+| Pass | SPA default | SPB `vshslim=1` |
+|---|---|---|
+| main pass (736 draws, 56.4K vertices) | 20.5 ms, 60 chunks | 15.0 ms, 480 chunks |
+| `rt 0x0` (no draw: list ends, flushes, waits) | 6.1 ms | 9.9 ms |
+| `rt 512x1024 depth 0 blend 0 tex 1` (1 draw) | - | 5.3 ms |
+| `blend 1` pass (4 draws) | - | 1.4 ms |
+| GX entries a frame | 4.0 (3 lists over 128 words) | 22.0 (12 over 128 words, 9 up to 128 words) |
+| `gxonehop` line: `unif ops`, `runs` a frame | 1, 1 | 37, 37 |
+
+So the vertex work drops by 5.5 ms (20.5 to 15.0), as the probe says, and 10 ms of list overhead comes back. The cause
+is in `port3ds/plat/gpu.c`: with `vshslim` the bools `tg0`-`tg2` are part of `vsh_bool_bits`. When the unit pattern of a
+uniform block differs from the last block's, `oh_const_lit` calls `oh_op`, which records a `CMD_OH_UNIF` with `oh_put`;
+`oh_put` (gxonehop=1) goes through `rec_put`, which closes the open run (`oh_close`). With `gxchunk` each run is a
+command list of its own, ended with `pica_enc_list_end` (framebuffer flush, a GPU idle gap before the next list). The
+replay then sets the bool through citro3d (`oh_apply_unif`, `vsh_bool_set`), which dirties citro3d, so the next draw
+also runs `C3Di_UpdateContext`. gor_01 changes the pattern 37 times a frame (default: 1, the `lit` bool). Not a GPU
+drain on a bool register: each pattern change costs one command list (about 0.27 ms of GPU each: 10 ms / 37).
+
+Counters (Debug counter added): the `vsh variants per frame` line prints, with `vshslim=1` or `vshent=1`, the
+uniform blocks that changed the texture-unit pattern (`vchg`), the entry writes, `unif ops` and `runs`. Expected:
+`vshslim=1` 37 / 0 / 37 / 37; `vshent=1` about 37 / 37 / 1 / 1 (a pattern change is one word, no op, no list end).
+
+### Design built: `vshent` (switch, default 0)
+
+- `port3ds/shaders/gx.v.pica`: `main` is unchanged (bools). New procedures `sh_core` (position, colour, light block,
+  the register set-up before the texture units), `sh_u0` to `sh_u2` (one unit each), `sh_cpu`, and four entry points
+  that call them: `ent0` (no unit), `ent1` (unit 0), `ent3` (units 0-1), `ent7` (all units). Each entry writes the six
+  outputs once after the join, with the same outmap as `main` (one DVLE set from one source file), so a change of
+  entry changes no output configuration. A mask without an entry uses the next entry that covers it (a unit that
+  runs on dead rows gives (0, 0, 0, 1), as a skipped one does). Instructions: under the 512 limit (a 5th entry made 513).
+- `tools/port3ds/check_vsh.py`: checks the output discipline per `.entry` procedure.
+- `gpu.c`: `vsh_ent_of` picks the entry from the same rows `vsh_bool_bits` tests; `oh_const_lit` only remembers it
+  (`s_om.ent_want`); the draw (`oh_draw`, the immediate-list draw) writes `GPUREG_VSH_ENTRYPOINT` with the entry's
+  `mainOffset` before the packet when it differs from what the record's words set (`ent_gpu`; -1 at a record's
+  start). The stereo mark writes it too. With `vshent=1` the tg bools stay true, so no bool changes except `lit`.
+  Needs gxonehop=1 and gxstereo below 3, else it logs and turns itself off.
+- Not done: outmap per variant (dropping texcoord1/2 outputs). The outmap stays constant, as the design says. The
+  17-instruction `main_t0` entry is not built: `costvtx_min` hangs the GPU on the console, so no bound exists for it.
+- Entry offsets: picasso makes one DVLE per file, so `tools/port3ds/vsh_entries.py` assembles the source once per `.entry`
+  at configure time and writes `gx_entries.h` (`VSH_ENTRY_ent0` ...); `gpu.c` includes it.
+- Gate (Azahar): the first `determ_ab.py` run (A "" against B "vshent=1", gor_01 and pik_00, 6 of 6 identical each) was
+  VACUOUS: the game log shows `vshent: ... off`, because picasso gave no DVLE per entry (the offsets were read from DVLE 1-4).
+  That used the 4 Azahar runs allowed, so the repaired build (offsets from `gx_entries.h`) compiles but is NOT
+  gated. Run `determ_ab.py --a "" --b "vshent=1" --scenes gor_01,pik_00` and check `vshent: entries at` in the log
+  before the console manifest `tools/port3ds/console_session/vshent.json` (OWNER-GATED).
+
+Expected effect if the list overhead disappears and the vertex gain of `vshslim` stays: the default 28.5 ms becomes about
+28.5 - 5.5 = 23 ms GPU. The console decides.

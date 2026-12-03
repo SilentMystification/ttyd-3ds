@@ -287,6 +287,16 @@ dkp_add_embedded_binary_library(ttyd_gx_shader_bin ttyd_gx_shader)
 # The cost probe's minimal vertex shader (port3ds/shaders/probe_min.v.pica), embedded as probe_min_shbin.
 ctr_add_shader_library(ttyd_probe_min_shader OUTPUT probe_min.shbin "${CMAKE_CURRENT_LIST_DIR}/shaders/probe_min.v.pica")
 dkp_add_embedded_binary_library(ttyd_probe_min_bin ttyd_probe_min_shader)
+# Entry point offsets of the GX shader (switch vshent): picasso makes one DVLE per file, so the offsets of the other
+# `.entry` procedures come from tools/port3ds/vsh_entries.py (one assembly per entry).
+execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${TTYD_REPO_DIR}/tools/port3ds/vsh_entries.py"
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/gx.v.pica" "${TTYD_GEN_DIR}/gx_entries.h.tmp" RESULT_VARIABLE _ent_rc)
+if(NOT _ent_rc EQUAL 0)
+    message(FATAL_ERROR "vsh_entries.py failed")
+endif()
+configure_file("${TTYD_GEN_DIR}/gx_entries.h.tmp" "${TTYD_GEN_DIR}/gx_entries.h" COPYONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_LIST_DIR}/shaders/gx.v.pica" "${TTYD_REPO_DIR}/tools/port3ds/vsh_entries.py")
 # The SJIS ROM font's cell layout (tools/port3ds/gen_sjis_map.py, standard library only): which character goes in
 # which cell. The glyphs themselves are drawn at run time from the console's system font (port3ds/plat/sysfont.c);
 # the port ships no font.

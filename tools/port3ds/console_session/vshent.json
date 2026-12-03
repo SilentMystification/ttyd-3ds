@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "note": "OWNER-GATED: do not run without the owner's go. Stage 6 `vshent` (docs/PORT_3DS_PICA_RENDER_DESIGN.md, Stage 6 status). Cause found from the stage0_1203c logs: with vshslim=1 the texture-unit bools change 37 times a frame on gor_01; each change is a CMD_OH_UNIF through citro3d and ends the command list (runs 1 -> 37 a frame, GX entries 4 -> 22, GPU 28.5 -> 33.3 ms). vshent=1 chooses the unit set by shader entry point (one GPUREG_VSH_ENTRYPOINT word in the draw's words, no list split). No probe steps, nothing GPU-risky: only the game. Scenes gor_01 and pik_00, vsync=0, gxthreadstats=60, gpuprof=32 for the pass tables; three configs: default (VA), vshslim=1 (VB, the known loser), vshent=1 (VC). Read the gpu field of the gxthread line, the `vsh variants per frame` line (texture-unit pattern changes, entry writes, runs) and the gpuprof pass tables. Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/vshent.json --ip $N3DS_IP --owner-go.",
+  "defaults": {
+    "timeout_s": 300,
+    "poll_s": 5,
+    "log_poll_s": 3,
+    "push_timeout_s": 120,
+    "start_timeout_s": 60,
+    "reboot_wait_s": 90,
+    "fallback_settle_s": 15,
+    "retries": 1,
+    "tag": true,
+    "fail_on": [
+      "\\[CRASH\\]"
+    ]
+  },
+  "cias": {
+    "dev": "build/3ds/game-dev/ttyd.cia",
+    "release": "build/3ds/game/ttyd.cia"
+  },
+  "vars": {},
+  "extra_configs": {
+    "VA": "vsync=0 gxthreadstats=60",
+    "VB": "vsync=0 gxthreadstats=60 vshslim=1",
+    "VC": "vsync=0 gxthreadstats=60 vshent=1"
+  },
+  "steps": [
+    {
+      "id": "E0",
+      "phase": "S",
+      "title": "install the dev CIA (Debug mode on)",
+      "cia": "dev",
+      "switches": "devupdate fastboot livelog",
+      "until": "switches",
+      "timeout_s": 240,
+      "expect": [
+        "hwb=E0"
+      ],
+      "retries": 2
+    },
+    {
+      "id": "E1",
+      "phase": "A",
+      "title": "gor_01, pik_00: default (VA) against vshslim=1 (VB) against vshent=1 (VC)",
+      "type": "baseline",
+      "scenes": "gor_01,pik_00",
+      "configs": [
+        "VA",
+        "VB",
+        "VC"
+      ],
+      "extra": "gpuprof=32",
+      "settle": 900,
+      "windows": 2,
+      "timeout_s": 300,
+      "retries": 0,
+      "fail_on": [
+        "\\[CRASH\\]",
+        "GPU hang|fence wait for seq"
+      ]
+    }
+  ]
+}

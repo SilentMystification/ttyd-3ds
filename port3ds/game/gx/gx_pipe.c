@@ -1667,6 +1667,7 @@ static void draw_from_reader(Reader* r, u8 prim, u8 fmt, u32 n) {
  * the run and gx_prim_open stays 1, so the next GX call that is not the next sprite's GXBegin draws the run first
  * (gx_end_open_primitive, as for a primitive the game never closed). The run is drawn as one GX_QUADS primitive of
  * 4 x q vertices through the immediate path: the same route, conversion and triangle order as q separate draws. */
+extern int port_abl_ui2d;
 int gx_nspr_mode;
 static PPCWGPipe* s_run_sl; /* NSPR_RUN_SLOTS, heap, on first use */
 
@@ -1770,6 +1771,10 @@ void GXEnd(void) {
     gx_set_mode_update();
     if (__builtin_expect(gx_own_on, 0)) {
         gx_own_prim(s_begin_ra, s_nverts, (u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe)); /* switch gxown */
+    }
+    if (__builtin_expect(port_abl_ui2d, 0) && s_prim == GX_QUADS && s_nverts == 4) { /* ablate=ui2d (measurement) */
+        port_gx_wg_ptr = s_pipe;
+        return;
     }
     if (gx_nspr_mode != 0 && s_prim == GX_QUADS && s_nverts == 4 &&
         nspr_add((u32)((const PPCWGPipe*)port_gx_wg_ptr - s_pipe))) {

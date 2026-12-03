@@ -1,0 +1,54 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: gxcull (CPU frustum cull of native map objects). Azahar core 2 gor_01 22.3->20.4 ms, pik_00 22.2->20.4 ms, 6/6 identical. Deciders: core 2 busy, fps, GPU, and the eye (no missing scenery).",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "G0": "vsync=0",
+  "G1": "vsync=0 gxcull=1"
+ },
+ "steps": [
+  {
+   "id": "GXC",
+   "phase": "N",
+   "title": "gxcull: default vs gxcull=1, gor_01 and pik_00",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "G0",
+    "G1"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 50,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

@@ -2374,6 +2374,7 @@ static inline void callPackedLists(MapFileMesh* mesh) {
  */
 #include "port3ds/gx_ret.h"
 #include "port3ds/plist.h"
+#include "port3ds/gx_cull.h"
 static void mapSetMaterialL(MapObject* obj, void* material, LightEntry** lightsIn, s32 countIn, BOOL lightsOnly);
 static s32 mapSetLight(MapObject* obj, LightEntry** lights);
 
@@ -2646,11 +2647,88 @@ static int nmapPlDraw(MapObject* obj, NmPart* p, int i, MapFileMesh* mesh) {
     return 1;
 }
 
+/* Debug counter cullstat=N: per N frames, the native map draws whose object box lies fully outside the view volume
+ * (what the game's own mapDisp bbox cull did not already remove: only the objects it let through are drawn here). */
+static int nmCullStat = -1;
+static struct {
+    u32 objs, parts, bytes;                   // native parts drawn (what reaches the part loop)
+    u32 cobjs, cparts, cbytes;                // would-be culled by any plane
+    u32 sobjs, sparts, sbytes;                // would-be culled by a side plane (left, right, bottom, top) only
+    u32 nocull;                               // objects whose box is empty or zero (not tested)
+    u32 frames;
+} nmCs;
+
+static int nmGxCull = -1; // switch gxcull=1: native parts of an object fully outside a side plane are not drawn
+static u32 nmGxCulledParts;
+
+static u32 nmapMeshBytes(const GxRetMesh* m) {
+    u32 i, b = 0;
+    for (i = 0; i < m->n; i++) {
+        b += m->sizes[i];
+    }
+    return b;
+}
+
+/** gx_cull test of the object's box with the draw's matrix and the game's projection (Debug counter and gxcull). */
+static unsigned nmapObjOutside(const MapObject* obj, Mtx mtx) {
+    f32 proj[7];
+    const MapFileJoint* j = obj->joints;
+    float bmin[3] = {j->bboxMin.x, j->bboxMin.y, j->bboxMin.z};
+    float bmax[3] = {j->bboxMax.x, j->bboxMax.y, j->bboxMax.z};
+    GXGetProjectionv(proj);
+    return gx_cull_box_outside((const float(*)[4])mtx, proj, bmin, bmax, port_wide_scale());
+}
+
+static void nmapCullCount(MapObject* obj, Mtx mtx, NmObj* no) {
+    unsigned m;
+    u32 parts = 0, bytes = 0, i;
+    for (i = 0; i < (u32)obj->joints->partCount; i++) {
+        if (no->parts[i].reason == GX_RET_R_NONE) {
+            parts++;
+            bytes += nmapMeshBytes(&no->parts[i].mesh);
+        }
+    }
+    if (parts == 0) {
+        return;
+    }
+    nmCs.objs++;
+    nmCs.parts += parts;
+    nmCs.bytes += bytes;
+    m = nmapObjOutside(obj, mtx);
+    if (m != 0) {
+        nmCs.cobjs++;
+        nmCs.cparts += parts;
+        nmCs.cbytes += bytes;
+        if (m & 0x0Fu) {
+            nmCs.sobjs++;
+            nmCs.sparts += parts;
+            nmCs.sbytes += bytes;
+        }
+    }
+}
+
+/** mapDisp's end: the per-N-frames line. */
+static void nmapCullFrame(void) {
+    if (nmCullStat < 0) {
+        nmCullStat = plat_debug() ? plat_switch_int("cullstat", 0) : 0;
+    }
+    if (nmCullStat > 0 && ++nmCs.frames >= (u32)nmCullStat) {
+        u32 f = nmCs.frames;
+        PLOG_I("cullstat map: per frame native objs %lu parts %lu listKB %lu | outside any plane objs %lu parts %lu KB %lu | "
+               "outside a side plane objs %lu parts %lu KB %lu (wide x %d/1000) gxcull skipped %lu parts total",
+               (unsigned long)(nmCs.objs / f), (unsigned long)(nmCs.parts / f), (unsigned long)(nmCs.bytes / f / 1024),
+               (unsigned long)(nmCs.cobjs / f), (unsigned long)(nmCs.cparts / f), (unsigned long)(nmCs.cbytes / f / 1024),
+               (unsigned long)(nmCs.sobjs / f), (unsigned long)(nmCs.sparts / f), (unsigned long)(nmCs.sbytes / f / 1024),
+               (int)(port_wide_scale() * 1000.0f), (unsigned long)nmGxCulledParts);
+        memset(&nmCs, 0, sizeof(nmCs));
+    }
+}
+
 /**
  * _mapDispMapObj's part loop under nmap: each part native or by its GX path (the same calls as the loop).
  * FALSE: nmap has no record for the object (the caller's loop draws it).
  */
-static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
+static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
     NmObj* no = nmapObj(obj);
     BOOL dl = (obj->flags & MAPOBJ_FLAG_DISPLAY_LIST) != 0;
     int why = gx_ret_why_not();
@@ -2659,6 +2737,26 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj) {
     if (no == NULL || no->parts == NULL) {
         gx_ret_count(no != NULL ? (int)no->reason : GX_RET_R_KIND);
         return FALSE;
+    }
+    if (nmCullStat > 0 && why == GX_RET_R_NONE) {
+        nmapCullCount(obj, mtx, no);
+    }
+    if (nmGxCull < 0) {
+        nmGxCull = plat_switch_int("gxcull", 0);
+    }
+    if (nmGxCull > 0 && why == GX_RET_R_NONE && (nmapObjOutside(obj, mtx) & 0x0Fu) != 0) {
+        // fully outside the left/right/bottom/top planes of the (widened) view volume: no pixel; a part that would run
+        // native is skipped whole (its state calls, class step and mesh), the others take their GX path as before
+        for (i = 0; i < obj->joints->partCount; i++) {
+            if (no->parts[i].reason != GX_RET_R_NONE) {
+                break;
+            }
+        }
+        if (i == obj->joints->partCount) {
+            nmGxCulledParts += (u32)i;
+            gx_ret_count(GX_RET_R_NONE);
+            return TRUE;
+        }
     }
     for (i = 0; i < obj->joints->partCount; i++) {
         NmPart* p = &no->parts[i];
@@ -2909,7 +3007,7 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
     if (!(obj->flags & MAPOBJ_FLAG_IN_GROUP) ||
         (!(obj->flags & MAPOBJ_FLAG_DISABLE) && !((obj->flags & MAPOBJ_FLAG_HIDE) && !(obj->flags & MAPOBJ_FLAG_OFFSCREEN)) && !((obj->flags & MAPOBJ_FLAG_COLOR_ALPHA) && obj->color.a == 0))) {
 #ifdef TARGET_PORT
-        if (gx_ret_on() && nmapDrawParts(obj)) {
+        if (gx_ret_on() && nmapDrawParts(obj, mtx)) {
             // nmap: every part drawn, native or by its GX path
         } else
 #endif
@@ -3752,6 +3850,7 @@ void mapDisp(void) {
         portMapDispCompare(wp, port_verify_n, port_verify_objs);
     }
 port_done:
+    nmapCullFrame();
     if (mc_on) {
         u32 walked = 0;
         for (i = 0; i < wp->entries[0].count; i++) {

@@ -156,6 +156,8 @@ int32_t plat_disc_read(uint64_t offset, void* buf, uint32_t size) {
 static int s_batch = -1;
 static uint32_t s_merged; /* requests that rode along in another's read */
 
+static int s_io_quit; /* plat_disc_stop */
+
 static void io_thread(void* arg) {
     (void)arg;
     plat_crash_install_thread();
@@ -167,6 +169,9 @@ static void io_thread(void* arg) {
         LightLock_Lock(&s_queue_lock);
         while (s_head == s_tail) {
             LightLock_Unlock(&s_queue_lock);
+            if (__atomic_load_n(&s_io_quit, __ATOMIC_ACQUIRE)) {
+                return;
+            }
             LightEvent_Wait(&s_queue_event);
             LightLock_Lock(&s_queue_lock);
         }
@@ -209,6 +214,21 @@ static void io_thread(void* arg) {
                 r.done(r.ctx, result);
             }
         }
+    }
+}
+
+/* Exit path (plat_quit): the queued reads finish, then the file thread ends and is joined (bounded). */
+void plat_disc_stop(void) {
+    if (!s_open || s_thread == NULL) {
+        return;
+    }
+    __atomic_store_n(&s_io_quit, 1, __ATOMIC_RELEASE);
+    LightEvent_Signal(&s_queue_event);
+    if (threadJoin(s_thread, 2000000000ULL) == 0) {
+        threadFree(s_thread);
+        s_thread = NULL;
+    } else {
+        PLOG_W("disc: file thread did not end in 2 s, left running");
     }
 }
 

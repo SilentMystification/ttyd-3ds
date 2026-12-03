@@ -594,9 +594,19 @@ void port_card_frame(u32 frame) {
     }
 }
 
+static volatile int s_card_quit; /* port_card_stop */
+
 static void card_thread(void* arg) {
     (void)arg;
     for (;;) {
+        if (s_card_quit) {
+            plat_mutex_lock(s_lock);
+            int empty = determ_on() ? s_exec == s_job_head : s_job_tail == s_job_head;
+            plat_mutex_unlock(s_lock);
+            if (empty) {
+                return; /* every queued job (a save) has run */
+            }
+        }
         plat_event_wait(s_wake);
         if (determ_on()) {
             for (;;) {
@@ -1008,6 +1018,19 @@ int port_card_import(int apply, char* msg, int n) {
 
 /* ---- API ---- */
 
+/* Exit path (plat_quit hook): the queued jobs run, then the card thread ends and is joined. A save still running when
+ * the join times out is left (the thread holds the watchdog while it writes). */
+void port_card_stop(void) {
+    if (s_thread == NULL) {
+        return;
+    }
+    s_card_quit = 1;
+    plat_event_signal(s_wake);
+    if (plat_thread_join_ms(s_thread, 5000)) {
+        s_thread = NULL;
+    }
+}
+
 void CARDInit(void) {
     if (s_thread != NULL) {
         return;
@@ -1026,6 +1049,7 @@ void CARDInit(void) {
     if (s_thread == NULL) {
         plat_fatal("CARDInit: no card thread");
     }
+    plat_quit_hook_add(port_card_stop);
 }
 
 s32 CARDGetResultCode(s32 chan) { return (chan & ~1) ? CARD_RESULT_FATAL_ERROR : s_result[chan]; }

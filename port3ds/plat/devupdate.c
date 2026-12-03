@@ -347,6 +347,7 @@ static void log_line(int level, const char* text, void* user) {
  * the recovery thread is the one a crash in recovery mode must not lose. */
 static void on_thread(const char* name, void* user) {
     (void)user;
+    plat_threadreg_name_self(name);
     crash_thread_register(name, 0x6000);
     if (strcmp(name, "du-recovery") == 0) {
         crash_thread_essential();

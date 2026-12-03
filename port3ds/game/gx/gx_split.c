@@ -1002,11 +1002,17 @@ static void ring_drain(void) {
 
 #define DEC_STACK (128u * 1024u)
 
+static PlatThread* s_dec_thread;
+static volatile int s_dec_quit; /* gx_split_stop: the decode thread returns once the ring is empty */
+
 static void dec_main(void* arg) {
     (void)arg;
     gx_split_dec = 1;
     for (;;) {
         u32 w = load_sc(&s_wr_pub);
+        if (w == s_rd && s_dec_quit) {
+            return;
+        }
         if (w != s_rd) {
             u64 t0 = plat_ticks();
             u32 nev = 0;
@@ -1061,10 +1067,21 @@ static void dec_main(void* arg) {
             continue;
         }
         __atomic_fetch_add(&s_d_sleeps, 1u, __ATOMIC_RELAXED);
-        while (!plat_event_wait_timeout(s_ev_work, 200000000LL) && load_sc(&s_wr_pub) == s_rd) {
+        while (!plat_event_wait_timeout(s_ev_work, 200000000LL) && load_sc(&s_wr_pub) == s_rd && !s_dec_quit) {
         }
         store_sci(&s_sleeping, 0);
     }
+}
+
+/* Exit path (plat_quit): ends the decode thread and joins it (bounded). A no-op when it never ran. */
+void gx_split_stop(void) {
+    if (s_dec_thread == NULL) {
+        return;
+    }
+    s_dec_quit = 1;
+    plat_event_signal(s_ev_work);
+    plat_thread_join(s_dec_thread);
+    s_dec_thread = NULL;
 }
 
 /* Game side: the events written so far are visible to the decode thread (woken only if it sleeps). */
@@ -2218,6 +2235,10 @@ void gx_split_ring_init(void) {
         PlatThread* t = s_ev_work != NULL && s_ev_done != NULL
                             ? plat_thread_create(dec_main, NULL, DEC_STACK, 0x2F, 2, "gxback")
                             : NULL;
+        s_dec_thread = t;
+        if (t != NULL) {
+            plat_quit_hook_add(gx_split_stop);
+        }
         if (t == NULL) {
             gx_split_thr = 0;
             gx_wp = &gx;

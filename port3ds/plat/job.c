@@ -200,6 +200,8 @@ static void worker_batch(Worker* w, int wi) {
 
 static int ring_pending(uint32_t seq) { return seq != load_acq(&s_head); }
 
+static uint32_t s_quit; /* plat_job_stop: a worker with nothing to do returns */
+
 static void worker_entry(void* p) {
     int wi = (int)(intptr_t)p;
     Worker* w = &s_w[wi];
@@ -229,6 +231,9 @@ static void worker_entry(void* p) {
             }
             continue;
         }
+        if (load_sc(&s_quit)) {
+            return;
+        }
         /* Nothing to do: spin a little on the atomics, then sleep. */
         uint64_t t0 = svcGetSystemTick();
         int found = 0;
@@ -243,7 +248,7 @@ static void worker_entry(void* p) {
             continue;
         }
         store_sc(&w->sleeping, 1);
-        if ((load_sc(&s_batch_live) && load_acq(&s_batch.next) < s_batch.nchunks) || (wi == 0 && ring_pending(seq)) ||
+        if (load_sc(&s_quit) || (load_sc(&s_batch_live) && load_acq(&s_batch.next) < s_batch.nchunks) || (wi == 0 && ring_pending(seq)) ||
             load_acq(&w->probe_req)) {
             store_sc(&w->sleeping, 0);
             continue;
@@ -315,6 +320,25 @@ int plat_job_init(int core, int priority) {
     }
     store_rel(&s_init_state, 2);
     return s_enabled;
+}
+
+/* Exit path (plat_quit, game thread): the workers finish what they hold and end; later jobs run inline. */
+void plat_job_stop(void) {
+    if (load_acq(&s_init_state) != 2 || !s_enabled) {
+        return;
+    }
+    store_sc(&s_quit, 1);
+    for (int i = 0; i < NWORKERS; i++) {
+        if (s_w[i].thread != NULL) {
+            LightEvent_Signal(&s_w[i].wake);
+        }
+    }
+    for (int i = 0; i < NWORKERS; i++) {
+        if (s_w[i].thread != NULL && plat_thread_join_ms(s_w[i].thread, 1000)) {
+            s_w[i].thread = NULL;
+        }
+    }
+    s_enabled = 0;
 }
 
 static void ensure_init(void) {

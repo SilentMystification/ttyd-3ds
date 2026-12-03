@@ -96,11 +96,16 @@ u32 ARAlloc(u32 length) {
     return addr;
 }
 
+static volatile int s_arq_quit; /* arq_stop */
+
 static void dma_thread(void* arg) {
     (void)arg;
-    for (;;) {
+    while (!s_arq_quit) {
         plat_event_wait(s_wake);
         for (;;) {
+            if (s_arq_quit) {
+                return; /* the exit drops the callbacks still due */
+            }
             plat_mutex_lock(s_lock);
             if (s_tail == s_head) {
                 plat_mutex_unlock(s_lock);
@@ -125,6 +130,18 @@ static void dma_thread(void* arg) {
     }
 }
 
+/* Exit path (plat_quit hook): the DMA thread ends and is joined. */
+static void arq_stop(void) {
+    if (s_thread == NULL) {
+        return;
+    }
+    s_arq_quit = 1;
+    plat_event_signal(s_wake);
+    if (plat_thread_join_ms(s_thread, 2000)) {
+        s_thread = NULL;
+    }
+}
+
 void ARQInit(void) {
     if (s_arq_ready) {
         return;
@@ -137,6 +154,7 @@ void ARQInit(void) {
     if (s_thread == NULL) {
         plat_fatal("ARQInit: no DMA thread");
     }
+    plat_quit_hook_add(arq_stop);
 }
 
 BOOL ARQCheckInit(void) { return s_arq_ready; }

@@ -152,6 +152,10 @@ void plat_shutdown(void) __attribute__((noreturn));
  * atexit handlers and APT/GSP teardown run. relaunch: ask APT to start the
  * app again. */
 void plat_quit(int relaunch) __attribute__((noreturn));
+/* The game side's threads end through this: plat_quit calls every registered function (in the order registered) on the
+ * exiting thread before the GPU goes down. Each function ends and joins (bounded) the threads of one subsystem.
+ * At most 16. Call once per subsystem, when it starts its thread. */
+void plat_quit_hook_add(void (*fn)(void));
 
 /* ---- Vertical blank (plat/vblank.c) ----
  * Calls `handler` on a dedicated thread at every top-screen vertical blank

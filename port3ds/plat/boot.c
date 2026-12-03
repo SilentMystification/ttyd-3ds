@@ -150,6 +150,12 @@ static int supervisor_wanted(void) {
 
 int plat_supervisor_link(void) { return supervisor_wanted(); }
 
+/* The ensure thread's end (libs/ctr-devkit/supervisor/client.c): runs on that thread. */
+static void sv_ensure_done(int32_t result, uint32_t ms, void* user) {
+    PLOG_I("supervisor: ensure (started at game frame %u): %08lx in %lu ms", (unsigned)(uintptr_t)user,
+           (unsigned long)result, (unsigned long)ms);
+}
+
 static void cpu_limit_set(u32 value, const char* why) {
     Result r = APT_SetAppCpuTimeLimit(value);
     PLOG_I("cpu limit: %lu%% (%s) result %08lx", (unsigned long)value, why, (unsigned long)r);
@@ -277,15 +283,11 @@ int plat_frame_poll(void) {
         static u32 s_sv_frame;
         ctrdk_supervisor_heartbeat(++s_sv_frame, crash_wd_held() ? CTRDK_SV_HB_LOADING : 0);
         if (s_sv_frame == SV_START_FRAME) {
-            /* The only start of the module: once, on this thread, after the first frames. It also writes
-             * enabled=1 (without it the module ends at once). Nothing happens when it is not installed or blocked. */
-            /* PM's start of the module can take about 10 s (console 2026-12-03): the watchdog is held meanwhile. */
-            plat_wd_hold(1);
-            u64 t0 = svcGetSystemTick();
-            Result er = ctrdk_supervisor_ensure();
-            plat_wd_hold(0);
-            PLOG_I("supervisor: ensure at game frame %u: %08lx in %lu ms", (unsigned)s_sv_frame, (unsigned long)er,
-                   (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u)));
+            /* The only start of the module: once, after the first frames. It also writes enabled=1 (without it the
+             * module ends at once). Nothing happens when it is not installed or blocked. PM's start of the module can
+             * take about 10 s (console 2026-12-03): it runs on its own low-priority thread, the game thread never
+             * waits for PM or AM. */
+            ctrdk_supervisor_ensure_async(sv_ensure_done, (void*)(uintptr_t)s_sv_frame);
         }
         if (s_sv_frame == SV_START_FRAME || s_sv_frame == SV_START_FRAME + 60 || s_sv_frame == SV_START_FRAME + 420) {
             /* Evidence for a module that ends before its first log line: does its process exist, and how much
@@ -377,8 +379,23 @@ void plat_crash_gpu_down(void) {
  * the raw svcExitProcess in plat_exit_process would skip. relaunch: ask APT
  * to start this app again when the process ends (the Homebrew Launcher may
  * ignore it and just return). */
+static void (*s_quit_hooks[16])(void);
+static int s_nquit_hooks;
+
+void plat_quit_hook_add(void (*fn)(void)) {
+    if (fn != NULL && s_nquit_hooks < 16) {
+        s_quit_hooks[s_nquit_hooks++] = fn;
+    }
+}
+
 void plat_quit(int relaunch) {
     plat_wd_quiesce();
+    /* Every thread the game made ends here, joined, so a relaunch (devupdate restart, Reboot Game) leaves none behind:
+     * the APPLICATION resource limit counts the threads of every app process (console 2026-12-03: 0xC860180C at the
+     * next start). The game side first (OS threads, gxback, card, ARQ, alarm: the quit hooks), then the plat side. */
+    for (int i = 0; i < s_nquit_hooks; i++) {
+        s_quit_hooks[i]();
+    }
     plat_devupdate_stop(); /* before the GPU goes down: its thread draws the bottom screen and flushes through GSP */
     plat_console_halt(); /* the log writer must not print to the console once gfxExit has closed GSP */
     if (s_gpu_shutdown != NULL) {
@@ -390,9 +407,18 @@ void plat_quit(int relaunch) {
      * before: a GX queue still running is waited for, a hung GPU is reset, so the HOME Menu gets a working GPU.
      * A no-op after a clean gpu_shutdown (the queue is idle, gfx is down). */
     plat_gpu_exit_release("plat_quit");
+    plat_gpu_stop_threads(); /* render thread (the GPU is down or parked) */
+    plat_audio_stop();       /* audio thread, then the DSP (the atexit handler finds it done) */
+    plat_job_stop();
+    plat_disc_stop();
+    if (supervisor_wanted()) {
+        ctrdk_supervisor_stop(3000); /* heartbeat and ensure threads; a start still inside PM is waited for up to 3 s */
+    }
     plat_cpu_limit_restore();
-    plat_sd_flush();
+    plat_sd_stop(); /* flushes first */
+    plat_wd_stop_threads(); /* watchdog monitor and guard (the monitor was told to quit by plat_wd_quiesce) */
     plat_log_stop();
+    plat_threadreg_report(relaunch ? "relaunch" : "quit"); /* one line: all ended, or the names of those that did not */
     plat_log_crash_close();
     if (relaunch) {
         aptSetChainloaderToSelf();
@@ -449,6 +475,7 @@ extern char __end__[];
 
 int main(int argc, char** argv) {
     s_boot_tick = svcGetSystemTick();
+    plat_threadreg_baseline(); /* libctru's own threads (APT) are not the game's */
     if ((u32)__end__ > 0x01000000u) {
         /* port_addr_impl.h: sound ids with flag bits (up to 0x07FFFFFF) must
          * not fall inside the executable image. The build checks the same

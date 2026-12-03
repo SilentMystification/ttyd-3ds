@@ -1234,7 +1234,7 @@ static void null_thread(void* arg) {
     plat_thread_register("audio2", 32 * 1024);
     const uint64_t ticks_per_block = (uint64_t)SYSCLOCK_ARM11 * s_buf_frames / s_rate;
     uint64_t due = svcGetSystemTick();
-    for (;;) {
+    while (!__atomic_load_n(&s_audio_stop, __ATOMIC_ACQUIRE)) {
         fill_block(s_scratch);
         due += ticks_per_block;
         uint64_t now = svcGetSystemTick();
@@ -1251,17 +1251,37 @@ static void null_thread(void* arg) {
 /* exit(): silence the channel and release the DSP for the HOME Menu. Also the crash path's audio hook.
  * The audio thread leaves first (at most 0.2 s; it is not joined from itself, when it is the thread that crashed):
  * a thread that still filled and queued buffers made NDSP and DSP calls after ndspExit closed the service. */
+static int s_ndsp_down;
 static void ndsp_shutdown(void) {
+    if (__atomic_exchange_n(&s_ndsp_down, 1, __ATOMIC_ACQ_REL)) {
+        return; /* plat_audio_stop ran already (the atexit handler comes second) */
+    }
     __atomic_store_n(&s_audio_stop, 1, __ATOMIC_RELEASE);
     if (s_thread != NULL && threadGetCurrent() != s_thread) {
         LightEvent_Signal(&s_frame_event);
-        threadJoin(s_thread, 200000000ULL);
+        if (threadJoin(s_thread, 500000000ULL) == 0) {
+            threadFree(s_thread);
+            s_thread = NULL;
+        }
     }
     ndspSetCallback(NULL, NULL);
     for (int ch = 0; ch <= VOICE_CHANNELS; ch++) {
         ndspChnReset(ch);
     }
     ndspExit();
+}
+
+/* Exit path (plat_quit): the audio thread ends (joined) and the DSP is released, before the log stops. */
+void plat_audio_stop(void) {
+    if (s_samples != NULL) { /* ndsp started */
+        ndsp_shutdown();
+    } else if (s_thread != NULL) { /* no output: the timing thread */
+        __atomic_store_n(&s_audio_stop, 1, __ATOMIC_RELEASE);
+        if (threadJoin(s_thread, 500000000ULL) == 0) {
+            threadFree(s_thread);
+            s_thread = NULL;
+        }
+    }
 }
 
 static int start_ndsp(void) {

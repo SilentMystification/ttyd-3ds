@@ -144,6 +144,7 @@ u32 gx_stat_draws_done; /* draws of the frames already ended: gx_stat_draws_done
 unsigned gx_stat_cpu_draws;
 int gx_bbox_active;
 int gx_opt_statever = 0, gx_opt_fogcache = 1, gx_opt_unlit = 1;
+#define GX_COLD __attribute__((noinline, cold))
 static int s_vsh_emu; /* gxvshlit2/gxvshpost/gxvshpal = 2: vsh_emu_check (shader path) */
 
 static void out_alloc(void); /* s_out, below */
@@ -739,7 +740,7 @@ static void build_dirty(u32 d) {
 }
 
 /* gx_opt_dirty 2 (gxone=2): the full build of the same GX state must give the kept state and flags. */
-static void verify_dirty(u32 d) {
+static GX_COLD void verify_dirty(u32 d) {
     int units = s_units, cchan = s_color_chan, need_both = s_need_both, need_nrm = s_need_nrm, fogu = s_fog_unit;
     f32 foga = s_fog_a, fogb = s_fog_b;
     u32 fogt = s_fog_tex;
@@ -1741,7 +1742,7 @@ static void bbx_build(GxBbx* b, const GxVertex* v, const GxDlcDraw* d, u32 nd) {
 }
 
 /* The box of a cached list on the shader path, in mode gxbbox; 0: the caller makes it exactly. */
-static int bbx_list(void** slot, const GxVertex* v, const GxDlcDraw* d, u32 nd) {
+static GX_COLD int bbx_list(void** slot, const GxVertex* v, const GxDlcDraw* d, u32 nd) {
     if (s_bbx_mode == BBX_EXACT || slot == NULL || nd == 0) {
         return 0;
     }
@@ -2181,7 +2182,7 @@ static void perf_draw(u8 prim, const GxVertex* v, u32 n) {
 static u32 s_vsh_dirty = GXD_ALL; /* the classes the uniform block has not seen yet */
 
 static inline __attribute__((always_inline)) void ensure_state_body(void);
-static void ensure_state(void) {
+static __attribute__((noinline)) void ensure_state(void) {
     gx_split_direct(__builtin_return_address(0)); /* gxsplit: a draw boundary outside an event */
     if (__builtin_expect(gx_split_dbg != 0, 0)) {
         u32 d = GXWD & GXD_STATE;
@@ -2982,7 +2983,7 @@ static void vsh_state(void) {
 }
 
 /* gx_opt_dirty 2 (gxone=2): vsh_prepare's block, reasons, unit attributes and light flag must be the kept ones. */
-static void vsh_verify(void) {
+static GX_COLD void vsh_verify(void) {
     u32 reasons = s_vsh_reasons, cid = s_vsh_const_id, lid = s_vsh_light_id;
     int lit = s_vsh_lit;
     u8 ua[3] = {s_vsh_unit_attr[0], s_vsh_unit_attr[1], s_vsh_unit_attr[2]};
@@ -3791,6 +3792,42 @@ void gx_draw_batch_end(void* group, u32 n, u32 verts, u32 idx) {
     fog_count(n);
 }
 
+/* gx_draw_vsh's rare branches, out of line so the hot function stays small (the decode thread's I-cache). */
+static GX_COLD void vsh_bbox(void** bbx, const GxVertex* v, const GxDlcDraw* d, u32 nd) {
+    if (s_bref_on || !gx_bbox_active || !bbx_list(bbx, v, d, nd)) {
+        u64 t0 = plat_ticks();
+        for (u32 i = 0; i < nd; i++) { /* the vertices replay() would transform, in its order */
+            bbox_shader_draw(v + d[i].first, d[i].count);
+            s_bx.verts[BX_EXACT] += d[i].count;
+        }
+        s_bx.draws[BX_EXACT]++;
+        s_bx.t += plat_ticks() - t0;
+    }
+}
+
+static GX_COLD void vsh_emu_checks(const GxVertex* v, const GxDlcDraw* d, u32 nd) {
+    int fresh = vsh_emu_fresh();
+    for (u32 i = 0; i < nd; i++) {
+        vsh_emu_check(&s_vsh_const, &s_vsh_light, s_vsh_lit, v + d[i].first, d[i].count, fresh);
+    }
+}
+
+/* gxwords/gxsplitdbg (Debug): the routed draw is counted, not drawn. Returns 1: done. */
+static GX_COLD int vsh_split_dbg(const GxVshStream* s, u32 nverts) {
+    if (gx_split_dbg & 2) {
+        gx_sc.b_list++;
+    }
+    if (gx_split_dbg & 1) { /* gxwords: routed and counted; no uniform rows, no draw */
+        gx_vsh_last = (GxVshLast){(u8)(!gx_bbox_active && !s_bref_on && !s_dump), {0, 0, 0}, NULL, s->layout, 0,
+                                  vsh_cull()};
+        gx_vsh_count_shader(nverts, s->nidx);
+        gx_stat_draws++;
+        fog_count(1);
+        return 1;
+    }
+    return 0;
+}
+
 int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nbytes, u32 nverts, const GxVertex* v,
                 const GxDlcDraw* d, u32 nd) {
     gx_vsh_last.ok = 0;
@@ -3813,32 +3850,14 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
     }
     void** bbx = gx_bbx_hint;
     gx_bbx_hint = NULL;
-    if (gx_bbox_active || s_bref_on) {
-        if (s_bref_on || !gx_bbox_active || !bbx_list(bbx, v, d, nd)) {
-            u64 t0 = plat_ticks();
-            for (u32 i = 0; i < nd; i++) { /* the vertices replay() would transform, in its order */
-                bbox_shader_draw(v + d[i].first, d[i].count);
-                s_bx.verts[BX_EXACT] += d[i].count;
-            }
-            s_bx.draws[BX_EXACT]++;
-            s_bx.t += plat_ticks() - t0;
-        }
+    if (__builtin_expect(gx_bbox_active || s_bref_on, 0)) {
+        vsh_bbox(bbx, v, d, nd);
     }
     if (GXW.cull == GX_CULL_ALL) {
         return 1; /* every triangle culled */
     }
-    if (__builtin_expect(gx_split_dbg != 0, 0)) {
-        if (gx_split_dbg & 2) {
-            gx_sc.b_list++;
-        }
-        if (gx_split_dbg & 1) { /* gxwords: routed and counted; no uniform rows, no draw */
-            gx_vsh_last = (GxVshLast){(u8)(!gx_bbox_active && !s_bref_on && !s_dump), {0, 0, 0}, NULL, s->layout, 0,
-                                      vsh_cull()};
-            gx_vsh_count_shader(nverts, s->nidx);
-            gx_stat_draws++;
-            fog_count(1);
-            return 1;
-        }
+    if (__builtin_expect(gx_split_dbg != 0, 0) && vsh_split_dbg(s, nverts)) {
+        return 1;
     }
     u32 scales = s->posk;
     for (int u = 0; u < 3; u++) {
@@ -3859,11 +3878,8 @@ int gx_draw_vsh(const GxVshStream* s, u32 entry_reason, const void* list, u32 nb
         GX_B2(M_DRAW, plat_gpu_vsh_draw(gx_vsh_stream_base(s), s->layout, scales, vsh_cull(), s->idx, s->nidx));
     }
     gx_bp_pop(bp);
-    if (s_vsh_emu && v != NULL) {
-        int fresh = vsh_emu_fresh();
-        for (u32 i = 0; i < nd; i++) {
-            vsh_emu_check(&s_vsh_const, &s_vsh_light, s_vsh_lit, v + d[i].first, d[i].count, fresh);
-        }
+    if (__builtin_expect(s_vsh_emu, 0) && v != NULL) {
+        vsh_emu_checks(v, d, nd);
     }
     gx_vsh_last = (GxVshLast){(u8)(!gx_bbox_active && !s_bref_on && !s_dump),
                               {s_vsh_unit_attr[0], s_vsh_unit_attr[1], s_vsh_unit_attr[2]},

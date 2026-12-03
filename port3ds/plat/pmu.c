@@ -89,6 +89,39 @@ static void set_pair(int i) {
     ctrdk_perf_set_events(k_pairs[s_pair][0], k_pairs[s_pair][1]);
 }
 
+/* "a,b" (event names) into two event numbers; 0: not valid */
+static int parse_pair(const char* in, int* a, int* b) {
+    char t[48];
+    snprintf(t, sizeof(t), "%s", in);
+    char* comma = strchr(t, ',');
+    if (comma == NULL) {
+        return 0;
+    }
+    *comma = '\0';
+    const int x = ctrdk_perf_event_from_name(t), y = ctrdk_perf_event_from_name(comma + 1);
+    if (x < 0 || y < 0 || x >= 0x100 || y >= 0x100) {
+        return 0;
+    }
+    *a = x;
+    *b = y;
+    return 1;
+}
+
+/* gxbprof2=N: the per-stage profile needs the same two events for the whole run. The pair is gxbprof2ev=a,b (names as
+ * pmuev; default drmiss,imiss). Returns 1 and sets *a, *b when gxbprof2 is on. */
+static int gxbprof2_pair(int* a, int* b) {
+    *a = CTRDK_EV_DCACHE_READ_MISS;
+    *b = CTRDK_EV_ICACHE_MISS;
+    if (!plat_debug() || plat_switch_int("gxbprof2", 0) <= 0) {
+        return 0;
+    }
+    char ev[48];
+    if (plat_switch_value("gxbprof2ev", ev, sizeof(ev)) && !parse_pair(ev, a, b)) {
+        PLOG_W("pmu: unknown events in gxbprof2ev=%s; using drmiss,imiss", ev);
+    }
+    return 1;
+}
+
 static void start(void) {
     s_every = plat_switch_int("pmu", 0);
     if (s_every <= 0) {
@@ -100,7 +133,14 @@ static void start(void) {
     char ev[48] = "rotate";
     plat_switch_value("pmuev", ev, sizeof(ev));
     s_rotate = strcmp(ev, "rotate") == 0;
-    if (!s_rotate) {
+    int g0, g1;
+    if (gxbprof2_pair(&g0, &g1)) {
+        /* fixed events for the whole run: the decode profiler's windows do not line up with this log's interval */
+        s_rotate = 0;
+        cfg.pmn0_event = g0;
+        cfg.pmn1_event = g1;
+        snprintf(ev, sizeof(ev), "%s,%s (gxbprof2ev)", ctrdk_perf_event_name(g0), ctrdk_perf_event_name(g1));
+    } else if (!s_rotate) {
         char* comma = strchr(ev, ',');
         if (comma != NULL) {
             *comma = '\0';
@@ -204,7 +244,6 @@ void plat_pmu_frame(void) {
 }
 
 /* ---- the calling core's counters for a per-stage profiler ---- */
-static int s_core_own; /* plat_pmu_core_open started the counters itself */
 
 int plat_pmu_core_open(int* external) {
     *external = 0;
@@ -215,15 +254,15 @@ int plat_pmu_core_open(int* external) {
     CtrdkPerfConfig cfg;
     ctrdk_perf_defaults(&cfg);
     cfg.nscu = 0;
-    cfg.pmn0_event = k_pairs[0][0];
-    cfg.pmn1_event = k_pairs[0][1];
+    int a, b;
+    gxbprof2_pair(&a, &b);
+    cfg.pmn0_event = a;
+    cfg.pmn1_event = b;
     int32_t rc = ctrdk_perf_init(&cfg);
     if (rc != 0 || !ctrdk_perf_available()) {
         PLOG_I("pmu: core counters not available (rc %08lX)", (unsigned long)rc);
         return 0;
     }
-    s_core_own = 1;
-    s_pair = 0;
     return 1;
 }
 
@@ -235,12 +274,8 @@ void plat_pmu_core_read(PlatPmuCore* o) {
     o->e0 = (uint32_t)x.pmn0;
     o->e1 = (uint32_t)x.pmn1;
     o->gen = x.gen;
-}
-
-void plat_pmu_core_rotate(void) {
-    if (s_core_own) {
-        set_pair(s_pair + 1);
-    }
+    o->ev0 = ctrdk_perf_config()->pmn0_event; /* what the read programmed (the events never change under gxbprof2) */
+    o->ev1 = ctrdk_perf_config()->pmn1_event;
 }
 
 void plat_pmu_core_names(const char** a, const char** b) {
@@ -248,6 +283,8 @@ void plat_pmu_core_names(const char** a, const char** b) {
     *a = ctrdk_perf_event_name(c->pmn0_event);
     *b = ctrdk_perf_event_name(c->pmn1_event);
 }
+
+const char* plat_pmu_event_name(int ev) { return ctrdk_perf_event_name(ev); }
 
 const char* plat_pmu_core_backend(void) { return ctrdk_perf_backend_name(); }
 

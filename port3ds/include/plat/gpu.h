@@ -446,6 +446,8 @@ typedef struct {
 } PlatGpuStats;
 void plat_gpu_stats(PlatGpuStats* out);
 uint32_t plat_gpu_present_count(void); /* frames presented so far (the shot number) */
+uint32_t plat_gpu_submit_seq(void);    /* the last record handed to the render thread */
+uint32_t plat_gpu_done_seq(void);      /* the last record done on the GPU (gpufence) */
 /* Frame pacing counters (Debug mode only; plat/gpu.c "pace" line): the last window of 60 top-screen vblanks. shown:
  * vblanks that showed a new image; repeats: vblanks that showed the same image again; dropped: images replaced
  * before any vblank showed them; games: game frames (plat_gpu_frame_end); lat: game frame end to the vblank that

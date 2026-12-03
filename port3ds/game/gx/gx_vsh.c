@@ -103,7 +103,32 @@ static u32 s_used_b[2], s_usedpk_b[2], s_req_b[2], s_reqpk_b[2], s_trimmed, s_tr
 static struct {
     u16 seg;
     u32 start, len, frame;
+    u32 seq; /* flicker detector (Debug): the record being written when the range was freed (the last that can read it) */
 } s_pending[PENDING_MAX];
+/* Flicker detector (Debug mode only): a stream range or ring chunk reused before the GPU finished the last record that
+ * could read it would show for one frame as stray triangles. The reuse rules count presented frames; this checks them
+ * against the render thread's own fence (plat_gpu_done_seq). A coalesced line in the gxstats group, the first 3 early
+ * reuses (then every 1024th) as errors. */
+static u32 s_fl_bad[2], s_fl_checks[2], s_fl_worst[2]; /* [0] pending ranges, [1] ring chunks */
+static inline u32 fl_seq_next(void) { return plat_debug() ? plat_gpu_submit_seq() + 1u : 0u; }
+static void fl_check(int k, u32 seq, const void* what, u32 a, u32 b) {
+    if (!plat_debug()) {
+        return;
+    }
+    s_fl_checks[k]++;
+    s32 lag = (s32)(seq - plat_gpu_done_seq());
+    if (lag > 0) {
+        s_fl_bad[k]++;
+        if ((u32)lag > s_fl_worst[k]) {
+            s_fl_worst[k] = (u32)lag;
+        }
+        if (s_fl_bad[k] <= 3 || (s_fl_bad[k] & 1023u) == 0) {
+            PLOG_E("flicker detector: %s %p %lu %lu reused while record %lu is not done on the GPU (done %lu, present %lu, early reuse #%lu)",
+                   k ? "ring chunk" : "stream range", what, (unsigned long)a, (unsigned long)b, (unsigned long)seq,
+                   (unsigned long)plat_gpu_done_seq(), (unsigned long)plat_gpu_present_count(), (unsigned long)s_fl_bad[k]);
+        }
+    }
+}
 /* Held ranges [s_phead, s_npending): appended in present order (frame never decreases), so the expired ones are
  * always a prefix and a reap pops them from the head. Scanning the whole list at every seg_alloc (two a build since
  * the index segments, with twice the entries) cost 6 ms a frame in the battle (about 42 builds a frame). */
@@ -155,6 +180,7 @@ static void seg_release_l(Seg* sg, u32 start, u32 len) {
 static void pending_reap_l(void) {
     u32 now = plat_gpu_present_count(), h = s_phead;
     while (h < s_npending && (s32)(now - s_pending[h].frame) >= 0) {
+        fl_check(0, s_pending[h].seq, &s_seg[s_pending[h].seg], s_pending[h].start, s_pending[h].len);
         seg_release_l(&s_seg[s_pending[h].seg], s_pending[h].start, s_pending[h].len);
         h++;
     }
@@ -711,6 +737,7 @@ static struct {
     u8* base;
     u32 used;
     u32 last_frame; /* presented-frame count when it was last written */
+    u32 seq;        /* flicker detector (Debug): the record that last wrote it */
 } s_imm[IMM_CHUNKS];
 static int s_imm_cur = -1;
 static u32 s_imm_stride, s_imm_layout;
@@ -803,6 +830,7 @@ int gx_vsh_imm_room(u32 n) {
             s_imm[i].last_frame = now - 3;
         }
         if ((s32)(now - s_imm[i].last_frame) >= 3) {
+            fl_check(1, s_imm[i].seq, s_imm[i].base, (u32)i, s_imm[i].used);
             s_imm_cur = i;
             s_imm[i].used = 0;
             return 1;
@@ -856,6 +884,7 @@ const GxVshImm* gx_vsh_imm_done(u8 prim, u32 n, const u8 attr_slot[8]) {
     plat_gpu_stream_commit(c->base + first * s_imm_stride, n * s_imm_stride);
     c->used += n;
     c->last_frame = plat_gpu_present_count();
+    c->seq = fl_seq_next();
     u16* dst = imm_idx_dst(prim, n);
     u16* end = emit_tris(prim, first, n, dst);
     memcpy(s_imm_out.attr_slot, attr_slot, sizeof(s_imm_out.attr_slot));
@@ -874,6 +903,7 @@ const void* gx_vsh_imm_commit(u32 n, u32* first, u32* layout) {
     plat_gpu_stream_commit(c->base + f * s_imm_stride, n * s_imm_stride);
     c->used += n;
     c->last_frame = plat_gpu_present_count();
+    c->seq = fl_seq_next();
     s_st.imm_vsh++;
     s_st.imm_verts_vsh += n;
     *first = f;
@@ -932,6 +962,7 @@ void gx_vsh_stream_free(GxVshStream* s) {
         u32 now = plat_gpu_present_count();
         for (u32 i = 0; i < s_npending; i++) {
             s_pending[i].frame = now;
+            s_pending[i].seq = 0; /* plat_gpu_sync: the GPU is idle */
         }
         pending_reap_l();
     }
@@ -939,12 +970,14 @@ void gx_vsh_stream_free(GxVshStream* s) {
     s_pending[s_npending].start = s->first;
     s_pending[s_npending].len = s->nverts;
     s_pending[s_npending].frame = plat_gpu_present_count() + 3; /* the record being written and the one rendering */
+    s_pending[s_npending].seq = fl_seq_next();
     s_npending++;
     if (s->lidx != NULL) { /* its indices are drawn from where they are: the same hold */
         s_pending[s_npending].seg = (u16)s->iseg;
         s_pending[s_npending].start = s->ifirst;
         s_pending[s_npending].len = s->nidx;
         s_pending[s_npending].frame = s_pending[s_npending - 1].frame;
+        s_pending[s_npending].seq = s_pending[s_npending - 1].seq;
         s_npending++;
     }
     plat_unlock(&s_pool_lock);
@@ -1558,6 +1591,11 @@ void gx_vsh_log(u32 frames) {
            (unsigned long)(a->groups_elig / f), (unsigned long)a->switches_up, (unsigned long)a->switches_down,
            (unsigned long)s_switch_total, (unsigned long)a->splits, (unsigned long)s_split_total,
            (unsigned long)gs.vsh_draws, (unsigned long)gs.vsh_calls, (unsigned long)gs.vsh_consts);
+    if (plat_debug()) {
+        PLOG_I("gxstats   flicker detector: stream ranges %lu checks, %lu early reuses (worst %lu records); ring chunks %lu checks, %lu early reuses (worst %lu)",
+               (unsigned long)s_fl_checks[0], (unsigned long)s_fl_bad[0], (unsigned long)s_fl_worst[0],
+               (unsigned long)s_fl_checks[1], (unsigned long)s_fl_bad[1], (unsigned long)s_fl_worst[1]);
+    }
     PLOG_I("gxstats   vsh decals%s: %lu decal-like draws/frame (on the cpu: immediate %lu, lists %lu; on the shader %lu), "
            "%lu triggers/frame (immediate %lu, lists %lu), %lu of %lu frames with a trigger (%lu by an immediate "
            "decal; total %lu of %lu), %lu groups/frame kept on the CPU by a link | immediate on the shader %lu draws "

@@ -76,6 +76,17 @@
 .alias intc2 v4
 .alias innrm v5
 
+; Entry points (switch vshent). `main` keeps the bools. `ent0`, `ent1`, `ent3`, `ent7` are the same program with the
+; texture units of the mask (bit u: unit u does work) fixed by the entry, chosen by one write of GPUREG_VSH_ENTRYPOINT
+; inside the command words (no bool change, so no command list split). They share the code of `sh_*` by `call`.
+; The outmap is the same for every entry. A mask without an entry uses the next entry that covers it (a unit that
+; runs on zero rows gives (0, 0, 0, 1), as a skipped one does).
+.entry main
+.entry ent0
+.entry ent1
+.entry ent3
+.entry ent7
+
 .proc main
     ifu vsh
         ; position: one straight-line path, no branch inside it
@@ -324,6 +335,316 @@
         mov r6.xy, intc2
     .end
 
+    mov outpos, r0
+    mul outclr, inv255, r5
+    mov outtc0, r1
+    mov outtc0w, r1.wwww
+    mov outtc1, r3
+    mov outtc2, r6
+    end
+.end
+
+
+.proc sh_core
+        mul r2, vscale, inpos
+        dp4 r0.x, clip[0], r2
+        dp4 r0.y, clip[1], r2
+        dp4 r0.z, clip[2], r2
+        dp4 r0.w, clip[3], r2
+
+        ; colour: vertex x mix + constant (each product is x1 or x0: exact)
+        mul r5, clrmix, inclr
+        add r5, matclr, r5
+
+        ; light block (bool lit): GX lighting of the colour used, or (lsel.w) the matrix palette of an unlit draw
+        ifu lit
+            mov r1, consts.zzzz
+            cmp lsel.wx, ne, ne, r1.xx      ; cmp.x matrix palette, cmp.y specular
+            ifc cmp.x
+                ; matrix palette (gxvshpal): v5.x = 3 x the vertex's matrix index; eye = its rows . position,
+                ; then clip = the clip rows (the projection alone for these draws) . eye
+                mova a0.x, innrm.x
+                dp4 r7.x, lpos[a0.x], r2
+                dp4 r7.y, lpos[a0.x+1], r2
+                dp4 r7.z, lpos[a0.x+2], r2
+                mov r7.w, consts.y
+                dp4 r0.x, clip[0], r7
+                dp4 r0.y, clip[1], r7
+                dp4 r0.z, clip[2], r7
+                dp4 r0.w, clip[3], r7
+            .else
+                dp4 r7.x, eyerow[0], r2
+                dp4 r7.y, eyerow[1], r2
+                dp4 r7.z, eyerow[2], r2
+                mov r7.w, consts.z
+                mov r8, innrm
+                mov r8.w, consts.z
+                dp4 r9.x, nrmrow[0], r8
+                dp4 r9.y, nrmrow[1], r8
+                dp4 r9.z, nrmrow[2], r8
+                mov r9.w, consts.z
+                dp3 r10, r9, r9
+                rsq r10, r10
+                mul r9, r9, r10
+                mov r11, amb
+                mul r12, ambmix, inclr
+                add r11, r11, r12
+                for lcount
+                    add r12, lpos[aL], -r7
+                    dp3 r13, r12, r12
+                    rsq r14, r13
+                    mul r12, r12, r14
+                    mul r15, r13, r14
+                    ; diffuse: n . l, floored (clamp or sign), or 1
+                    dp3 r10, r9, r12
+                    max r10, dmode.xxxx, r10
+                    mul r10, dmode.yyyy, r10
+                    add r10, dmode.zzzz, r10
+                    ifc cmp.y
+                        ; specular: c = n . dir where n . l >= 0 (else 0), floored at 0; the denominator takes c
+                        dp3 r3, r9, r12
+                        sge r3, r3, r1
+                        dp3 r14, ldir[aL], r9
+                        max r14, consts.zzzz, r14
+                        mul r14, r3, r14
+                        mov r15, r14
+                    .else
+                        ; spot: c = max(l . dir, 0); the denominator takes the distance d
+                        dp3 r14, ldir[aL], r12
+                        max r14, consts.zzzz, r14
+                    .end
+                    ; attenuation: max(a0 + a1 c + a2 c^2, 0) / (k0 + k1 v + k2 v^2)
+                    mul r13, lka[aL].zzzz, r14
+                    add r13, lka[aL].yyyy, r13
+                    mul r13, r13, r14
+                    add r13, lka[aL].xxxx, r13
+                    max r13, consts.zzzz, r13
+                    mul r12, lkk[aL].zzzz, r15
+                    add r12, lkk[aL].yyyy, r12
+                    mul r12, r12, r15
+                    add r12, lkk[aL].xxxx, r12
+                    rcp r12, r12
+                    mul r13, r13, r12
+                    mul r13, amode.xxxx, r13
+                    add r13, amode.yyyy, r13
+                    mul r13, r13, r10
+                    mul r12, lcol[aL], r13
+                    add r11, r11, r12
+                .end
+                max r11, consts.zzzz, r11
+                min r11, c255, r11
+                mul r12, r5, r11
+                mul r12, inv255, r12
+                flr r12, r12
+                cmp lsel.yz, ne, ne, r1.xx  ; cmp.x colour lit, cmp.y alpha lit
+                ifc cmp.x
+                    mov r5.xyz, r12
+                .end
+                ifc cmp.y
+                    mov r5.w, r12.w
+                .end
+            .end
+        .end
+
+        mov r8, innrm
+        mov r8.w, consts.z
+        mov r13, consts.zzzz
+        cmp postf.ww, ne, ne, r13.xx    ; cmp.x: the post-transform rows apply (units without one: identity rows)
+        ; unit 0: source (slot x weight, wtex, 1) + wpos x position + wnrm x normal, then (s, t, q) rows;
+        ; unit 0 is the PICA unit with a projective lookup: texcoord0.w = 1 + w (q - 1), and the unit divides by it
+        ; per pixel (w = 1: MTX3x4, q = 0 is left undivided, as the CPU path does; w = 0: w = 1, a plain lookup)
+.end
+
+.proc sh_u0
+            mul r4, texsel[0].xxxx, intc0
+            mad r4, intc1, texsel[0].yyyy, r4
+            mad r4, intc2, texsel[0].zzzz, r4
+            mov r4.z, tgsrc[0].zzzz
+            mov r4.w, consts.y
+            mad r4.xyz, r2, tgsrc[0].xxxx, r4
+            mad r4.xyz, r8, tgsrc[0].yyyy, r4
+            mov r1, consts.zzzy
+            dp4 r1.x, texrow[0], r4
+            dp4 r1.y, texrow[1], r4
+            dp4 r15.x, texrow[2], r4
+            ifc cmp.x
+                ; post-transform matrix: (s, t, q) normalised (weight postf.x), then the rows . (s, t, q, 1)
+                mov r13.xy, r1.xy
+                mov r13.z, r15.x
+                mov r13.w, consts.y
+                dp3 r14.x, r13, r13
+                max r14.x, consts.wwww, r14.x
+                rsq r14.x, r14.x
+                add r14.x, -consts.y, r14.x
+                mul r14.x, postf.xxxx, r14.x
+                add r14.x, consts.y, r14.x
+                mul r13.xyz, r14.xxx, r13.xyz
+                dp4 r1.x, post[0], r13
+                dp4 r1.y, post[1], r13
+                dp4 r15.x, post[2], r13
+            .end
+            max r14.x, r15.x, -r15.x
+            sge r14.x, consts.z, r14.x
+            add r15.x, r15.x, r14.x
+            add r15.x, -consts.y, r15.x
+            mul r15.x, tgsrc[0].wwww, r15.x
+            add r1.w, consts.y, r15.x
+.end
+
+.proc sh_u1
+            mul r4, texsel[1].xxxx, intc0
+            mad r4, intc1, texsel[1].yyyy, r4
+            mad r4, intc2, texsel[1].zzzz, r4
+            mov r4.z, tgsrc[1].zzzz
+            mov r4.w, consts.y
+            mad r4.xyz, r2, tgsrc[1].xxxx, r4
+            mad r4.xyz, r8, tgsrc[1].yyyy, r4
+            mov r3, consts.zzzy
+            dp4 r3.x, texrow[3], r4
+            dp4 r3.y, texrow[4], r4
+            dp4 r15.x, texrow[5], r4
+            ifc cmp.x
+                ; post-transform matrix: (s, t, q) normalised (weight postf.y), then the rows . (s, t, q, 1)
+                mov r13.xy, r3.xy
+                mov r13.z, r15.x
+                mov r13.w, consts.y
+                dp3 r14.x, r13, r13
+                max r14.x, consts.wwww, r14.x
+                rsq r14.x, r14.x
+                add r14.x, -consts.y, r14.x
+                mul r14.x, postf.yyyy, r14.x
+                add r14.x, consts.y, r14.x
+                mul r13.xyz, r14.xxx, r13.xyz
+                dp4 r3.x, post[3], r13
+                dp4 r3.y, post[4], r13
+                dp4 r15.x, post[5], r13
+            .end
+            max r14.x, r15.x, -r15.x
+            sge r14.x, consts.z, r14.x
+            add r15.x, r15.x, r14.x
+            rcp r15.x, r15.x
+            add r15.x, -consts.y, r15.x
+            mul r15.x, tgsrc[1].wwww, r15.x
+            add r15.x, consts.y, r15.x
+            mul r3.xy, r15.xx, r3.xy
+.end
+
+.proc sh_u2
+            mul r4, texsel[2].xxxx, intc0
+            mad r4, intc1, texsel[2].yyyy, r4
+            mad r4, intc2, texsel[2].zzzz, r4
+            mov r4.z, tgsrc[2].zzzz
+            mov r4.w, consts.y
+            mad r4.xyz, r2, tgsrc[2].xxxx, r4
+            mad r4.xyz, r8, tgsrc[2].yyyy, r4
+            mov r6, consts.zzzy
+            dp4 r6.x, texrow[6], r4
+            dp4 r6.y, texrow[7], r4
+            dp4 r15.x, texrow[8], r4
+            ifc cmp.x
+                ; post-transform matrix: (s, t, q) normalised (weight postf.z), then the rows . (s, t, q, 1)
+                mov r13.xy, r6.xy
+                mov r13.z, r15.x
+                mov r13.w, consts.y
+                dp3 r14.x, r13, r13
+                max r14.x, consts.wwww, r14.x
+                rsq r14.x, r14.x
+                add r14.x, -consts.y, r14.x
+                mul r14.x, postf.zzzz, r14.x
+                add r14.x, consts.y, r14.x
+                mul r13.xyz, r14.xxx, r13.xyz
+                dp4 r6.x, post[6], r13
+                dp4 r6.y, post[7], r13
+                dp4 r15.x, post[8], r13
+            .end
+            max r14.x, r15.x, -r15.x
+            sge r14.x, consts.z, r14.x
+            add r15.x, r15.x, r14.x
+            rcp r15.x, r15.x
+            add r15.x, -consts.y, r15.x
+            mul r15.x, tgsrc[2].wwww, r15.x
+            add r15.x, consts.y, r15.x
+            mul r6.xy, r15.xx, r6.xy
+.end
+
+.proc sh_cpu
+        mov r0, inpos
+        dp4 r0.x, rot0, inpos
+        dp4 r0.y, rot1, inpos
+
+        mov r5, inclr
+
+        mov r1, consts.zzzy
+        mov r1.xy, intc0
+        mov r3, consts.zzzy
+        mov r3.xy, intc1
+        mov r6, consts.zzzy
+        mov r6.xy, intc2
+.end
+
+.proc ent0
+    ifu vsh
+        call sh_core
+        mov r1, consts.zzzy
+        mov r3, consts.zzzy
+        mov r6, consts.zzzy
+    .else
+        call sh_cpu
+    .end
+    mov outpos, r0
+    mul outclr, inv255, r5
+    mov outtc0, r1
+    mov outtc0w, r1.wwww
+    mov outtc1, r3
+    mov outtc2, r6
+    end
+.end
+
+.proc ent1
+    ifu vsh
+        call sh_core
+        call sh_u0
+        mov r3, consts.zzzy
+        mov r6, consts.zzzy
+    .else
+        call sh_cpu
+    .end
+    mov outpos, r0
+    mul outclr, inv255, r5
+    mov outtc0, r1
+    mov outtc0w, r1.wwww
+    mov outtc1, r3
+    mov outtc2, r6
+    end
+.end
+
+.proc ent3
+    ifu vsh
+        call sh_core
+        call sh_u0
+        call sh_u1
+        mov r6, consts.zzzy
+    .else
+        call sh_cpu
+    .end
+    mov outpos, r0
+    mul outclr, inv255, r5
+    mov outtc0, r1
+    mov outtc0w, r1.wwww
+    mov outtc1, r3
+    mov outtc2, r6
+    end
+.end
+
+.proc ent7
+    ifu vsh
+        call sh_core
+        call sh_u0
+        call sh_u1
+        call sh_u2
+    .else
+        call sh_cpu
+    .end
     mov outpos, r0
     mul outclr, inv255, r5
     mov outtc0, r1

@@ -11,7 +11,10 @@ main procedure:
   - an output (`.out` name or o0-o15) is written other than exactly once;
   - a write to an output has a component mask other than none or .xyzw;
   - an output is written inside a branch or loop (ifu/ifc/for ... .end), or
-    in any procedure other than main;
+    in any procedure other than an entry point (`.entry`; `main` when the
+    file declares none). Every entry point is a full vertex program of its
+    own: it writes each output exactly once (several entry points share the
+    code of the plain procedures by `call`);
   - the bool uniform b15 is used (it does not work on hardware), or more than
     15 bool uniforms are declared.
 
@@ -42,7 +45,8 @@ def main():
     outs = {}      # name -> register index or None
     out_regs = set()
     bools = 0
-    writes = {}    # output key -> list of line numbers
+    writes = {}    # (entry procedure, output key) -> list of line numbers
+    entries = []
     proc = None
     depth = 0
     for n, raw in enumerate(path.read_text().splitlines(), 1):
@@ -62,6 +66,9 @@ def main():
             continue
         if head == ".bool":
             bools += len([t for t in re.split(r"[ ,]+", line[len(".bool"):]) if t])
+            continue
+        if head == ".entry":
+            entries.append(tok[1])
             continue
         if head == ".proc":
             proc = tok[1] if len(tok) > 1 else ""
@@ -90,24 +97,26 @@ def main():
         if not is_out:
             continue
         key = base
-        if proc != "main":
-            fail(path, n, f"output {base} written outside main")
+        if proc is None or proc not in (entries or ["main"]):
+            fail(path, n, f"output {base} written outside an entry point")
         if depth != 0:
             fail(path, n, f"output {base} written inside a branch or loop")
         if mask not in ("", "xyzw"):
             fail(path, n, f"partial write .{mask} to output {base}")
-        writes.setdefault(key, []).append(n)
+        writes.setdefault((proc, key), []).append(n)
     if bools > 15:
         fail(path, 0, f"{bools} bool uniforms (b15 must stay unused)")
-    for name in outs:
-        lines = writes.get(name, [])
-        if len(lines) != 1:
-            fail(path, lines[1] if len(lines) > 1 else 0,
-                 f"output {name} written {len(lines)} times (must be exactly once)")
-    for key, lines in writes.items():
-        if len(lines) != 1:
-            fail(path, lines[1], f"output {key} written {len(lines)} times (must be exactly once)")
-    print(f"check_vsh: {path.name}: {len(outs)} outputs, each written once in full")
+    ents = entries or ["main"]
+    for ent in ents:
+        for name in outs:
+            lines = writes.get((ent, name), [])
+            if len(lines) != 1:
+                fail(path, lines[1] if len(lines) > 1 else 0,
+                     f"entry {ent}: output {name} written {len(lines)} times (must be exactly once)")
+        for (pr, key), lines in writes.items():
+            if pr == ent and len(lines) != 1:
+                fail(path, lines[1], f"entry {ent}: output {key} written {len(lines)} times (must be exactly once)")
+    print(f"check_vsh: {path.name}: {len(outs)} outputs, each written once in full in {len(ents)} entry point(s)")
     if stamp:
         Path(stamp).write_text("ok\n")
     return 0

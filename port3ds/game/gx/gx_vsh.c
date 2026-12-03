@@ -642,6 +642,9 @@ static GxVshStream* stream_alloc(const GxVshPrep* p, u32 nv, u32* reason) {
         s_st.build_reason[6]++;
         return NULL;
     }
+    if (plat_debug()) {
+        plat_gpu_stream_uncommit(s_seg[seg].base + first * p->stride, nv * p->stride); /* flicker detector: not committed yet */
+    }
     s->seg = (u32)seg;
     s->first = first;
     s->nverts = nv;
@@ -833,6 +836,9 @@ int gx_vsh_imm_room(u32 n) {
             fl_check(1, s_imm[i].seq, s_imm[i].base, (u32)i, s_imm[i].used);
             s_imm_cur = i;
             s_imm[i].used = 0;
+            if (plat_debug()) {
+                plat_gpu_stream_uncommit(s_imm[i].base, IMM_CHUNK_VERTS * s_imm_stride); /* flicker detector */
+            }
             return 1;
         }
     }
@@ -1598,6 +1604,10 @@ void gx_vsh_log(u32 frames) {
            (unsigned long)s_switch_total, (unsigned long)a->splits, (unsigned long)s_split_total,
            (unsigned long)gs.vsh_draws, (unsigned long)gs.vsh_calls, (unsigned long)gs.vsh_consts);
     if (plat_debug()) {
+        u32 fk[5];
+        plat_gpu_flk_stats(fk);
+        PLOG_I("gxstats   flicker detector 2: index range %lu checks, %lu bad; commit coverage %lu checks, %lu uncommitted; draws dropped below the attribute base %lu",
+               (unsigned long)fk[0], (unsigned long)fk[1], (unsigned long)fk[2], (unsigned long)fk[3], (unsigned long)fk[4]);
         PLOG_I("gxstats   flicker detector: stream ranges %lu checks, %lu early reuses (worst %lu records); ring chunks %lu checks, %lu early reuses (worst %lu)",
                (unsigned long)s_fl_checks[0], (unsigned long)s_fl_bad[0], (unsigned long)s_fl_worst[0],
                (unsigned long)s_fl_checks[1], (unsigned long)s_fl_bad[1], (unsigned long)s_fl_worst[1]);

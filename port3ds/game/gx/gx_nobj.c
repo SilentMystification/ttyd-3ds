@@ -107,14 +107,10 @@ static u32 s_wcpu; /* words side: meshes the route sent to the CPU path (drawn t
 /* The words side's answer for a mesh: drawn by the shader, or nothing to draw, or (the route says the CPU path, or the
  * GxVertex path) drawn here on the CPU path as the triangle list the GX path's fans make (gxsplit S6: the game side
  * does not wait for the answer, so the words side draws the fallback itself). */
-/* sl NULL: the u16 tuples t16 (ns of them) go to the conversion as they are (c2cut conv bit); the CPU path widens them */
-static u32 nanim_w(u8 fmt, const PPCWGPipe* sl, const u16* t16, u32 ns, u32 n, const u16* idx, u32 nidx, const void* ident) {
+static u32 nanim_w(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident) {
     u32 why;
-    int k = gx_draw_indexed_fl(fmt, sl, t16, n, idx, nidx, ident, &why);
+    int k = gx_draw_indexed_fl(fmt, sl, n, idx, nidx, ident, &why);
     if (k == GXI_CPU || k == GXI_OLD) {
-        if (sl == NULL) {
-            sl = widen(t16, ns, exp_w());
-        }
         gx_imm_cpu_indexed_w(fmt, sl, n, idx, nidx);
         s_wcpu++;
         k = GXI_DONE;
@@ -130,14 +126,10 @@ static u32 w_nanim(const u32* a) {
     if (spw != 0) {
         gx_split_span_apply(a + 6 + tw + iw, spw);
     }
-    const PPCWGPipe* sl = NULL;
-    u32 vw;
-    if (!((gx_c2cut & C2_CONV) || gx_c2par) || !gx_imm_plan_idx16(gx_imm_plan((u8)a[0], &vw))) {
-        const int bpw = gx_bp_push(GBP_WIDEN);
-        sl = widen(t, ns, exp_w());
-        gx_bp_pop(bpw);
-    }
-    const u32 k = nanim_w((u8)a[0], sl, t, ns, n, idx, nidx, (const void*)a[3]);
+    const int bpw = gx_bp_push(GBP_WIDEN);
+    const PPCWGPipe* sl = widen(t, ns, exp_w());
+    gx_bp_pop(bpw);
+    const u32 k = nanim_w((u8)a[0], sl, n, idx, nidx, (const void*)a[3]);
     if (spw != 0) {
         gx_split_span_restore();
     }
@@ -150,8 +142,8 @@ GxSplitFn gx_nobj_w_nanim_fn(void) { return w_nanim; }
  * thread waits (sync) */
 static u32 w_nanim_ref(const u32* a) {
     const NobjMesh* m = (const NobjMesh*)a[0];
-    return nanim_w((u8)a[1], widen(m->tuples, m->nverts * m->slots, exp_w()), m->tuples, m->nverts * m->slots, m->nverts,
-                   m->idx, m->nidx, (const void*)a[2]);
+    return nanim_w((u8)a[1], widen(m->tuples, m->nverts * m->slots, exp_w()), m->nverts, m->idx, m->nidx,
+                   (const void*)a[2]);
 }
 
 /* gxsplit: the mesh as an event. The GxVertex-path answer (GXI_OLD) comes from the game side's own flags: the caller
@@ -222,7 +214,7 @@ int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
         PC_N(PCN_NVERTS, m->nverts);
         PC_N(PCN_NIDX, m->nidx);
         const uint64_t pc_t1 = PC_T();
-        k = gx_draw_indexed_fl(vtxfmt, pc_sl, m->tuples, m->nverts, m->idx, m->nidx, ident, &why);
+        k = gx_draw_indexed_fl(vtxfmt, pc_sl, m->nverts, m->idx, m->nidx, ident, &why);
         PC_ADD(PC_IDXFL, pc_t1);
     }
     if (k == GXI_SHADER || k == GXI_DONE) { /* GXI_DONE: gxsplit, drawn by the words side (its CPU path counted there) */

@@ -887,8 +887,8 @@ void plat_hud_frame(const PlatHudStats* stats) {
         unsigned long heap_t = __ctru_heap_size >> 20, lin_t = __ctru_linear_heap_size >> 20;
         snprintf(l[2], sizeof(l[2]), "heap%3lu/%luM%3lu%% lin%3lu/%luM%3lu%%", heap_u, heap_t,
                  heap_t ? heap_u * 100 / heap_t : 0, lin_u, lin_t, lin_t ? lin_u * 100 / lin_t : 0);
-        uint32_t qused, qtotal;
-        plat_qtm_usage(&qused, &qtotal);
+        uint32_t qused, qtotal, qpool;
+        plat_qtm_usage_live(&qused, &qtotal, &qpool); /* live textures, not the reserved pool */
         if (qtotal) {
             snprintf(l[4], sizeof(l[4]), "QTM %lu/%lu KiB %lu%%", (unsigned long)(qused >> 10), (unsigned long)(qtotal >> 10),
                      (unsigned long)((uint64_t)qused * 100 / qtotal));

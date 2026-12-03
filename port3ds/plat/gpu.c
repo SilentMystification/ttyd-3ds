@@ -641,13 +641,7 @@ static u64 s_sub_idle_t, s_sub_fence_t;
 static volatile u64 s_gpu_sum_t; /* microseconds */
 static volatile u32 s_gpu_sum_n;
 
-static void (*volatile s_stream_barrier)(void);
-void plat_gpu_set_stream_barrier(void (*fn)(void)) { s_stream_barrier = fn; }
-
 static void submit(int present) {
-    if (s_stream_barrier != NULL) {
-        s_stream_barrier(); /* c2par: conversions the worker still writes into committed ranges */
-    }
     Record* r = &s_rec[s_cur];
     r->present = present;
     shot_attach(r);
@@ -1076,6 +1070,7 @@ void* plat_gpu_stream_alloc(uint32_t bytes) {
     if (p != NULL) {
         __atomic_fetch_add(&s_stream_bytes, (u32)linearGetSize(p), __ATOMIC_RELAXED);
         plat_gpu_pad_tail(p, bytes);
+        plat_gpu_stream_uncommit(p, (u32)linearGetSize(p));
     }
     return p;
 }
@@ -1190,9 +1185,105 @@ static void stream_take_dirty(Record* r) {
 }
 
 /* Any thread (s_dirty_lock; gxsplit=1 commits from the game thread and from gxback). */
+/* ---- Flicker detectors (Debug mode only; plat_debug() is a constant test when off) ----
+ * Stray triangles for one frame (owner, console, SP default, gor_01 / pik_00). Checks of a shader-path draw, one draw
+ * in four, made on the recording thread at plat_gpu_vsh_draw:
+ *  - index range: the largest index of the draw must lie inside the stream's linear block (linearGetSize of the
+ *    stream base), else the GPU reads the next block's vertices (garbage triangles);
+ *  - commit coverage: the first and the last vertex the draw uses must lie in 32-byte lines that
+ *    plat_gpu_stream_commit marked since their range was handed out (plat_gpu_stream_uncommit), else the CPU wrote
+ *    (or never wrote) vertex data that no flush range covers. One bit per line of the linear heap, allocated on first use;
+ *  - draw skip: a shader draw whose index array lies below the attribute buffer base is dropped without a trace by
+ *    oh_draw (its offset would be negative). Reported at the drop.
+ * The first 3 errors of each (then every 1024th) go to the log; the gxstats line of gx_vsh.c prints the counters. */
+static u32* s_fl_lines;
+static u32 s_fl_draws, s_fl_chk[2], s_fl_bad[3]; /* chk: [0] index range, [1] commit coverage; bad: those and [2] draw skip */
+/* under s_dirty_lock. set: every line the range touches; clear: only the lines wholly inside it (a shared edge line stays). */
+static void fl_mark(const void* p, u32 bytes, int set) {
+    if (s_fl_lines == NULL) {
+        if (!set || __ctru_linear_heap_size == 0) {
+            return;
+        }
+        s_fl_lines = calloc(((__ctru_linear_heap_size >> 5) + 31u) / 32u, 4);
+        if (s_fl_lines == NULL) {
+            return;
+        }
+    }
+    if (bytes == 0 || !in_linear_heap(p, bytes)) {
+        return;
+    }
+    u32 lo = (u32)p - __ctru_linear_heap, hi = lo + bytes;
+    u32 a = set ? lo >> 5 : (lo + 31u) >> 5, b = set ? (hi + 31u) >> 5 : hi >> 5;
+    for (u32 l = a; l < b; l++) {
+        if (set) {
+            s_fl_lines[l >> 5] |= 1u << (l & 31);
+        } else {
+            s_fl_lines[l >> 5] &= ~(1u << (l & 31));
+        }
+    }
+}
+void plat_gpu_stream_uncommit(const void* p, uint32_t bytes) {
+    if (!plat_debug()) {
+        return;
+    }
+    LightLock_Lock(&s_dirty_lock);
+    fl_mark(p, bytes, 0);
+    LightLock_Unlock(&s_dirty_lock);
+}
+static int fl_committed(const void* p) { /* under s_dirty_lock */
+    u32 l = ((u32)p - __ctru_linear_heap) >> 5;
+    return s_fl_lines != NULL && (s_fl_lines[l >> 5] >> (l & 31) & 1u) != 0;
+}
+static void fl_report(int k, const char* what, u32 a, u32 b, u32 c) {
+    u32 n = __atomic_add_fetch(&s_fl_bad[k], 1, __ATOMIC_RELAXED);
+    if (n <= 3 || (n & 1023u) == 0) {
+        PLOG_E("%s: %lu %lu %lu (record %lu, event #%lu)", what, (unsigned long)a, (unsigned long)b, (unsigned long)c,
+               (unsigned long)(plat_gpu_submit_seq() + 1u), (unsigned long)n);
+    }
+}
+static void fl_draw_check(const void* stream, u32 layout, const u16* idx, u32 nidx) {
+    u32 stride = PLAT_VSH_STRIDE(layout), vmin = 0xFFFFu, vmax = 0;
+    if ((s_fl_draws++ & 3u) != 0 || stride == 0 || nidx == 0 || !in_linear_heap(stream, 1)) {
+        return;
+    }
+    for (u32 i = 0; i < nidx; i++) {
+        u32 v = idx[i];
+        vmin = v < vmin ? v : vmin;
+        vmax = v > vmax ? v : vmax;
+    }
+    s_fl_chk[0]++;
+    u32 size = (u32)linearGetSize((void*)stream);
+    if ((vmax + 1u) * stride > size) {
+        fl_report(0, "flicker detector: index range: draw uses a vertex beyond its stream block (max index, stride, vertices in block)",
+                  vmax, stride, size / stride);
+        return;
+    }
+    s_fl_chk[1]++;
+    const u8* a = (const u8*)stream + vmin * stride;
+    const u8* z = (const u8*)stream + (vmax + 1u) * stride - 1u;
+    LightLock_Lock(&s_dirty_lock);
+    int ok = fl_committed(a) && fl_committed(z);
+    LightLock_Unlock(&s_dirty_lock);
+    if (!ok) {
+        fl_report(1, "flicker detector: commit coverage: draw reads vertices never committed for a flush (first index, last index, stride)",
+                  vmin, vmax, stride);
+    }
+}
+/* gx_vsh.c's gxstats line: index-range checks and bad, commit-coverage checks and bad, dropped draws. */
+void plat_gpu_flk_stats(uint32_t out[5]) {
+    out[0] = s_fl_chk[0];
+    out[1] = s_fl_bad[0];
+    out[2] = s_fl_chk[1];
+    out[3] = s_fl_bad[1];
+    out[4] = s_fl_bad[2];
+}
+
 void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
     uintptr_t lo = (uintptr_t)p, hi = lo + bytes;
     LightLock_Lock(&s_dirty_lock);
+    if (plat_debug()) {
+        fl_mark(p, bytes, 1);
+    }
     for (u32 i = 0; i < s_ndirty; i++) {
         if (lo <= s_dirty[i].hi && hi >= s_dirty[i].lo) {
             s_dirty[i].lo = lo < s_dirty[i].lo ? lo : s_dirty[i].lo;
@@ -1202,9 +1293,6 @@ void plat_gpu_stream_commit(const void* p, uint32_t bytes) {
         }
     }
     if (s_ndirty == DIRTY_MAX) {
-        if (s_stream_barrier != NULL) {
-            s_stream_barrier();
-        }
         stream_flush_dirty();
     }
     s_dirty[s_ndirty].lo = lo;
@@ -1275,9 +1363,6 @@ static void finite_log(const char* what) {
     }
 }
 
-static int s_c2rows; /* switch c2cut, rows bit (gx_draw.c): an equal block id returns before the scan */
-void plat_gpu_set_c2rows(int on) { s_c2rows = on; }
-
 /* Debug tool gxbprof2: a sub-timer around one call (the hooks are the profiler's; off: one load and branch) */
 int plat_gpu_p2_on;
 uint32_t (*plat_gpu_p2_begin_fn)(void);
@@ -1292,9 +1377,6 @@ void (*plat_gpu_p2_end_fn)(int id, uint32_t t0);
     } while (0)
 
 void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id) {
-    if (s_c2rows && id != 0 && s_last_vconst_valid && id == s_last_vconst_id) {
-        return; /* the block in force: the scan below would pass it (a block that was bad never kept its id) */
-    }
     PlatGpuVshConst fixed;
     enum { REST = (offsetof(PlatGpuVshConst, flags) - offsetof(PlatGpuVshConst, tex)) / 4 };
     int bad_ = 0;
@@ -1388,6 +1470,9 @@ void plat_gpu_vsh_draw(const void* stream, uint32_t layout, uint32_t scales, uin
     u32 first = r->nidx;
     if (idx != r->idx + first) { /* plat_gpu_vsh_idx_reserve'd indices are in the arena already */
         P2(IDXCPY, memcpy(r->idx + first, idx, nidx * sizeof(u16)));
+    }
+    if (plat_debug()) {
+        fl_draw_check(stream, layout, r->idx + first, nidx);
     }
     r->nidx += nidx;
     s_stats_frame.vsh_calls++;
@@ -4800,6 +4885,10 @@ static void oh_draw(const void* stream, u32 layout, u32 scales, u32 cull, const 
         }
         oh_unif_flush();
         u32 pa = osConvertVirtToPhys(idx);
+        if (pa < s_oh_base && plat_debug()) {
+            fl_report(2, "flicker detector: draw dropped: its index array lies below the attribute buffer base (index physical address, base, indices)",
+                      pa, s_oh_base, count);
+        }
         if (pa >= s_oh_base && (s_onehop != 1 || plat_gpudump_draw_filter(s_frame_counter, s_om.seq, s_om.gdraw++))) {
             packet = r->ow + r->now;
             memcpy(packet, s_tpl, s_tpl_n * 4);
@@ -10754,8 +10843,8 @@ void plat_gpu_init(void) {
     LightEvent_Init(&s_fence_ev, RESET_STICKY);
     PLOG_I("gpu: gpusyncall %d gpufence %d gxflushrender %d gxstatedelta %d gxurow %d gxsync %d", s_sync_all,
            s_gpu_fence, s_flush_on_render, s_state_delta, s_urow, !s_threaded);
-    /* Switch gpucore=N: the render thread's core (default 2 on the New 3DS, 1 on the old one). */
-    int core = plat_switch_int("gpucore", plat_is_new3ds() ? 2 : 1);
+    /* The render thread runs on core 2 on the New 3DS, on core 1 on the old one (console 2026-12-03: core 1 costs +5 ms). */
+    const int core = plat_is_new3ds() ? 2 : 1;
     if (s_threaded) {
         s_thread = threadCreate(render_thread, NULL, 64 * 1024, 0x2E, core, false);
         if (s_thread == NULL) {

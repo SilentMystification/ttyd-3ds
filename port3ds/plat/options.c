@@ -372,7 +372,7 @@ void plat_options_tick(void) {
     }
 }
 
-int opt_get_stereo3d(void) { return plat_opt_get(PLAT_OPT_KEY_STEREO3D, 1) != 0; }
+int opt_get_stereo3d(void) { return plat_opt_get(PLAT_OPT_KEY_STEREO3D, 0) != 0; }
 int opt_get_hud_mode(void) {
     int v = plat_opt_get(PLAT_OPT_KEY_HUD, PLAT_OPT_HUD_FULL);
     return v < PLAT_OPT_HUD_OFF || v > PLAT_OPT_HUD_FULL ? PLAT_OPT_HUD_FULL : v;

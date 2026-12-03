@@ -97,10 +97,15 @@ int plat_vtable_on(void);                              /* the table exists */
 void plat_stereo_option_changed(int on);               /* stereo.c: the 3D effect option changed (options.c) */
 void* plat_vtable_stereo(int which);                   /* 0 right eye target, 1 depth sample target; NULL: none */
 void* plat_vtable_ct_alloc(uint32_t bytes);            /* copy target memory (a fixed slot); NULL: none free, use linear */
+int plat_vtable_lend_state(int k);                      /* vramtabledyn: k-th big slot: -1 none, 0 target, 1 idle, 2 lent */
+int plat_vtable_lend(int k, void** base, uint32_t* bytes); /* lend the k-th big slot when idle: 1 and its memory */
+void plat_gpu_sync(void);                              /* gpu.c: wait until the render thread and the GPU are idle */
+int plat_vt_slot_reclaim(const void* base);            /* vramtex.c: textures leave the lent slot at base, the GPU is done with it; 1 */
 int plat_vtable_ct_free(const void* p);                /* 1 when p was a table slot */
 int plat_vtable_tier(int i, void** base, uint32_t* bytes); /* texture tier block i (0..PLAT_VT_TIER_MAX-1), 0 when absent */
 int plat_vtable_ct_stats(char* buf, int cap);          /* one line: slots in use, peaks, refusals */
 void plat_vt_note_use(const void* tex);                 /* vramtex.c: a draw that never calls C3D_TexBind uses this texture */
+void plat_vt_frame_native(void);                         /* vramtex.c: a native (gxsubmit) record was queued: the tier's frame step */
 void plat_vt_note_target(const void* tex);             /* vramtex.c: this C3D_Tex is a copy target that got no VRAM (stays out of the census) */
 void plat_gpu_ct_live(uint32_t* vram_n, uint32_t* vram_bytes, uint32_t* lin_n, uint32_t* lin_bytes); /* gpu.c: live copy targets */
 uint32_t plat_gpu_submit_seq(void);             /* gpu.c: the last record handed to the render thread */

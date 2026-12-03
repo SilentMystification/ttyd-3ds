@@ -1,0 +1,54 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. vramtabledyn (docs/PORT_3DS_PICA_RENDER_DESIGN.md, 'Stage 7 status'): SP vsync=0 against SP vsync=0 vramtabledyn=1 (idle copy-target slots lend their 2 MB of VRAM to the texture tier: every bound texture in VRAM or QTM), gor_01 and pik_00, vsync=0, two windows each, vramstats=60 for the textier line. Deciders: GPU ms in the gxthread lines, the real fps, KB bound from linear in the textier line. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "V0": "vsync=0 vramstats=60",
+  "V1": "vsync=0 vramstats=60 vramtabledyn=1"
+ },
+ "steps": [
+  {
+   "id": "VTD",
+   "phase": "N",
+   "title": "vramtabledyn: SP against SP vramtabledyn=1 in gor_01 and pik_00, vsync=0",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "V0",
+    "V1"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 50,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

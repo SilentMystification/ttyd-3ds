@@ -5062,6 +5062,16 @@ static u32 one_put(int c, u32 id, const PlatGpuState* st, u32* dst, u32 ep, int*
     OneStore* s = &s_one_st[c];
     u32 i = (id & 0xFFFFu) - 1;
     s_onec.sent[c]++;
+    if (c == DC_TEX) {
+        /* a retained texture block is encoded once, so oh_tex_prepare sees a texture once, not once a frame: every
+         * send of the block to the GPU counts as a bind for the tier (the census and the promotion read it) */
+        for (int u = 0; u < 3; u++) {
+            u32 h = st->tex[u].handle;
+            if (h != 0 && h < MAX_TEX && s_tex[h].tex.data) {
+                plat_vt_note_use(&s_tex[h].tex);
+            }
+        }
+    }
     if (id == 0 || id >> 16 != s->gen || i >= s->used) {
         s_onec.direct[c]++;
         return one_enc(c, st, dst, sc_empty);
@@ -8713,6 +8723,7 @@ static int ns_frame(Record* r, u64 tw) {
     } else {
         s_nss.segs++;
     }
+    plat_vt_frame_native(); /* no C3D_FrameEnd follows a native record: the texture tier's frame step runs here */
     return 1;
 }
 

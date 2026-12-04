@@ -39,6 +39,14 @@ extern int port_gamecnt; /* -1 unread, 0 off, else the log interval in frames */
 int port_gamecnt_probe(void);
 static inline int port_gamecnt_on(void) { return port_gamecnt > 0 || (port_gamecnt < 0 && port_gamecnt_probe() > 0); }
 void port_cnt_qqsort(void* caller, u32 n);
+
+/* switch dispgroup (port3ds/game/dispgroup.c): the dispSort hook and per-file "is this an opaque-band draw callback" tests */
+void port_disp_group(void);
+int port_dispcls_map(const void* cb);
+int port_dispcls_npc(const void* cb);
+int port_dispcls_mario(const void* cb);
+int port_dispcls_party(const void* cb);
+int port_dispcls_mobj(const void* cb);
 void port_cnt_hitvec(void);
 void port_cnt_animpose(void);
 void port_cnt_mapdisp(u32 objects, u32 entries, u64 ticks);

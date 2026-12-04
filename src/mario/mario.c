@@ -2781,3 +2781,10 @@ static const char* toFrontPose(const char* name) {
         return front;
     }
 }
+
+#ifdef TARGET_PORT
+/* switch dispgroup (port3ds/game/dispgroup.c): is this draw callback one of this file's opaque-band callbacks? */
+int port_dispcls_mario(const void* cb) {
+    return cb == (const void*)marioDisp;
+}
+#endif

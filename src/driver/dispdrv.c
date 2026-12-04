@@ -101,6 +101,9 @@ static s32 _sort(const void* sortA, const void* sortB) {
 /** Sorts this frame's draw requests by order before the cameras are drawn. */
 void dispSort(void) {
     qqsort(pSortWork, entry_n, 4, _sort);
+#ifdef TARGET_PORT
+    port_disp_group(); // switch dispgroup: regroup the opaque band by callback type (port3ds/game/dispgroup.c)
+#endif
 }
 
 /**

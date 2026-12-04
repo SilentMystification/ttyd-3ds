@@ -247,3 +247,15 @@ The numbers above stand on two console aggregates and static sizes. Three cheap 
   The type-switch counts in 6.1 are therefore a model, not a measurement. Run it once (about 40 s) to replace them.
 * Azahar runs used: 1 (`gametime=1`, gor_01, 800 frames; the counts and us in section 2) plus 1 aborted GDB run. No console runs.
 * Azahar times are emulated ticks. They give the callback mix (counts, shares) but not I-cache behaviour.
+
+## 10. Implementation of options G and D (2026-12-04, branch of this task)
+
+* **G, switch `dispgroup`** (TEMPORARY, docs/PORT_3DS_SWITCHES.md): `dispSort` calls `port_disp_group()` (port3ds/game/dispgroup.c) after `qqsort`.
+  In each run of consecutive opaque (mode 0/1) camera-4 entries whose callback is `mapDispMapObj`/`mapDispMapGrp` (class 1) or `npcDisp`,
+  `marioDisp`, `partyDisp`, `mobjDisp` (class 2; the per-file tests `port_dispcls_*` sit at the end of mapdrv.c, npcdrv.c, mario.c, party.c, mobjdrv.c),
+  the entries are stably partitioned by class (class of the first entry first). Every other entry (icon, bg, translucent, shadow, capture, other cameras)
+  ends the run and stays in place. Order inside a class is the sorted order, so per-NPC mode 0 -> 1 -> 2 and the map's depth-bias layers are unchanged.
+  `dispgroup=2` only counts. Debug mode only. Counter line `[DISPGROUP]` every 120 frames: callback-function switches and class switches per
+  frame, before and after, entries moved, runs regrouped.
+* **D, CMake option `TTYD_DRAW_OPT`** (empty = unchanged; `O3`, `O2` or `Os`): sets the optimisation level of `port3ds/game/gx/*.c`, `animdrv.c`,
+  `mapdrv.c` and `npcdrv.c` (`-DTTYD_DRAW_OPT=O2` on the `build.sh` line). Temporary A/B: the console decides (tools/port3ds/console_session/icache1.json).

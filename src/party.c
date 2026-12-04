@@ -3672,3 +3672,10 @@ void partySetFamicomMode(PartyEntry* party, s32 mode) {
         partyChgPose(party, partyChgPoseId(party, 1));
     }
 }
+
+#ifdef TARGET_PORT
+/* switch dispgroup (port3ds/game/dispgroup.c): is this draw callback one of this file's opaque-band callbacks? */
+int port_dispcls_party(const void* cb) {
+    return cb == (const void*)partyDisp;
+}
+#endif

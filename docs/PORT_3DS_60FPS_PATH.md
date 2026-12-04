@@ -1772,10 +1772,12 @@ less than fewer dependent loads, fewer cache lines touched and more independent 
 
 Gate (Azahar, seed 1, determ_ab, old build `gxcull=1 gxsvcflush=1` against the new default): gor_01 6 of 6 identical (shots 185-190). pik_00 not run (cap of 3 Azahar runs: one scene is two runs).
 
-## Console 2026-12-04: all winners combined
+## Console 2026-12-04: gxcull + gxsvcflush combined (old build)
 
-Build HEAD 29aba82f (dev, LTO and GX -O3 off), manifest `base1204.json`, run `sum_1204`, `vsync=0 seed=1`, 6 windows.
-Contains gxcull, gxsvcflush, vshent, vramtabledyn, c2lay, c2size as plain code.
+Manifest `base1204.json`, run `sum_1204`, `vsync=0 seed=1`, 6 windows. CORRECTION: the step had no `cia` key, so
+session.py only restarted the installed game: the console ran build #1223 e493d757 (gxcull, gxsvcflush, vshent,
+vramtabledyn), NOT HEAD 29aba82f. c2lay and c2size are not in these numbers. The gxnofence A/B (`nofence_1204`)
+ran the same old build and is not valid either.
 
 | Scene | Old default | Combined | GPU busy | GPU idle before the run (record late, starved) |
 |---|---|---|---|---|

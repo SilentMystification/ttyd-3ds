@@ -284,6 +284,39 @@ void plat_pmu_core_names(const char** a, const char** b) {
     *b = ctrdk_perf_event_name(c->pmn1_event);
 }
 
+static int s_prof_core = -1;
+
+int plat_pmu_prof_open(const char* evswitch, const char** n0, const char** n1) {
+    *n0 = *n1 = "-";
+    if (plat_pmu_on()) {
+        PLOG_W("pmu: pmu=N owns the counters (its events may rotate): the profiler runs without them");
+        return 0;
+    }
+    CtrdkPerfConfig cfg;
+    ctrdk_perf_defaults(&cfg);
+    cfg.nscu = 0;
+    int a = CTRDK_EV_DCACHE_READ_MISS, b = CTRDK_EV_ICACHE_MISS;
+    char ev[48];
+    if (plat_switch_value(evswitch, ev, sizeof(ev)) && !parse_pair(ev, &a, &b)) {
+        PLOG_W("pmu: unknown events in %s=%s; using drmiss,imiss", evswitch, ev);
+    }
+    cfg.pmn0_event = a;
+    cfg.pmn1_event = b;
+    int32_t rc = ctrdk_perf_init(&cfg);
+    if (rc != 0 || !ctrdk_perf_available()) {
+        PLOG_I("pmu: core counters not available (rc %08lX)", (unsigned long)rc);
+        return 0;
+    }
+    CtrdkPerfSample x;
+    ctrdk_perf_read_core(&x); /* the core the lean reads must run on */
+    s_prof_core = x.core;
+    *n0 = ctrdk_perf_event_name(a);
+    *n1 = ctrdk_perf_event_name(b);
+    return (x.valid & 1u) != 0;
+}
+
+int plat_pmu_prof_read(uint32_t v[3]) { return ctrdk_perf_read_lean(s_prof_core, v); }
+
 const char* plat_pmu_event_name(int ev) { return ctrdk_perf_event_name(ev); }
 
 const char* plat_pmu_core_backend(void) { return ctrdk_perf_backend_name(); }

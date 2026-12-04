@@ -41,6 +41,7 @@ static u32 s_qcn, s_qpn;
 
 PortGtScope port_gt_scope_begin(int id) {
     PortGtScope s;
+    s.gp = port_gp_on > 0 ? port_gp_begin(GP_L2 + id, 3) : 0; /* switch gameprof */
     if (port_gt_on > 0) {
         s.t0 = plat_ticks();
         s.id = id;
@@ -58,6 +59,9 @@ void port_gt_scope_end(PortGtScope* s) {
     if (s->id >= 0) {
         port_gt_add2(s->id, s->t0);
         port_gt_cur = s->prev;
+    }
+    if (s->gp) {
+        port_gp_end();
     }
 }
 

@@ -173,6 +173,15 @@ void dispDraw(CameraId camId) {
             if (port_abl_on != 0 && port_abl_cb_skip((const void*)entry->callback)) {
                 continue; // switch ablate (Debug mode, measurement): the callback is not called
             }
+            if (port_gp_on > 0) {
+                // switch gameprof (Debug mode): a core-0 profiler scope per callback function (replaces gxown/gametime's per-callback timers)
+                int gp_c = port_gp_cb_begin((const void*)entry->callback);
+                entry->callback(camId, entry->param);
+                if (gp_c) {
+                    port_gp_end();
+                }
+                continue;
+            }
             if (gx_own_on) {
                 // switch gxown: the callback's GX events and CPU ticks go to its slot; gxownskip leaves it out
                 if (gx_own_enter((const void*)entry->callback)) {

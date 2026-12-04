@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "port3ds/gamepar.h"
 #include "port3ds/gx_ret.h"
 #include "port3ds/mapcost.h"
 #include "gx_internal.h"
@@ -275,6 +276,9 @@ int gx_quiesce(void) {
 
 /* gxsplit=1 (gx_split.c): a fence's wait, counted in the line's fences (busy = frame - idle - fences) */
 void gx_frame_fence_add(int why, u64 ticks) {
+    if (port_gp_on > 0) {
+        port_gp_wait(why, ticks); /* switch gameprof: the wait leaves the scope it ran in */
+    }
     if ((unsigned)why < GXF_COUNT) {
         s_gs.fences[why]++;
         s_gs.t_fence[why] += ticks;

@@ -97,6 +97,43 @@ enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_
        GT2_M_MOVEMAIN, GT2_M_SCREENPOS, GT2_M_CHKWALL, GT2_M_SEARCHFRONTWALL, GT2_M_WALLAROUND, GT2_M_DOU10, GT2_M_STAYWALL, GT2_M_SEARCHUNDER, GT2_M_SEARCHGROUND, GT2_M_CHKFRONTSTEP, GT2_M_CHKRUB,
        GT2_P_USEPARTY, GT2_P_DRIVE, GT2_P_MOVEFUNC, GT2_P_WAIT, GT2_P_KEMURI, GT2_P_SCREENPOS, GT2_P_PREDISP, GT2_P_CHKWALL, GT2_P_CHKGND, GT2_P_SEARCHGND, GT2_P_FRONTSTEP, GT2_P_WALLFRONT, GT2_P_FRONTWALL, GT2_P_HEAD, GT2_P_WALLAROUND, GT2_P_BETWEEN,
        GT2_NONE, GT2_NSLOT };
+/* ---- Core-0 profiler (Debug mode only; switch gameprof=N, port3ds/game/gameprof.c) ----
+ * Hierarchical scopes on the game thread with EXCLUSIVE time (a scope's children are taken off), calls per frame and
+ * two ARM11 events per scope (gameprofev=a,b; default drmiss,imiss), logged as [GAMEPROF] lines every N frames. Scopes:
+ * the marioStMain slots and camDraw (GT_*), the two frame-end calls of main.c (GP_BEFORE, GP_DONE), the GT2 sites
+ * (GP_L2 + GT2_*), one scope per dispDraw callback function (GP_CB, keyed by address; tools/port3ds/gameprof_names.py
+ * maps the addresses to names), the GX fence waits (GP_FENCE + why, charged from gx_frame_fence_add), and GP_ROOT: what
+ * runs outside every scope. Off: one load and branch per site (port_gp_on is 0 in a retail build: never probed).
+ * port_gp_on: -1 unread (marioStMain's GTBEGIN reads the switch), 0 off, 1 on. */
+#define GP_NFENCE 8
+#define GP_NCB 64
+enum { GP_BEFORE = GT_NSLOT, GP_DONE, GP_ROOT, GP_CAL,
+       GP_L2, GP_FENCE = GP_L2 + GT2_NSLOT, GP_CB = GP_FENCE + GP_NFENCE, GP_CBOVF = GP_CB + GP_NCB, GP_N };
+extern int port_gp_on;
+int port_gp_probe(void);
+/* cls: 1 level-1 (always taken), 2 dispDraw callback, 3 GT2 site (2 and 3 are capped per frame: gameprofmax).
+ * Returns 1 when a scope was opened (then port_gp_end closes it), 0 when dropped or another thread. */
+int port_gp_begin(int id, int cls);
+int port_gp_cb_begin(const void* callback);
+void port_gp_end(void);
+void port_gp_wait(int why, u64 ticks); /* a fence wait that just ended (gx_frame_fence_add): moved out of the scope it ran in */
+void port_gp_frame(void);              /* once per game frame (vi.c frame hooks) */
+static inline void port_gp_poll(void) {
+    if (port_gp_on < 0) {
+        port_gp_probe();
+    }
+}
+/* A scope around one call (main.c's frame-end calls). */
+#define GP_CALL(id, call)                                       \
+    do {                                                        \
+        int gp_c = port_gp_on > 0 ? port_gp_begin((id), 1) : 0; \
+        call;                                                   \
+        if (gp_c)                                               \
+            port_gp_end();                                      \
+    } while (0)
+extern const char* const port_gt_name[GT_NSLOT];
+extern const char* const port_gt_name2[GT2_NSLOT];
+
 /* ---- Ablation (Debug mode only; port3ds/game/ablate.c) ----
  * Switch ablate=a,b,c: the named blocks are not run (measurement runs only: game state and picture change).
  * Names: a marioStMain slot (the names of gametime.c: npc, mario, evtmgr, ...), a second-level name (partyMain,
@@ -135,6 +172,7 @@ extern int port_gt_top; /* the outermost (GT2 call) slot running */ /* the inner
 #define GT2(id, call)                                                    \
     do {                                                                 \
         int gt2_prev = port_gt_cur, gt2_ptop = port_gt_top;              \
+        int gt2_gp = port_gp_on > 0 ? port_gp_begin(GP_L2 + (id), 3) : 0; \
         u64 gt2_t0 = port_gt_on > 0 ? port_gt_t0() : 0;                  \
         if (port_gt_on > 0)                                              \
             { port_gt_cur = (id); if (gt2_ptop == GT2_NONE) port_gt_top = (id); } \
@@ -145,12 +183,15 @@ extern int port_gt_top; /* the outermost (GT2 call) slot running */ /* the inner
             port_gt_cur = gt2_prev;                                      \
             port_gt_top = gt2_ptop;                                      \
         }                                                                \
+        if (gt2_gp)                                                      \
+            port_gp_end();                                               \
     } while (0)
 /* A scope timer: one line at the top of a function; the cleanup runs at every return. */
-typedef struct PortGtScope { u64 t0; int id, prev; } PortGtScope;
+typedef struct PortGtScope { u64 t0; int id, prev, gp; } PortGtScope;
 PortGtScope port_gt_scope_begin(int id);
 void port_gt_scope_end(PortGtScope* s);
 #define GT2_SCOPE(id) PortGtScope gt2_scope_ __attribute__((cleanup(port_gt_scope_end))) = port_gt_scope_begin(id)
+
 /* Collision census: ray casts (hitCheckVecFilter), sphere checks, per slot. */
 typedef struct PortGtHv { u32 vis, fil, sph, tri, tested, hit; } PortGtHv; /* active entries visited, passed the filter, passed the sphere test, triangles in range, triangles run through the ray test, triangles hit */
 extern PortGtHv port_gt_acc;

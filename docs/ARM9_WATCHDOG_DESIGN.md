@@ -174,7 +174,7 @@ Small safe tests, in order (all code in the supervisor or a test CIA, run on a c
 
 ### 4.4 Legal
 
-- Luma3DS is GPLv3 with **Additional Terms 7.b and 7.c** in the file headers (preserve legal notices and author attributions; **modified versions must be marked as different** and must not misrepresent the origin). The fork is GPLv3, keeps those headers, changes the version string shown in Rosalina and the exception screen (for example `Luma3DS vX.Y + ttyd-wd`), and ships the source.
+- Luma3DS is GPLv3 with **Additional Terms 7.b and 7.c** in the file headers (preserve legal notices and author attributions; **modified versions must be marked as different** and must not misrepresent the origin). The fork is GPLv3, keeps those headers, changes the version string shown in Rosalina and the exception screen (for example `Luma3DS vX.Y + ctrdk-wd`), and ships the source.
 - The fork stays in a separate repository and a separate release from `ctr-devkit` (MIT). The two are connected only by a documented interface: the heartbeat protocol (section 2.4: address, value rules, timeout). A protocol description is not a derivative work. The MIT supervisor must not include any Luma source or header (the `ExceptionDumpHeader` layout is documented by the separate `luma3ds_exception_dump_parser`; our `lumadump.py` reads the format already).
 - The supervisor's use of Luma SVCs (`svcCustomBackdoor`) calls an interface of the running system; no Luma code is linked. Keep the SVC number and the argument convention in a small header written from the 3dbrew-style description, not copied.
 - The game CIA stays free of game assets and of Luma code (standing rule).

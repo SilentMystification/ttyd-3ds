@@ -102,3 +102,48 @@ None of these is proven to fix the panic, which dump 26 does not tie to the modu
 - Built `sysmodules/pm` from `~/Documents/GitHub/ftpd/_examples/Luma3DS-master` (docker `devkitpro/devkitarm`, `pm.elf`; `makerom` is not in the image, the ELF is enough), disassembled with `arm-none-eabi-objdump`. `.text` is 0x55ec bytes at 0x100000, bss ends at 0x10b7b0. It matches the dump at `startup` (`0x10003c`) and at the bss end constant `0x10b7ac`, but not in `.rodata` (`r6 = 106468`) or at `lr = 104e24` (that address is the middle of `SRVPM_UnregisterProcess` in this build, not a return address): the console's Luma is not this snapshot, or was built with other tools.
 - Disassembled the `spi` code window from dump 27 (0x60 bytes at pc-0x2c).
 - Not done: identify the `pm` function (no binary), read any SD file, test anything on the console.
+
+## 6. Recovery from an unreachable console (2026-12-04)
+
+Problem: the console sometimes ends on a black screen with no ping, no FTP and no dev server, and needs a power cycle. Every such event in `build/console-session/{base_1204b,c2prof_1203e,next_1203,tex2_1202}/session.log` ("console unreachable") was in a session run with `--no-supervisor`, mostly at a game start or relaunch. The supervisor was not running, so nothing could act.
+
+### What was wrong with the old watchdog (V, from the code)
+
+- The watchdog ran in `watchdog_tick()` on the **server thread**, between requests, in `sv_serve()`. That thread starts after `socInit` succeeds (`main.c` `server_main`). A hang in `soc:U`, in `socInit` (it blocks while the port is full), in `poll`/`accept`, or in any request (a push, a 15 s receive, a `reboot` that sleeps 30 s) stopped the watchdog with it. **A soc hang meant no tick at all.**
+- Stale heartbeat with the process still running meant terminate -> GPU reset -> launch. Ending a process stuck in GSP after a GPU hang is the sequence that crashed the console before (Luma dumps of `loader` and `gsp`).
+- After `max_relaunches` it **gave up and disarmed**. The console then stayed black.
+- The heartbeat itself is not affected by the network: `hb.c` is its own thread (priority 0x2F) on the `ctrdk:sv` IPC port. It copies two words and the system tick into a locked struct. The watchdog only reads that struct.
+
+### What it does now (`libs/ctr-devkit/supervisor/wd.c`, `policy.c`)
+
+One watchdog thread, created at start only when a game is known and `watch` > 0 (or a post-reboot resume is pending; otherwise no thread, no timer, no load). It waits on a kernel event with a 1 s timeout, copies the newest heartbeat, reads the process list (kernel SVCs only) and applies `policy.c`. It uses no socket, no GSP and no server state. It asks for core 3 (New 3DS; processes of the BASE memory region may create threads on core 2 and 3, libctru `thread.h`); if the kernel refuses it falls back to the default core. The core it really got is in `sv_state.txt` (`core=`) and in `status` (`wd ... core=`).
+
+Ladder, in this order:
+
+| Case | Action |
+|---|---|
+| Heartbeat fresh, paused, recovery | nothing |
+| Game process **gone** (not ended by the PC) and `relaunch_on_exit=1` | relaunch: terminate (nothing to end), GPU reset, launch with the last switches; at most `max_relaunches`. Default is off: a clean exit to HOME stays a clean exit |
+| State unknown (emulator, no process list) | the same relaunch, while the budget lasts |
+| Game process **runs** and the frame value did not move for `watch` s (4 x while `loading`, and 4 x before the first heartbeat) | **no terminate.** Reboot ladder |
+| Relaunch budget spent and the game is still missing or silent | reboot ladder |
+
+Reboot ladder, each call on a helper thread with a 5 s bounded wait (so a hung service cannot block the next step), and after a success 20/15/10/10 s of waiting for the console to go down:
+
+1. `NS_RebootToTitle(SD, game)` (boots straight into the game; its `ensure()` starts the supervisor again)
+2. `APT_HardwareResetAsync` (own IPC to `APT:A`, no `aptInit`)
+3. `PTMSYSM_RebootAsync(0)`
+4. `svcKernelSetState(7)` (last, called on the watchdog thread itself: no service, nothing that needs core 1)
+
+Limit: `sdmc:/3ds/ctrdk/sv_reboots.txt` (wall-clock seconds, one per ladder run, written before step 1). At most `reboot_max` (3) per `reboot_window_s` (1800). At the limit the watchdog disarms and logs, and the game is left as it is (it is NOT ended). Delete the file to reset it. An unset RTC counts every entry. A boot loop is therefore impossible: three reboots, then it stops.
+
+Breadcrumbs (only on state changes, never periodic): `sdmc:/3ds/ctrdk/sv_state.txt` (overwritten: `state`, `detail`, `uptime_s`, `wall`, `core`, `resume`, `game`, `switches`) and `sv_crumbs.log` (history, 16 KiB, then `sv_crumbs.old.log`). States: `armed`, `disarmed`, `stale`, `ladder` (each step and its result), `limit`, `failed`, `relaunch`, `relaunched`, `boot` (what the previous run left), `resumed`, `resume-retry`, `resume-failed`, `resume-expired`. The writes run on helper threads with a 3 s bound; the same text also goes to the debug output first.
+
+After the reboot: the ladder sets `resume=1` in `sv_state.txt` before step 1 (config `resume=1`, the default). The next supervisor start that finds it (a) with the game already running (step 1, a title reboot, or a manual start) clears it and logs `resumed`; (b) with the game stopped, waits until 30 s after power-on and launches the game with the saved switches (3 tries, 10 s apart), then clears the flag. A flag older than 15 min (wall clock) is ignored. For the HOME-menu reboots (steps 2 to 4) the supervisor itself has to start at boot, so **autostart must be on** (`devupdate.py supervisor autostart on`; needs the base ExHeader dump and the two Luma options). Without autostart the console reboots to HOME and stays there, with the flag set for the next time the game starts the supervisor.
+
+### What can and cannot be recovered
+
+- **Recovered (if the module's threads run):** the game hung in a GPU wait, a load, a deadlock; soc or the server thread hung; the network dead; the game's process gone with the game not back. In all of these the heartbeat service and the watchdog thread keep running, because they use only kernel calls and the SD.
+- **Not recovered by any user-mode module:** a hang of the whole kernel or of all cores (nothing runs, including this thread); a hung `pm` or `ns` or `ptm` or `apt` **and** a kernel call that does nothing (all four ladder steps fail: `failed` is written, the watchdog disarms); a hung `fs` or SD card (the limit and breadcrumb writes time out, the ladder goes on after 5 s, but the SD cannot be read back at the next boot); a power-off or a Luma panic (the screen is the exception handler; no module runs after it). The supervisor module itself can die in a kernel panic of a neighbour (dump 26 and 27): then nothing watches. A hardware watchdog does not exist on the 3DS that user mode can arm.
+- A supervisor that is not running recovers nothing. The 4 `--no-supervisor` sessions listed above are exactly this case.
+- Not verified on hardware (nothing was run on the console): that core 3 is granted, which of the four steps reboots this console (`svcKernelSetState(7)` is documented only by the task, not checked against Luma's kernel), and the boot resume path.

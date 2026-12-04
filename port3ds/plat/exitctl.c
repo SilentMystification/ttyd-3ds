@@ -435,7 +435,7 @@ static void args_collect(void) {
         svcSleepThread(1000000LL);
     }
     if (__atomic_load_n(&s_args_job->done, __ATOMIC_ACQUIRE)) {
-        rec("E7 args file %d bytes (negative: failed) %lu ms", s_args_rc, (unsigned long)s_args_ms);
+        rec("E7 args file %s %d (bytes written, or error code) %lu ms", s_args_rc > 0 ? "ok" : "FAILED", s_args_rc, (unsigned long)s_args_ms);
     } else {
         rec("E7 args file no answer %u ms (left)", (unsigned)E1_ARGS_MS);
     }
@@ -694,7 +694,7 @@ static void run_states(void) {
     const char* what = reboot ? "reboot own title" : s_req.target == PLAT_EXIT_T_SELF ? "chainload self" :
                        s_req.target == PLAT_EXIT_T_DEVUPDATE ? "chainload devupdate target" :
                        s_req.target == PLAT_EXIT_T_TITLE ? "chainload title" : "home";
-    rec("E9 %s%s (args %lu bytes) %s", what, prep_ok ? "" : " (prepare timed out)", (unsigned long)strlen(s_req.args),
+    rec("E9 %s%s (args %lu bytes) %s", what, prep_ok ? "" : " (prepare timed out)", (unsigned long)(s_req.target == PLAT_EXIT_T_TITLE ? 0 : devupdate_next_args_len()),
         s_req.target == PLAT_EXIT_T_TITLE ? "title" : "");
     rec("total %lu ms%s", (unsigned long)ms_since(s_t0), s_flavour == PLAT_EXIT_RECOVERY ? " (recovery)" : "");
     rec_write();

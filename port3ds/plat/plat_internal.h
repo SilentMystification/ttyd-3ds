@@ -15,6 +15,7 @@ const char* plat_switches_text(void);
 void plat_log_init(int live);        /* open latest.log (previous run kept as previous.log), live socket */
 void plat_log_start_writer(void);    /* the writer thread on core 1; before it, lines are written directly */
 void plat_log_flush_now(void);       /* exit controller: drain the queue to card and socket now */
+void plat_log_exit_quiesce(void);    /* exit E8 start: plat_vlog does no blocking I/O from now (RAM ring only) */
 void plat_log_stop(void);            /* normal exit: write everything, stop the writer */
 void plat_log_crash_flush(void);     /* crash path: write the queue in the calling thread */
 void plat_log_crash_close(void);     /* before svcExitProcess */

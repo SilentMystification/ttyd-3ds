@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "animdc: switch animdc (Debug mode, temporary A/B; src/driver/animdrv.c, docs/PORT_3DS_SWITCHES.md) restructures animPoseMain for the ARM11 caches: PLD of the base-array copies (source and destination), of the delta streams, of the next delta's target vertex and of the keyframe scans; the blend step is fused (copy runs up to each delta target and the delta is added while the line is in L1). 0 off, 1 PLD 64 B ahead, 2 PLD 192 B ahead. Results are bit identical (Azahar determ_ab). gameprof rows: `mobj` (entry walk), `mobjPose` (animPoseMain of mobj objects, now exclusive of the two new rows), `animAdv` (keyframe advance: base copies and delta loops, ALL callers: NPC, Mario, party, mobj), `animOut` (the output arrays: grpA/grpB/nodes copy and blend, all callers). gameprofmax=900 so the extra rows are not dropped by the per-frame budget. OWNER-GATED: do not run without the owner's go. Not run. Build the dev CIA from the animdc branch: `tools/port3ds/build.sh --dev` -> cp build/3ds/game-dev/ttyd.cia build/3ds/animdc/dev.cia. Per scene (gor_01, pik_00, seed=1): AP = plain fps (vsync=0) for animdc 0 / 1 / 2; AG = gameprof=120 drmiss,imiss; AR = gameprof=120 drmiss,dwmiss (animPoseMain writes the output arrays: if the L1 allocates on a write miss, dwmiss on animOut shows it; if dwmiss stays near 0 while drmiss does not, the stores do not allocate and the destination PLD of the copies is useless). Read rows mobj, mobjPose, animAdv, animOut (us, drmiss per frame, dwmiss per frame) for animdc 0 against 1 against 2; the sum of the four rows is the cost of the mobj update. Decision rule: keep the mode with the lower drmiss(animOut) per frame and equal or better plain fps; if neither mode lowers drmiss of animOut by more than 10% the misses are bound by L2 latency and the distance is too short, or the hardware prefetch queue is full: then the incremental scheme (skip the full copy when the keyframe pair did not change) is the next step. pmu must be 0 in gameprof runs. After the test the switch is removed (winner becomes plain code).",
+ "note": "animdc: switch animdc (Debug mode, temporary A/B; src/driver/animdrv.c, docs/PORT_3DS_SWITCHES.md) restructures animPoseMain for the ARM11 caches: PLD of the base-array copies (source and destination), of the delta streams, of the next delta's target vertex and of the keyframe scans; the blend step is fused (copy runs up to each delta target and the delta is added while the line is in L1). 0 off, 1 PLD 64 B ahead, 2 PLD 192 B ahead. Results are bit identical (Azahar determ_ab). gameprof rows: `mobj` (entry walk), `mobjPose` (animPoseMain of mobj objects, now exclusive of the two new rows), `animAdv` (keyframe advance: base copies and delta loops, ALL callers: NPC, Mario, party, mobj), `animOut` (the output arrays: grpA/grpB/nodes copy and blend, all callers). gameprofmax=900 so the extra rows are not dropped by the per-frame budget. OWNER-GATED: do not run without the owner's go. Not run. Build the dev CIA from the animdc branch: `tools/port3ds/build.sh --dev` -> cp build/3ds/game-dev/ttyd.cia build/3ds/animdc/dev.cia. Per scene (gor_01, pik_00, seed=1): AP = plain fps (vsync=0) for animdc 0 / 1 / 2; AG = gameprof=120 drmiss,imiss; AR = gameprof=120 drmiss,dwmiss (animPoseMain writes the output arrays: if the L1 allocates on a write miss, dwmiss on animOut shows it; if dwmiss stays near 0 while drmiss does not, the stores do not allocate and the destination PLD of the copies is useless). Read rows mobj, mobjPose, animAdv, animOut (us, drmiss per frame, dwmiss per frame) for animdc 0 against 1 against 2; the sum of the four rows is the cost of the mobj update. Decision rule: keep the mode with the lower drmiss(animOut) per frame and equal or better plain fps; if neither mode lowers drmiss of animOut by more than 10% the misses are bound by L2 latency and the distance is too short, or the hardware prefetch queue is full: then the incremental scheme (skip the full copy when the keyframe pair did not change) is the next step. pmu must be 0 in gameprof runs. After the test the switch is removed (winner becomes plain code). animdc=3 (animinc branch): incremental output - the arrays of a pose are not recopied: a copy-only call after a copy-only call does nothing, a blend call restores only the vertices of the previous call's deltas from base and applies its own (bit identical); full copy on keyframe advance, float scratch, job runs, pointer change. animdc=4 adds a comparison with the full evaluation ([ANIMINC] mismatch). The [ANIMINC] census line is logged every 120 frames in modes 3 and 4.",
  "after_warp": 120,
  "defaults": {
   "timeout_s": 300,
@@ -30,24 +30,28 @@
   "AR1": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=1 gameprofev=drmiss,dwmiss",
   "AP2": "vsync=0 gxthreadstats=60 seed=1 animdc=2",
   "AG2": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=2",
-  "AR2": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=2 gameprofev=drmiss,dwmiss"
+  "AR2": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=2 gameprofev=drmiss,dwmiss",
+  "AP3": "vsync=0 gxthreadstats=60 seed=1 animdc=3",
+  "AG3": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=3",
+  "AR3": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=3 gameprofev=drmiss,dwmiss"
  },
  "steps": [
   {
    "id": "AD_FPS",
    "phase": "N",
-   "title": "animdc: plain fps, animdc 0 / 1 / 2 (cia dev, install once)",
+   "title": "animdc: plain fps, animdc 0 / 1 / 2 / 3 (cia dev, install once)",
    "type": "baseline",
    "cia": "dev",
    "scenes": "gor_01,pik_00",
    "configs": [
     "AP0",
     "AP1",
-    "AP2"
+    "AP2",
+    "AP3"
    ],
    "windows": 2,
    "timeout_s": 240,
-   "est_s": 420,
+   "est_s": 560,
    "fail_on": [
     "\\[CRASH\\]",
     "GPU hang|fence wait for seq",
@@ -61,18 +65,19 @@
   {
    "id": "AD_GP",
    "phase": "N",
-   "title": "animdc: gameprof drmiss,imiss on mobj, mobjPose, animAdv, animOut, animdc 0 / 1 / 2",
+   "title": "animdc: gameprof drmiss,imiss on mobj, mobjPose, animAdv, animOut, animdc 0 / 1 / 2 / 3",
    "type": "baseline",
    "cia": "dev",
    "scenes": "gor_01,pik_00",
    "configs": [
     "AG0",
     "AG1",
-    "AG2"
+    "AG2",
+    "AG3"
    ],
    "windows": 2,
    "timeout_s": 240,
-   "est_s": 560,
+   "est_s": 740,
    "fail_on": [
     "\\[CRASH\\]",
     "GPU hang|fence wait for seq",
@@ -86,18 +91,19 @@
   {
    "id": "AD_RW",
    "phase": "N",
-   "title": "animdc: gameprof drmiss and dwmiss (read and write misses), animdc 0 / 1 / 2",
+   "title": "animdc: gameprof drmiss and dwmiss (read and write misses), animdc 0 / 1 / 2 / 3",
    "type": "baseline",
    "cia": "dev",
    "scenes": "gor_01,pik_00",
    "configs": [
     "AR0",
     "AR1",
-    "AR2"
+    "AR2",
+    "AR3"
    ],
    "windows": 2,
    "timeout_s": 240,
-   "est_s": 560,
+   "est_s": 740,
    "fail_on": [
     "\\[CRASH\\]",
     "GPU hang|fence wait for seq",

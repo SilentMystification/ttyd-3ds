@@ -18,7 +18,8 @@
  *   - fences (gx_split_fence): the draw sync read, GXDrawDone, bounding-box clear and read, pixel peek, GXInit, a
  *     memory release reported while events are pending, the removal of game-side structures events still refer to
  *     (dlcache batches and blobs, nmap arenas), and GXCopyDisp (the frame's end: the words side then runs the game's
- *     per-frame GX upkeep, gx_perf_frame / gx_dlcache_frame, while the game thread waits);
+ *     per-frame GX upkeep, gx_perf_frame, while the game thread waits; gx_dlcache_frame and the batch forming run on the
+ *     game thread one frame end later, switch gxnofence));
  *   - sync events: the answers the game side still reads (a list hit's "shader drew it" bit for batch forming, a
  *     batch open's result, a nanim draw's GXI_*), and the oversize draws that read game memory by reference (no copy:
  *     the game thread waits while the words side reads it);
@@ -2166,8 +2167,26 @@ void gx_split_copy_tex(void* dest, GXBool clear) {
     ring_done(0);
 }
 
+u32 gx_split_gframe;     /* gxsplit=1: the frames the game thread ended (gx_perf_frame_no there) */
+static int s_nofence = 1; /* gxnofence: the frame end does not wait for its own events (see gx_split_copy_disp) */
+static int s_upk_due;     /* gxnofence: the previous frame's upkeep is due (its COPYDISP event is at s_pend_pos) */
+static u32 s_pend_pos;
+static u32 s_cd_wr;       /* the write index just after the last COPYDISP event (gxnofence) */
+
 void gx_split_copy_disp(GXBool clear, const void* caller) {
     state_event(1);
+    if (gx_split_thr && s_nofence && s_upk_due) {
+        s_upk_due = 0;
+        const u64 t0 = plat_ticks();
+        wait_pos(s_pend_pos); /* the previous frame's end: done on the words side long ago */
+        const u64 dt = plat_ticks() - t0;
+        if (dt > PLAT_TICKS_PER_SEC / 100000u) { /* over 10 us: a real wait, counted */
+            s_st.syncs++;
+            gx_frame_fence_add(GXF_DRAWDONE, dt);
+        }
+        gx_dlcache_frame();
+        gx_dlcache_form_finalize_prev();
+    }
     u32* e = ring_reserve(4);
     e[1] = clear;
     e[2] = (u32)caller;
@@ -2177,15 +2196,29 @@ void gx_split_copy_disp(GXBool clear, const void* caller) {
         gx_dlcache_form_finalize(); /* the frame's batch runs (the words side's results are all in) */
         return;
     }
-    /* threaded: the frame's end waits (a fence: the frame counter changes in the words side's gx_perf_frame, here
-     * only), then the game thread runs the display-list cache's per-frame upkeep (its tables are the game side's;
-     * inline and without gxsplit gx_perf_frame runs it) */
-    s_st.syncs++;
-    const u64 t0 = plat_ticks();
-    wait_pos(s_wr);
-    gx_frame_fence_add(GXF_DRAWDONE, plat_ticks() - t0);
-    gx_dlcache_frame();
-    gx_dlcache_form_finalize();
+    /* threaded: the display-list cache's per-frame upkeep (gx_dlcache_frame, the batch forming) belongs to the game
+     * thread (its tables are the game side's; inline and without gxsplit gx_perf_frame runs it) and reads results the
+     * words side wrote while it decoded the frame (the form log).
+     * gxnofence=0: the frame's end waits for the words side, then runs the upkeep for this frame.
+     * gxnofence=1: the frame's end does not wait. The upkeep for the frame before runs here (it waited for that
+     * frame's COPYDISP event, which the words side had a whole frame to reach: no wait in practice), before this
+     * frame's event is written; this frame's form log is left to the words side and finalized one frame end later
+     * (the game thread logs into the other of two sets). The frame counter the game thread reads is its own. */
+    if (!s_nofence) {
+        gx_split_gframe++;
+        s_st.syncs++;
+        const u64 t0 = plat_ticks();
+        wait_pos(s_wr);
+        gx_frame_fence_add(GXF_DRAWDONE, plat_ticks() - t0);
+        gx_dlcache_frame();
+        gx_dlcache_form_finalize();
+        return;
+    }
+    gx_split_gframe++;
+    s_cd_wr = s_wr;
+    gx_dlcache_form_rotate(); /* (the previous frame's upkeep ran before this event was written) */
+    s_upk_due = 1;
+    s_pend_pos = s_wr;
 }
 
 /* ---- Fences ---- */
@@ -2198,6 +2231,12 @@ void gx_split_fence(int why) {
         return;
     }
     if (load_sc(&s_rd_pub) == s_wr) {
+        return;
+    }
+    if (why == GXF_SYNC && s_nofence && s_cd_wr == s_wr) {
+        /* the frame's own draw sync read (GXCopyDisp, GXSetDrawSync, GXReadDrawSync: nothing written since the frame's
+         * end): the frame end waited for the frame before, which is the slack gxnofence gives. A read of any other
+         * token, or later, waits as before. */
         return;
     }
     s_st.fences++;
@@ -2266,6 +2305,7 @@ void gx_split_ring_init(void) {
         if (s_ref_mode != 0) {
             PLOG_I("gxsplitref=%d: stable vertex arrays go by reference%s", s_ref_mode, s_ref_mode == 2 ? " (hash checked)" : "");
         }
+        s_nofence = plat_switch_int("gxnofence", 1) != 0; /* TEMPORARY (docs/PORT_3DS_SWITCHES.md) */
         const int pb = plat_switch_int("gxsplitpub", 0);
         s_pub = pb <= 1 ? 1u : (u32)pb;
         int bp = plat_debug() ? plat_switch_int("gxbprof", 0) : 0;

@@ -681,7 +681,7 @@ typedef struct {
     const void* stream;
     u32 layout, scales;
 } FormW;
-static FormW* s_flw;
+static FormW* s_flw_s[2]; /* the form log's words-side halves: [set] (the game side's set rotates per frame, gxnofence) */
 #define FL_MEMBERS 4096u
 #define FL_RUNS 1024u
 
@@ -691,8 +691,9 @@ static u32 w_hit(const u32* a) {
     gx_vsh_rec_hint = &e->vsh_rec; /* the words side's hints (S6: set here, not on the game side) */
     gx_bbx_hint = &e->bbx;
     if (gx_draw_vsh(e->vsh, e->vsh_reason, e->list, e->nbytes, e->nverts, (const GxVertex*)a[1], e_draws(e), e->ndraws)) {
-        if (slot < FL_MEMBERS) {
-            FormW* w = &s_flw[slot];
+        /* the slot: member index | set << 15 (~0: no slot: the index is out of range) */
+        if ((slot & 0x7FFFu) < FL_MEMBERS) {
+            FormW* w = &s_flw_s[slot >> 15 & 1u][slot & 0x7FFFu];
             w->ok = gx_vsh_last.ok;
             memcpy(w->ua, gx_vsh_last.unit_attr, 3);
             w->cull = gx_vsh_last.cull;
@@ -702,15 +703,16 @@ static u32 w_hit(const u32* a) {
         }
         return 1u | (gx_vsh_last.ok ? 2u : 0u);
     }
-    if (slot < FL_MEMBERS) {
-        s_flw[slot].ok = 0; /* replayed on the CPU: not a member (the run ends before it) */
+    if ((slot & 0x7FFFu) < FL_MEMBERS) {
+        s_flw_s[slot >> 15 & 1u][slot & 0x7FFFu].ok = 0; /* replayed on the CPU: not a member (the run ends before it) */
     }
     gx_vsh_noted = 1;
     replay(e);
     gx_vsh_noted = 0;
     return 0;
 }
-static u32 s_fl_nm;      /* members in the frame's form log */
+static u32 s_fl_nm;      /* members in the frame's form log (the game side's set s_flc) */
+static u32 s_flc;        /* the game side's form log set (0/1; flips at the frame end with gxnofence) */
 static int s_fl_on = -1; /* gxsplit: forming is deferred to the frame's end (form_add_d, form_finalize); -1 not known */
 static u32 s_form_frame; /* form_end_body's frame (0: this one); form_finalize: the frame the run was drawn in */
 
@@ -840,7 +842,7 @@ static inline __attribute__((always_inline)) int call_slow_body(const GxState* s
                 if (sa != NULL) {
                     sa[0] = (u32)e;
                     sa[1] = (u32)ev;
-                    sa[2] = formable ? s_fl_nm : ~0u; /* the slot the member takes if form_add_d adds it */
+                    sa[2] = formable ? s_fl_nm | s_flc << 15 : ~0u; /* the slot the member takes if form_add_d adds it */
                     gx_split_call_close(3);
                     if (gx_perf_on > 0) {
                         gx_perf.dl_verts += e->nverts;
@@ -1912,9 +1914,12 @@ typedef struct {
     u8 arr_stride[BAT_ARRAYS];
     const u8* arr_base[BAT_ARRAYS];
 } FlRun;
-static BatMember* s_flm; /* FL_MEMBERS */
-static FlRun* s_flr;     /* FL_RUNS */
+static BatMember* s_flm_s[2]; /* FL_MEMBERS, per set */
+static FlRun* s_flr_s[2];     /* FL_RUNS, per set */
+static BatMember* s_flm;      /* the game side's set */
+static FlRun* s_flr;
 static u32 s_fl_nr;
+static u32 s_fl_nm_sv[2], s_fl_nr_sv[2]; /* the counts of the set that is not the game side's */
 static u32 s_fl_drop;    /* members not logged (log full), counted */
 
 static void fl_init(void) {
@@ -1922,10 +1927,17 @@ static void fl_init(void) {
     if (gx_split_mode == 0 || !s_bat_on) {
         return;
     }
-    s_flm = gx_big_alloc("gxbatch form log", sizeof(BatMember) * FL_MEMBERS);
-    s_flw = gx_big_alloc("gxbatch form log (words side)", sizeof(FormW) * FL_MEMBERS);
-    s_flr = gx_big_alloc("gxbatch form runs", sizeof(FlRun) * FL_RUNS);
-    if (s_flm == NULL || s_flw == NULL || s_flr == NULL) {
+    int ok = 1;
+    for (int k = 0; k < 2; k++) {
+        s_flm_s[k] = gx_big_alloc("gxbatch form log", sizeof(BatMember) * FL_MEMBERS);
+        s_flw_s[k] = gx_big_alloc("gxbatch form log (words side)", sizeof(FormW) * FL_MEMBERS);
+        s_flr_s[k] = gx_big_alloc("gxbatch form runs", sizeof(FlRun) * FL_RUNS);
+        ok &= s_flm_s[k] != NULL && s_flw_s[k] != NULL && s_flr_s[k] != NULL;
+    }
+    s_flc = 0;
+    s_flm = s_flm_s[0];
+    s_flr = s_flr_s[0];
+    if (!ok) {
         PLOG_W("gxsplit: no memory for the batch form log: batches are not formed");
         s_fl_on = 2; /* runs are not collected at all */
         return;
@@ -1989,18 +2001,18 @@ static void fl_form(u32 frame) {
 }
 
 /* gxsplit: the frame's logged runs become batches (game thread, the words side idle: after the frame end's wait). */
-void gx_dlcache_form_finalize(void) {
-    if (s_fl_on != 1) {
-        return;
-    }
-    s_fl_open = 0;
-    for (u32 ri = 0; ri < s_fl_nr; ri++) {
-        const FlRun* r = &s_flr[ri];
+static void fl_finalize(u32 set) {
+    const FlRun* flr = s_flr_s[set];
+    const BatMember* flm = s_flm_s[set];
+    const FormW* flw = s_flw_s[set];
+    const u32 nr = set == s_flc ? s_fl_nr : s_fl_nr_sv[set];
+    for (u32 ri = 0; ri < nr; ri++) {
+        const FlRun* r = &flr[ri];
         s_form.n = 0;
         for (u32 k = 0; k < r->n; k++) {
             const u32 i = r->m0 + k;
-            const FormW* w = &s_flw[i];
-            const BatMember* bm = &s_flm[i];
+            const FormW* w = &flw[i];
+            const BatMember* bm = &flm[i];
             const DlcEntry* e = &s_e[bm->eidx];
             if (!w->ok || e->gen != bm->egen || e->state != E_BUILT || e->vsh == NULL) {
                 fl_form(r->frame); /* the per-list path ends the run before a hit the shader did not draw */
@@ -2037,9 +2049,52 @@ void gx_dlcache_form_finalize(void) {
         }
         fl_form(r->frame);
     }
-    s_fl_nm = 0;
-    s_fl_nr = 0;
+    if (set == s_flc) {
+        s_fl_nm = 0;
+        s_fl_nr = 0;
+    } else {
+        s_fl_nm_sv[set] = 0;
+        s_fl_nr_sv[set] = 0;
+    }
+}
+
+/* The current set's runs become batches (gxsplit=2/3 inline, and gxnofence=0: the words side is idle). */
+void gx_dlcache_form_finalize(void) {
+    if (s_fl_on != 1) {
+        return;
+    }
+    s_fl_open = 0;
+    fl_finalize(s_flc);
     s_bat_prev = NULL; /* the frame's successor links end here */
+}
+
+/* gxnofence (threaded): the previous frame's set, whose words-side results are all in (the caller waited for its
+ * COPYDISP event). The game side's own successor link (the open frame's) is kept apart from the one the forming builds. */
+void gx_dlcache_form_finalize_prev(void) {
+    if (s_fl_on != 1) {
+        return;
+    }
+    Batch* keep = s_bat_prev;
+    s_bat_prev = NULL;
+    fl_finalize(s_flc ^ 1u);
+    s_bat_prev = keep;
+}
+
+/* gxnofence (threaded), the frame's end: the frame's log set is left to the words side (finalized one frame end later)
+ * and the game side logs into the other, which finalize_prev emptied. */
+void gx_dlcache_form_rotate(void) {
+    if (s_fl_on != 1) {
+        return;
+    }
+    s_fl_open = 0;
+    s_fl_nm_sv[s_flc] = s_fl_nm;
+    s_fl_nr_sv[s_flc] = s_fl_nr;
+    s_flc ^= 1u;
+    s_fl_nm = s_fl_nm_sv[s_flc];
+    s_fl_nr = s_fl_nr_sv[s_flc];
+    s_flm = s_flm_s[s_flc];
+    s_flr = s_flr_s[s_flc];
+    s_bat_prev = NULL;
 }
 
 void gx_batch_close_open(void) {

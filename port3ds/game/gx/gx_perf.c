@@ -29,7 +29,9 @@ static u64 s_last_tick;
 static u32 s_frame_no;
 static u32 s_max_pnmtx;
 
-u32 gx_perf_frame_no(void) { return s_frame_no; }
+/* gxsplit=1: the game thread counts the frames it ended (gx_split_copy_disp), as the words side's counter does once it
+ * decoded the frame's end: the game side's number does not lag when the frame end does not wait. */
+u32 gx_perf_frame_no(void) { return gx_split_thr && !gx_split_dec ? gx_split_gframe : s_frame_no; }
 
 /* ---- Content hash (also the display-list cache's check) ---- */
 

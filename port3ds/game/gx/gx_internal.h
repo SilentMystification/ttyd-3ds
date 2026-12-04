@@ -670,6 +670,9 @@ static inline void gx_dlc_track(int attr, u32 idx) {
 }
 void gx_dlcache_frame(void);
 void gx_dlcache_form_finalize(void); /* gxsplit: the frame's batch runs formed (game thread, the words side idle) */
+void gx_dlcache_form_finalize_prev(void); /* gxnofence: the previous frame's runs (its COPYDISP event was reached) */
+void gx_dlcache_form_rotate(void);        /* gxnofence: the frame's log is left to the words side, the other set is the game's */
+extern u32 gx_split_gframe;               /* gxsplit=1: the game side's frame number (gx_perf_frame_no on the game thread) */
 void gx_dlcache_log(u32 frames);
 
 /* One draw of a cached list (a captured primitive): vertices [first, first + count). */

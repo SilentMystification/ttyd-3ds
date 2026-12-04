@@ -7038,6 +7038,61 @@ static void renderProc(s32 shapeId, s32 unused) {
 
 static void materialProc(s32 shapeId, s32 xluStage);
 
+#ifdef TARGET_PORT
+/* The Vivian arm of dispProc (rare: only Vivian's sisters' pose), outlined (docs/PORT_3DS_ICACHE_CORE0.md, option A). The same code. */
+static __attribute__((noinline, cold)) void dispProcVivian(AnimationPose* pose, AnimPoseGroup* group, s32 xluStage) {
+    Mtx* m;
+    MtxPtr mat;
+    f32* speed;
+    f32 offA, offB;
+    int i, j;
+    s32 type;
+
+    offB = offA = 0.0f;
+    type = pose->vivianType;
+    speed = (f32*)vivihimoData[type] + pose->animId * 2;
+    m = g_modeling_mtx;
+    mat = pose->matrix;
+    switch (type) {
+#if VERSION <= VERSION_DEMO_JP
+        case 1:
+            offA = -2.0f;
+            offB = 2.0f;
+            break;
+        case 2:
+            offA = -3.0f;
+            offB = 1.0f;
+            break;
+        case 3:
+            offA = -1.0f;
+            offB = 1.0f;
+            break;
+#else
+        case 1:
+            offA = -2.0f;
+            offB = 0.5f;
+            break;
+        case 2:
+            offA = -3.0f;
+            offB = 0.5f;
+            break;
+        case 3:
+            offA = -1.0f;
+            offB = 0.5f;
+            break;
+#endif
+    }
+    materialProc(group->shapeId, xluStage);
+    vivihimo(*m, mat, speed[0], speed[1], offA, offB);
+    wp->curPose->flags &= ~ANIM_POSE_FLAG_VIVIAN;
+    for (i = 0; i < 3; i++) {
+        for (j = 0; j < 3; j++) {
+            mat[i][j] += 0.04f * ((*m)[i][j] - mat[i][j]);
+        }
+    }
+}
+#endif
+
 /**
  * Walks the pose's group tree from groupId (children, then siblings) and draws each visible group:
  * pushes its node matrix, sets up its material and draws its shape.
@@ -7100,6 +7155,9 @@ static void dispProc(s32 parentId, s32 groupId, s32 xluStage, s32 nextKeyframe, 
         }
         pose = wp->curPose;
         if (pose->flags & ANIM_POSE_FLAG_VIVIAN && groupId == pose->vivianGroupNo[0]) {
+#ifdef TARGET_PORT
+            dispProcVivian(pose, group, xluStage);
+#else
             Mtx* m;
             MtxPtr mat;
             f32* speed;
@@ -7149,6 +7207,7 @@ static void dispProc(s32 parentId, s32 groupId, s32 xluStage, s32 nextKeyframe, 
                     mat[i][j] += 0.04f * ((*m)[i][j] - mat[i][j]);
                 }
             }
+#endif
         } else {
             if (pose->dispCallback) {
                 ((void (*)(void*, s32, Mtx*))pose->dispCallback)(pose->dispUserDataCallback, groupId, g_modeling_mtx);

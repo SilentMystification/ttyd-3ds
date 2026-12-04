@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "OWNER-GATED: do not run without the owner's go. icache1: the two cheap levers of docs/PORT_3DS_ICACHE_CORE0.md (core-0 I-cache study): (1) switch dispgroup=1 groups the opaque draw callbacks of camera 4 by type (map / pose), (2) TTYD_DRAW_OPT=O2|Os builds the GX files, mapdrv, animdrv and npcdrv at -O2 / -Os instead of -O3. Build the three RELEASE CIAs first (one directory each, copy the CIA out before the next build): `tools/port3ds/build.sh .` -> cp build/3ds/game/ttyd.cia build/3ds/icache1/base.cia; `tools/port3ds/build.sh . -DTTYD_DRAW_OPT=O2` -> .../o2.cia; `tools/port3ds/build.sh . -DTTYD_DRAW_OPT=Os` -> .../os.cia. Then run with --cia base=build/3ds/icache1/base.cia --cia o2=build/3ds/icache1/o2.cia --cia os=build/3ds/icache1/os.cia (the defaults below point at those paths). One install per CIA: the steps of a CIA restart the installed game with new switches (the session pushes a CIA once). Order: base (default, dispgroup=2 count only, dispgroup=1), then o2, then os. Per CIA and config: gameprof=120 with the default events drmiss,imiss (IG0) and imiss,stall_ibuf (IG1: instruction-fetch cost); read the rows cb@... (callbacks), dispDraw and camDraw: us, Kcyc, imiss per Kcyc; tools/port3ds/gameprof_names.py names the cb@ rows. Plain fps (IP) is vsync=0 with nothing instrumented. The [DISPGROUP] line (log, every 120 frames) gives the type switches per frame before/after. Decision rule: dispgroup=1 wins if dispDraw us and its imiss/Kcyc fall against dispgroup=2 with the same fps or better; O2/Os win if frame ms or core-0 busy fall against base with imiss falling (Os may add instructions: read busy, not only imiss). gameprof inflates absolute busy: compare shares and the P runs. pmu must be 0 in gameprof runs. Not run.",
+ "note": "OWNER-GATED: do not run without the owner's go. icache1: the two cheap levers of docs/PORT_3DS_ICACHE_CORE0.md (core-0 I-cache study): (1) switch dispgroup=1 groups the opaque draw callbacks of camera 4 by type (map / pose), (2) TTYD_DRAW_OPT=O2|Os builds the GX files, mapdrv, animdrv and npcdrv at -O2 / -Os instead of -O3. Build the three RELEASE CIAs first (one directory each, copy the CIA out before the next build): `tools/port3ds/build.sh .` -> cp build/3ds/game/ttyd.cia build/3ds/icache1/base.cia; `tools/port3ds/build.sh . -DTTYD_DRAW_OPT=O2` -> .../o2.cia; `tools/port3ds/build.sh . -DTTYD_DRAW_OPT=Os` -> .../os.cia. Then run with --cia base=build/3ds/icache1/base.cia --cia o2=build/3ds/icache1/o2.cia --cia os=build/3ds/icache1/os.cia (the defaults below point at those paths). One install per CIA: the steps of a CIA restart the installed game with new switches (the session pushes a CIA once). Order: base (default, dispgroup=2 count only, dispgroup=1), then o2, then os. Per CIA and config: gameprof=120 with the default events drmiss,imiss (IG0) and imiss,stall_ibuf (IG1: instruction-fetch cost); read the rows cb@... (callbacks), dispDraw and camDraw: us, Kcyc, imiss per Kcyc; tools/port3ds/gameprof_names.py names the cb@ rows. Plain fps (IP) is vsync=0 with nothing instrumented. The [DISPGROUP] line (log, every 120 frames) gives the type switches per frame before/after. Decision rule: dispgroup=1 wins if dispDraw us and its imiss/Kcyc fall against dispgroup=2 with the same fps or better; O2/Os win if frame ms or core-0 busy fall against base with imiss falling (Os may add instructions: read busy, not only imiss). gameprof inflates absolute busy: compare shares and the P runs. pmu must be 0 in gameprof runs. Not run. HOT ORDER + HOT/COLD (options B and A of the same doc, section 11; one more pair of CIAs): the cold-arm split of nmapDrawParts, state_event_i, dispProc and cylinderShadowDraw is plain source (always in), so the base CIA for this pair is built from the commit BEFORE it (the parent of the hot/cold commit; `git worktree add ../ttyd-icache-base <parent>` and build there, or use the base.cia that was built before the merge). Then, from the branch: `tools/port3ds/build.sh . -DTTYD_HOT_ORDER=OFF` -> cp build/3ds/game/ttyd.cia build/3ds/icache1/hotcold.cia (cold split only); `tools/port3ds/build.sh . -DTTYD_HOT_ORDER=ON` -> cp build/3ds/game/ttyd.cia build/3ds/icache1/hotorder.cia (cold split + function ordering from tools/port3ds/hot_order.txt, regenerate with tools/port3ds/hot_order.py gen after big code moves; hotorder against hotcold is the ordering alone, hotcold against base is the split alone). Per CIA: configs IP, IG0, IG1 (gameprof imiss; read the same rows as above). Decision rule: the I-misses per Kcyc of dispDraw and its cb@ rows fall against the CIA before it, and plain fps (IP) is the same or better; otherwise the change is dropped (TTYD_HOT_ORDER stays OFF; the split can be reverted by git). Not run.",
  "after_warp": 120,
  "defaults": {
   "timeout_s": 300,
@@ -20,7 +20,9 @@
   "base": "build/3ds/icache1/base.cia",
   "o2": "build/3ds/icache1/o2.cia",
   "os": "build/3ds/icache1/os.cia",
-  "release": "build/3ds/icache1/base.cia"
+  "release": "build/3ds/icache1/base.cia",
+  "hotcold": "build/3ds/icache1/hotcold.cia",
+  "hotorder": "build/3ds/icache1/hotorder.cia"
  },
  "vars": {},
  "extra_scenes": {},
@@ -116,6 +118,56 @@
    "title": "icache1 Os CIA (TTYD_DRAW_OPT=Os; install once): plain fps and gameprof, dispgroup off",
    "type": "baseline",
    "cia": "os",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "IP",
+    "IG0",
+    "IG1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "IC_HOTCOLD",
+   "phase": "N",
+   "title": "icache1 hotcold CIA (hot/cold split only (TTYD_HOT_ORDER=OFF); install once): plain fps and gameprof imiss, dispgroup off",
+   "type": "baseline",
+   "cia": "hotcold",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "IP",
+    "IG0",
+    "IG1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "IC_HOTORDER",
+   "phase": "N",
+   "title": "icache1 hotorder CIA (hot/cold split + function ordering (TTYD_HOT_ORDER=ON); install once): plain fps and gameprof imiss, dispgroup off",
+   "type": "baseline",
+   "cia": "hotorder",
    "scenes": "gor_01,pik_00",
    "configs": [
     "IP",

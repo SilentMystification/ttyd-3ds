@@ -1464,7 +1464,7 @@ static void shvPass2(void* arg) {
     }
 }
 
-static void shvInit(void) {
+static __attribute__((noinline, cold)) void shvInit(void) { // first use only (docs/PORT_3DS_ICACHE_CORE0.md, option A)
     void* const arg[SHV_N] = {color_tbl_cube, color_tbl_nodecay, NULL, color_tbl, color_tbl, color_tbl, color_tbl};
     int v;
 
@@ -1516,6 +1516,18 @@ static int shvVariant(const ShadowEntry* entry) {
 }
 #endif
 
+#ifdef TARGET_PORT
+/* ablate=shvol / shvols (Debug mode, measurement only), outlined from cylinderShadowDraw (docs/PORT_3DS_ICACHE_CORE0.md, option A) */
+static __attribute__((noinline, cold)) void shadowAblVolume(ShadowEntry* entry) {
+    if (port_abl_shvol & 1) {
+        return; /* ablate=shvol: no volume passes (measurement only) */
+    }
+    shadowDrawVolume(entry); /* ablate=shvols: the three passes' list calls only, no setters */
+    shadowDrawVolume(entry);
+    shadowDrawVolume(entry);
+}
+#endif
+
 /**
  * Draws the cylinder (mode 2, the default) character shadows:
  * each volume darkens the ground it passes through, and its screen area goes to the shadow's offscreen region.
@@ -1550,12 +1562,7 @@ static void cylinderShadowDraw(CameraId cameraId, void* param) {
             continue;
 #ifdef TARGET_PORT
         if (__builtin_expect(port_abl_shvol != 0, 0)) {
-            if (port_abl_shvol & 1) {
-                continue; /* ablate=shvol: no volume passes (measurement only) */
-            }
-            shadowDrawVolume(entry); /* ablate=shvols: the three passes' list calls only, no setters */
-            shadowDrawVolume(entry);
-            shadowDrawVolume(entry);
+            shadowAblVolume(entry);
             continue;
         }
 #endif

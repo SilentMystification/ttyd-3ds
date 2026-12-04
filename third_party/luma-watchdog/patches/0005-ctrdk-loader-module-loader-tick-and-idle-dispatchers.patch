@@ -1,0 +1,397 @@
+Subject: [PATCH 5/5] ctrdk-loader: module loader, tick and idle dispatchers, FIRM section 3
+
+ctrdk-loader (docs/ARM9_COPROCESSOR_DESIGN.md section 7a). The new files are src/ctrdk_*.{c,h,s}, which build.sh copies
+into arm9/source/. This patch only changes existing files:
+- linker.ld: the dispatcher code and its state live in ITCM.
+- firm.c: one call, patchCtrdkLoader, after the Kernel9 IRQ hook.
+- wdprobe.c/.h: the 10 ms tick calls ctrdkTick (timer 3 period was 0.5 s), the MCU write moved to ctrdk_disp.c, the
+  probe flag file and the module flag files both decide the hook (ctrdkLoaderScan), wdA0Free = the A0 RAM map as a function.
+  The A0 survey, the dry-run default and the LED blink (only with the probe flag "arm") keep their behaviour.
+
+diff -ruN a/arm9/linker.ld b/arm9/linker.ld
+--- a/arm9/linker.ld	2026-12-04 16:47:13.879178252 +0900
++++ b/arm9/linker.ld	2026-12-04 16:47:39.836987783 +0900
+@@ -48,6 +48,8 @@
+         arm9_exception_handlers.o(.text*)
+         wdprobe.o(.text.wdprobeIrqC)
+         wdprobe_asm.o(.text*)
++        ctrdk_disp.o(.text*)
++        ctrdk_asm.o(.text*)
+         KEEP (*(.emunand_patch))
+ 
+         *(.arm9_exception_handlers.rodata*)
+@@ -71,7 +73,8 @@
+         chainloader.o(.bss* COMMON)
+         i2c.o(.bss* COMMON)
+         arm9_exception_handlers.o(.bss* COMMON)
+-        wdprobe.o(.bss.ledPattern .bss.armed .bss.gaveUp .bss.ledState .bss.idlePolls .bss.ticksSinceWrite)
++        wdprobe.o(.bss.ledPattern .bss.armed .bss.gaveUp .bss.ledState .bss.idlePolls .bss.ticksSinceWrite .bss.ledEnabled)
++        ctrdk_disp.o(.bss* COMMON)
+         . = ALIGN(32);
+         PROVIDE (__itcm_end__ = ABSOLUTE(.));
+     } >itcm :NONE
+diff -ruN a/arm9/source/firm.c b/arm9/source/firm.c
+--- a/arm9/source/firm.c	2026-12-04 16:47:13.884654807 +0900
++++ b/arm9/source/firm.c	2026-12-04 16:47:39.837399860 +0900
+@@ -26,6 +26,7 @@
+ 
+ #include "firm.h"
+ #include "wdprobe.h"
++#include "ctrdk_loader.h"
+ #include "config.h"
+ #include "utils.h"
+ #include "fs.h"
+@@ -638,6 +639,7 @@
+     ret += patchSvcBreak9(arm9Section, kernel9Size, (u32)firm->section[2].address);
+     ret += patchKernel9Panic(arm9Section, kernel9Size);
+     ret += patchK9IrqHook(arm9Section, kernel9Size, (u32)firm->section[2].address); //ctrdk-wd S3, no-op without the flag file
++    ret += patchCtrdkLoader(firm, arm9Section, firm->section[2].size, kernel9Size, (u32)firm->section[2].address, ctrdkIrqInstalled); //ctrdk-loader: module patches, idle hook, FIRM section 3
+ 
+     ret += patchP9AccessChecks(process9Offset, process9Size);
+ 
+diff -ruN a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
+--- a/arm9/source/wdprobe.c	2026-12-04 16:47:13.885170691 +0900
++++ b/arm9/source/wdprobe.c	2026-12-04 16:48:46.310307630 +0900
+@@ -38,6 +38,8 @@
+ #include "wdprobe_arm.h"    //ctrdk-wd: pure instruction helpers, also compiled by the host self-test
+ #include "3dsheaders.h"
+ #include "wdprobe_a0.h"     //ctrdk-wd A0: pure survey helpers, also compiled by the host self-test
++#include "ctrdk_api.h"      //ctrdk-loader: ITCM module table
++#include "ctrdk_loader.h"   //ctrdk-loader: flags, module files
+ 
+ /*
+     Design (docs/ARM9_WATCHDOG_DESIGN.md, stage 3):
+@@ -77,62 +79,27 @@
+ #define REG_IRQ_IF       (*(vu32 *)0x10001004)
+ #define IRQ_TIMER3       (1u << 11)
+ 
+-/* F/1024 = 65460 Hz. 32730 ticks = 0.5 s. */
+-#define TIMER3_RELOAD    (0x10000u - 32730u)
++/* F/1024 = 65460 Hz. 655 ticks = 10 ms. */
++#define TIMER3_RELOAD    (0x10000u - 655u)     /* 655 ticks of F/1024 = 10.0 ms (ctrdk-loader: the tick of the module dispatcher) */
+ #define TIMER3_CNT_RUN   (0x80u | 0x40u | 0x3u) /* enable, IRQ, F/1024 */
+ #define TIMER3_CNT_MASK  (0x80u | 0x40u | 0x4u | 0x3u) /* enable, IRQ, count-up, prescaler */
+ 
+ #define MCU_REGS         ((vu8 *)0x10144000)    /* ARM9 I2C bus 2: data at +0, control at +1 (see i2c.c) */
+-#define MCU_DEV_ADDR     0x4A
+ #define MCU_REG_LED      0x2D
+-#define I2C_SPIN         200000u
+ 
+-#define IDLE_POLLS_NEEDED 4u                    /* consecutive idle polls (0.5 s each) before a write */
+-#define TICKS_PER_WRITE   20u                   /* 10 s */
++#define IDLE_POLLS_NEEDED 50u                   /* consecutive idle polls (10 ms each = 0.5 s) before a write */
++#define TICKS_PER_WRITE   1000u                 /* 10 s */
+ 
+ extern u32 wdprobeTramp[8];
+ extern void wdprobeIrqStub(void);
+ 
+ //ITCM state (wdprobe.o .bss/.data). volatile: no memset call may be generated, ITCM code must not call out of ITCM
+ static volatile u8 ledPattern[100];
+-static u32 armed, gaveUp, ledState, idlePolls, ticksSinceWrite;
++static u32 armed, gaveUp, ledState, idlePolls, ticksSinceWrite, ledEnabled;   //ledEnabled: set at patch time (probe armed)
+ 
+-//Waits for the transfer to finish: false on timeout
+-static inline __attribute__((always_inline)) bool wdWait(vu8 *cnt)
+-{
+-    for(u32 i = 0; i < I2C_SPIN; i++)
+-        if(!(*cnt & I2C_ENABLE)) return true;
+-    return false;
+-}
+-
+-//Writes ledPattern to the MCU. No I2C_IRQ_ENABLE anywhere. Gives up on any NACK or timeout.
+-static inline __attribute__((always_inline)) void wdLedWrite(void)
+-{
+-    vu8 *data = MCU_REGS, *cnt = MCU_REGS + 1;
+-
+-    *data = MCU_DEV_ADDR;
+-    *cnt = I2C_ENABLE | I2C_START;
+-    if(!wdWait(cnt)) return;
+-    if(!I2C_GET_ACK(*cnt)) goto fail;
+-
+-    *data = MCU_REG_LED;
+-    *cnt = I2C_ENABLE | I2C_DIRE_WRITE;
+-    if(!wdWait(cnt)) return;
+-    if(!I2C_GET_ACK(*cnt)) goto fail;
+-
+-    for(u32 i = 0; i < sizeof(ledPattern); i++)
+-    {
+-        bool last = i == sizeof(ledPattern) - 1;
+-        *data = ledPattern[i];
+-        *cnt = I2C_ENABLE | I2C_DIRE_WRITE | (last ? I2C_STOP : 0);
+-        if(!wdWait(cnt)) return;
+-        if(!I2C_GET_ACK(*cnt)) goto fail;
+-    }
+-    return;
+-
+-fail:
+-    *cnt = I2C_ENABLE | I2C_ERROR | I2C_STOP;
+-}
++extern CtrdkItcmTab ctrdkTab;
++extern void ctrdkTick(void);
++extern u32 ctrdkMcuWrite(u32 reg, const volatile u8 *buf, u32 n, u32 force);
+ 
+ /* Called from wdprobeIrqStub with IRQs masked. Returns 1 if no other IRQ source is pending
+    (the IRQ is fully handled), 0 if Kernel9 must see it. Never clears an IF bit that is not ours. */
+@@ -171,10 +138,10 @@
+     REG_IRQ_IF = IRQ_TIMER3;
+ 
+     if(MCU_REGS[1] & I2C_ENABLE) idlePolls = 0;
+-    else if(idlePolls < 255) idlePolls++;
+-    if(ticksSinceWrite < 255) ticksSinceWrite++;
++    else if(idlePolls < 65535) idlePolls++;
++    if(ticksSinceWrite < 65535) ticksSinceWrite++;
+ 
+-    if(ticksSinceWrite >= TICKS_PER_WRITE && idlePolls >= IDLE_POLLS_NEEDED)
++    if(ledEnabled && ticksSinceWrite >= TICKS_PER_WRITE && idlePolls >= IDLE_POLLS_NEEDED)
+     {
+         ticksSinceWrite = 0;
+         ledState = !ledState;
+@@ -188,21 +155,25 @@
+             ledPattern[36 + i] = 0;
+             ledPattern[68 + i] = ledState ? 0xFF : 0;
+         }
+-        wdLedWrite();
++        ctrdkMcuWrite(MCU_REG_LED, ledPattern, sizeof(ledPattern), 0);
+     }
+ 
++    if(ctrdkTab.state != CTRDK_ST_OFF) ctrdkTick();     //ctrdk-loader: module tick() dispatcher
++
+     return (pending & ~IRQ_TIMER3 & REG_IRQ_IE) == 0 ? 1 : 0;
+ }
+ 
+ /* ---- patch time (not ITCM) ---- */
+ 
+-static bool wantProbe, armMode;
++static bool wantProbe, armMode, wantHook, probeArm;
++bool ctrdkIrqInstalled;
+ static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
+ static char logBuf[15000];      //the log file stays below 16 KB
+ static u32 logLen;
+ static char flagBuf[65];
+ 
+ #define WDLOG(...) do { if(logLen < sizeof(logBuf) - 512) logLen += sprintf(logBuf + logLen, __VA_ARGS__); } while(0)
++#define WDLOGIF(c, ...) do { if(c) WDLOG(__VA_ARGS__); } while(0)
+ 
+ static void wdFlushLog(void)
+ {
+@@ -213,21 +184,33 @@
+ {
+     wantProbe = false;
+     armMode = false;
++    wantHook = false;
++    probeArm = false;
++    ctrdkIrqInstalled = false;
+     hookSite = NULL;
+     logLen = 0;
+ 
+     if(!mountSdCardPartition(false)) return 0;
+ 
+-    FILINFO fi;
+-    if(f_stat(WDPROBE_FLAG_PATH, &fi) != FR_OK) return 0;
+-    wantProbe = true;
++    ctrdkLoaderScan();      //ctrdk-loader: flags and module files; does nothing without sdmc:/luma/ctrdk/modules
+ 
+-    //Mode: only the word "arm" in the flag file patches anything. Empty file, "dry", other text, read error: dry run.
+-    u32 flagLen = fileRead(flagBuf, WDPROBE_FLAG_PATH, sizeof(flagBuf) - 1);
+-    flagBuf[flagLen] = 0;
+-    armMode = wdParseMode(flagBuf, flagLen) != 0;
+-    WDLOG("wdprobe: flag file found, %lu bytes, mode: %s\n", flagLen,
+-          armMode ? "ARM (the hook will be installed)" : "DRY RUN (log only, nothing is patched)");
++    FILINFO fi;
++    if(f_stat(WDPROBE_FLAG_PATH, &fi) == FR_OK) wantProbe = true;
++    wantHook = wantProbe || ctrdkLoaderWantsHook();
++    if(!wantHook) return 0;
++
++    if(wantProbe)
++    {
++        //Mode: only the word "arm" in the flag file patches anything. Empty file, "dry", other text, read error: dry run.
++        u32 flagLen = fileRead(flagBuf, WDPROBE_FLAG_PATH, sizeof(flagBuf) - 1);
++        flagBuf[flagLen] = 0;
++        probeArm = wdParseMode(flagBuf, flagLen) != 0;
++        WDLOG("wdprobe: flag file found, %lu bytes, probe mode: %s\n", flagLen,
++              probeArm ? "ARM (the hook will be installed)" : "DRY RUN (log only, nothing is patched)");
++    }
++    else WDLOG("wdprobe: no probe flag file; the IRQ hook is analysed for the ctrdk modules\n");
++    armMode = probeArm || ctrdkLoaderWantsArm();
++    WDLOG("wdprobe: hook mode: %s\n", armMode ? "ARM (the hook will be installed)" : "DRY RUN (log only, nothing is patched)");
+ 
+     //Same search as patchArm9ExceptionHandlersInstall, on the original Kernel9 code
+     static const u8 pattern[] = {0x80, 0xE5, 0x40, 0x1C};
+@@ -300,7 +283,7 @@
+ 
+ u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
+ {
+-    if(!wantProbe) return 0;
++    if(!wantHook) return 0;
+ 
+     if(hookSite == NULL)
+     {
+@@ -383,6 +366,8 @@
+         return 0;
+     }
+ 
++    ledEnabled = probeArm ? 1 : 0;      //the LED blink belongs to the probe flag, not to the modules
++    ctrdkIrqInstalled = true;
+     WDLOG("wdprobe: hook installed: K9 IRQ handler 0x%08lX, displaced 0x%08lX 0x%08lX\n", info.handler, info.disp0, info.disp1);
+     WDLOG("wdprobe: entry words 0x%08lX 0x%08lX, jump target 0x%08lX (stub 0x%08lX)\n", info.entry0, info.entry1, info.entryTarget, (u32)wdprobeIrqStub);
+     WDLOG("wdprobe: trampoline 0x%08lX, return jump target 0x%08lX\n", (u32)wdprobeTramp, info.returnTarget);
+@@ -486,6 +471,76 @@
+           wdLoopsPerMs(A0_BUSY_ITERS, best), mhz / 100, mhz % 100);
+ }
+ 
++/* ARM9 RAM: what NATIVE_FIRM puts there; returns the number of "candidate free" ranges (also used by the ctrdk loader).
++   log = write the A0 lines. UNVERIFIED until A1: Kernel9 .bss/heap/stacks and the Process9 heap are not known to this scan. */
++u32 wdA0Free(const Firm *fw, u8 *arm9Section, u32 section2Size, u32 kernel9Size, u32 kernel9Address, WdRange *outFr, u32 maxFr, bool log)
++{
++    (void)kernel9Size;
++    WdRange used[10];
++    u32 nUsed = 0;
++    WDLOGIF(log, "A0 FIRM: arm11Entry 0x%08lX arm9Entry 0x%08lX\n", (u32)fw->arm11Entry, (u32)fw->arm9Entry);
++    for(u32 s = 0; s < 4; s++)
++    {
++        if(fw->section[s].size == 0) continue;
++        WDLOGIF(log, "A0 FIRM section %lu: file offset 0x%lX, load address 0x%08lX, size 0x%lX, copy method %lu\n", s, fw->section[s].offset, (u32)fw->section[s].address, fw->section[s].size, fw->section[s].procType);
++        u32 a = (u32)fw->section[s].address;
++        if(a >= 0x08000000u && a < 0x08180000u && nUsed < 10)
++        {
++            used[nUsed].lo = a;
++            used[nUsed].hi = a + fw->section[s].size;
++            nUsed++;
++            WDLOGIF(log, "A0 used: FIRM section %lu 0x%08lX-0x%08lX\n", s, a, a + fw->section[s].size);
++        }
++    }
++    if(kernel9Address > 0x08000000u && nUsed < 10)
++    {
++        used[nUsed].lo = 0x08000000u;
++        used[nUsed].hi = kernel9Address;
++        nUsed++;
++        WDLOGIF(log, "A0 used: below the Kernel9 load address 0x08000000-0x%08lX (vectors, Luma/boot, assumed in use)\n", kernel9Address);
++    }
++
++    u8 *m = memsearch(arm9Section, "NCCH", section2Size, 4);
++    const Cxi *cxi = m == NULL || m < arm9Section + 0x100 ? NULL : (const Cxi *)(m - 0x100);
++    if(cxi == NULL) WDLOGIF(log, "A0 Process9: NCCH header not found\n");
++    else
++    {
++        const SystemControlInfo *sc = &cxi->exHeader.systemControlInfo;
++        u32 tA = sc->textCodeSet.address, tP = sc->textCodeSet.phyRegionSize,
++            rA = sc->roCodeSet.address, rP = sc->roCodeSet.phyRegionSize,
++            dA = sc->dataCodeSet.address, dP = sc->dataCodeSet.phyRegionSize,
++            bss = sc->bssSize, stack = sc->stackSize;
++        WDLOGIF(log, "A0 Process9 (NCCH at K9 section +0x%lX): text 0x%08lX pages %lu size 0x%lX, ro 0x%08lX pages %lu size 0x%lX,\n",
++              (u32)(m - 0x100 - arm9Section), tA, tP, sc->textCodeSet.size, rA, rP, sc->roCodeSet.size);
++        WDLOGIF(log, "A0 Process9   data 0x%08lX pages %lu size 0x%lX, bss 0x%lX, stack 0x%lX\n", dA, dP, sc->dataCodeSet.size, bss, stack);
++        u32 dEnd = dA + dP * 0x1000, bssEnd = dEnd + ((bss + 0xFFF) & ~0xFFFu), stackEnd = bssEnd + ((stack + 0xFFF) & ~0xFFFu);
++        const struct { const char *n; u32 lo, hi; } p9[] = {
++            { "text", tA, tA + tP * 0x1000 }, { "ro", rA, rA + rP * 0x1000 }, { "data", dA, dEnd }, { "bss", dEnd, bssEnd }, { "stack (after bss, guess)", bssEnd, stackEnd },
++        };
++        for(u32 k = 0; k < 5; k++)
++            if(p9[k].lo >= 0x08000000u && p9[k].hi <= 0x08180000u && p9[k].lo < p9[k].hi && nUsed < 10)
++            {
++                used[nUsed].lo = p9[k].lo;
++                used[nUsed].hi = p9[k].hi;
++                nUsed++;
++                WDLOGIF(log, "A0 used: Process9 %s 0x%08lX-0x%08lX\n", p9[k].n, p9[k].lo, p9[k].hi);
++            }
++            else WDLOGIF(log, "A0 Process9 %s 0x%08lX-0x%08lX: outside the ARM9 RAM window or empty, not counted\n", p9[k].n, p9[k].lo, p9[k].hi);
++    }
++
++    u32 winHi = ISN3DS ? 0x08180000u : 0x08100000u;
++    WdRange fr[8];
++    u32 nFree = wdFreeRanges(used, nUsed, 0x08000000u, winHi, fr, 8), tot = 0;
++    for(u32 k = 0; k < nFree; k++)
++    {
++        tot += fr[k].hi - fr[k].lo;
++        WDLOGIF(log, "A0 candidate free: 0x%08lX-0x%08lX (%lu KB)\n", fr[k].lo, fr[k].hi - 1, (fr[k].hi - fr[k].lo) >> 10);
++    }
++    WDLOGIF(log, "A0 candidate free total in 0x08000000-0x%08lX: %lu KB in %lu range(s). UNVERIFIED until A1: Kernel9 .bss/heap/stacks and Process9 heap are not in the used list.\n", winHi - 1, tot >> 10, nFree);
++    for(u32 k = 0; k < nFree && k < maxFr && outFr != NULL; k++) outFr[k] = fr[k];
++    return nFree;
++}
++
+ u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u32 kernel9Size, u32 kernel9Address)
+ {
+     if(!wantProbe || armMode) return 0;     //dry run only; nothing below writes to Kernel9, Process9 or the FIRM
+@@ -568,70 +623,8 @@
+         }
+     }
+ 
+-    /* 2. ARM9 internal RAM: what NATIVE_FIRM puts there */
+-    {
+-        WdRange used[10];
+-        u32 nUsed = 0;
+-        WDLOG("A0 FIRM: arm11Entry 0x%08lX arm9Entry 0x%08lX\n", (u32)fw->arm11Entry, (u32)fw->arm9Entry);
+-        for(u32 s = 0; s < 4; s++)
+-        {
+-            if(fw->section[s].size == 0) continue;
+-            WDLOG("A0 FIRM section %lu: file offset 0x%lX, load address 0x%08lX, size 0x%lX, copy method %lu\n", s, fw->section[s].offset, (u32)fw->section[s].address, fw->section[s].size, fw->section[s].procType);
+-            u32 a = (u32)fw->section[s].address;
+-            if(a >= 0x08000000u && a < 0x08180000u && nUsed < 10)
+-            {
+-                used[nUsed].lo = a;
+-                used[nUsed].hi = a + fw->section[s].size;
+-                nUsed++;
+-                WDLOG("A0 used: FIRM section %lu 0x%08lX-0x%08lX\n", s, a, a + fw->section[s].size);
+-            }
+-        }
+-        if(kernel9Address > 0x08000000u && nUsed < 10)
+-        {
+-            used[nUsed].lo = 0x08000000u;
+-            used[nUsed].hi = kernel9Address;
+-            nUsed++;
+-            WDLOG("A0 used: below the Kernel9 load address 0x08000000-0x%08lX (vectors, Luma/boot, assumed in use)\n", kernel9Address);
+-        }
+-
+-        u8 *m = memsearch(arm9Section, "NCCH", section2Size, 4);
+-        const Cxi *cxi = m == NULL || m < arm9Section + 0x100 ? NULL : (const Cxi *)(m - 0x100);
+-        if(cxi == NULL) WDLOG("A0 Process9: NCCH header not found\n");
+-        else
+-        {
+-            const SystemControlInfo *sc = &cxi->exHeader.systemControlInfo;
+-            u32 tA = sc->textCodeSet.address, tP = sc->textCodeSet.phyRegionSize,
+-                rA = sc->roCodeSet.address, rP = sc->roCodeSet.phyRegionSize,
+-                dA = sc->dataCodeSet.address, dP = sc->dataCodeSet.phyRegionSize,
+-                bss = sc->bssSize, stack = sc->stackSize;
+-            WDLOG("A0 Process9 (NCCH at K9 section +0x%lX): text 0x%08lX pages %lu size 0x%lX, ro 0x%08lX pages %lu size 0x%lX,\n",
+-                  (u32)(m - 0x100 - arm9Section), tA, tP, sc->textCodeSet.size, rA, rP, sc->roCodeSet.size);
+-            WDLOG("A0 Process9   data 0x%08lX pages %lu size 0x%lX, bss 0x%lX, stack 0x%lX\n", dA, dP, sc->dataCodeSet.size, bss, stack);
+-            u32 dEnd = dA + dP * 0x1000, bssEnd = dEnd + ((bss + 0xFFF) & ~0xFFFu), stackEnd = bssEnd + ((stack + 0xFFF) & ~0xFFFu);
+-            const struct { const char *n; u32 lo, hi; } p9[] = {
+-                { "text", tA, tA + tP * 0x1000 }, { "ro", rA, rA + rP * 0x1000 }, { "data", dA, dEnd }, { "bss", dEnd, bssEnd }, { "stack (after bss, guess)", bssEnd, stackEnd },
+-            };
+-            for(u32 k = 0; k < 5; k++)
+-                if(p9[k].lo >= 0x08000000u && p9[k].hi <= 0x08180000u && p9[k].lo < p9[k].hi && nUsed < 10)
+-                {
+-                    used[nUsed].lo = p9[k].lo;
+-                    used[nUsed].hi = p9[k].hi;
+-                    nUsed++;
+-                    WDLOG("A0 used: Process9 %s 0x%08lX-0x%08lX\n", p9[k].n, p9[k].lo, p9[k].hi);
+-                }
+-                else WDLOG("A0 Process9 %s 0x%08lX-0x%08lX: outside the ARM9 RAM window or empty, not counted\n", p9[k].n, p9[k].lo, p9[k].hi);
+-        }
+-
+-        u32 winHi = ISN3DS ? 0x08180000u : 0x08100000u;
+-        WdRange fr[8];
+-        u32 nFree = wdFreeRanges(used, nUsed, 0x08000000u, winHi, fr, 8), tot = 0;
+-        for(u32 k = 0; k < nFree; k++)
+-        {
+-            tot += fr[k].hi - fr[k].lo;
+-            WDLOG("A0 candidate free: 0x%08lX-0x%08lX (%lu KB)\n", fr[k].lo, fr[k].hi - 1, (fr[k].hi - fr[k].lo) >> 10);
+-        }
+-        WDLOG("A0 candidate free total in 0x08000000-0x%08lX: %lu KB in %lu range(s). UNVERIFIED until A1: Kernel9 .bss/heap/stacks and Process9 heap are not in the used list.\n", winHi - 1, tot >> 10, nFree);
+-    }
++    /* 2. ARM9 internal RAM: what NATIVE_FIRM puts there (wdA0Free) */
++    wdA0Free(fw, arm9Section, section2Size, kernel9Size, kernel9Address, NULL, 0, true);
+ 
+     /* 4. ARM9 cycle rate */
+     wdA0Timing();
+diff -ruN a/arm9/source/wdprobe.h b/arm9/source/wdprobe.h
+--- a/arm9/source/wdprobe.h	2026-12-04 16:47:13.885489312 +0900
++++ b/arm9/source/wdprobe.h	2026-12-04 16:47:39.837667023 +0900
+@@ -46,3 +46,6 @@
+ 
+ /* Stage A0 survey (docs/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only. Call after patchK9IrqHookLocate, before any Kernel9 patch. */
+ u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u32 kernel9Size, u32 kernel9Address);
++
++/* ctrdk-loader: set when the Kernel9 IRQ hook was really written (patchCtrdkLoader needs it) */
++extern bool ctrdkIrqInstalled;

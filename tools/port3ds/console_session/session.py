@@ -471,6 +471,9 @@ class Session(LiveMixin):
                 self.log("  already installed: install skipped, relaunched with the switches")
         else:
             end = self.now() + self.restart_wait
+            # the previous game must answer again first: a restart sent while it still boots is lost
+            while self.devupdate(["ping"], timeout=40)[0] != 0 and self.now() < end:
+                self.sleep(5)
             while True:
                 rc, out = self.devupdate(["restart", *e["switches"].split()], timeout=90)
                 if rc == 0:
@@ -615,13 +618,15 @@ class Session(LiveMixin):
             i = text.rfind(f"hwb={r['tag']}")
             scope = text[i:] if i >= 0 else text
         scope = scope + "\n" + r["crash"]
+        # expect lines may come from the previous game's exit (before the new boot's tag line): search the whole log
+        full = text + "\n" + r["crash"]
         fails = [] if crash_ok else s.get("fail_on", self.defaults.get("fail_on", []))
         for rx in fails:
             m = re.search(rx, scope)
             if m:
                 return False, f"fail_on matched: {m.group(0)[:80]}"
         for rx in s.get("expect", []):
-            if not re.search(rx, scope):
+            if not re.search(rx, full):
                 return False, f"expected line missing: {rx}"
         if s.get("kind") == "scenes":
             return self.live_verdict(s, r)

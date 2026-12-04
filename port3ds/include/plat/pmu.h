@@ -43,6 +43,8 @@ static inline void plat_pmu_core_read(PlatPmuCore* o) { o->valid = 0; }
 static inline void plat_pmu_core_names(const char** a, const char** b) { *a = *b = "-"; }
 static inline const char* plat_pmu_core_backend(void) { return "none"; }
 static inline const char* plat_pmu_event_name(int ev) { (void)ev; return "-"; }
+static inline int plat_pmu_prof_open(const char* evswitch, const char** n0, const char** n1) { (void)evswitch; *n0 = *n1 = "-"; return 0; }
+static inline int plat_pmu_prof_read(uint32_t v[3]) { v[0] = v[1] = v[2] = 0; return 0; }
 #else
 int plat_pmu_on(void);
 /* Brackets a span on one slot; every slot belongs to one thread. */
@@ -59,6 +61,12 @@ void plat_pmu_core_read(PlatPmuCore* o);
 void plat_pmu_core_names(const char** a, const char** b);
 const char* plat_pmu_core_backend(void);
 const char* plat_pmu_event_name(int ev); /* "inst", "drmiss" ... */
+/* A profiler on one thread that reads very often (gameprof, game.c core 0): opens the counters on the CALLING thread's
+ * core with the pair named by switch evswitch ("a,b"; default drmiss,imiss), never rotated. 0: not available, or pmu=N
+ * is on (it owns the events). plat_pmu_prof_read: CCNT, event 0, event 1 of that core (32 bits: use differences) with
+ * the lean ctrdk read (one SVC with the backdoor, three with the SVC backend); returns 1 when valid. */
+int plat_pmu_prof_open(const char* evswitch, const char** n0, const char** n1);
+int plat_pmu_prof_read(uint32_t v[3]);
 #endif
 
 #ifdef __cplusplus

@@ -69,16 +69,20 @@
 // Game-time census (Debug mode, gxthreadstats=N; port3ds/game/gametime.c): charge the time since the last mark to a subsystem.
 #define GTBEGIN()                                \
     do {                                         \
+        port_gp_poll();                          \
         if (port_gt_on != 0 && port_gt_active()) \
             port_gt_begin();                     \
     } while (0)
-#define GTM(call, slot)                          \
-    do {                                         \
-        if (!port_abl_skip1(slot)) {             \
-            call;                                \
-        }                                        \
-        if (port_gt_on > 0)                      \
-            port_gt_mark(slot);                  \
+#define GTM(call, slot)                                       \
+    do {                                                      \
+        int gp_m = port_gp_on > 0 ? port_gp_begin(slot, 1) : 0; /* switch gameprof */ \
+        if (!port_abl_skip1(slot)) {                          \
+            call;                                             \
+        }                                                     \
+        if (gp_m)                                             \
+            port_gp_end();                                    \
+        if (port_gt_on > 0)                                   \
+            port_gt_mark(slot);                               \
     } while (0)
 #else
 #define GTBEGIN()

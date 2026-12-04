@@ -3,6 +3,12 @@
 
 #include "mario/mariost.h"
 #include "sdk/DEMOInit.h"
+#ifdef TARGET_PORT
+#include "port3ds/gamepar.h"
+#define GPSCOPE(id, call) GP_CALL(id, call) // switch gameprof (Debug mode): a core-0 profiler scope
+#else
+#define GPSCOPE(id, call) call
+#endif
 
 /**
  * Program entry: initialises the game (marioStInit),
@@ -16,11 +22,11 @@ int main(void) {
     marioStMain();
     while (1) {
         base_tick = OSGetTick();
-        DEMOBeforeRender();
+        GPSCOPE(GP_BEFORE, DEMOBeforeRender());
         marioStDisp();
         marioStMain();
         gp->deltaGame = OSGetTick() - base_tick;
-        DEMODoneRender();
+        GPSCOPE(GP_DONE, DEMODoneRender());
         gp->deltaRender = OSGetTick() - base_tick;
     }
 

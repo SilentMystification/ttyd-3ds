@@ -534,3 +534,20 @@ Debug mode (`home`, `reboot`, `relaunch` at a frame) and the stress test (`tools
 this pass: the supervisor terminate order and its heartbeat flag (another change owns `libs/ctr-devkit/supervisor`; the
 call site for the suspend flag is `gpuown.c`, marked TODO), the H5/H9-H11 timers (listed in 10.2), and the `gpuhangtest`
 exit sequencing test on Azahar.
+
+### 16.2 The Azahar gate as built, and what Azahar cannot show
+
+`tools/port3ds/exit_stress.py [--paths P,...] [-n N] [--gxsplit 0|1]` runs N iterations per path (default 20, the gate) and
+judges `sdmc:/3ds/ttyd/lastexit.txt` after each one, then boots again (run B: the next start must log the previous record
+with an E9, no thread-create retry, a start-up check that answered, and for `restart` the launch arguments). Paths:
+`home` (`exittest=home:F`), `reboot` (`exittest=reboot:F`), `relaunch` (`exittest=relaunch:F`), `restart` (a devupdate
+restart from the PC), `crash` (`crashtest=fatal`, recovery, restart from the PC), `watchdog` (`crashtest=hang wdog=3`,
+recovery, restart), `gpuhang` (`gpuhangtest=F wdog=3`: the render thread never gets its GPU answer, the watchdog fires,
+recovery, restart). Not covered in Azahar: a devupdate PUSH of the same CIA ("already installed", needs the AM install of
+a running title), the supervisor paths, HOME, sleep and the power menu (no APT suspend in Azahar), and what the GPU does
+after a reset (Azahar's reset is a no-op: the runs prove the sequencing, not the hardware). The console gate is
+`tools/port3ds/console_session/exitgate.json` (10 restarts, 3 Reboot Game, 1 HOME close without any push after the first
+install; HOME x5, lid x3 and the power menu are owner-manual prompts).
+
+Azahar's guest clock runs faster than the wall clock, so the args file of a long run reads as "from the future" at the next
+boot and is ignored; the harness checks that E9 wrote the file (`ctrdk-launch-args.txt`) for the paths that run long.

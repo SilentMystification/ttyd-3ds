@@ -80,6 +80,8 @@ static int s_logsd;     /* latest.log is written on the card (logsd=1 or the Deb
 static int s_ready;     /* the big RAM buffer exists: Debug mode, plat_log_init finished */
 static int s_crashlog_fd = -1;
 static int s_writer_on, s_writer_stop, s_crashed, s_dirty;
+static int s_quiesce;          /* exit E8 on: plat_vlog does no I/O on any thread (RAM ring only) */
+static u32 s_quiesce_dropped;  /* lines dropped in quiesce mode (no ring) */
 static Thread s_writer;
 static LightLock s_drain_lock, s_console_lock;
 static LightEvent s_wake, s_flushed;
@@ -398,6 +400,30 @@ void plat_vlog(int level, const char* fmt, va_list ap) {
         return;
     }
     u64 t0 = s_cost_on ? svcGetSystemTick() : 0;
+    if (!on && __atomic_load_n(&s_quiesce, __ATOMIC_ACQUIRE)) {
+        /* Exit quiesce: no file write, no socket send, no console, no hook. RAM ring only (position reserved
+         * atomically: several exit threads log at once), else the line is dropped and counted. */
+        if (s_lb == NULL) {
+            __atomic_fetch_add(&s_quiesce_dropped, 1, __ATOMIC_RELAXED);
+            return;
+        }
+        char qb[SLOT_TEXT + 16];
+        int qp = snprintf(qb, sizeof(qb), "#%lu ", (unsigned long)__atomic_fetch_add(&s_seq, 1, __ATOMIC_RELAXED));
+        if (qp < 0 || qp >= (int)sizeof(qb) - 2) {
+            return;
+        }
+        int qr = vsnprintf(qb + qp, SLOT_TEXT, fmt, ap);
+        int qn = qr < 0 ? qp : qp + (qr < SLOT_TEXT ? qr : SLOT_TEXT - 1);
+        if (qn == qp || qb[qn - 1] != '\n') {
+            qb[qn++] = '\n';
+        }
+        u32 mask = s_lb_size - 1;
+        u32 pos = __atomic_fetch_add(&s_lb_pos, (u32)qn, __ATOMIC_ACQ_REL);
+        for (int i = 0; i < qn; i++) {
+            s_lb[(pos + (u32)i) & mask] = qb[i];
+        }
+        return;
+    }
     if (!on) {
         char body[SLOT_TEXT];
         vsnprintf(body, sizeof(body), fmt, ap);
@@ -679,6 +705,13 @@ void plat_log_start_writer(void) {
     }
     __atomic_store_n(&s_writer_on, 1, __ATOMIC_RELEASE);
     PLOG_I("log: writer thread on core 1");
+}
+
+/* Exit controller, E8 start, before the jobs: from now no plat_vlog call blocks on I/O (card, socket, console). Lines
+ * go to the RAM ring (or are dropped and counted). The writer thread (if on) still drains what is queued; plat_log_stop
+ * does the last bounded drain. Safe against a concurrent plat_log_stop. */
+void plat_log_exit_quiesce(void) {
+    __atomic_store_n(&s_quiesce, 1, __ATOMIC_RELEASE);
 }
 
 void plat_log_stop(void) {

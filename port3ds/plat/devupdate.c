@@ -158,8 +158,9 @@ void plat_devupdate_frame(void) {
     /* Bounded: a PC that dies in the middle of a transfer must not leave the game paused for good. The longest
      * legitimate update (a CIA over WLAN, the install, the relaunch) is far below 4 min. */
     int resumed = 0;
-    for (int i = 0; i < 120 && !resumed; i++) {
-        resumed = LightEvent_WaitTimeout(&s_resume, 2000000000LL) == 0;
+    const uint32_t own0 = plat_owned_ms(); /* owned time: HOME and sleep during the pause do not count (H8) */
+    while (!resumed && plat_owned_ms() - own0 < 240000u) {
+        resumed = LightEvent_WaitTimeout(&s_resume, 500000000LL) == 0;
     }
     if (!resumed) {
         PLOG_W("devupdate: no resume or relaunch in 240 s: the game thread goes on");

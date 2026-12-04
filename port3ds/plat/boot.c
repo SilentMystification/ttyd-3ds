@@ -281,6 +281,7 @@ int plat_frame_poll(void) {
     }
     s_last_poll = nowt;
     plat_wd_progress();
+    plat_exit_test_frame(plat_wd_frames()); /* switch exittest=KIND:FRAME (the exit stress test) */
     plat_exit_frame_check(); /* an exit by another thread is under way: this thread stops here (synced), never returns */
     if (supervisor_wanted()) {
         /* ctr-devkit supervisor (docs/CTR_DEVKIT_PLAN.md "Supervisor"): stores two words; a client

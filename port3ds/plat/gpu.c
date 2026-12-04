@@ -10700,7 +10700,10 @@ int exitgpu_idle(u32* done, u32* sub) {
     if (s_ns && __atomic_load_n(&s_ns_dones, __ATOMIC_ACQUIRE) != __atomic_load_n(&s_ns_runs, __ATOMIC_ACQUIRE)) {
         idle = 0;
     }
-    if (s_gpu_fence && (s32)(d - sb) < 0) {
+    /* The fence numbers say record S-1 is done when the render thread is past S, so a synced exit shows done = submitted - 1:
+     * they are for the record only. The render thread idle (nothing it started is unfinished) and the queues idle are
+     * the test. */
+    if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) && s_thread != NULL) {
         idle = 0;
     }
     return idle;
@@ -10731,6 +10734,7 @@ static void exitgpu_fini_main(void* arg) {
 /* E7, on a helper thread of the controller. c3d_fini: only after E5 proved the GPU idle (C3D_Fini waits for the GX
  * queue with an interrupt that a hung or reset GPU never gives). Else the queue is unbound. Then gfxExit. */
 void exitgpu_release(int c3d_fini) {
+    plat_vblank_stop(); /* no GSP user thread may run past gspExit (a no-op after E4) */
     __atomic_fetch_add(&s_gsp_inflight, 1, __ATOMIC_ACQ_REL);
     if (c3d_fini) {
         C3D_Fini();

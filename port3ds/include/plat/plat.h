@@ -188,6 +188,7 @@ void plat_exit_request(PlatExitReason reason, PlatExitFlavour flavour, PlatExitT
 void plat_exit_now(PlatExitReason reason, PlatExitFlavour flavour, PlatExitTarget target, uint64_t title_id,
                    const char* args) __attribute__((noreturn));
 int plat_exit_active(void); /* a request exists: the process is ending */
+uint32_t plat_owned_ms(void); /* ms of time in which this process owns the GPU (not HOME, an applet or sleep): the clock of every hang bound */
 void plat_exit_mark_game_thread(void); /* the calling thread runs game code: its exit request parks it (the game side calls this at an OS thread's start) */
 /* The game side's threads end through this: the exit controller (state E3) calls every registered function (in the
  * order registered). Each function ends and joins the threads of one subsystem; the controller bounds the joins

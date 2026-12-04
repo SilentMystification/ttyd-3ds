@@ -178,6 +178,7 @@ int plat_exit_is_game_thread(void);
 void plat_exit_park_self(void) __attribute__((noreturn)); /* the game thread stops (synced) while the controller runs */
 void plat_exit_frame_check(void);    /* plat_frame_poll: parks the game thread when another thread asked for an exit */
 int plat_exit_stop_game_requested(void);
+void plat_exit_test_frame(uint32_t frame); /* exitctl.c: the exittest switch fires at its frame */
 uint32_t plat_exit_clamp_ms(uint32_t ms); /* a join or flush on the exit path: no longer than the state's budget */
 void plat_exit_note_left_thread(void);    /* a join on the exit path timed out and left a thread running */
 void plat_exit_from_crash(int why);       /* the crash library's exit request (CrashExitWhy) */

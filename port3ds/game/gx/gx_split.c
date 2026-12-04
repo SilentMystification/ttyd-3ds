@@ -1181,12 +1181,18 @@ static void wait_pos(u32 pos) {
     store_sc(&s_want_pos, pos);
     store_sci(&s_want_on, 1);
     u32 last = load_sc(&s_rd_pub), stuck = 0;
+    u32 own0 = plat_owned_ms();
     while (!reached(load_sc(&s_rd_pub), pos)) {
+        if (plat_exit_active()) {
+            store_sci(&s_want_on, 0);
+            return; /* the exit controller runs: no fatal inside an exit (the decode thread is stopped by it) */
+        }
         if (!plat_event_wait_timeout(s_ev_done, 50000000LL)) {
             const u32 now = load_sc(&s_rd_pub);
             stuck = now == last ? stuck + 1 : 0;
             last = now;
-            if (stuck >= 60) {
+            /* 3 s of OWNED time without progress (HOME and sleep do not count) */
+            if (stuck >= 60 && plat_owned_ms() - own0 >= 3000u) {
                 plat_fatal("gxsplit: the decode thread is stuck at %lu (waiting for %lu, written %lu)", (unsigned long)now,
                            (unsigned long)pos, (unsigned long)s_wr);
             }

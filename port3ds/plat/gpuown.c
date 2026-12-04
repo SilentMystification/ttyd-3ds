@@ -67,6 +67,8 @@ GpuOwnState gpuown_state(void) {
 
 int gpuown_can_reset(void) { return gpuown_state() == GPUOWN_OWNED && gspHasGpuRight(); }
 
+uint32_t plat_owned_ms(void) { return gpuown_owned_ms(); }
+
 void gpuown_close(void) { __atomic_store_n(&s_state, GPUOWN_CLOSED, __ATOMIC_RELEASE); }
 
 /* The owned clock folds "ticks since the last call while the state was owned" into a counter. A caller that finds the

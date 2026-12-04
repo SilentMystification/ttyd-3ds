@@ -23,6 +23,7 @@
  */
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <3ds.h>
@@ -123,8 +124,8 @@ void plat_exit_request(PlatExitReason reason, PlatExitFlavour flavour, PlatExitT
     if (args != NULL) {
         snprintf(s_req.args, sizeof(s_req.args), "%s", args);
     }
-    snprintf(s_req.by, sizeof(s_req.by), "%s", plat_thread_name_self());
     s_req.by_game = plat_exit_is_game_thread();
+    snprintf(s_req.by, sizeof(s_req.by), "%s", s_req.by_game ? "game" : plat_thread_name_self());
     raise_flavour((uint32_t)flavour);
     __atomic_store_n(&s_word, REQ_READY, __ATOMIC_RELEASE);
     LightEvent_Signal(&s_ev);
@@ -278,7 +279,7 @@ static void job_main(void* p) {
 /* Runs fn(arg) on a helper thread and polls its done flag against the system tick for at most ms. 1 when it
  * finished. The helper is left when it did not (it may be inside a service call). With no thread to be had, fn
  * runs inline (the controller's guard is then the bound). */
-static int run_bounded(void (*fn)(void*), void* arg, uint32_t ms, uint32_t stack) {
+static Job* job_start(void (*fn)(void*), void* arg, uint32_t stack, Thread* out) {
     static Job s_jobs[8];
     static volatile uint32_t s_nj;
     Job* j = &s_jobs[__atomic_fetch_add(&s_nj, 1, __ATOMIC_ACQ_REL) % 8u]; /* static: a left helper still writes its flag */
@@ -290,18 +291,27 @@ static int run_bounded(void (*fn)(void*), void* arg, uint32_t ms, uint32_t stack
         t = threadCreate(job_main, j, stack, 0x19, 0, false);
     }
     if (t == NULL) {
-        fn(arg);
-        return 1;
+        fn(arg); /* no thread to be had: inline (the guard is then the bound) */
+        j->done = 1;
     }
+    *out = t;
+    return j;
+}
+static void job_reap(Job* j, Thread t) {
+    if (t != NULL && __atomic_load_n(&j->done, __ATOMIC_ACQUIRE)) {
+        threadJoin(t, 100000000ULL);
+        threadFree(t);
+    }
+}
+static int run_bounded(void (*fn)(void*), void* arg, uint32_t ms, uint32_t stack) {
+    Thread t;
+    Job* j = job_start(fn, arg, stack, &t);
     u64 t0 = tick();
     while (!__atomic_load_n(&j->done, __ATOMIC_ACQUIRE) && ms_since(t0) < ms) {
         svcSleepThread(1000000LL);
     }
     int ok = __atomic_load_n(&j->done, __ATOMIC_ACQUIRE);
-    if (ok) {
-        threadJoin(t, 100000000ULL);
-        threadFree(t);
-    }
+    job_reap(j, t);
     return ok;
 }
 
@@ -353,8 +363,6 @@ static void job_services(void* p) {
     if (plat_supervisor_link()) {
         ctrdk_supervisor_stop(300);
     }
-    s_services_stage = "devupdate_stop";
-    plat_devupdate_stop();
     s_services_stage = "cpu limit";
     plat_cpu_limit_restore();
     s_services_stage = "sd stop";
@@ -366,6 +374,11 @@ static void job_services(void* p) {
     s_services_stage = "log close";
     plat_log_crash_close();
     s_services_stage = "done";
+}
+
+static void job_devupdate(void* p) {
+    (void)p;
+    plat_devupdate_stop(); /* its own helper: the server's join must not wait behind the audio and SD stops */
 }
 
 static void job_prepare(void* p) {
@@ -452,10 +465,16 @@ static void run_states(void) {
     /* E2 STOP_GAME: the game thread parks at its next frame end (or already parked: the requester, an update pause) */
     state_begin(2, E2_MS);
     __atomic_store_n(&s_stop_game, 1, __ATOMIC_RELEASE);
-    while (!game_parked_now() && ms_since(s_state_t0) < E2_MS) {
+    /* A crash, a fatal, a watchdog report or a recovery exit: the crashed or hung game thread will not reach a frame end
+     * (it waits in the crash screen or spins). It is not waited for; plat_gpu_closed fences it off the GPU (E4). */
+    const int dead_game = s_req.reason == PLAT_EXIT_CRASH || s_req.reason == PLAT_EXIT_FATAL ||
+                          s_req.reason == PLAT_EXIT_WATCHDOG || s_req.reason == PLAT_EXIT_RECOVERY_EXIT;
+    while (!dead_game && !game_parked_now() && ms_since(s_state_t0) < E2_MS) {
         svcSleepThread(2000000LL);
     }
-    if (game_parked_now()) {
+    if (dead_game) {
+        rec("E2 stop_game not waited for (%s: the game thread is crashed or hung; fenced by gpu_closed)", k_reason[s_req.reason]);
+    } else if (game_parked_now()) {
         rec("E2 stop_game ok %lu ms (parked at frame %lu)", (unsigned long)ms_since(s_state_t0), (unsigned long)plat_wd_frames());
     } else {
         to_recovery();
@@ -561,13 +580,24 @@ static void run_states(void) {
     rec("E8 services begin");
     rec_write(); /* an exit that dies in here still names the stage below next boot */
     s_services_stage = "-";
-    int svc_ok = run_bounded(job_services, NULL, E8_MS, 32 * 1024);
-    if (svc_ok) {
+    Thread t_svc, t_du;
+    Job* j_du = job_start(job_devupdate, NULL, 32 * 1024, &t_du); /* two helpers at once: one bound for both */
+    Job* j_svc = job_start(job_services, NULL, 32 * 1024, &t_svc);
+    while ((!__atomic_load_n(&j_svc->done, __ATOMIC_ACQUIRE) || !__atomic_load_n(&j_du->done, __ATOMIC_ACQUIRE)) &&
+           ms_since(s_state_t0) < E8_MS) {
+        svcSleepThread(1000000LL);
+    }
+    int du_ok = __atomic_load_n(&j_du->done, __ATOMIC_ACQUIRE);
+    int svc_ok = __atomic_load_n(&j_svc->done, __ATOMIC_ACQUIRE);
+    job_reap(j_du, t_du);
+    job_reap(j_svc, t_svc);
+    if (svc_ok && du_ok) {
         rec("E8 services ok %lu ms", (unsigned long)ms_since(s_state_t0));
     } else {
-        const char* st = (const char*)s_services_stage;
-        rec("E8 services timeout %u ms in \"%s\"%s%s", (unsigned)E8_MS, st, strcmp(st, "devupdate_stop") == 0 ? ", call: " : "",
-            strcmp(st, "devupdate_stop") == 0 ? devupdate_stop_stage() : "");
+        to_recovery();
+        rec("E8 services timeout %u ms:%s%s%s%s%s", (unsigned)E8_MS, du_ok ? "" : " devupdate_stop in \"",
+            du_ok ? "" : devupdate_stop_stage(), du_ok ? "" : "\";", svc_ok ? "" : " other services in \"",
+            svc_ok ? "" : (const char*)s_services_stage);
         rec_write();
     }
 
@@ -641,6 +671,41 @@ void plat_exit_terminal(const char* what) {
     rec("TERMINAL: aptExit, then the process ends");
     rec_write();
     final_exit(0);
+}
+
+/* ---- Test switch (Debug mode): exittest=KIND:FRAME ----
+ * At game frame FRAME the game thread asks for an exit the way a game path does: home (an APT exit: the user closed to
+ * HOME or powered off; HAPPY), reboot (Reboot Game, OSResetSystem: RESTART, self), relaunch (the Options relaunch with
+ * the current switches: RESTART, self with args), tool (the dev modes' end). Once per boot; the exit stress test
+ * (tools/port3ds/exit_stress.py) drives it. */
+void plat_exit_test_frame(uint32_t frame) {
+    static int s_parsed, s_frame = -1, s_kind;
+    if (!s_parsed) {
+        s_parsed = 1;
+        char v[32];
+        if (plat_debug() && plat_switch_value("exittest", v, sizeof(v))) {
+            char* c = strchr(v, ':');
+            s_frame = c != NULL ? atoi(c + 1) : 1;
+            if (c != NULL) {
+                *c = '\0';
+            }
+            s_kind = strcmp(v, "home") == 0 ? 1 : strcmp(v, "reboot") == 0 ? 2 : strcmp(v, "relaunch") == 0 ? 3 : 0;
+            if (s_kind == 0) {
+                s_frame = -1;
+                PLOG_W("exittest=%s: not understood (home, reboot or relaunch, then :FRAME)", v);
+            }
+        }
+    }
+    if (s_frame < 0 || (int)frame < s_frame) {
+        return;
+    }
+    s_frame = -1;
+    PLOG_W("exittest: %s at game frame %lu", s_kind == 1 ? "home" : s_kind == 2 ? "reboot" : "relaunch", (unsigned long)frame);
+    switch (s_kind) {
+    case 1: plat_exit_now(PLAT_EXIT_TEST, PLAT_EXIT_HAPPY, PLAT_EXIT_T_NONE, 0, NULL); break;
+    case 2: plat_exit_now(PLAT_EXIT_REBOOT_GAME, PLAT_EXIT_RESTART, PLAT_EXIT_T_SELF, 0, NULL); break;
+    default: plat_exit_now(PLAT_EXIT_OPTIONS_RELAUNCH, PLAT_EXIT_RESTART, PLAT_EXIT_T_SELF, 0, plat_switches_text()); break;
+    }
 }
 
 /* ---- Glue for the other modules ---- */

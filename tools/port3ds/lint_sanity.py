@@ -22,6 +22,14 @@ Rules (a hit is "rule file function detail"; line numbers are printed but are no
   stack       a local array of 2048 bytes or more (not static). Check it against the stack of the thread that runs
               it. tools/port3ds/stack_frames.py gives the real frame sizes from the ELF.
   smallstack  threadCreate / plat_thread_create with a stack below 16 KiB.
+  exitprim    a process-ending or system-transition primitive outside the exit controller (docs/PORT_3DS_EXIT_ROOTCAUSE.md,
+              "ALL EXITS GO THROUGH THE ONE CONTROLLER"): svcExitProcess, exit(), _exit(), abort(), aptExit,
+              svcTerminateProcess, PMAPP_TerminateTitle, NS_RebootToTitle, APT_HardwareResetAsync, PTMSYSM_RebootAsync,
+              PTMSYSM_ShutdownAsync, svcKernelSetState, aptSetChainloader*, APT_(Prepare)DoApplicationJump,
+              GSPGPU_ResetGpuCore, gpureset_core, and gspExit, C3D_Fini, gfxExit. Allowed only in EXIT_ALLOW_FILES (the
+              controller, and the two ctr-devkit libraries' exitprims.c, which hold the library fallbacks and the
+              controller's last-state calls), in the functions named exitgpu_* of port3ds/plat/gpu.c (the controller's
+              GPU steps), and in EXIT_ALLOW_FUNCS. A new exit path calls plat_exit_request; it does not end the process.
 
 The baseline (tools/port3ds/lint_sanity_baseline.txt) holds the hits that were reviewed and accepted. Exit status 1
 when a hit is not in the baseline.
@@ -36,6 +44,20 @@ BASELINE = os.path.join(HERE, "lint_sanity_baseline.txt")
 DEFAULT_DIRS = ("port3ds/plat", "port3ds/game", "libs/ctr-devkit/crash", "libs/ctr-devkit/devupdate",
                 "libs/ctr-devkit/gpureset", "libs/ctr-devkit/perf", "libs/ctr-devkit/supervisor/client.c",
                 "libs/ctr-devkit/supervisor/hb.c")
+# exitprim: the files that may call a process-ending or system-transition primitive. The ctr-devkit supervisor module
+# (libs/ctr-devkit/supervisor/ except client.c and hb.c) is a separate process and is not linted here.
+EXIT_ALLOW_FILES = ("port3ds/plat/exitctl.c", "libs/ctr-devkit/crash/exitprims.c", "libs/ctr-devkit/devupdate/exitprims.c",
+                   "libs/ctr-devkit/gpureset/gpureset.c")  # gpureset.c provides the reset primitive; its callers are linted
+EXIT_ALLOW_FUNCS = {
+    # ends the supervisor MODULE (another process) through PM; never this process
+    ("libs/ctr-devkit/supervisor/client.c", "pm_end"),
+}
+EXIT_GPU_FILE = "port3ds/plat/gpu.c"
+EXIT_GPU_PREFIX = "exitgpu_"
+EXIT_PRIMS = re.compile(r"(?<![\w.>])(svcExitProcess|_exit|exit|abort|aptExit|svcTerminateProcess|PMAPP_TerminateTitle|"
+                        r"NS_RebootToTitle|APT_HardwareResetAsync|PTMSYSM_RebootAsync|PTMSYSM_ShutdownAsync|svcKernelSetState|"
+                        r"aptSetChainloader\w*|APT_DoApplicationJump|APT_PrepareToDoApplicationJump|GSPGPU_ResetGpuCore|"
+                        r"gpureset_core|gspExit|C3D_Fini|gfxExit)\s*\(")
 # Tool modes that run instead of the game (dev builds): their waits and arrays are not the game's.
 SKIP_FILES = ("gpuprobe_mode.c", "calib_mode.c", "test_")
 
@@ -176,6 +198,15 @@ def lint_file(rel, raw, defines, hits):
             for no, line in body:
                 if no > down and re.search(r"\b(gfx\w+|GSPGPU_\w+|gsp[A-Z]\w+|printf|consoleInit|C3D_\w+)\s*\(", line):
                     hits.append(("quitorder", rel, fname, "GSP, gfx or console call after the GPU shutdown", no))
+        # exitprim
+        norm = rel.replace(os.sep, "/")
+        if norm not in EXIT_ALLOW_FILES and (norm, fname) not in EXIT_ALLOW_FUNCS and \
+                not (norm == EXIT_GPU_FILE and fname.startswith(EXIT_GPU_PREFIX)):
+            for no, line in body:
+                for m in EXIT_PRIMS.finditer(line):
+                    if m.group(1) == fname:
+                        continue  # the definition of a function of that name
+                    hits.append(("exitprim", rel, fname, m.group(1), no))
         # vramwrite
         for no, line in body:
             m = re.search(r"\b(memset|memcpy|memmove)\s*\(([^,]+),", line)
@@ -274,6 +305,12 @@ void bad_exit(void) {
     C3D_Fini();
     gfxExit();
 }
+void sneaky(void) {
+    exit(0);
+    svcExitProcess();
+    obj.exit(1);
+    my_exit(2);
+}
 void good_exit(void) {
     plat_vblank_stop();
     gfxExit();
@@ -293,7 +330,8 @@ void clear(C3D_RenderTarget* t) {
         p = os.path.join(d, "t.c")
         open(p, "w").write(src)
         got = sorted((h[0], h[2]) for h in run([p], with_wraplist=False))
-    want = sorted([("wait", "worker"), ("gspexit", "bad_exit"), ("vramwrite", "clear"), ("stack", "clear"),
+    want = sorted([("wait", "worker"), ("gspexit", "bad_exit"), ("exitprim", "bad_exit"), ("exitprim", "bad_exit"),
+                   ("exitprim", "sneaky"), ("exitprim", "sneaky"), ("exitprim", "good_exit"), ("vramwrite", "clear"), ("stack", "clear"),
                    ("wait", "clear"), ("smallstack", "clear"), ("rawalloc", "clear")])
     if got != want:
         print("self-test FAILED:\n got ", got, "\n want", want)

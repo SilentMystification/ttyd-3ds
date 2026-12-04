@@ -1441,6 +1441,16 @@ void* memcpy_as4(void* dest, const void* src, u32 count) {
 	u32* d = (u32*)dest;
 	const u32* s = (const u32*)src;
 	u32 n = count >> 2;
+	while (n >= 4) { /* four words per pass (the port build only; the decomp match is the asm above) */
+		const u32 a0 = s[0], a1 = s[1], a2 = s[2], a3 = s[3];
+		d[0] = a0;
+		d[1] = a1;
+		d[2] = a2;
+		d[3] = a3;
+		d += 4;
+		s += 4;
+		n -= 4;
+	}
 	while (n--) {
 		*d++ = *s++;
 	}

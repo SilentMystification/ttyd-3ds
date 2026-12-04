@@ -92,6 +92,9 @@ static void memo_init(void) {
 
 /* ---- the regions ---- */
 
+/* memcmp's result (0: equal) by word loads: newlib's memcmp goes byte by byte unless both pointers are word-aligned. */
+static inline int memdiff(const void* a, const void* b, u32 n) { return !gx_mem_equal(a, b, n); }
+
 static void snap_tev(SnapTev* s) {
     s->num_tev = gx.num_tev;
     s->num_texgens = gx.num_texgens;
@@ -100,7 +103,7 @@ static void snap_tev(SnapTev* s) {
 }
 static int same_tev(const SnapTev* s) {
     return gx.num_tev == s->num_tev && gx.num_texgens == s->num_texgens && gx.num_ind == s->num_ind &&
-           memcmp(gx.tev, s->tev, (u32)(s->num_tev < GX_MAX_TEV ? s->num_tev : GX_MAX_TEV) * sizeof(gx.tev[0])) == 0;
+           memdiff(gx.tev, s->tev, (u32)(s->num_tev < GX_MAX_TEV ? s->num_tev : GX_MAX_TEV) * sizeof(gx.tev[0])) == 0;
 }
 
 static void snap_chan(SnapChan* s) {
@@ -111,9 +114,9 @@ static void snap_chan(SnapChan* s) {
     memcpy(s->fog, (const u8*)&gx + FOG_OFF, FOG_LEN);
 }
 static int same_chan(const SnapChan* s, int mat) {
-    return gx.num_chans == s->num_chans && memcmp(gx.chan, s->chan, sizeof(gx.chan)) == 0 &&
-           memcmp(gx.amb, s->amb, sizeof(gx.amb)) == 0 && (!mat || memcmp(gx.mat, s->mat, sizeof(gx.mat)) == 0) &&
-           memcmp((const u8*)&gx + FOG_OFF, s->fog, FOG_LEN) == 0;
+    return gx.num_chans == s->num_chans && memdiff(gx.chan, s->chan, sizeof(gx.chan)) == 0 &&
+           memdiff(gx.amb, s->amb, sizeof(gx.amb)) == 0 && (!mat || memcmp(gx.mat, s->mat, sizeof(gx.mat)) == 0) &&
+           memdiff((const u8*)&gx + FOG_OFF, s->fog, FOG_LEN) == 0;
 }
 
 static void snap_tex(SnapTex* s, u32 n) {
@@ -128,10 +131,10 @@ static void snap_tex(SnapTex* s, u32 n) {
 }
 static int same_tex(const SnapTex* s) {
     const u32 n = s->n;
-    return memcmp(gx.tex_map, s->map, n * sizeof(gx.tex_map[0])) == 0 && memcmp(gx.tex_map_valid, s->valid, n) == 0 &&
-           memcmp(gx.texgen, s->texgen, n * sizeof(gx.texgen[0])) == 0 && memcmp(gx.cur_texmtx, s->cur_texmtx, n) == 0 &&
-           memcmp(gx.tex_mtx, s->mtx, n * sizeof(gx.tex_mtx[0])) == 0 && memcmp(gx.tex_mtx_is_3x4, s->is3x4, n) == 0 &&
-           memcmp(&gx.tlut[0], &s->tlut0, sizeof(s->tlut0)) == 0;
+    return memdiff(gx.tex_map, s->map, n * sizeof(gx.tex_map[0])) == 0 && memcmp(gx.tex_map_valid, s->valid, n) == 0 &&
+           memdiff(gx.texgen, s->texgen, n * sizeof(gx.texgen[0])) == 0 && memcmp(gx.cur_texmtx, s->cur_texmtx, n) == 0 &&
+           memdiff(gx.tex_mtx, s->mtx, n * sizeof(gx.tex_mtx[0])) == 0 && memcmp(gx.tex_mtx_is_3x4, s->is3x4, n) == 0 &&
+           memdiff(&gx.tlut[0], &s->tlut0, sizeof(s->tlut0)) == 0;
 }
 
 /* GXMEMO_LAYOUT: key = {pos, nrm, clr, tex...}. Writes into `gx` what the game's GXClearVtxDesc, GXSetVtxDesc
@@ -143,7 +146,7 @@ static int same_tex(const SnapTex* s) {
 static int apply_layout(const u32* key, u32 n) {
     const u32 nt = n - 3;
     int fmt_changed = 0, changed = 0;
-    if (memcmp(gx.vtx_desc, s_want_desc[nt], GX_VA_MAX_ATTR) != 0) {
+    if (memdiff(gx.vtx_desc, s_want_desc[nt], GX_VA_MAX_ATTR) != 0) {
         memcpy(gx.vtx_desc, s_want_desc[nt], GX_VA_MAX_ATTR);
         gx_cmark(gx.vtx_desc, sizeof(gx.vtx_desc));
         fmt_changed = 1;
@@ -182,7 +185,7 @@ static int apply_layout(const u32* key, u32 n) {
 static Entry* find(int kind, const u32* key, u32 n) {
     for (u32 w = 0; w < s_used[kind]; w++) {
         Entry* e = &s_ent[kind][w];
-        if (e->n == n && memcmp(e->key, key, n * sizeof(u32)) == 0) {
+        if (e->n == n && memdiff(e->key, key, n * sizeof(u32)) == 0) {
             return e;
         }
     }

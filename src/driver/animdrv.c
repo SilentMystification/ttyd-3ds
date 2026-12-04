@@ -4526,6 +4526,224 @@ static inline u32 apjSize4(u32 n) {
 }
 
 static void portAnimPoseMainBody(s32 poseId, PortAnimSlot* port_slot);
+void portAnimDcReport(u32 frame);
+
+/* ---- Switch animdc (Debug mode, TEMPORARY A/B; docs/PORT_3DS_SWITCHES.md): cache-miss restructure of animPoseMain ----
+ * Per call a pose reads its keyframe/delta tables and the base buffers (pose->bufferVtxPos/Nrm/Node, per pose, read
+ * only between keyframes) and overwrites its output arrays (grpA/grpB/pose->nodes, written whole every frame). On the
+ * ARM11 (L1 D 16 KB 4-way 32 B lines, L2 2 MB about 27 cycles, FCRAM about 168) each 32 B line of those streams is an
+ * L1 miss, and the delta lists, the keyframe scans and the target vertices of the deltas are more.
+ * 0: off (the original code). 1: PLD 64 B ahead; 2: PLD 192 B ahead. With 1 or 2 the blend step (frame < next frame)
+ * is fused: the base array is copied in runs up to each delta's target vertex and the delta is added at once, so the
+ * target line is still in L1 from the copy (the original copies the whole array, then walks the deltas); the copies
+ * and the delta walks prefetch the source, the destination, the delta stream and the next delta's target line.
+ * The float operations and their order are the original ones: results are bit identical.
+ * animdcstat=1 (Debug mode): a census of what each call touches, logged every 120 frames as [ANIMDC]. */
+static int s_animdc = -1;
+static int s_animdc_stat;
+static u32 s_adc_dist = 64;
+
+static int animdcMode(void) {
+    if (s_animdc < 0) {
+        int m = plat_debug() ? plat_switch_int("animdc", 0) : 0;
+        if (m < 0 || m > 2) {
+            m = 0;
+        }
+        s_adc_dist = m == 2 ? 192u : 64u;
+        s_animdc_stat = plat_debug() ? plat_switch_int("animdcstat", 0) : 0;
+        if (m) {
+            PLOG_I("[ANIMDC] on: mode %d (prefetch %lu B ahead, fused blend)", m, (unsigned long)s_adc_dist);
+        }
+        s_animdc = m;
+    }
+    return s_animdc;
+}
+
+#define ADC_PF(d, e, v, sz)                                                  \
+    do {                                                                     \
+        if (dc > 0) {                                                        \
+            __builtin_prefetch((d) + dist);                                  \
+            if ((d) + 4 < (e))                                               \
+                __builtin_prefetch((v) + (u32)(d)[4] * (u32)(sz));           \
+        }                                                                    \
+    } while (0)
+#define ADC_PFK(q, i, cnt, stride)                                           \
+    do {                                                                     \
+        if (dc > 0 && (i) + 3 < (cnt))                                       \
+            __builtin_prefetch((q) + 3 * (stride));                          \
+    } while (0)
+#define ADC_GP_BEGIN(id) (port_gp_on > 0 && port_slot == NULL ? port_gp_begin(GP_L2 + (id), 3) : 0)
+#define ADC_GP_END(h)    do { if (h) port_gp_end(); } while (0)
+
+/* census (game thread calls only) */
+static struct {
+    u64 calls, same, blend, adv, reset, advkf, sA, sB, sD, bA, bB, bD, scanK, scanV;
+} s_adc_c;
+
+/* prefetch cursors of one fused copy (source and destination, line aligned) */
+typedef struct {
+    const u8 *s, *d;       /* next line to prefetch */
+    const u8 *sEnd, *dEnd; /* end of the arrays */
+    const u8 *sBase, *dBase;
+    u32 dist;
+} AdcPf;
+
+static inline void adcPfInit(AdcPf* p, const u8* src, u8* dst, u32 bytes, u32 dist) {
+    p->sBase = src;
+    p->dBase = dst;
+    p->s = (const u8*)((uintptr_t)src & ~31u);
+    p->d = (const u8*)((uintptr_t)dst & ~31u);
+    p->sEnd = src + bytes;
+    p->dEnd = dst + bytes;
+    p->dist = dist;
+}
+
+/* prefetch the lines up to `off` bytes (from the base) plus the distance */
+static inline void adcPfTo(AdcPf* p, u32 off) {
+    const u8* ls = p->sBase + off + p->dist;
+    const u8* ld = p->dBase + off + p->dist;
+    if (ls > p->sEnd)
+        ls = p->sEnd;
+    if (ld > p->dEnd)
+        ld = p->dEnd;
+    while (p->s < ls) {
+        __builtin_prefetch(p->s);
+        p->s += 32;
+    }
+    while (p->d < ld) {
+        __builtin_prefetch(p->d);
+        p->d += 32;
+    }
+}
+
+/* copy words [from, to) bytes of src to dst (both multiples of 4); 8 words per pass */
+static inline void adcCopyRange(AdcPf* p, u8* dst, const u8* src, u32 from, u32 to) {
+    u32* dd = (u32*)(dst + from);
+    const u32* ss = (const u32*)(src + from);
+    u32 n = (to - from) >> 2;
+    adcPfTo(p, to);
+    while (n >= 8) {
+        const u32 a0 = ss[0], a1 = ss[1], a2 = ss[2], a3 = ss[3], a4 = ss[4], a5 = ss[5], a6 = ss[6], a7 = ss[7];
+        dd[0] = a0;
+        dd[1] = a1;
+        dd[2] = a2;
+        dd[3] = a3;
+        dd[4] = a4;
+        dd[5] = a5;
+        dd[6] = a6;
+        dd[7] = a7;
+        dd += 8;
+        ss += 8;
+        n -= 8;
+    }
+    while (n--) {
+        *dd++ = *ss++;
+    }
+}
+
+/* plain copy with prefetch (the memcpy_as4 replacement) */
+static inline void adcCopy(u8* dst, const u8* src, u32 bytes, u32 dist) {
+    AdcPf p;
+    adcPfInit(&p, src, dst, bytes, dist);
+    adcCopyRange(&p, dst, src, 0, bytes & ~3u);
+}
+
+/* grpA/grpB blend: dst = src (nvtx vertices) with the next keyframe's deltas added (x * s, the original order) */
+static void adcBlendVec(u8* dst, const u8* src, u32 nvtx, const u8* d, const u8* e, f32 s, u32 dist) {
+    const u32 total = nvtx * sizeof(Vec);
+    u32 done = 0; /* bytes copied */
+    u32 pos = 0;  /* byte offset of the delta's target vertex */
+    AdcPf pf;
+    adcPfInit(&pf, src, dst, total, dist);
+    adcPfTo(&pf, 0);
+    for (; d < e; d += 4) {
+        u8* v;
+        f32 x, y, z;
+        u32 upto;
+        pos += d[0] * sizeof(Vec);
+        v = dst + pos;
+        upto = pos + sizeof(Vec);
+        if (upto > total)
+            upto = total;
+        if (upto > done) {
+            adcCopyRange(&pf, dst, src, done, upto);
+            done = upto;
+        }
+        if (d + 4 < e) {
+            __builtin_prefetch(d + dist);
+            __builtin_prefetch(dst + pos + (u32)d[4] * sizeof(Vec));
+        }
+        x = __OSs8tof32((s8*)(d + 1));
+        y = __OSs8tof32((s8*)(d + 2));
+        z = __OSs8tof32((s8*)(d + 3));
+        ((Vec*)v)->x += x * s;
+        ((Vec*)v)->y += y * s;
+        ((Vec*)v)->z += z * s;
+    }
+    if (done < total) {
+        adcCopyRange(&pf, dst, src, done, total);
+    }
+}
+
+/* nodes blend: dst = src (nwords floats) plus the Hermite deltas of the next keyframe (the original expressions) */
+static void adcBlendNode(u8* dst, const u8* src, u32 nwords, const u8* d, const u8* e, f32 t, f32 dt, u32 dist) {
+    const u32 total = nwords * 4;
+    u32 done = 0;
+    u32 pos = 0;
+    AdcPf pf;
+    adcPfInit(&pf, src, dst, total, dist);
+    adcPfTo(&pf, 0);
+    for (; d < e; d += 4) {
+        s32 b = (s8)d[3];
+        u8* node;
+        u32 upto;
+        pos += d[0] * 4;
+        node = dst + pos;
+        upto = pos + 4;
+        if (upto > total)
+            upto = total;
+        if (upto > done) {
+            adcCopyRange(&pf, dst, src, done, upto);
+            done = upto;
+        }
+        if (b < 0x59 && b > -0x59) {
+            f32 h, x, t2, t3;
+            x = __OSs8tof32((s8*)(d + 1));
+            t2 = t * t;
+            t3 = t * t2;
+            h = -2.0f * t3 + 3.0f * t2;
+            *(f32*)node = *(f32*)node + ((t + (t3 - 2.0f * t2)) * (dt * tanfTbl[(s8)d[2] + 0x59]) +
+                                         h * (0.0625f * x) +
+                                         (t3 - t2) * (dt * tanfTbl[b + 0x59]));
+        }
+    }
+    if (done < total) {
+        adcCopyRange(&pf, dst, src, done, total);
+    }
+}
+
+void portAnimDcReport(u32 frame) {
+    static u32 s_last_calls;
+    if (s_animdc_stat <= 0 || frame % 120 != 0 || s_adc_c.calls == s_last_calls) {
+        return;
+    }
+    s_last_calls = (u32)s_adc_c.calls;
+    {
+        const u64 c = s_adc_c.calls ? s_adc_c.calls : 1;
+        const u64 bl = s_adc_c.blend ? s_adc_c.blend : 1;
+        const u64 bytes = (s_adc_c.sA * 12 + s_adc_c.sB * 12 + s_adc_c.sD * 4) / c;
+        PLOG_I("[ANIMDC] frame %lu: %lu calls (%lu same-keyframe copy, %lu blend, %lu keyframe-advance of which %lu reset); "
+               "per call mean pos %lu nrm %lu nodewords %lu; blend deltas mean pos %lu nrm %lu node %lu (over blend calls); "
+               "scan keyframes %lu valuekeys %lu per call",
+               (unsigned long)frame, (unsigned long)s_adc_c.calls, (unsigned long)s_adc_c.same, (unsigned long)s_adc_c.blend,
+               (unsigned long)s_adc_c.adv, (unsigned long)s_adc_c.reset, (unsigned long)(s_adc_c.sA / c),
+               (unsigned long)(s_adc_c.sB / c), (unsigned long)(s_adc_c.sD / c), (unsigned long)(s_adc_c.bA / bl),
+               (unsigned long)(s_adc_c.bB / bl), (unsigned long)(s_adc_c.bD / bl), (unsigned long)(s_adc_c.scanK / c),
+               (unsigned long)(s_adc_c.scanV / c));
+        PLOG_I("[ANIMDC] keyframes applied by advances %lu; output bytes per call %lu (pos+nrm+node), 32 B lines per call %lu",
+               (unsigned long)s_adc_c.advkf, (unsigned long)bytes, (unsigned long)(bytes / 32));
+    }
+}
 
 static void portAnimPreKey(PortAnimKey* k, const AnimationPose* pose) {
     const AnimationPoseData* file = animPoseGetBaseData(pose);
@@ -4976,6 +5194,7 @@ static inline void portAnimPreRecord(s32 poseId) {
 
 void portAnimPreFrame(u32 frame) {
     static u32 s_last;
+    portAnimDcReport(frame);
     if (s_apj <= 0 || frame % 120 != 0 || s_apj_stats.windows == s_last) {
         return;
     }
@@ -5024,6 +5243,19 @@ void animPoseMain(s32 poseId) {
         }
     }
 }
+#endif
+#ifdef TARGET_PORT
+#define APM_CPY(d, s, n)                                      \
+    do {                                                      \
+        if (dc > 0)                                           \
+            adcCopy((u8*)(d), (const u8*)(s), (n), dist);     \
+        else                                                  \
+            memcpy_as4((d), (s), (n));                        \
+    } while (0)
+#else
+#define APM_CPY(d, s, n)             memcpy_as4((d), (s), (n))
+#define ADC_PF(d, e, v, sz)          ((void)0)
+#define ADC_PFK(q, i, cnt, stride)   ((void)0)
 #endif
 /**
  * Advances pose poseId to the current time and evaluates its animation:
@@ -5075,6 +5307,12 @@ void animPoseMain(s32 poseId) {
     u8* p;
     s64 ms;
     s32 paperId;
+#ifdef TARGET_PORT
+    int dc = animdcMode();
+    u32 dist = s_adc_dist;
+    int gp_a;
+    int gp_o;
+#endif
 
     poses = wp->poses;
     pose = &poses[poseId];
@@ -5144,18 +5382,30 @@ void animPoseMain(s32 poseId) {
     cnt = anim->keyframeCount;
     q = (u8*)anim->keyframes;
     for (i = 0; i < cnt; q += 0x2c, i++) {
+        ADC_PFK(q, i, cnt, 0x2c);
         if (*(f32*)q > key)
             break;
     }
+#ifdef TARGET_PORT
+    if (s_animdc_stat > 0 && port_slot == NULL) {
+        s_adc_c.scanK += (u32)i;
+    }
+#endif
     pose->keyframeIdx = i - 1;
     pose->nextKeyframeIdx = pose->keyframeIdx + 1;
     key = pose->localFrame;
     q = (u8*)anim->valueKeys;
     cnt = anim->valueKeyCount;
     for (i = 0; i < cnt; q += 8, i++) {
+        ADC_PFK(q, i, cnt, 8 * 4);
         if (*(f32*)q > key)
             break;
     }
+#ifdef TARGET_PORT
+    if (s_animdc_stat > 0 && port_slot == NULL) {
+        s_adc_c.scanV += (u32)i;
+    }
+#endif
     pose->valueKeyIdx = i - 1;
     pose->nextValueKeyIdx = pose->valueKeyIdx + 1;
     if (loop == 0) {
@@ -5195,20 +5445,30 @@ void animPoseMain(s32 poseId) {
         if (port_slot != NULL) {
             portAnimPreSaveAccum(port_slot, pose);
         }
+        gp_a = ADC_GP_BEGIN(GT2_ANIM_ADV);
+        if (s_animdc_stat > 0 && port_slot == NULL) {
+            s_adc_c.adv++;
+            if (pose->lastFrameZero == -1 || pose->lastFrameZero > frame) {
+                s_adc_c.reset++;
+            }
+            if (pose->lastFrameZero >= 0 && pose->lastFrameZero < frame) {
+                s_adc_c.advkf += (u32)(frame - pose->lastFrameZero);
+            }
+        }
 #endif
         if (pose->lastFrameZero == -1 || pose->lastFrameZero > frame) {
             kfEnd = &anim->keyframes[frame] + 1;
             kf = anim->keyframes;
             if (nA != 0)
-                memcpy_as4((u8*)pose->bufferVtxPos, (u8*)file->bufferVtxPos, nA * sizeof(Vec));
+                APM_CPY((u8*)pose->bufferVtxPos, (u8*)file->bufferVtxPos, nA * sizeof(Vec));
             if (nB != 0)
-                memcpy_as4((u8*)pose->bufferVtxNrm, (u8*)file->nrmVtxBuffer, nB * sizeof(Vec));
+                APM_CPY((u8*)pose->bufferVtxNrm, (u8*)file->nrmVtxBuffer, nB * sizeof(Vec));
             if (nC != 0)
                 memcpy(pose->bufferGroupVisibility, file->groupVisibility, nC);
             if (nD != 0)
-                memcpy_as4((u8*)pose->bufferNode, (u8*)file->nodeData, nD * 4);
+                APM_CPY((u8*)pose->bufferNode, (u8*)file->nodeData, nD * 4);
             if (nE != 0)
-                memcpy_as4((u8*)pose->bufferTexAnimEntries, (u8*)file->texAnimEntries, nE * sizeof(AnimTexMtx));
+                APM_CPY((u8*)pose->bufferTexAnimEntries, (u8*)file->texAnimEntries, nE * sizeof(AnimTexMtx));
             if (pose->lastFrameZero == -1)
                 pose->lastFrameZero = 0;
             s = 0.0625f;
@@ -5221,6 +5481,7 @@ void animPoseMain(s32 poseId) {
                     e = d + kf->vtxPosCount * 4;
                     for (; d < e; d += 4) {
                         v += d[0] * sizeof(Vec);
+                        ADC_PF(d, e, v, sizeof(Vec));
                         x = __OSs8tof32((s8*)(d + 1));
                         y = __OSs8tof32((s8*)(d + 2));
                         z = __OSs8tof32((s8*)(d + 3));
@@ -5237,6 +5498,7 @@ void animPoseMain(s32 poseId) {
                     e = d + kf->vtxNrmCount * 4;
                     for (; d < e; d += 4) {
                         v += d[0] * sizeof(Vec);
+                        ADC_PF(d, e, v, sizeof(Vec));
                         x = __OSs8tof32((s8*)(d + 1));
                         y = __OSs8tof32((s8*)(d + 2));
                         z = __OSs8tof32((s8*)(d + 3));
@@ -5265,6 +5527,7 @@ void animPoseMain(s32 poseId) {
                     e = d + kf->nodeCount * 4;
                     for (; d < e; d += 4) {
                         v += d[0] * 4;
+                        ADC_PF(d, e, v, 4);
                         x = __OSs8tof32((s8*)(d + 1));
                         *(f32*)v += s * x;
                     }
@@ -5296,6 +5559,7 @@ void animPoseMain(s32 poseId) {
                     e = d + kf->vtxPosCount * 4;
                     for (; d < e; d += 4) {
                         v += d[0] * sizeof(Vec);
+                        ADC_PF(d, e, v, sizeof(Vec));
                         x = __OSs8tof32((s8*)(d + 1));
                         y = __OSs8tof32((s8*)(d + 2));
                         z = __OSs8tof32((s8*)(d + 3));
@@ -5312,6 +5576,7 @@ void animPoseMain(s32 poseId) {
                     e = d + kf->vtxNrmCount * 4;
                     for (; d < e; d += 4) {
                         v += d[0] * sizeof(Vec);
+                        ADC_PF(d, e, v, sizeof(Vec));
                         x = __OSs8tof32((s8*)(d + 1));
                         y = __OSs8tof32((s8*)(d + 2));
                         z = __OSs8tof32((s8*)(d + 3));
@@ -5340,6 +5605,7 @@ void animPoseMain(s32 poseId) {
                     e = d + kf->nodeCount * 4;
                     for (; d < e; d += 4) {
                         v += d[0] * 4;
+                        ADC_PF(d, e, v, 4);
                         x = __OSs8tof32((s8*)(d + 1));
                         *(f32*)v += s * x;
                     }
@@ -5359,6 +5625,9 @@ void animPoseMain(s32 poseId) {
                 }
             }
         }
+#ifdef TARGET_PORT
+        ADC_GP_END(gp_a);
+#endif
     } else {
         if (pose->lastFrameTime > t)
             pose->lastFrameTime = 0.0f;
@@ -5368,16 +5637,47 @@ void animPoseMain(s32 poseId) {
         portAnimPreSaveOut(port_slot, pose, grpA, grpB);
     }
 #endif
+#ifdef TARGET_PORT
+    gp_o = ADC_GP_BEGIN(GT2_ANIM_OUT);
+    if (s_animdc_stat > 0 && port_slot == NULL) {
+        s_adc_c.calls++;
+        s_adc_c.sA += nA;
+        s_adc_c.sB += nB;
+        s_adc_c.sD += nD;
+        if (frame == nextFrame) {
+            s_adc_c.same++;
+        } else if (frame < nextFrame) {
+            s_adc_c.blend++;
+            s_adc_c.bA += (u32)anim->keyframes[nextFrame].vtxPosCount;
+            s_adc_c.bB += (u32)anim->keyframes[nextFrame].vtxNrmCount;
+            s_adc_c.bD += (u32)anim->keyframes[nextFrame].nodeCount;
+        }
+    }
+#endif
     if (frame == nextFrame) {
         if (nA != 0)
-            memcpy_as4(grpA, (u8*)pose->bufferVtxPos, nA * sizeof(Vec));
+            APM_CPY(grpA, (u8*)pose->bufferVtxPos, nA * sizeof(Vec));
         if (nB != 0)
-            memcpy_as4(grpB, (u8*)pose->bufferVtxNrm, nB * sizeof(Vec));
+            APM_CPY(grpB, (u8*)pose->bufferVtxNrm, nB * sizeof(Vec));
         if (nD != 0)
-            memcpy_as4((u8*)pose->nodes, (u8*)pose->bufferNode, nD * 4);
+            APM_CPY((u8*)pose->nodes, (u8*)pose->bufferNode, nD * 4);
     } else if (frame <= nextFrame) {
         AnimKeyframe* nextKf;
         nextKf = &anim->keyframes[nextFrame];
+#ifdef TARGET_PORT
+        if (dc > 0) {
+            // fused copy + delta add (switch animdc): the same float operations as the blocks below
+            s = 0.0625f * t;
+            adcBlendVec(grpA, (u8*)pose->bufferVtxPos, nA, anim->vtxPosDeltas + nextKf->vtxPosStart * 4,
+                        anim->vtxPosDeltas + nextKf->vtxPosStart * 4 + nextKf->vtxPosCount * 4, s, dist);
+            adcBlendVec(grpB, (u8*)pose->bufferVtxNrm, nB, anim->vtxNrmDeltas + nextKf->vtxNrmStart * 4,
+                        anim->vtxNrmDeltas + nextKf->vtxNrmStart * 4 + nextKf->vtxNrmCount * 4, s, dist);
+            dt = anim->keyframes[nextFrame].time - anim->keyframes[frame].time;
+            adcBlendNode((u8*)pose->nodes, (u8*)pose->bufferNode, nD, anim->nodeDeltas + nextKf->nodeStart * 4,
+                         anim->nodeDeltas + nextKf->nodeStart * 4 + nextKf->nodeCount * 4, t, dt, dist);
+        } else
+#endif
+        {
         {
             u8* d;
             u8* e;
@@ -5444,7 +5744,11 @@ void animPoseMain(s32 poseId) {
                 }
             }
         }
+        }
     }
+#ifdef TARGET_PORT
+    ADC_GP_END(gp_o);
+#endif
     pose->lastFrameZero = frame;
     pose->lastFrameTime = t;
     if (pose->flags & ANIM_POSE_FLAG_PERA) {

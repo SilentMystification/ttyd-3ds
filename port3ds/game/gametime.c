@@ -29,7 +29,7 @@ const char* const port_gt_name[GT_NSLOT] = {
     "win", "statusWin", "env", "countDown", "nameEnt", "winMgr", "eff", "tail", "camDraw"};
 const char* const port_gt_name2[GT2_NSLOT] = {"evtmgrCmd", "camLetterBox", "dispSort", "dispDraw", "sysDummyDraw", "portAnimPreEnd", "dispReInit", "marioUseParty", "marioMotion", "marioMove", "marioChkOverhead", "marioChkGnd", "marioChkGnd2", "marioChkToge", "marioPreDisp", "marioBalloonMain", "marioBottomless", "marioForceMoveMain", "partyMain", "marioCamMain", "marioMainEnd",
     "marioMoveMain", "marioMove_screenPos", "marioCheckWall", "searchFrontWall", "marioChkWallAround", "dou10_yoko_yari", "marioSearchFrontWall_staying", "marioSearchUnder", "marioSearchGround", "marioChkFrontStep", "marioChkRub",
-    "p.marioUsePartyMain", "p.driveParty", "p.moveFunc", "p.moveModeWait", "p.party_kemuri", "p.screenPos", "p.partyPreDisp", "p.partyChkWall", "p.partyChkGnd", "p.partySearchGround", "p.partyChkFrontStep", "p.partySearchWallFront", "p.partySearchFrontWall", "p.partySearchHead", "p.partyChkWallAround", "p.partyChkBetweenWalls", "mobjPose", "mobjFunc", "(outside)"};
+    "p.marioUsePartyMain", "p.driveParty", "p.moveFunc", "p.moveModeWait", "p.party_kemuri", "p.screenPos", "p.partyPreDisp", "p.partyChkWall", "p.partyChkGnd", "p.partySearchGround", "p.partyChkFrontStep", "p.partySearchWallFront", "p.partySearchFrontWall", "p.partySearchHead", "p.partyChkWallAround", "p.partyChkBetweenWalls", "mobjPose", "mobjFunc", "animAdv", "animOut", "(outside)"};
 
 /* collision census, per slot (the innermost running slot, port_gt_cur) */
 typedef struct HvSlot { u32 calls, hits, dupFrame, dupPrev; u64 ticks; PortGtHv n; u32 cls[4]; u32 sphCalls, sphVis, sphTri, sphTicks, objxz, objxzTri; } HvSlot;

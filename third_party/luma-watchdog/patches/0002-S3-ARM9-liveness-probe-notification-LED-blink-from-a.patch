@@ -9,6 +9,9 @@ Kernel9 IRQ handler pointer (0x08000004), arms ARM9 timer 3 (only if nobody else
 toggles the notification LED every 10 s through the MCU, without the I2C IRQ enable bit and only
 when the MCU bus was idle. Writes sdmc:/luma/watchdog_probe.log at patch time. No reset action.
 
+The hook sits at the Kernel9 IRQ handler entry (ldr pc + stub address; the two displaced words run in an ITCM
+trampoline), not at the store site: a B from there to ITCM is out of the +-32 MB branch range.
+
 diff --git a/arm9/linker.ld b/arm9/linker.ld
 index aa5ac82..f7f552d 100644
 --- a/arm9/linker.ld
@@ -56,10 +59,10 @@ index 917ff32..7d96840 100755
  
 diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
 new file mode 100644
-index 0000000..53df97f
+index 0000000..c1209af
 --- /dev/null
 +++ b/arm9/source/wdprobe.c
-@@ -0,0 +1,321 @@
+@@ -0,0 +1,329 @@
 +/*
 +*   This file is part of Luma3DS
 +*   Copyright (C) 2016-2020 Aurora Wright, TuxSH
@@ -97,6 +100,7 @@ index 0000000..53df97f
 +#include "utils.h"
 +#include "fmt.h"
 +#include "fatfs/ff.h"
++#include "wdprobe_arm.h"    //ctrdk-wd: pure instruction helpers, also compiled by the host self-test
 +
 +/*
 +    Design (docs/ARM9_WATCHDOG_DESIGN.md, stage 3):
@@ -104,10 +108,13 @@ index 0000000..53df97f
 +    arm9ExceptionHandlerAddressTable (arm9_exception_handlers_asm.s) shows the veneer layout: 8 bytes per
 +    veneer at 0x08000000, "ldr pc, [pc, #-4]" plus the handler address; index 0 is IRQ (the address word is at
 +    0x08000004, Luma leaves it to Kernel9), index 2 is SVC (0x08000014). When the flag file exists, this patch
-+    replaces that single store by a branch to a trampoline in ITCM. The trampoline saves the Kernel9 handler
-+    address, stores wdprobeIrqStub instead, and returns. On every IRQ the stub arms ARM9 timer 3 (prescaler
-+    F/1024, IRQ every 0.5 s) if nobody else uses it, handles the timer IRQ itself, and forwards everything else
-+    to Kernel9 unchanged.
++    finds the Kernel9 IRQ handler (the value that store writes: found from the store site, see wdFindHandler) and
++    overwrites its first two words with "ldr pc, [pc, #-4]" + the address of wdprobeIrqStub in ITCM. The two
++    displaced words are relocated verbatim into the ITCM trampoline (checked to be PC independent), followed by
++    a jump back to handler + 8. (First build: a "b" from the store site to the ITCM trampoline was out of the
++    +-32 MB range of an ARM branch, see wdprobe_arm.h; the store site is not modified now.) On every IRQ the stub
++    arms ARM9 timer 3 (prescaler F/1024, IRQ every 0.5 s) if nobody else uses it, handles the timer IRQ itself,
++    and forwards everything else to Kernel9 (through the trampoline) unchanged.
 +
 +    Patch order: Luma's patchArm9ExceptionHandlersInstall rewrites the same instruction range (it nops stores and
 +    normalises the two kept ones to "str rD, [r0, #imm]"), and may destroy the search pattern. So the hook site is
@@ -251,10 +258,10 @@ index 0000000..53df97f
 +
 +static bool wantProbe;
 +static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
-+static char logBuf[384];
++static char logBuf[1280];
 +static u32 logLen;
 +
-+#define WDLOG(...) do { if(logLen < sizeof(logBuf) - 96) logLen += sprintf(logBuf + logLen, __VA_ARGS__); } while(0)
++#define WDLOG(...) do { if(logLen < sizeof(logBuf) - 200) logLen += sprintf(logBuf + logLen, __VA_ARGS__); } while(0)
 +
 +static void wdFlushLog(void)
 +{
@@ -334,7 +341,6 @@ index 0000000..53df97f
 +
 +u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
 +{
-+    (void)size;
 +    if(!wantProbe) return 0;
 +
 +    if(hookSite == NULL)
@@ -345,39 +351,44 @@ index 0000000..53df97f
 +    }
 +
 +    u32 *off = hookSite;
-+
-+    //After Luma's rewrite the kept store is exactly "str rD, [r0, #4]"
-+    if((*off & 0xFFFF0FFF) != 0xE5800004)
-+    {
-+        WDLOG("wdprobe: NOT installed (word at the site is 0x%08lX after Luma's rewrite)\n", *off);
-+        wdFlushLog();
-+        return 0;
-+    }
-+
-+    u32 rD = (*off >> 12) & 0xF;
-+    if(rD == 0 || rD == 15)
-+    {
-+        WDLOG("wdprobe: NOT installed (store uses r%lu)\n", rD);
-+        wdFlushLog();
-+        return 0;
-+    }
-+
-+    u32 *t = wdprobeTramp;
-+    t[0] = 0xE58F0000 | (rD << 12) | 12;          //str rD, [pc, #12]   -> t[5] (Kernel9 IRQ handler)
-+    t[1] = 0xE59F0000 | (rD << 12) | 12;          //ldr rD, [pc, #12]   <- t[6] (wdprobeIrqStub)
-+    t[2] = 0xE5800004 | (rD << 12);               //str rD, [r0, #4]
-+    t[3] = 0xE59F0000 | (rD << 12) | 0;           //ldr rD, [pc, #0]    <- t[5] (restore rD)
-+    t[4] = 0xE59FF000 | 4;                        //ldr pc, [pc, #4]    <- t[7] (return)
-+    t[5] = 0;
-+    t[6] = (u32)wdprobeIrqStub;
-+    t[7] = kernel9Address + (u32)((u8 *)(off + 1) - pos);
-+
-+    //b wdprobeTramp, relative to the runtime address of the instruction
 +    u32 here = kernel9Address + (u32)((u8 *)off - pos);
-+    s32 rel = ((s32)((u32)t - (here + 8))) >> 2;
-+    *off = 0xEA000000 | ((u32)rel & 0x00FFFFFF);
 +
-+    WDLOG("wdprobe: hook installed at K9 0x%08lX (r%lu), trampoline 0x%08lX\n", here, rD, (u32)t);
++    //After Luma's rewrite the kept store is exactly "str rD, [r0, #4]" (Luma drops the writeback of every kept store)
++    WdMemOp st = wdDecodeMemOp(*off);
++    WDLOG("wdprobe: site word now 0x%08lX: str r%lu, [r%lu, #%c%lu]%s\n", *off, st.rd, st.rn, st.up ? '+' : '-', st.imm, st.wb ? "!" : "");
++    if(!st.valid || st.load || st.byte || !st.immForm || !st.pre || !st.up || st.wb || st.rn != 0 || st.imm != 4 || st.rd == 0 || st.rd >= 12)
++    {
++        WDLOG("wdprobe: NOT installed (unexpected store at the site)\n");
++        wdFlushLog();
++        return 0;
++    }
++
++    //Where would a B from the site to the ITCM trampoline go? (Documents why the store is not patched.)
++    u32 bWord = 0;
++    int brc = wdEncodeB(here, (u32)wdprobeTramp, &bWord);
++    WDLOG("wdprobe: b site->0x%08lX: %s\n", (u32)wdprobeTramp, brc == 0 ? "in range" : "OUT OF RANGE, hook goes to the IRQ handler entry");
++
++    //The Kernel9 IRQ handler: the value loaded into rD before the store
++    u32 handler = wdFindHandler((const u32 *)pos, kernel9Address, size, (u32)(off - (u32 *)pos), st.rd);
++    if(handler == 0)
++    {
++        WDLOG("wdprobe: NOT installed (no ldr/add/sub of r%lu before the site)\n", st.rd);
++        wdFlushLog();
++        return 0;
++    }
++
++    WdHookInfo info;
++    int rc = wdInstallAtHandler((u32 *)pos, kernel9Address, size, handler, wdprobeTramp, (u32)wdprobeTramp, (u32)wdprobeIrqStub, &info);
++    if(rc != 0)
++    {
++        WDLOG("wdprobe: NOT installed (handler 0x%08lX, install check %d)\n", handler, rc);
++        wdFlushLog();
++        return 0;
++    }
++
++    WDLOG("wdprobe: hook installed: K9 IRQ handler 0x%08lX, displaced 0x%08lX 0x%08lX\n", info.handler, info.disp0, info.disp1);
++    WDLOG("wdprobe: entry words 0x%08lX 0x%08lX, jump target 0x%08lX (stub 0x%08lX)\n", info.entry0, info.entry1, info.entryTarget, (u32)wdprobeIrqStub);
++    WDLOG("wdprobe: trampoline 0x%08lX, return jump target 0x%08lX\n", (u32)wdprobeTramp, info.returnTarget);
 +    wdFlushLog();
 +    return 0;
 +}
@@ -490,4 +501,3 @@ index 0000000..c8dbe5b
 +wdprobeK9Irq = wdprobeTramp + 20
 -- 
 2.53.0
-

@@ -1182,6 +1182,7 @@ static void wait_pos(u32 pos) {
     store_sci(&s_want_on, 1);
     u32 last = load_sc(&s_rd_pub), stuck = 0;
     u32 own0 = plat_owned_ms();
+    u32 gpu_ms = 0; /* ms the decode thread spent in a GPU fence wait (that wait has its own recovery bounds) */
     while (!reached(load_sc(&s_rd_pub), pos)) {
         if (plat_exit_active()) {
             store_sci(&s_want_on, 0);
@@ -1189,12 +1190,16 @@ static void wait_pos(u32 pos) {
         }
         if (!plat_event_wait_timeout(s_ev_done, 50000000LL)) {
             const u32 now = load_sc(&s_rd_pub);
-            stuck = now == last ? stuck + 1 : 0;
+            /* A decode thread inside the GPU fence wait (the frame end waits for a hung GPU: 2 s timeout, hang dump, up to
+             * 3 resets, then the watchdog) is not lost. Its time does not count here; 30 s of it is the hard cap. */
+            const int in_gpu = plat_gpu_fence_waiting();
+            gpu_ms += in_gpu ? 50u : 0u;
+            stuck = now == last ? (in_gpu ? stuck : stuck + 1) : 0;
             last = now;
-            /* 3 s of OWNED time without progress (HOME and sleep do not count) */
-            if (stuck >= 60 && plat_owned_ms() - own0 >= 3000u) {
-                plat_fatal("gxsplit: the decode thread is stuck at %lu (waiting for %lu, written %lu)", (unsigned long)now,
-                           (unsigned long)pos, (unsigned long)s_wr);
+            /* 3 s of OWNED time without progress outside GPU fence waits (HOME and sleep do not count) */
+            if ((stuck >= 60 && plat_owned_ms() - own0 >= 3000u + gpu_ms) || gpu_ms >= 30000u) {
+                plat_fatal("gxsplit: the decode thread is stuck at %lu (waiting for %lu, written %lu, %lu ms in a gpu fence wait)",
+                           (unsigned long)now, (unsigned long)pos, (unsigned long)s_wr, (unsigned long)gpu_ms);
             }
             store_sci(&s_want_on, 1); /* (the decode thread may have taken it for an earlier position) */
         }

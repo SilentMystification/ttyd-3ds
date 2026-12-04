@@ -294,7 +294,13 @@ static volatile u32 s_reset_req, s_reset_seen; /* requested, applied by the rend
 static u32 s_reset_count;                       /* resets so far (the counter in the log) */
 static int s_hang_recover, s_hang_times = 1, s_hang_fired; /* switches gpuhangrecover, gpuhangtimes (test aid) */
 
+/* Threads inside gpu_fence_wait (gxsplit's stuck detector reads it: a decode thread in a fence wait is waiting for the GPU,
+ * whose hang recovery below has its own bounds; docs/PORT_3DS_GXSPLIT_STALL.md). One add on entry and one on exit. */
+static volatile u32 s_fence_waiters;
+int plat_gpu_fence_waiting(void) { return __atomic_load_n(&s_fence_waiters, __ATOMIC_RELAXED) != 0; }
+
 static void gpu_fence_wait(u32 seq) {
+    __atomic_fetch_add(&s_fence_waiters, 1u, __ATOMIC_RELAXED);
     /* Bounds (docs/PORT_3DS_EXIT_ROOTCAUSE.md RC6, H4): after the exit closed the GPU the wait ends at once; in a render
      * phase that is not a GPU wait the loop warns at 3 s and asks for a recovery exit at 10 s of OWNED time (HOME and
      * sleep do not count), instead of waiting for ever. */
@@ -347,6 +353,7 @@ static void gpu_fence_wait(u32 seq) {
         }
     }
     __atomic_store_n(&s_fence_overdue, 0, __ATOMIC_RELEASE);
+    __atomic_fetch_sub(&s_fence_waiters, 1u, __ATOMIC_RELAXED);
 }
 
 typedef struct {

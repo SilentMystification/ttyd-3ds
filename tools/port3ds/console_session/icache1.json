@@ -1,0 +1,139 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. icache1: the two cheap levers of docs/PORT_3DS_ICACHE_CORE0.md (core-0 I-cache study): (1) switch dispgroup=1 groups the opaque draw callbacks of camera 4 by type (map / pose), (2) TTYD_DRAW_OPT=O2|Os builds the GX files, mapdrv, animdrv and npcdrv at -O2 / -Os instead of -O3. Build the three RELEASE CIAs first (one directory each, copy the CIA out before the next build): `tools/port3ds/build.sh .` -> cp build/3ds/game/ttyd.cia build/3ds/icache1/base.cia; `tools/port3ds/build.sh . -DTTYD_DRAW_OPT=O2` -> .../o2.cia; `tools/port3ds/build.sh . -DTTYD_DRAW_OPT=Os` -> .../os.cia. Then run with --cia base=build/3ds/icache1/base.cia --cia o2=build/3ds/icache1/o2.cia --cia os=build/3ds/icache1/os.cia (the defaults below point at those paths). One install per CIA: the steps of a CIA restart the installed game with new switches (the session pushes a CIA once). Order: base (default, dispgroup=2 count only, dispgroup=1), then o2, then os. Per CIA and config: gameprof=120 with the default events drmiss,imiss (IG0) and imiss,stall_ibuf (IG1: instruction-fetch cost); read the rows cb@... (callbacks), dispDraw and camDraw: us, Kcyc, imiss per Kcyc; tools/port3ds/gameprof_names.py names the cb@ rows. Plain fps (IP) is vsync=0 with nothing instrumented. The [DISPGROUP] line (log, every 120 frames) gives the type switches per frame before/after. Decision rule: dispgroup=1 wins if dispDraw us and its imiss/Kcyc fall against dispgroup=2 with the same fps or better; O2/Os win if frame ms or core-0 busy fall against base with imiss falling (Os may add instructions: read busy, not only imiss). gameprof inflates absolute busy: compare shares and the P runs. pmu must be 0 in gameprof runs. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "base": "build/3ds/icache1/base.cia",
+  "o2": "build/3ds/icache1/o2.cia",
+  "os": "build/3ds/icache1/os.cia",
+  "release": "build/3ds/icache1/base.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "IP": "vsync=0 gxthreadstats=60",
+  "IPG": "vsync=0 gxthreadstats=60 dispgroup=1",
+  "IC": "vsync=0 gxthreadstats=60 dispgroup=2",
+  "IG0": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0",
+  "IG1": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 gameprofev=imiss,stall_ibuf",
+  "IGG0": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 dispgroup=1",
+  "IGG1": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 gameprofev=imiss,stall_ibuf dispgroup=1"
+ },
+ "steps": [
+  {
+   "id": "IC_BASE",
+   "phase": "N",
+   "title": "icache1 base CIA (install once): plain fps, then the type-switch counters (dispgroup=2), then dispgroup=1",
+   "type": "baseline",
+   "cia": "base",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "IP",
+    "IC",
+    "IPG"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 420,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "IC_BASE_GP",
+   "phase": "N",
+   "title": "icache1 base CIA: gameprof (drmiss,imiss and imiss,stall_ibuf), dispgroup=0 against 1",
+   "type": "baseline",
+   "cia": "base",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "IG0",
+    "IGG0",
+    "IG1",
+    "IGG1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 700,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "IC_O2",
+   "phase": "N",
+   "title": "icache1 O2 CIA (TTYD_DRAW_OPT=O2; install once): plain fps and gameprof, dispgroup off",
+   "type": "baseline",
+   "cia": "o2",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "IP",
+    "IG0",
+    "IG1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "IC_OS",
+   "phase": "N",
+   "title": "icache1 Os CIA (TTYD_DRAW_OPT=Os; install once): plain fps and gameprof, dispgroup off",
+   "type": "baseline",
+   "cia": "os",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "IP",
+    "IG0",
+    "IG1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

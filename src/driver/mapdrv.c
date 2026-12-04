@@ -6035,3 +6035,10 @@ static void mapStrippedPool(const char** str, f32* val) {
     str[7] = "animation_table";
     str[8] = "curve_table";
 }
+
+#ifdef TARGET_PORT
+/* switch dispgroup (port3ds/game/dispgroup.c): is this draw callback one of this file's opaque-band callbacks? */
+int port_dispcls_map(const void* cb) {
+    return cb == (const void*)mapDispMapObj || cb == (const void*)mapDispMapGrp;
+}
+#endif

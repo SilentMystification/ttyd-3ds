@@ -378,6 +378,21 @@ if(TTYD_HOT_O3)
         TARGET_DIRECTORY ttyd_dol PROPERTIES COMPILE_OPTIONS "-O3")
 endif()
 
+#   TTYD_DRAW_OPT: optimisation level of the hot draw files (docs/PORT_3DS_ICACHE_CORE0.md, option D): O3, O2 or Os
+#                  on port3ds/game/gx/*.c (gx_split, gx_state, gx_dlcache, gx_ret, ...) and on mapdrv.c, animdrv.c and
+#                  npcdrv.c. Empty (default) leaves the flags above unchanged. TEMPORARY A/B: the console decides.
+set(TTYD_DRAW_OPT "" CACHE STRING "Optimisation level of the hot draw files: empty (unchanged), O3, O2 or Os")
+if(NOT TTYD_DRAW_OPT STREQUAL "")
+    if(NOT TTYD_DRAW_OPT MATCHES "^(O3|O2|Os)$")
+        message(FATAL_ERROR "TTYD_DRAW_OPT must be empty, O3, O2 or Os (got '${TTYD_DRAW_OPT}')")
+    endif()
+    file(GLOB _draw_gx_sources "${CMAKE_CURRENT_LIST_DIR}/game/gx/*.c")
+    set_source_files_properties(${_draw_gx_sources} TARGET_DIRECTORY ttyd_port_game PROPERTIES COMPILE_OPTIONS "-${TTYD_DRAW_OPT}")
+    set_source_files_properties(
+        "${TTYD_REPO_DIR}/src/driver/animdrv.c" "${TTYD_REPO_DIR}/src/driver/mapdrv.c" "${TTYD_REPO_DIR}/src/driver/npcdrv.c"
+        TARGET_DIRECTORY ttyd_dol PROPERTIES COMPILE_OPTIONS "-${TTYD_DRAW_OPT}")
+endif()
+
 add_executable(ttyd
     $<TARGET_OBJECTS:ttyd_dol>
     $<TARGET_OBJECTS:ttyd_musyx>

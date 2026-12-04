@@ -3982,3 +3982,10 @@ BOOL N_fbatPreventMarioEventChk(void) {
     }
     return FALSE;
 }
+
+#ifdef TARGET_PORT
+/* switch dispgroup (port3ds/game/dispgroup.c): is this draw callback one of this file's opaque-band callbacks? */
+int port_dispcls_npc(const void* cb) {
+    return cb == (const void*)npcDisp;
+}
+#endif

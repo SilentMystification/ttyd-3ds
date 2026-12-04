@@ -1,0 +1,136 @@
+/* Switch dispgroup (Debug mode, TEMPORARY A/B; docs/PORT_3DS_SWITCHES.md, docs/PORT_3DS_ICACHE_CORE0.md section 6.1).
+ *
+ * dispSort sorts the frame's draw requests by order (offset of the render mode and depth). Inside the opaque band of
+ * the 3D camera (render modes 0 and 1) the objects of all types mix, so the map, NPC and pose callbacks evict each
+ * other's code from the 16 KB I-cache. dispgroup=1 regroups after the sort: in each run of consecutive opaque camera-4
+ * entries whose callbacks are known (map object/group, NPC, Mario, party, mobj), the entries are stably partitioned by
+ * type class, the class of the first entry first. Order inside one class stays as sorted (so the z order, the
+ * depth-bias layers of the map and the per-NPC mode 0 -> 1 order stay as they are). An entry that is not in a known class,
+ * has another render mode (translucent, shadow, capture, no depth) or belongs to another camera ends the run and stays in
+ * place. Only the draw order changes, not the game state.
+ *
+ * dispgroup=2 only counts (no reordering): the baseline for the counters.
+ * Counter: every 120 dispSort calls one line "[DISPGROUP] ...": per frame, the number of changes of the callback function
+ * between neighbouring camera-4 entries (all modes) before and after the regrouping, the number of changes of the type
+ * class inside the opaque runs, the entries moved and the runs regrouped. */
+#include "driver/dispdrv.h"
+#include "plat/plat.h"
+#include "port3ds/gamepar.h"
+
+extern s32 entry_n;
+extern DispEntry** pSortWork;
+
+#define DG_EVERY 120
+#define DG_MAX 1024
+
+static int s_mode = -1; /* -1 unread, 0 off, 1 group, 2 count only */
+static u32 s_frames, s_cb_before, s_cb_after, s_cl_before, s_cl_after, s_moved, s_runs;
+
+static int classify(const DispEntry* e) {
+    if (e->renderMode > 1) {
+        return 0;
+    }
+    const void* cb = (const void*)e->callback;
+    if (port_dispcls_map(cb)) {
+        return 1;
+    }
+    if (port_dispcls_npc(cb) || port_dispcls_mario(cb) || port_dispcls_party(cb) || port_dispcls_mobj(cb)) {
+        return 2;
+    }
+    return 0;
+}
+
+/* function switches over the camera-4 entries (all modes), class switches inside the opaque runs */
+static void count(u32* cb_sw, u32* cl_sw) {
+    const void* prev = NULL;
+    int pcls = 0;
+    u32 a = 0, b = 0;
+    for (s32 i = 0; i < entry_n; i++) {
+        const DispEntry* e = pSortWork[i];
+        if (e->cameraId != 4) {
+            continue;
+        }
+        if (prev != NULL && prev != (const void*)e->callback) {
+            a++;
+        }
+        const int c = classify(e);
+        if (c != 0 && pcls != 0 && c != pcls) {
+            b++;
+        }
+        prev = (const void*)e->callback;
+        pcls = c;
+    }
+    *cb_sw += a;
+    *cl_sw += b;
+}
+
+void port_disp_group(void) {
+    if (s_mode < 0) {
+        s_mode = plat_debug() ? plat_switch_int("dispgroup", 0) : 0;
+        if (s_mode > 2 || s_mode < 0) {
+            s_mode = 0;
+        }
+        if (s_mode) {
+            PLOG_I("[DISPGROUP] on: mode %d (1 regroup, 2 count only)", s_mode);
+        }
+    }
+    if (s_mode == 0) {
+        return;
+    }
+    count(&s_cb_before, &s_cl_before);
+    if (s_mode == 1) {
+        static DispEntry* tmp[DG_MAX];
+        static s32 pos[DG_MAX];
+        s32 n = 0;
+        for (s32 i = 0; i < entry_n && n < DG_MAX; i++) {
+            if (pSortWork[i]->cameraId == 4) {
+                pos[n++] = i;
+            }
+        }
+        s32 k = 0;
+        while (k < n) {
+            if (classify(pSortWork[pos[k]]) == 0) {
+                k++;
+                continue;
+            }
+            s32 e = k;
+            while (e < n && classify(pSortWork[pos[e]]) != 0) {
+                e++;
+            }
+            if (e - k >= 2) {
+                const int first = classify(pSortWork[pos[k]]);
+                s32 m = 0;
+                for (s32 j = k; j < e; j++) { /* the class of the first entry first, then the other one */
+                    if (classify(pSortWork[pos[j]]) == first) {
+                        tmp[m++] = pSortWork[pos[j]];
+                    }
+                }
+                for (s32 j = k; j < e; j++) {
+                    if (classify(pSortWork[pos[j]]) != first) {
+                        tmp[m++] = pSortWork[pos[j]];
+                    }
+                }
+                for (s32 j = 0; j < m; j++) {
+                    if (pSortWork[pos[k + j]] != tmp[j]) {
+                        s_moved++;
+                    }
+                    pSortWork[pos[k + j]] = tmp[j];
+                }
+                s_runs++;
+            }
+            k = e;
+        }
+    }
+    count(&s_cb_after, &s_cl_after);
+    if (++s_frames >= DG_EVERY) {
+        const u32 f = s_frames;
+        PLOG_I("[DISPGROUP] %lu frames, per frame (camera 4): callback-function switches before %lu.%02lu after %lu.%02lu, "
+               "type-class switches in opaque runs before %lu.%02lu after %lu.%02lu, entries moved %lu, runs regrouped %lu",
+               (unsigned long)f, (unsigned long)(s_cb_before / f), (unsigned long)(s_cb_before * 100u / f % 100u),
+               (unsigned long)(s_cb_after / f), (unsigned long)(s_cb_after * 100u / f % 100u),
+               (unsigned long)(s_cl_before / f), (unsigned long)(s_cl_before * 100u / f % 100u),
+               (unsigned long)(s_cl_after / f), (unsigned long)(s_cl_after * 100u / f % 100u),
+               (unsigned long)(s_moved / f), (unsigned long)(s_runs / f));
+        s_frames = s_cb_before = s_cb_after = s_cl_before = s_cl_after = s_moved = s_runs = 0;
+    }
+}

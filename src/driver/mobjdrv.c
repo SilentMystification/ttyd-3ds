@@ -1369,3 +1369,10 @@ void mobjStrippedFallPool(MapObjectEntry* entry) {
     entry->velocity.x = -0.5f;
 }
 #endif
+
+#ifdef TARGET_PORT
+/* switch dispgroup (port3ds/game/dispgroup.c): is this draw callback one of this file's opaque-band callbacks? */
+int port_dispcls_mobj(const void* cb) {
+    return cb == (const void*)mobjDisp;
+}
+#endif

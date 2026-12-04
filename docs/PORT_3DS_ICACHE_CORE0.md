@@ -323,3 +323,25 @@ The shots are not blank (gor_01: 91.5% of the pixels off the commonest colour, a
 `tools/port3ds/console_session/icache1.json`: CIAs `hotcold` (split only, `-DTTYD_HOT_ORDER=OFF`) and `hotorder` (split + ordering, `-DTTYD_HOT_ORDER=ON`), steps
 `IC_HOTCOLD` and `IC_HOTORDER` (plain fps, `gameprof` with `drmiss,imiss` and `imiss,stall_ibuf`). The base CIA of this pair is built from the commit before
 the split; the build commands are in the `note` of the manifest.
+
+## Console results 2026-12-04
+
+Status: icache1.json NOT completed. The console stopped answering after the first step.
+
+Builds (release, ccache): base, o2 and os come from commit b8fb97d9 (the last commit before the hot/cold split; worktree
+`../ttyd-icache-base`), because the base CIA of the hotcold pair must not contain the split. hotcold and hotorder come from port3ds
+(59eea744) with `-DTTYD_HOT_ORDER=OFF` / `ON`. All five CIAs are in `build/3ds/icache1/` (not committed). Run line: `session.py run
+--manifest icache1.json --ip 192.168.8.221 --owner-go --no-supervisor --cia base=... --cia o2=... --cia os=... --cia hotcold=... --cia hotorder=...`.
+
+| CIA | scene | config | fps (IP) | frame ms | core-0 busy ms | dispDraw us | camDraw us | Kcyc | imiss/Kcyc | drmiss/Kcyc | stall_ibuf | type switches |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| base | gor_01 | IP | about 42.5 (23.8 ms, 2 windows 23.6-23.9) | 23.8 | 22.0 | - | - | - | - | - | - | - |
+| all other cells | | | not run | | | | | | | | | |
+
+Run record: step IC_BASE.gor_01.IP PASS (first boot, no gxsplit stall in this run). The next step IC_BASE.gor_01.IC
+(restart of the installed CIA with dispgroup=2) ended with "unreachable: no start and no answer". After that the console answers
+ping but ports 5060, 5061 and 21 refuse connections: the game is not running and the console needs a manual start of TTYD. A resume
+attempt gave "neither the dev server nor FTP answers". No crash text for that restart was collected.
+
+Decisions: none. dispgroup, O2/Os, hotcold and hotorder are all undecided. Rerun the manifest after the console has TTYD started:
+`session.py run --resume --out <dir> --no-supervisor` with the same --cia options.

@@ -1,5 +1,6 @@
 /* GPU ownership state and the owned clock (gpuown.h; docs/PORT_3DS_EXIT_ROOTCAUSE.md 10). One APT hook feeds it; the
  * live APT status (aptIsActive, a sleep flag) corrects it when the game thread has not run its hooks yet. */
+#include "ctrdk/supervisor.h"
 #include <3ds.h>
 
 #include "gpuown.h"
@@ -13,9 +14,7 @@ static int s_inited;
  * not read the missing heartbeat as a hang and reboot (owner rule: HOME and sleep never cause a reset). */
 static void supervisor_suspended(int on) {
     (void)on;
-#if 0 /* TODO supervisor suspend API: ctrdk_supervisor_set_suspended(bool) (final name may differ), include/ctrdk/supervisor.h */
-    ctrdk_supervisor_set_suspended(on != 0);
-#endif
+    ctrdk_supervisor_set_suspended(on != 0); /* the supervisor watchdog holds its timer while HOME or sleep runs */
 }
 
 static void hook(APT_HookType type, void* param) {

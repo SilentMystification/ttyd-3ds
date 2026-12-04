@@ -136,6 +136,7 @@ def baseline_runs(step, doc, settle, windows):
 class Session(LiveMixin):
     def __init__(self, args):
         self.args = args
+        self._pushed = set()  # CIA (path, size, mtime) installed by this session: later steps restart, no push
         self.doc = load_manifest(args.manifest)
         self.defaults = {**self.doc["defaults"]}
         self.out = Path(args.out)
@@ -447,13 +448,23 @@ class Session(LiveMixin):
             return {"result": res, "detail": detail, "rc": rc, "text": text, "crash": crash, "dir": str(adir),
                     "tag": tag, "entry": e}
 
-        # 1. install or relaunch
+        # 1. install or relaunch. A CIA this session already installed is not sent again: a push while the game
+        # runs pauses it mid-frame (devupdate's pause path), which has hung the GPU handoff on the console
+        # (head_1204, p1204b); a restart with the new switches is enough.
+        cia_key = None
+        if e["cia"]:
+            st = Path(e["cia"]).stat()
+            cia_key = (str(Path(e["cia"]).resolve()), st.st_size, st.st_mtime_ns)
+            if cia_key in self._pushed:
+                self.log("  CIA already installed by this session: restart instead of push")
+                e = {**e, "cia": ""}
         if e["cia"]:
             rc, out = self.devupdate(["push", e["cia"], "--switches", e["switches"]],
                                      timeout=e["push_timeout_s"] * 2 + 120)
             if rc != 0:
                 self.log(f"  push failed rc {rc}: {' '.join(out.split())[-160:]}")
                 return result("push failed", f"rc {rc}")
+            self._pushed.add(cia_key)
             if "already installed" in out:
                 # same build already on the console: devupdate skipped the install and relaunched with the new
                 # switches, which is what this step wants (PASS)

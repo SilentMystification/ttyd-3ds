@@ -1,0 +1,103 @@
+{
+ "format": 1,
+ "note": "2026-12-04b: HEAD (batch 1, race fix 4b7f2f17, gxnofence default 0). GP: gameprof clean profile; NF: gxnofence=1 with a CIA push between runs (the race test).",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "G0": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0",
+  "G1": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 gameprofev=stall_dep,stall_ibuf",
+  "B0": "vsync=0 gxthreadstats=60",
+  "N1": "vsync=0 gxthreadstats=60 gxnofence=1"
+ },
+ "steps": [
+  {
+   "id": "BASE",
+   "phase": "N",
+   "title": "HEAD baseline (batch 1, gxnofence=0)",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "B0"
+   ],
+   "windows": 4,
+   "timeout_s": 180,
+   "est_s": 100,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0,
+   "cia": "dev"
+  },
+  {
+   "id": "GP",
+   "phase": "N",
+   "title": "HEAD: gameprof core-0 profile, two PMU pairs",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "G0",
+    "G1"
+   ],
+   "windows": 4,
+   "timeout_s": 180,
+   "est_s": 120,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0,
+   "cia": "dev"
+  },
+  {
+   "id": "NF",
+   "phase": "N",
+   "title": "gxnofence=1 with pushes between runs (race fix test)",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "N1"
+   ],
+   "windows": 4,
+   "timeout_s": 180,
+   "est_s": 100,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0,
+   "cia": "dev"
+  }
+ ]
+}

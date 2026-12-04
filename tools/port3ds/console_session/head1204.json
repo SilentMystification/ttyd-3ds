@@ -1,0 +1,81 @@
+{
+ "format": 1,
+ "note": "2026-12-04 HEAD run (pushes the dev CIA): all winners + gxnofence A/B, then gameprof core-0 profile.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "N0": "vsync=0 gxthreadstats=60 gxnofence=0",
+  "N1": "vsync=0 gxthreadstats=60 gxnofence=1",
+  "G0": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0",
+  "G1": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 gameprofev=stall_dep,stall_ibuf"
+ },
+ "steps": [
+  {
+   "id": "NOF",
+   "phase": "N",
+   "title": "HEAD: gxnofence 0 vs 1 (all winners)",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "N0",
+    "N1"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 100,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0,
+   "cia": "dev"
+  },
+  {
+   "id": "GP",
+   "phase": "N",
+   "title": "HEAD: gameprof core-0 profile, two PMU pairs",
+   "type": "baseline",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "G0",
+    "G1"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 100,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0,
+   "cia": "dev"
+  }
+ ]
+}

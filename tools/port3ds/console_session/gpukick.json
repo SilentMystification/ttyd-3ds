@@ -1,0 +1,87 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. gpukick A/B (branch gpukick): the native record goes to the GPU in pieces while gxback still decodes it. gpukick=0 (default, whole record at the frame end) against 1 (first piece at 1536 frame-list words, each next piece twice what went out), 2 (first piece 4096), 3 (fixed pieces of 6144 words), 5 (first piece 512). Build the DEV CIA: tools/port3ds/build.sh --dev -> build/3ds/game-dev/ttyd.cia. All runs vsync=0 seed=1, gor_01 and pik_00, 2 windows. Read per config, last window: fps; the `pace` line (shown / frame end to screen); `gxthread gpu idle per frame (native submit)`: before the run (idle total, mid-frame gaps included), of it record late, render thread (heap flush), busy (gpu), GX entries and queue runs; the new `gxthread gpukick per frame` line: pieces and streamed records per frame, declined, ended as segment, GPU waited for a later piece (count and us: the GPU ran dry mid-frame), heap flush of the later pieces (render thread, core 2 time); core 0 busy and the `gxthread` gxback busy / spin lines. Decision rule: a setting wins when fps rises against gpukick=0 with the GPU idle before the run (total) falling, no crash, no `GPU hang|fence wait` line, and `declined` ~0 and `drawn again whole` small (a streamed record that holds a copy, a state or a capture is drawn again whole by the old path after the GPU finished its pieces: the early draws are done twice, so a high value costs GPU time; in Azahar about 8 percent of the gor_01 frames). If the idle falls but fps does not: read core 2 (the later pieces' heap flush adds render-thread time on core 2 beside gxback; `gpuclean=1` makes the per-piece heap flush a store) and the GPU-waited-for-a-piece count (pieces too small or the GPU faster than the decode). Also run K0 and K1 with gpuclean=1 (KC0, KC1). Azahar determinism (gpukick=1 against default, gor_01 seed=1) is in the commit message. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "K0": "vsync=0 seed=1 gxthreadstats=60 gpukick=0",
+  "K1": "vsync=0 seed=1 gxthreadstats=60 gpukick=1",
+  "K2": "vsync=0 seed=1 gxthreadstats=60 gpukick=2",
+  "K3": "vsync=0 seed=1 gxthreadstats=60 gpukick=3",
+  "K5": "vsync=0 seed=1 gxthreadstats=60 gpukick=5",
+  "KC0": "vsync=0 seed=1 gxthreadstats=60 gpuclean=1 gpukick=0",
+  "KC1": "vsync=0 seed=1 gxthreadstats=60 gpuclean=1 gpukick=1"
+ },
+ "steps": [
+  {
+   "id": "GK_AB",
+   "phase": "N",
+   "title": "gpukick 0 vs 1 vs 2 vs 3 vs 5 (fps, GPU idle before the run, gaps, core 2)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "K0",
+    "K1",
+    "K2",
+    "K3",
+    "K5"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 700,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "GK_CLEAN",
+   "phase": "N",
+   "title": "gpukick with gpuclean=1 (the heap store per piece instead of the flush)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "KC0",
+    "KC1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 300,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

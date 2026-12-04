@@ -1808,7 +1808,12 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     resmode_poll(); /* a resolution change asked for (Options, or switch resmodeflip) applies between two frames */
 }
 
+void (*plat_gpu_sync_pre_hook)(void);
+
 void plat_gpu_sync(void) {
+    if (plat_gpu_sync_pre_hook != NULL) {
+        plat_gpu_sync_pre_hook();
+    }
     GMARK("sync");
     s_stats.syncs++;
     end_segment();

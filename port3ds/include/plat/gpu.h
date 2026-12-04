@@ -219,6 +219,10 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h);
 /* Waits until the render thread has executed everything recorded so far
  * (GXDrawDone, reads of copies). */
 void plat_gpu_sync(void);
+/* Called first in plat_gpu_sync, on whatever thread calls it: the front end (gxsplit=1) waits there until its decode thread
+ * has finished every event written so far, so that thread is not recording or submitting while this thread does
+ * (gxnofence: the game thread's frame hooks run while the decode thread still ends the frame). May be NULL. */
+extern void (*plat_gpu_sync_pre_hook)(void);
 /* Reads one EFB pixel (GXPeekARGB): waits for the GPU. */
 uint32_t plat_gpu_peek_argb(uint16_t x, uint16_t y);
 

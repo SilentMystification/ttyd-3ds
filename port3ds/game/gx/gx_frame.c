@@ -252,6 +252,14 @@ static void mem_hook(int kind, const void* p, uint32_t n) {
     gx_tex_mem_event(kind, p, n, NULL); /* after the release fence: the copies recorded before it are registered */
 }
 
+/* plat_gpu_sync on the game thread (devupdate's pause at the frame hooks, the pause screen, a texture purge): the decode
+ * thread may still end the frame (gxnofence) and records and submits on the same record; let it finish first. */
+static void gpu_sync_pre(void) {
+    if (t_game && gx_split_thr_game()) {
+        gx_split_fence(GXF_DRAWDONE);
+    }
+}
+
 static void move_hook(void* dst, const void* src, uint32_t n) { gx_tex_mem_event(GX_MEM_MOVE, dst, n, src); }
 
 /* gx_tex.c's copy registry belongs to the thread that decodes. 1: the caller may change it now (it is the decode
@@ -422,4 +430,5 @@ void gx_frame_init(void) {
     /* the copy registry (gx_tex.c) follows the memory reports */
     plat_memstable_set_hook(mem_hook);
     plat_memstable_set_move_hook(move_hook);
+    plat_gpu_sync_pre_hook = gpu_sync_pre;
 }

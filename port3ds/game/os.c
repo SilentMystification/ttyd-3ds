@@ -304,7 +304,7 @@ void OSResetSystem(int reset, u32 resetCode, BOOL forceMenu) {
      * thread are released; the HOME Menu or Homebrew Launcher then takes over. */
     plat_log(PLAT_LOG_WARN, "OSResetSystem(reset %d, code %08lx, menu %d)", reset, (unsigned long)resetCode,
              forceMenu);
-    plat_quit(1);
+    plat_exit_now(PLAT_EXIT_REBOOT_GAME, PLAT_EXIT_RESTART, PLAT_EXIT_T_SELF, 0, NULL);
 }
 
 void PPCHalt(void) {

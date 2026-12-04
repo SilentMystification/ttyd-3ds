@@ -42,6 +42,7 @@ void plat_thread_register(const char* name, unsigned stack_bytes); /* call at a 
 Result plat_thread_refusal(int priority, int core); /* thread.c: the Result of a refused threadCreate */
 void plat_set_audio_abort(void (*fn)(void)); /* DSP release for the crash exit (no waiting on the audio thread) */
 void plat_wd_quiesce(void);
+const char* plat_thread_name_self(void); /* thread_reg.c: this thread's registered name ("?" if none) */
 void plat_wd_stop_threads(void);     /* exit path: the watchdog monitor and the guard thread end (joined) */
 
 /* thread_reg.c: every threadCreate is recorded (sdio.c wrap); the exit path reports the ones that did not end. */
@@ -75,7 +76,6 @@ void plat_relaunch(void);            /* restart the title now with the current s
 int plat_save_busy(void);            /* 1 while the card layer has a save write queued or running */
 void plat_devupdate_init(void);      /* starts the server when the switch is on */
 void plat_devupdate_stop(void);
-int plat_devupdate_rearm_relaunch(void); /* devupdate.c: set the chainloader + args again before exit (1: a devupdate relaunch) */
 void plat_console_halt(void); /* plat_quit: no console print after this (the GPU goes down next) */
 void plat_devupdate_frame(void);     /* game thread, each frame: pauses there during an update */
 PlatRecoveryHook plat_devupdate_recovery_hook(void); /* for the crash handler; NULL when off */
@@ -167,12 +167,26 @@ uint64_t plat_boot_tick(void);       /* svcGetSystemTick at process start */
 void plat_cpu_limit_transfer(int on); /* devupdate: 30% while a transfer runs, then the game's limit */
 void plat_cpu_limit_init(void);      /* core 1 time limit and the APT hook that lowers it on HOME/sleep */
 void plat_set_gpu_shutdown(void (*fn)(void)); /* the GPU back end's teardown, for message screens */
+void plat_cpu_limit_restore(void);   /* boot.c: back to the limit the process had (the exit's service state) */
+void plat_cpu_limit_game(void);      /* boot.c: the game's own value (the exit's first state) */
+int plat_devupdate_game_paused(void); /* devupdate.c: the game thread is parked at a frame boundary by an update */
+/* exitctl.c (the exit controller) */
+void plat_exit_start(void);          /* the controller thread and the last exit's record; once, early */
+void plat_exit_init(void);
+void plat_exit_mark_game_thread(void);  /* the calling thread runs game code (the main thread, each OS host thread) */
+int plat_exit_is_game_thread(void);
+void plat_exit_park_self(void) __attribute__((noreturn)); /* the game thread stops (synced) while the controller runs */
+void plat_exit_frame_check(void);    /* plat_frame_poll: parks the game thread when another thread asked for an exit */
+int plat_exit_stop_game_requested(void);
+uint32_t plat_exit_clamp_ms(uint32_t ms); /* a join or flush on the exit path: no longer than the state's budget */
+void plat_exit_note_left_thread(void);    /* a join on the exit path timed out and left a thread running */
+void plat_exit_from_crash(int why);       /* the crash library's exit request (CrashExitWhy) */
+void plat_exit_terminal(const char* what); /* the last resort when the controller is stuck: bounded, never a bare end */
+void plat_exit_boot_screen(const char* text, void (*gpu_shutdown)(void)) __attribute__((noreturn));
+int plat_gpu_exit_inflight(void);    /* gpu.c: GSP calls the exit makes right now */
 void plat_set_gpu_abort(void (*fn)(void));    /* teardown for the crash screen: must not wait for other threads */
 void plat_crash_gpu_down(void);
 void plat_vblank_stop(void); /* vblank.c: stop and join the vblank thread before gspExit/gfxExit */
-/* gpu.c: every exit, before aptExit: render thread parked, vblank thread stopped, GX queue waited for (bounded), a hung
- * GPU reset and probed, gfxExit (gspExit releases the GSP right). Bounded (about 3 s); once per process. */
-void plat_gpu_exit_release(const char* why);
 
 /* The ctr-devkit supervisor link is on (dev build, debug mode, no kill switch): boot.c. */
 int plat_supervisor_link(void);

@@ -687,7 +687,7 @@ void plat_log_stop(void) {
     }
     __atomic_store_n(&s_writer_stop, 1, __ATOMIC_RELEASE);
     LightEvent_Signal(&s_wake);
-    threadJoin(s_writer, 2000000000ULL);
+    threadJoin(s_writer, (u64)plat_exit_clamp_ms(2000) * 1000000ULL);
     __atomic_store_n(&s_writer_on, 0, __ATOMIC_RELEASE);
     LightLock_Lock(&s_drain_lock);
     drain_locked();

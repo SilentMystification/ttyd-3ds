@@ -53,6 +53,14 @@ void plat_threadreg_name_self(const char* name) {
     }
 }
 
+const char* plat_thread_name_self(void) {
+    int i = s_reg_self;
+    if (i >= 0 && i < REG_MAX && s_reg[i].name[0] != '\0') {
+        return s_reg[i].name;
+    }
+    return "?";
+}
+
 /* For a thread that ends without returning from its entry function (threadExit). */
 void plat_threadreg_ending(void) { plat_threadreg_end(s_reg_self); }
 

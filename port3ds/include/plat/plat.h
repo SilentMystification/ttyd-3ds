@@ -120,7 +120,6 @@ void plat_heap_note(const char* what, unsigned long bytes);
  * which returns to the HOME Menu or the Homebrew Launcher. */
 void plat_crash_install_thread(void);
 void plat_fatal(const char* fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
-void plat_exit_process(void) __attribute__((noreturn));
 void plat_crash_line(const char* s, int n);
 /* A problem the user can fix (no disc image, wrong game, no DSP firmware):
  * shown on screen with the message until START, then the process ends.
@@ -148,13 +147,51 @@ void plat_set_save_busy(int (*busy)(void));
  * caller then calls plat_shutdown(). */
 int plat_frame_poll(void);
 void plat_shutdown(void) __attribute__((noreturn));
-/* Clean exit for the game side (reset, Select menu exit): runs exit(), so the
- * atexit handlers and APT/GSP teardown run. relaunch: ask APT to start the
- * app again. */
-void plat_quit(int relaunch) __attribute__((noreturn));
-/* The game side's threads end through this: plat_quit calls every registered function (in the order registered) on the
- * exiting thread before the GPU goes down. Each function ends and joins (bounded) the threads of one subsystem.
- * At most 16. Call once per subsystem, when it starts its thread. */
+/* ---- Exit (plat/exitctl.c; docs/PORT_3DS_EXIT_ROOTCAUSE.md) ----
+ * ALL exits go through one controller thread: nothing else ends the process, resets the GPU, or calls aptExit,
+ * svcExitProcess, exit(), NS_RebootToTitle and the like (tools/port3ds/lint_sanity.py rule "exitprim" fails the build
+ * when a file outside the controller does). A path only REQUESTS an exit. The first request wins; a later one can only
+ * raise the flavour (HAPPY -> RESTART -> RECOVERY). Any thread, any context, lock-free.
+ *   reason:  why (the exit record names it)
+ *   flavour: HAPPY (the user closes to HOME, power off, an APT exit, a boot error: the GPU is not reset when it is
+ *            idle in time), RESTART (the process starts again or another title: the GPU is reset), RECOVERY (a crash,
+ *            fatal, watchdog, a step that timed out: the GPU is reset).
+ *   target:  what runs next. T_SELF with args (copied now), T_TITLE with a title ID, T_DEVUPDATE (the title and
+ *            arguments the updater library holds), or none (HOME). */
+typedef enum {
+    PLAT_EXIT_HOME_EXIT,
+    PLAT_EXIT_POWER_OFF,
+    PLAT_EXIT_APT_EXIT,
+    PLAT_EXIT_REBOOT_GAME,
+    PLAT_EXIT_OPTIONS_RELAUNCH,
+    PLAT_EXIT_CHAINLOAD,
+    PLAT_EXIT_DEVUPDATE_RESTART,
+    PLAT_EXIT_DEVUPDATE_PUSH,
+    PLAT_EXIT_DEVUPDATE_LAUNCH,
+    PLAT_EXIT_DEVUPDATE_REBOOT,
+    PLAT_EXIT_SUPERVISOR,
+    PLAT_EXIT_CRASH,
+    PLAT_EXIT_FATAL,
+    PLAT_EXIT_WATCHDOG,
+    PLAT_EXIT_RECOVERY_EXIT,
+    PLAT_EXIT_BOOT_ERROR,
+    PLAT_EXIT_TOOL_MODE, /* the gpuprobe and calib dev modes end */
+    PLAT_EXIT_TEST,      /* exittest=... (the exit stress test) */
+    PLAT_EXIT_REASONS
+} PlatExitReason;
+typedef enum { PLAT_EXIT_HAPPY = 0, PLAT_EXIT_RESTART = 1, PLAT_EXIT_RECOVERY = 2 } PlatExitFlavour;
+typedef enum { PLAT_EXIT_T_NONE = 0, PLAT_EXIT_T_SELF, PLAT_EXIT_T_TITLE, PLAT_EXIT_T_DEVUPDATE } PlatExitTarget;
+void plat_exit_request(PlatExitReason reason, PlatExitFlavour flavour, PlatExitTarget target, uint64_t title_id,
+                       const char* args);
+/* The game thread's exit: the request, then this thread parks (it is "stopped": the controller runs every step).
+ * No exit work runs on the game thread, so a lock it holds cannot stall the exit. Does not return. */
+void plat_exit_now(PlatExitReason reason, PlatExitFlavour flavour, PlatExitTarget target, uint64_t title_id,
+                   const char* args) __attribute__((noreturn));
+int plat_exit_active(void); /* a request exists: the process is ending */
+void plat_exit_mark_game_thread(void); /* the calling thread runs game code: its exit request parks it (the game side calls this at an OS thread's start) */
+/* The game side's threads end through this: the exit controller (state E3) calls every registered function (in the
+ * order registered). Each function ends and joins the threads of one subsystem; the controller bounds the joins
+ * (plat_thread_join_ms clamps to the state's budget). At most 16. Call once per subsystem, when it starts its thread. */
 void plat_quit_hook_add(void (*fn)(void));
 
 /* ---- Vertical blank (plat/vblank.c) ----

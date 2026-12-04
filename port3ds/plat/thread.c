@@ -94,8 +94,10 @@ int plat_thread_join_ms(PlatThread* t, uint32_t ms) {
     if (t == NULL) {
         return 1;
     }
+    ms = plat_exit_clamp_ms(ms); /* on the exit path a join never outlasts the state's budget */
     if (threadJoin(t->thread, (u64)ms * 1000000ULL) != 0) {
         PLOG_W("thread %s: did not end in %lu ms, left running", t->name, (unsigned long)ms);
+        plat_exit_note_left_thread();
         return 0;
     }
     threadFree(t->thread);

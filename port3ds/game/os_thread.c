@@ -151,6 +151,7 @@ static void switch_away(OSThread* self, OSThread* next) {
 }
 
 static void host_entry(void* arg) {
+    plat_exit_mark_game_thread();
     ThreadInfo* ti = arg;
     s_self = ti->os;
     plat_event_wait(ti->baton); /* first run */

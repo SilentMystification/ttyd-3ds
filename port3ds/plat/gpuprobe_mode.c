@@ -1600,7 +1600,7 @@ static void idle_loop(void) {
         }
         gspWaitForVBlank();
     }
-    plat_quit(0);
+    plat_exit_now(PLAT_EXIT_TOOL_MODE, PLAT_EXIT_RESTART, PLAT_EXIT_T_NONE, 0, NULL); /* the probe lists may be in flight: reset (guarded) */
 }
 
 void plat_gpuprobe_mode_run(void) {

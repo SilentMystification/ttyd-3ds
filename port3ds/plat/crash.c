@@ -24,6 +24,7 @@
 
 #include "ctrdk/crash.h"
 #include "ctrdk/supervisor.h"
+#include "gpuown.h"
 #include "plat/owner.h"
 #include "plat_internal.h"
 
@@ -55,7 +56,6 @@ void plat_thread_register(const char* name, unsigned size) {
     crash_thread_register(name, size);
 }
 void plat_crash_install_thread(void) { crash_install_handler(); }
-void plat_exit_process(void) { crash_exit_process(); }
 
 void plat_stack_register(int slot, const char* name, unsigned size) {
     (void)slot;
@@ -118,17 +118,19 @@ static void hook_audio(void* u) {
         s_audio_abort();
     }
 }
-static void hook_gpu_release(void* u) {
+/* Every exit the crash library would make is a request to the one exit controller (plat/exitctl.c): the EXIT hooks
+ * (GPU hand-back, core 1 limit, log close) are its states E1 and E4 to E8. */
+static void on_exit_request(int why, void* u) {
     (void)u;
-    plat_gpu_exit_release("crash exit"); /* the GPU back to the system before aptExit (bounded, gpu.c) */
+    plat_exit_from_crash(why);
 }
-static void hook_cpu(void* u) {
+static void on_guard_expired(const char* what, void* u) {
     (void)u;
-    plat_cpu_limit_restore();
+    plat_exit_terminal(what); /* the controller is stuck: bounded reset (when owned), bounded teardown, aptExit, end */
 }
-static void hook_log(void* u) {
+static uint32_t owned_clock(void* u) {
     (void)u;
-    plat_log_crash_close();
+    return gpuown_owned_ms(); /* HOME, an applet and sleep do not count towards a deadline */
 }
 
 /* Hang reports: the supervisor's debugger reads the threads' registers (ctr-devkit; dev builds with the
@@ -164,6 +166,9 @@ void plat_crash_setup(void) {
     cfg.wrap_svcbreak = true;
     cfg.on_recovery = plat_devupdate_recovery_hook(); /* NULL without the devupdate switch */
     cfg.remote_threads = remote_threads;
+    cfg.on_exit_request = on_exit_request;
+    cfg.on_guard_expired = on_guard_expired;
+    cfg.owned_ms = owned_clock;
     if (plat_switch_value("crashtest", s_test, sizeof(s_test))) {
         cfg.test = s_test;
     }
@@ -179,9 +184,6 @@ void plat_crash_setup(void) {
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_gpu, NULL, 10);
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_log_sync, NULL, 20);
     crash_add_shutdown_hook(CRASH_STAGE_REPORT_END, hook_audio, NULL, 0);
-    crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_gpu_release, NULL, -10); /* first: it still logs */
-    crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_cpu, NULL, 0);
-    crash_add_shutdown_hook(CRASH_STAGE_EXIT, hook_log, NULL, 10);
 }
 
 /* The watchdog and guard threads on core 1, then a boot crash test if one is set: Debug mode only (the owner's

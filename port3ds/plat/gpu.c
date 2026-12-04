@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 
 #include "ctrdk/gpureset.h"
+#include "gpuown.h"
 #include "gx_shbin.h"
 #include "gx_entries.h"
 #include "plat/gpu.h"
@@ -283,6 +284,8 @@ static void hangloc_list_note(const u32* w, u32 nwords);
 static void hangloc_report(void);
 
 static volatile int s_fence_overdue; /* a fence wait passed its first 2 s timeout and is still waiting */
+extern volatile int plat_gpu_closed;  /* exit E4: no GPU or GSP call from the app's threads after it */
+Result exitgpu_hang_reset(void);
 static volatile int s_dead;          /* gpu_abort ran (crash screen, or an exit with a hung GPU); defined with the render thread */
 static int gpu_reset_try(const char* why);
 /* GPU hang reset (gpu_reset_try on the game thread, gpu_reset_apply on the render thread) */
@@ -292,7 +295,15 @@ static u32 s_reset_count;                       /* resets so far (the counter in
 static int s_hang_recover, s_hang_times = 1, s_hang_fired; /* switches gpuhangrecover, gpuhangtimes (test aid) */
 
 static void gpu_fence_wait(u32 seq) {
+    /* Bounds (docs/PORT_3DS_EXIT_ROOTCAUSE.md RC6, H4): after the exit closed the GPU the wait ends at once; in a render
+     * phase that is not a GPU wait the loop warns at 3 s and asks for a recovery exit at 10 s of OWNED time (HOME and
+     * sleep do not count), instead of waiting for ever. */
+    const u32 own0 = gpuown_owned_ms();
+    int warned = 0;
     while ((s32)(__atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE) - seq) < 0) {
+        if (__atomic_load_n(&plat_gpu_closed, __ATOMIC_ACQUIRE)) {
+            break;
+        }
         LightEvent_Clear(&s_fence_ev);
         if ((s32)(__atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE) - seq) >= 0) {
             break;
@@ -307,7 +318,20 @@ static void gpu_fence_wait(u32 seq) {
                    (unsigned long)seq, (unsigned long)__atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE),
                    (int)s_busy, (unsigned long)s_frame_counter, (unsigned long)s_rphase, (unsigned long)s_rseq);
             if (s_rphase != 1) {
-                continue; /* the render thread is not waiting for the GPU (see gpu_reset_try): no hang dump, no reset */
+                /* the render thread is not waiting for the GPU (see gpu_reset_try): no hang dump, no reset */
+                const u32 owned = gpuown_owned_ms() - own0;
+                if (owned >= 3000u && !warned) {
+                    warned = 1;
+                    PLOG_W("gpu: fence wait for seq %lu: %lu ms owned time with the render thread in phase %lu", (unsigned long)seq,
+                           (unsigned long)owned, (unsigned long)s_rphase);
+                }
+                if (owned >= 10000u) {
+                    PLOG_E("gpu: fence wait for seq %lu: the render thread never reached the GPU in %lu ms: recovery exit",
+                           (unsigned long)seq, (unsigned long)owned);
+                    plat_exit_request(PLAT_EXIT_WATCHDOG, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL);
+                    break;
+                }
+                continue;
             }
             __atomic_store_n(&s_fence_overdue, 1, __ATOMIC_RELEASE);
             /* First timeout: the command list of the record the GPU is stuck on, to sdmc:/3ds/ttyd/gpuhang/. The
@@ -649,6 +673,9 @@ static void wait_idle(void) {
     int logged = 0;
     u64 next_reset = t0 + 5ull * SYSCLOCK_ARM11 / 2;
     while (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&plat_gpu_closed, __ATOMIC_ACQUIRE)) {
+            break; /* the exit closed the GPU: nothing more is submitted, nothing is waited for */
+        }
         /* Waits as long as the render thread works (a frame cannot be abandoned), but a render thread that does
          * not finish in 2.5 s is waiting for a hung GPU (C3D_FrameBegin or a transfer): reset the GPU, and again
          * every 2 s until the limit in gpu_reset_try. Not while the app is suspended or asleep.
@@ -703,6 +730,9 @@ static volatile u64 s_gpu_sum_t; /* microseconds */
 static volatile u32 s_gpu_sum_n;
 
 static void submit(int present) {
+    if (__atomic_load_n(&plat_gpu_closed, __ATOMIC_ACQUIRE)) {
+        return; /* the exit closed the GPU (E4): a record is not handed to the render thread any more */
+    }
     Record* r = &s_rec[s_cur];
     r->present = present;
     shot_attach(r);
@@ -1811,6 +1841,9 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
 void (*plat_gpu_sync_pre_hook)(void);
 
 void plat_gpu_sync(void) {
+    if (__atomic_load_n(&plat_gpu_closed, __ATOMIC_ACQUIRE)) {
+        return;
+    }
     if (plat_gpu_sync_pre_hook != NULL) {
         plat_gpu_sync_pre_hook();
     }
@@ -10095,7 +10128,7 @@ static int gpu_reset_try(const char* why) {
         return 0;
     }
     u32 n = ++s_reset_count;
-    Result rc = gpureset_core();
+    Result rc = exitgpu_hang_reset();
     PLOG_W("gpu: GPU hang (%s): reset #%lu done, GSPGPU_ResetGpuCore %08lX; %s", why, (unsigned long)n,
            (unsigned long)rc, plat_gpu_phase_line());
     __atomic_fetch_add(&s_reset_req, 1, __ATOMIC_ACQ_REL);
@@ -10629,172 +10662,121 @@ static void gpu_abort(void) {
     GX_BindQueue(NULL);
 }
 
-/* ---- Exit: the GPU back to the system ----
- * Every exit ends here before aptExit: plat_quit (Exit to Home Screen, Reboot Game, a HOME Menu or power-button
- * close, a devupdate relaunch, the gpuprobe and calib modes) through gpu_shutdown or directly, and the crash,
- * watchdog and recovery exits through the crash library's EXIT hook (plat/crash.c). The HOME Menu takes the GPU
- * next. Console #964: a process that ended with its GX queue stuck left the console needing a restart, and the
- * next start of the game hung at its first frame although the start-up probe answered.
- * Order: the render thread parks at its next GPU step (s_dead); the vblank thread stops (no GSP call after gspExit);
- * the GX queue is waited for, bounded; a queue that does not finish (or a fence already overdue) means a hung GPU:
- * gpureset_core (ends libctru's queue, GSPGPU_ResetGpuCore), then a probe list (does the GPU answer?), a second
- * reset if not; then gfxExit, whose gspExit unregisters the interrupt queue and releases the GSP right (libctru
- * gspExit sends GSPGPU_ReleaseRight while it holds the right). The GSP steps run on a helper thread, waited for at
- * most 2.5 s: a GSP stuck behind the GPU must not stop the exit (the caller's aptExit and exit come next). */
+/* ---- Exit: the GPU back to the system (docs/PORT_3DS_EXIT_ROOTCAUSE.md E3-E7) ----
+ * Every exit ends in the exit controller (plat/exitctl.c); these are its GPU steps, one function per state, each
+ * bounded by the controller (a helper thread and a tick poll, never an interrupt or a timer that may not fire). The
+ * functions named exitgpu_* are the only ones in this file that call a GPU or GSP teardown primitive (GSPGPU reset,
+ * C3D_Fini, gfxExit): tools/port3ds/lint_sanity.py rule "exitprim" allows them by that prefix.
+ * Order: E3 plat_gpu_stop_threads (the render thread finishes its record and leaves), E4 exitgpu_close (no new GPU or
+ * GSP call from any thread: plat_gpu_closed), E5 exitgpu_idle (polled), E6 exitgpu_reset (only when the controller
+ * allows it: this process owns the GPU), E7 exitgpu_release (C3D_Fini only after a proven idle GPU, else the GX queue
+ * is unbound; then gfxExit, whose gspExit releases the GSP right). */
+volatile int plat_gpu_closed; /* E4: set once; every GPU entry point returns at once after it */
 static int s_gfx_up; /* gfxInitDefault ran in plat_gpu_init and no gfxExit since */
-static volatile int s_rel_started, s_rel_done;
-static const char* volatile s_rel_why = "-";
+static volatile int s_gsp_inflight; /* GSP calls the exit makes right now: rule 3, the process does not end while > 0 */
 
-static int gx_idle_wait(u32 ms) {
-    u64 t0 = svcGetSystemTick(), lim = (u64)ms * (SYSCLOCK_ARM11 / 1000u);
-    while (!gxCmdQueueWait(NULL, SYSCLOCK_ARM11 / 20)) { /* ticks, as in ns_wait_gpu */
-        if (svcGetSystemTick() - t0 >= lim) {
-            return 0;
-        }
-    }
-    return 1;
+int plat_gpu_exit_inflight(void) { return __atomic_load_n(&s_gsp_inflight, __ATOMIC_ACQUIRE); }
+
+/* E4. The render thread is parked or gone (E3). Nothing after this starts a GPU or GSP call from the app's side. */
+void exitgpu_close(void) {
+    __atomic_store_n(&s_apt_off, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_apt_discard, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_dead, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&plat_gpu_closed, 1, __ATOMIC_RELEASE);
+    LightEvent_Signal(&s_fence_ev); /* a fence wait that sleeps looks at the flag now */
 }
 
-static void exit_release_main(void* arg) {
-    (void)arg;
-    u64 t0 = svcGetSystemTick();
-    int idle = gx_idle_wait(600);
-    int overdue = __atomic_load_n(&s_fence_overdue, __ATOMIC_ACQUIRE);
-    Result rc = 0;
-    int probe = -2, second = 0; /* probe -2: not tried (the GPU was idle) */
-    u32 us = 0;
-    if (!idle || overdue) {
-        rc = gpureset_core();
-        /* the render thread wakes from its queue wait at the next GSP event and parks (dead_park) */
-        for (int i = 0; i < 20 && s_threaded && __atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) &&
-                        !__atomic_load_n(&s_dead_parked, __ATOMIC_ACQUIRE);
-             i++) {
-            svcSleepThread(5000000LL);
-        }
-        GX_BindQueue(NULL); /* the probe list goes to GSP directly, not into citro3d's queue */
-        probe = gpureset_probe(200, &us);
-        if (probe != 1) {
-            second = 1;
-            gpureset_core();
-            probe = gpureset_probe(400, &us);
-        }
+/* E5, one poll (a tick-bounded wait of 2 ms inside): 1 when libctru's GX queue is idle, gxsubmit's queue made its
+ * swaps, and every submitted record is done on the GPU. *done and *sub: the fence sequence numbers, for the record. */
+int exitgpu_idle(u32* done, u32* sub) {
+    u32 d = __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), sb = __atomic_load_n(&s_submit_seq, __ATOMIC_ACQUIRE);
+    if (done != NULL) {
+        *done = d;
     }
-    PLOG_I("gpu: exit (%s): GX queue %s%s, %s", s_rel_why, idle ? "idle" : "not finished in 600 ms",
-           overdue ? ", fence overdue" : "", probe == -2 ? "no reset" : "GPU reset");
-    if (probe != -2) {
-        PLOG_W("gpu: exit reset: GSPGPU_ResetGpuCore %08lX%s, probe list %s (%lu us)", (unsigned long)rc,
-               second ? " and a second reset" : "", probe == 1 ? "answered" : probe == 0 ? "NOT answered" : "not sent",
-               (unsigned long)us);
+    if (sub != NULL) {
+        *sub = sb;
+    }
+    int idle = gxCmdQueueWait(NULL, 2000000LL) != 0;
+    if (s_ns && __atomic_load_n(&s_ns_dones, __ATOMIC_ACQUIRE) != __atomic_load_n(&s_ns_runs, __ATOMIC_ACQUIRE)) {
+        idle = 0;
+    }
+    if (s_gpu_fence && (s32)(d - sb) < 0) {
+        idle = 0;
+    }
+    return idle;
+}
+
+/* E6, on a helper thread of the controller. The queue is stopped, not interrupted by hand: E7 unbinds it and nobody
+ * waits on it again (the synthetic interrupt of gpureset_core races libctru's GSP event thread). The caller has
+ * checked gpuown_can_reset(). */
+Result exitgpu_reset(void) {
+    __atomic_fetch_add(&s_gsp_inflight, 1, __ATOMIC_ACQ_REL);
+    gxCmdQueueStop(NULL);
+    Result rc = GSPGPU_ResetGpuCore();
+    __atomic_fetch_sub(&s_gsp_inflight, 1, __ATOMIC_ACQ_REL);
+    return rc;
+}
+
+/* The in-game hang recovery (gpu_reset_try): the queue is ended and given the interrupt it will not get (gpureset.c),
+ * and the render thread rebuilds citro3d. Not an exit; it sits here because it is a GPU reset. */
+Result exitgpu_hang_reset(void) { return gpureset_core(); }
+
+static volatile int s_fini_done;
+static void exitgpu_fini_main(void* arg) {
+    (void)arg;
+    C3D_Fini();
+    __atomic_store_n(&s_fini_done, 1, __ATOMIC_RELEASE);
+}
+
+/* E7, on a helper thread of the controller. c3d_fini: only after E5 proved the GPU idle (C3D_Fini waits for the GX
+ * queue with an interrupt that a hung or reset GPU never gives). Else the queue is unbound. Then gfxExit. */
+void exitgpu_release(int c3d_fini) {
+    __atomic_fetch_add(&s_gsp_inflight, 1, __ATOMIC_ACQ_REL);
+    if (c3d_fini) {
+        C3D_Fini();
+    } else {
+        GX_BindQueue(NULL);
     }
     if (s_gfx_up) {
         s_gfx_up = 0;
         gfxExit(); /* gspExit: interrupt queue unregistered, GSP right released */
     }
-    PLOG_I("gpu: exit: GPU handed back in %lu ms",
-           (unsigned long)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u)));
-    __atomic_store_n(&s_rel_done, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_sub(&s_gsp_inflight, 1, __ATOMIC_ACQ_REL);
 }
 
-void plat_gpu_exit_release(const char* why) {
-    if (__atomic_exchange_n(&s_rel_started, 1, __ATOMIC_ACQ_REL)) {
-        return;
-    }
-    s_rel_why = why != NULL ? why : "-";
-    __atomic_store_n(&s_apt_off, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_apt_discard, 1, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_dead, 1, __ATOMIC_RELEASE);
-    plat_vblank_stop(); /* bounded (500 ms); a no-op when it ran already */
-    Thread t = threadCreate(exit_release_main, NULL, 16 * 1024, 0x30, -2, false);
-    if (t == NULL) {
-        exit_release_main(NULL);
-        return;
-    }
-    u64 t0 = svcGetSystemTick();
-    while (!__atomic_load_n(&s_rel_done, __ATOMIC_ACQUIRE) && svcGetSystemTick() - t0 < 5ull * SYSCLOCK_ARM11 / 2) {
-        svcSleepThread(5000000LL);
-    }
-    if (!__atomic_load_n(&s_rel_done, __ATOMIC_ACQUIRE)) {
-        PLOG_W("gpu: exit (%s): the GPU hand-back did not finish in 2.5 s (GSP stuck?), exiting without it", s_rel_why);
-    } else if (threadJoin(t, 500000000ULL) == 0) {
-        threadFree(t); /* the helper has ended */
-    }
-}
-
-/* Exit path (plat_quit), after gpu_shutdown or plat_gpu_exit_release: the render thread (and the debug sampler) end and
- * are joined, bounded. A render thread stuck inside a hung GPU wait stays (it is listed by the exit report). */
+/* Exit path (E3): the render thread (and the debug sampler) end and are joined, bounded. A render thread stuck inside
+ * a hung GPU wait stays (it is listed by the exit report; plat_gpu_closed fences it off). */
 void plat_gpu_stop_threads(void) {
     if (s_thread == NULL && s_gp_thread == NULL) {
         return;
     }
     __atomic_store_n(&s_render_quit, 1, __ATOMIC_RELEASE);
     LightEvent_Signal(&s_submit);
-    if (s_thread != NULL && threadGetCurrent() != s_thread && threadJoin(s_thread, 1500000000ULL) == 0) {
+    if (s_thread != NULL && threadGetCurrent() != s_thread &&
+        threadJoin(s_thread, (u64)plat_exit_clamp_ms(1500) * 1000000ULL) == 0) {
         threadFree(s_thread);
         s_thread = NULL;
     }
-    if (s_gp_thread != NULL && threadJoin(s_gp_thread, 500000000ULL) == 0) {
+    if (s_gp_thread != NULL && threadJoin(s_gp_thread, (u64)plat_exit_clamp_ms(500) * 1000000ULL) == 0) {
         threadFree(s_gp_thread);
         s_gp_thread = NULL;
     }
+    if (s_thread != NULL || s_gp_thread != NULL) {
+        plat_exit_note_left_thread(); /* a render thread stuck in a hung GPU wait: the exit goes on as a recovery */
+    }
 }
 
-static volatile int s_fini_done;
-static void gpu_fini_main(void* arg) {
-    (void)arg;
-    C3D_Fini();
-    __atomic_store_n(&s_fini_done, 1, __ATOMIC_RELEASE);
-}
-
-static void gpu_shutdown(void) {
-    s_apt_discard = 1; /* a record parked by suspend or exit is dropped, not waited for */
-    /* A hung GPU (the fence is overdue, or the render thread is still busy after 3 s) never lets C3D_Fini's
-     * queue wait end: leave the GPU stack as it is and let the exit go on to the APT relaunch. */
-    u64 t0 = svcGetSystemTick();
-    while (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) && svcGetSystemTick() - t0 < 3ull * SYSCLOCK_ARM11 &&
-           !__atomic_load_n(&s_fence_overdue, __ATOMIC_ACQUIRE)) {
-        LightEvent_Clear(&s_done); /* sticky: cleared before each wait (see wait_idle) */
-        if (!__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE)) {
-            break;
-        }
-        LightEvent_WaitTimeout(&s_done, 50000000LL);
-    }
-    if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) || __atomic_load_n(&s_fence_overdue, __ATOMIC_ACQUIRE)) {
-        PLOG_W("gpu: shutdown with a hung GPU (busy %d, fence overdue %d): no C3D_Fini; GPU reset and gfxExit",
-               (int)s_busy, (int)s_fence_overdue);
-        gpu_abort();
-        plat_gpu_exit_release("shutdown, GPU hung");
-        return;
-    }
-    wait_idle(); /* the render thread has queued its last record */
-    ns_shutdown_wait(); /* gxsubmit: its queue finished and its swap made, before C3D_Fini and gfxExit */
-    s_apt_off = 1;
-    /* The vblank thread (pacing counters: gspIsPresentPending) must be gone before gspExit unmaps GSP shared
-     * memory (exit-to-HOME data abort, build #797). The render thread is idle now, so nothing waits on it. */
+/* The message screen (a boot error with the console on the top screen) needs citro3d and gfx down while the process
+ * goes on: the same E4-E7 steps, synchronously, with the same polls. Not an exit. */
+static void exitgpu_shutdown_for_screen(void) {
+    plat_gpu_stop_threads();
+    exitgpu_close();
     plat_vblank_stop();
-    /* No GPU frame in flight at gspExit (3dbrew GPU/Pitfalls, "GPU taken away with a frame in flight"):
-     * C3D_Fini waits for the whole GX queue, so the last P3D (command list) and PPF (display transfer) have
-     * completed when it returns. It runs on a helper thread and is waited for at most 4 s; a GPU that does not
-     * finish leaves the stack as it is (no gfxExit), as the hung-GPU path above does. */
-    s_fini_done = 0;
-    Thread t = threadCreate(gpu_fini_main, NULL, 32 * 1024, 0x30, -2, false);
-    if (t == NULL) {
-        gpu_fini_main(NULL);
-    } else {
-        u64 t1 = svcGetSystemTick();
-        while (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE) && svcGetSystemTick() - t1 < 4ull * SYSCLOCK_ARM11) {
-            svcSleepThread(5000000LL);
-        }
+    u64 t0 = svcGetSystemTick();
+    u32 d, sb;
+    while (!exitgpu_idle(&d, &sb) && svcGetSystemTick() - t0 < SYSCLOCK_ARM11 / 2) {
     }
-    if (t != NULL && __atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE) && threadJoin(t, 500000000ULL) == 0) {
-        threadFree(t); /* the helper has ended */
-    }
-    if (!__atomic_load_n(&s_fini_done, __ATOMIC_ACQUIRE)) {
-        PLOG_W("gpu: C3D_Fini did not finish in 4 s (a frame is still in flight): GPU reset and gfxExit");
-        plat_gpu_exit_release("shutdown, C3D_Fini stuck");
-        return;
-    }
-    s_gfx_up = 0;
-    gfxExit();
+    exitgpu_release(exitgpu_idle(&d, &sb));
 }
 
 static void gpu_reset_log(int level, const char* text, void* user) {
@@ -10951,7 +10933,7 @@ void plat_gpu_init(void) {
         plat_fatal("gpu: citro3d init failed");
     }
     aptHook(&s_apt_first, apt_hook_first, NULL); /* after C3D_Init: runs before citro3d's on suspend, sleep, exit */
-    plat_set_gpu_shutdown(gpu_shutdown);
+    plat_set_gpu_shutdown(exitgpu_shutdown_for_screen);
     plat_set_gpu_abort(gpu_abort);
     plat_gpudump_init();
     pool_init(); /* before the heap fragments */

@@ -8,7 +8,7 @@
 
 One iteration = run A (the exit under test) + run B (the next boot):
   A  run_azahar.py with fast boot, a map, determ and seed=1. The exit is started by
-       home      exittest=home:F       an APT exit (the user closes to HOME): HAPPY, no GPU reset
+       home      exittest=home:F       an APT exit (the user closes to HOME): HAPPY, no GPU reset (restart paths: skipped too while idle)
        reboot    exittest=reboot:F     Reboot Game (OSResetSystem): RESTART
        relaunch  exittest=relaunch:F   Options relaunch with the current switches: RESTART
        restart   devupdate restart "hello=I" from the PC (the server thread asks, the game thread is parked)
@@ -185,8 +185,10 @@ def judge_a(path, profile, last, i):
                 problems.append(f"{st}: {l}")
     if "TERMINAL" in text:
         problems.append("the terminal path ran")
-    if path == "home" and "reset" in text and "reset skipped (happy idle)" not in text:
-        problems.append("happy exit reset the GPU")
+    if path in ("home", "reboot", "relaunch", "restart") and "E6 reset begin" in text:
+        problems.append("a healthy idle GPU was reset (policy: only when not idle or recovery)")
+    if path in ("home", "reboot", "relaunch", "restart") and "E6 reset skipped" not in text:
+        problems.append("no E6 'reset skipped' line on a path that must skip it")
     if spec["args"] and path in ("restart", "crash", "watchdog", "gpuhang"):
         # E9 wrote the next launch's arguments (the console's deliver argument has no Azahar stand-in: the harness file)
         af = profile / "data/azahar-emu/sdmc/3ds/ctrdk-launch-args.txt"

@@ -272,13 +272,16 @@ outstanding", and no test that runs an exit 20 times in a row, so each fix was p
 | E4 | SET gpu_closed | from here no app thread starts a new GPU or GSP call; vblank thread stopped (bounded 300 ms) | 300 ms | RECOVERY |
 | E5 | GPU_IDLE | poll: GX queue not running (`gxCmdQueueWait(NULL, 0)` style, no blocking wait) and `s_gpu_done_seq == s_gpu_submitted_seq`, every 2 ms against the tick | 500 ms HAPPY, 300 ms others | RECOVERY |
 | E6 | GPU_RESET | only when allowed (section 9): `GSPGPU_ResetGpuCore` on a helper; the controller polls its done flag | 300 ms | record "gsp no answer"; go on (section 9.4) |
-| E7 | GSP_RELEASE | HAPPY and idle: `C3D_Fini` + `gfxExit` on a helper; otherwise `GX_BindQueue(NULL)`, no `C3D_Fini` (its queue wait cannot end on a reset or hung GPU), then `gfxExit`. In-flight GSP call counter must reach 0 | 800 ms | record; go on to E8 only when the counter is 0, else wait the remainder of the hard bound (section 9.4) |
+| E7 | GSP_RELEASE | idle and not reset: `C3D_Fini` + `gfxExit` on a helper; otherwise `GX_BindQueue(NULL)`, no `C3D_Fini` (its queue wait cannot end on a reset or hung GPU), then `gfxExit`. In-flight GSP call counter must reach 0 | 800 ms | record; go on to E8 only when the counter is 0, else wait the remainder of the hard bound (section 9.4) |
 | E8 | SERVICES | ndsp exit, devupdate listener close + socExit + amExit (no thread joins needed: the server thread checks `gpu_closed`/exit flag and is never inside GSP), SD worker: flush with 500 ms bound, log: final flush to the RAM ring only | 700 ms | go on |
 | E9 | FINAL | write lastexit (pre-opened handle), set the chainloader and args here and only here (`aptSetChainloader*`), `aptExit()`, then `svcExitProcess()` | aptExit 1500 ms (a watchdog of the controller's own: if `aptExit` has not returned, `svcExitProcess` - safe now, the GPU is idle or reset and released) | - |
 
 Notes:
-- The happy path (HOME/power-off/APT exit with the GPU idle) never resets the GPU. Every other flavour resets it
-  (owner decision 2026-12-04), subject to the two guards in section 9.
+- Any flavour except RECOVERY with a proven idle GPU never resets it (policy change, section 9.1). Every other case
+  resets it (owner decision 2026-12-04), subject to the two guards in section 9.
+- Diagnosis: every record line also goes to the live log ("exit: ..."), the live log queue is drained to the card and
+  the socket before each `lastexit.txt` write, and `lastexit.txt` is written (FS_WRITE_FLUSH) after every state E1 to E7,
+  and before and after the reset ("E6 reset begin" is the last line when the reset kills the console).
 - A step that times out switches the flavour to RECOVERY, which adds the reset in E6 even on a happy path.
 - Waits that can wait on an event (thread ack, helper done) use `LightEvent_WaitTimeout` in 10-50 ms slices
   *and* check the tick; a signal that never comes costs the slice, not the exit.
@@ -317,8 +320,18 @@ Notes:
 
 ### 9.1 When
 
-- **Never** on the happy exit (user closes to HOME, power off, APT exit) when E5 reached idle.
-- **Always** (subject to 9.2) on: devupdate restart, relaunch, push, reboot; Reboot Game; Options relaunch;
+- **Policy change 2026-12-04 (first console gate, build #1269; FLAGGED FOR THE OWNER):** the reset runs only when E5 did
+  NOT prove the GPU idle, or the flavour is RECOVERY. A RESTART flavour (devupdate restart, Reboot Game, Options
+  relaunch, chainload) with a proven idle GPU skips the reset, like a happy exit, and E7 then does `C3D_Fini` + `gfxExit`.
+  Reasoning: the reset exists to clear a GPU that may still run or hang; an idle GPU, proven by E5 (queue idle, every
+  record done, render thread stopped), has nothing to clear. The old exit path that worked on the console (build #1257)
+  never reset a healthy GPU; the new controller did, and the console died right after `on_relaunch` (the log has no
+  line after it; whole system unreachable). `GSPGPU_ResetGpuCore` on a healthy GPU is the only new step on that path.
+  The owner rule "reset in recovery/restart/any other path, but not when not safe" is kept for every path where the
+  GPU is not proven idle, and for all recovery flavours; "not safe" now also covers "not needed and not proven harmless".
+  Reverting is the one condition in `exitctl.c` (E6, `idle && s_flavour != PLAT_EXIT_RECOVERY`).
+- Was: **Never** on the happy exit (user closes to HOME, power off, APT exit) when E5 reached idle.
+- Was: **Always** (subject to 9.2) on: devupdate restart, relaunch, push, reboot; Reboot Game; Options relaunch;
   chainload to self or another title; supervisor terminate or relaunch; crash, fatal, watchdog; recovery-mode
   exit; any step timeout on any path (it switches the flavour to RECOVERY).
 
@@ -428,7 +441,7 @@ E2 stop_game ok 18 ms (parked at frame 2052)
 E3 producers ok 41 ms (gxback ok, render ok, os 3/3, card ok) | timeout 1500 ms (left: gxback)
 E4 gpu_closed 43 ms (vblank ok)
 E5 gpu_idle ok 2 ms (done 2052 = submitted 2052) | timeout 300 ms (done 2050 submitted 2052)
-E6 reset skipped (happy idle) | done rc 00000000 in 4 ms | skipped (not owned: RELEASED) | no answer 300 ms
+E6 reset skipped (RESTART, GPU proven idle) | done rc 00000000 in 4 ms | skipped (not owned: RELEASED) | no answer 300 ms
 E7 gsp ok 22 ms (c3d_fini yes, gfxExit ok, in-flight 0)
 E8 services ok 60 ms (ndsp ok, soc ok, am ok, sd flushed)
 E9 chainload self args 212 bytes | home | title 0004000000123400

@@ -100,6 +100,7 @@ int main(void)
     u32 found2 = wdFindHandler(img2, K9BASE, sizeof(img2), siteIdx, 5);
     CHECK(found2 == want, "sub rD, pc form: 0x%08X vs 0x%08X", found2, want);
 
+    u32 pristine[WORDS]; memcpy(pristine, img, sizeof(img));    /* the install below modifies img */
     u32 tr[8];
     WdHookInfo info;
     rc = wdInstallAtHandler(img, K9BASE, sizeof(img), found, tr, TRAMP, STUB, &info);
@@ -124,6 +125,53 @@ int main(void)
     u32 copy[WORDS]; memcpy(copy, img3, sizeof(img3));
     CHECK(wdInstallAtHandler(img3, K9BASE, sizeof(img3), HANDLER, tr, TRAMP, STUB, 0) == -2 && memcmp(copy, img3, sizeof(img3)) == 0 && tr[0] == 0, "bl at handler refused, nothing written");
     CHECK(wdInstallAtHandler(img3, K9BASE, sizeof(img3), K9BASE - 8, tr, TRAMP, STUB, 0) == -1, "handler outside image refused");
+
+    /* 6. Review fixes. */
+    /* 6a. wdFindHandler must not skip an instruction that changes rD after the literal load. */
+    u32 img4[WORDS]; memcpy(img4, pristine, sizeof(img));
+    img4[ldrIdx + 1] = 0xE2855001;                                       /* add r5, r5, #1 */
+    CHECK(wdFindHandler(img4, K9BASE, sizeof(img4), siteIdx, 5) == 0, "add r5,r5,#1 after the ldr: refused");
+    img4[ldrIdx + 1] = 0xE5805008;                                       /* str r5, [r0, #8]: no write of r5, skipped */
+    CHECK(wdFindHandler(img4, K9BASE, sizeof(img4), siteIdx, 5) == HANDLER, "a store of r5 does not hide the loader");
+    img4[ldrIdx + 1] = 0xE3550000;                                       /* cmp r5, #0: ditto */
+    CHECK(wdFindHandler(img4, K9BASE, sizeof(img4), siteIdx, 5) == HANDLER, "a compare of r5 does not hide the loader");
+    img4[ldrIdx + 1] = 0xE1A05000;                                       /* mov r5, r0 */
+    CHECK(wdFindHandler(img4, K9BASE, sizeof(img4), siteIdx, 5) == 0, "mov r5,r0 after the ldr: refused");
+    img4[ldrIdx + 1] = 0xE5905000;                                       /* ldr r5, [r0] */
+    CHECK(wdFindHandler(img4, K9BASE, sizeof(img4), siteIdx, 5) == 0, "ldr r5,[r0] after the ldr: refused");
+
+    /* 6b. A jump to handler + 4 (or a pointer to it) refuses the hook; a jump to the handler itself is fine. */
+    u32 img5[WORDS], tr5[8], plan[8]; memcpy(img5, pristine, sizeof(img));
+    u32 bAt = K9BASE + 0x100, bw = 0;
+    wdEncodeB(bAt, HANDLER, &bw); img5[0x100 / 4] = bw;
+    CHECK(wdPlanHook(img5, K9BASE, sizeof(img5), HANDLER, plan, TRAMP, STUB, 0) == 0, "B to the handler entry is fine");
+    wdEncodeB(bAt, HANDLER + 4, &bw); img5[0x100 / 4] = bw;
+    CHECK(wdPlanHook(img5, K9BASE, sizeof(img5), HANDLER, plan, TRAMP, STUB, 0) == -4, "B to handler+4 refused");
+    img5[0x100 / 4] = 0xE1A00000; img5[0x200 / 4] = HANDLER + 4;
+    CHECK(wdPlanHook(img5, K9BASE, sizeof(img5), HANDLER, plan, TRAMP, STUB, 0) == -4, "literal handler+4 refused");
+    memset(tr5, 0, sizeof(tr5)); memcpy(copy, img5, sizeof(img5));
+    CHECK(wdInstallAtHandler(img5, K9BASE, sizeof(img5), HANDLER, tr5, TRAMP, STUB, 0) == -4 && memcmp(copy, img5, sizeof(img5)) == 0 && tr5[0] == 0, "-4: nothing written");
+
+    /* 6c. The dry run (wdPlanHook) never writes the image, and plans exactly what the install writes. */
+    u32 img6[WORDS]; memcpy(img6, pristine, sizeof(img6)); memcpy(copy, img6, sizeof(img6));
+    WdHookInfo pinfo;
+    CHECK(wdPlanHook(img6, K9BASE, sizeof(img6), HANDLER, plan, TRAMP, STUB, &pinfo) == 0 && memcmp(copy, img6, sizeof(img6)) == 0, "plan leaves the image unchanged");
+    u32 tr6[8]; WdHookInfo iinfo;
+    CHECK(wdInstallAtHandler(img6, K9BASE, sizeof(img6), HANDLER, tr6, TRAMP, STUB, &iinfo) == 0 && memcmp(plan, tr6, sizeof(tr6)) == 0, "planned trampoline equals installed trampoline");
+    CHECK(pinfo.entry0 == iinfo.entry0 && pinfo.entry1 == iinfo.entry1 && pinfo.entryTarget == iinfo.entryTarget && pinfo.returnTarget == iinfo.returnTarget, "planned info equals installed info");
+    printf("selftest: dry-run plan: entry 0x%08X 0x%08X, trampoline %08X %08X %08X %08X, return 0x%08X\n",
+           pinfo.entry0, pinfo.entry1, plan[0], plan[1], plan[2], plan[3], pinfo.returnTarget);
+
+    /* 6d. Flag file mode: only "arm" arms. */
+    static const struct { const char *s; int want; } fm[] = {
+        { "", 0 }, { "dry", 0 }, { "dry\n", 0 }, { "DRY", 0 }, { "arm", 1 }, { "arm\n", 1 }, { "ARM\r\n", 1 }, { "  Arm  ", 1 },
+        { "arm dry", 0 }, { "dry arm", 0 }, { "armed", 0 }, { "arms", 0 }, { "ar", 0 }, { "x", 0 }, { "1", 0 }, { "yes", 0 },
+        { "# dry\narm", 0 }, { "\n\narm\n", 1 },
+    };
+    for(unsigned i = 0; i < sizeof(fm) / sizeof(fm[0]); i++)
+        CHECK(wdParseMode(fm[i].s, (u32)strlen(fm[i].s)) == fm[i].want, "flag \"%s\" -> %d, want %d", fm[i].s, wdParseMode(fm[i].s, (u32)strlen(fm[i].s)), fm[i].want);
+    CHECK(wdParseMode("arm", 0) == 0, "length 0 is dry");
+    printf("selftest: flag modes checked (empty/dry/unknown = dry run, only 'arm' arms)\n");
 
     printf("selftest: %s (%d failure%s)\n", fails ? "FAILED" : "PASS", fails, fails == 1 ? "" : "s");
     return fails ? 1 : 0;

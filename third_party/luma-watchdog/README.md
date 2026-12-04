@@ -39,6 +39,16 @@ against the firmware at boot (if the pattern is not found, nothing is patched).
 | `0001-S1-...` | `arm9/source/exceptions.c`. After an exception dump is found at boot: no key wait. Shows the screen 5 s, saves the dump file as before, continues the boot. Boot-loop guard (below). |
 | `0002-S3-...` | New `wdprobe.c/.h/wdprobe_asm.s`, `linker.ld` (put the IRQ stub and its state in ITCM), `firm.c` (two calls around Luma's exception handler patch). ARM9 liveness probe, only if `sdmc:/luma/watchdog_probe` exists. |
 | `0003-Mark-...` | Version marking for GPLv3 7.c (menu title, exception screen title). |
+| `0004-A0-...` | Stage A0 survey (design `docs/ARM9_COPROCESSOR_DESIGN.md`): `patchK9A0Survey` in `wdprobe.c`, one call in `firm.c`, `wdprobeBusy` (ITCM timing loop) in `wdprobe_asm.s`. DRY RUN only (does nothing in `arm` mode or without the flag file) and read-only: it writes no byte of Kernel9, Process9 or the FIRM. Pure helpers: `src/wdprobe_a0.h` (host self-test). |
+
+### A0 survey (dry-run log lines, all start with `A0`)
+
+Written to `sdmc:/luma/watchdog_probe.log` (buffer 15000 bytes, the file stays below 16 KB; `LOG TRUNCATED` if full). One owner boot with the flag file `dry` answers these:
+
+1. **MPU / FCRAM cacheability.** `A0 payload region n ...` lines: the CP15 MPU as it is at payload time (Luma's own setup, NOT Kernel9's), with the control register (bit0 MPU, bit2 D-cache, bit12 I-cache). `A0 K9 0x... mcr p15,0,rX,cN,cM,op2 <- value` lines: every `mcr p15,0,..` to c1/c2/c3/c5/c6/c9 found in the Kernel9 binary, with the value found by walking back over `mov/mvn/orr/add/sub #imm` and `ldr rX,[pc,#..]` (`unresolved` plus the 4 words before it if not found; at most 40 lines). `A0 K9 region n:` lines: the region table built from the resolved values (base, size, enable, D-cache/I-cache/D-buffer bit, data/instruction access permission nibble; `?` = not resolved), and `A0 K9: FCRAM 0x20000000 -> region n, dcache 1, ... data AP RW` lines for FCRAM (start, end O3DS, end N3DS), ARM9 RAM, IO, VRAM, AXI WRAM. Highest-numbered enabled region wins.
+2. **ARM9 RAM use.** `A0 FIRM section n` (file offset, load address, size), `A0 Process9` (text/ro/data pages and sizes, bss, stack from the NCCH extended header), `A0 used:` ranges, `A0 candidate free:` ranges in 0x08000000-0x0817FFFF (O3DS window ends at 0x080FFFFF), and the total. Unverified until A1: Kernel9 `.bss`/heap/stacks and the Process9 heap are not known to this scan.
+3. **Idle loop.** `A0 K9 WFI n at 0x... Rt rX, backward branch within 8 words: YES/no` for each `mcr p15,0,rX,c7,c0,4` in Kernel9 (at most 8), plus 8 words of context (4 before, the WFI, 3 after).
+4. **ARM9 cycle rate.** `A0 cpu rate:` lines: 8000 iterations of a 68-cycle loop in ITCM (64 adds, subs, taken bne) timed with timers 0 and 1 cascaded at F/1 (67.027964 MHz), 3 runs, best used: loops/ms and the derived MHz (expect about 134; 67 if halved; the cycle model is good to about 6 %). Timers 0 and 1 are stopped again; if either already runs, nothing is measured.
 
 ### S1 guard
 

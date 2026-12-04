@@ -1,0 +1,328 @@
+diff --git a/arm9/source/firm.c b/arm9/source/firm.c
+index 7d96840..441f76d 100755
+--- a/arm9/source/firm.c
++++ b/arm9/source/firm.c
+@@ -633,6 +633,7 @@ u32 patchNativeFirm(u32 firmVersion, FirmwareSource nandType, bool loadFromStora
+ 
+     //Arm9 exception handlers
+     ret += patchK9IrqHookLocate(arm9Section, kernel9Size, (u32)firm->section[2].address); //ctrdk-wd S3: before Luma rewrites the stores
++    ret += patchK9A0Survey(firm, arm9Section, firm->section[2].size, kernel9Size, (u32)firm->section[2].address); //ctrdk-wd A0: dry run only, read-only
+     ret += patchArm9ExceptionHandlersInstall(arm9Section, kernel9Size);
+     ret += patchSvcBreak9(arm9Section, kernel9Size, (u32)firm->section[2].address);
+     ret += patchKernel9Panic(arm9Section, kernel9Size);
+diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
+index f514d9c..901f68f 100644
+--- a/arm9/source/wdprobe.c
++++ b/arm9/source/wdprobe.c
+@@ -36,6 +36,8 @@
+ #include "fmt.h"
+ #include "fatfs/ff.h"
+ #include "wdprobe_arm.h"    //ctrdk-wd: pure instruction helpers, also compiled by the host self-test
++#include "3dsheaders.h"
++#include "wdprobe_a0.h"     //ctrdk-wd A0: pure survey helpers, also compiled by the host self-test
+ 
+ /*
+     Design (docs/ARM9_WATCHDOG_DESIGN.md, stage 3):
+@@ -196,11 +198,11 @@ u32 wdprobeIrqC(void)
+ 
+ static bool wantProbe, armMode;
+ static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
+-static char logBuf[4096];
++static char logBuf[15000];      //the log file stays below 16 KB
+ static u32 logLen;
+ static char flagBuf[65];
+ 
+-#define WDLOG(...) do { if(logLen < sizeof(logBuf) - 256) logLen += sprintf(logBuf + logLen, __VA_ARGS__); } while(0)
++#define WDLOG(...) do { if(logLen < sizeof(logBuf) - 512) logLen += sprintf(logBuf + logLen, __VA_ARGS__); } while(0)
+ 
+ static void wdFlushLog(void)
+ {
+@@ -387,3 +389,254 @@ u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
+     wdFlushLog();
+     return 0;
+ }
++
++/* ---- ctrdk-wd stage A0 survey (docs/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only ---- */
++
++#define A0_TIMER_VAL(n) (*(vu16 *)(0x10003000 + 4 * (n)))
++#define A0_TIMER_CNT(n) (*(vu16 *)(0x10003002 + 4 * (n)))
++
++#define A0_BUSY_ITERS    ((u32)8000)
++#define A0_BUSY_CYCLES   ((u32)68)    /* 64 single-cycle adds + subs + taken bne (3), zero-wait ITCM code */
++#define A0_MCR_LOG_MAX   ((u32)40)
++#define A0_WFI_LOG_MAX   ((u32)8)
++
++extern u32 wdprobeBusy(u32 iters);
++
++#define CP15_READ(var, crn, crm, op2) __asm__ volatile("mrc p15, 0, %0, " #crn ", " #crm ", " #op2 : "=r"(var))
++
++static char a0Bit(u32 have, u32 flag, u32 field, u32 i)
++{
++    return (have & flag) ? (char)('0' + ((field >> i) & 1)) : '?';
++}
++
++static char a0Nib(u32 have, u32 flag, u32 field, u32 i)
++{
++    return (have & flag) ? "0123456789ABCDEF"[(field >> (4 * i)) & 15] : '?';
++}
++
++//The model as a table, then what it says about the interesting addresses
++static void wdA0LogMpu(const char *tag, const WdMpu *m)
++{
++    for(u32 i = 0; i < 8; i++)
++    {
++        if(!(m->have & WD_HAVE_REG(i)))
++        {
++            WDLOG("A0 %s region %lu: not seen\n", tag, i);
++            continue;
++        }
++        u32 base, lg, en;
++        wdMpuRegion(m->reg[i], &base, &lg, &en);
++        WDLOG("A0 %s region %lu: reg 0x%08lX base 0x%08lX size 2^%lu (%lu KB) %s writes %lu | dcache %c icache %c dbuf %c | apD %c apI %c\n",
++              tag, i, m->reg[i], base, lg, (u32)(lg >= 32 ? 4194304u : (lg >= 10 ? (1u << lg) >> 10 : 0u)), en ? "ENABLED" : "disabled", m->writes[i],
++              a0Bit(m->have, WD_HAVE_DC, m->dCache, i), a0Bit(m->have, WD_HAVE_IC, m->iCache, i), a0Bit(m->have, WD_HAVE_DB, m->dBuf, i),
++              a0Nib(m->have, WD_HAVE_APD, m->apD, i), a0Nib(m->have, WD_HAVE_API, m->apI, i));
++    }
++    WDLOG("A0 %s: dcache bits 0x%lX icache bits 0x%lX dbuf bits 0x%lX apD 0x%08lX apI 0x%08lX apDstd 0x%lX apIstd 0x%lX ctrl 0x%08lX have 0x%lX\n",
++          tag, m->dCache, m->iCache, m->dBuf, m->apD, m->apI, m->apDStd, m->apIStd, m->ctrl, m->have);
++
++    static const struct { u32 addr; const char *name; } pts[] = {
++        { 0x20000000, "FCRAM start" }, { 0x27FFF000, "FCRAM end O3DS" }, { 0x2FFFF000, "FCRAM end N3DS" },
++        { 0x08000000, "ARM9 RAM" }, { 0x08100000, "ARM9 RAM 1 MB+" }, { 0x10000000, "IO" }, { 0x18000000, "VRAM" }, { 0x1FF80000, "AXI WRAM" },
++    };
++    for(u32 k = 0; k < sizeof(pts) / sizeof(pts[0]); k++)
++    {
++        int r = wdMpuLookup(m, pts[k].addr);
++        if(r < 0) { WDLOG("A0 %s: %s 0x%08lX -> no region (access = abort)\n", tag, pts[k].name, pts[k].addr); continue; }
++        u32 ap = (m->apD >> (4 * (u32)r)) & 15, apI = (m->apI >> (4 * (u32)r)) & 15;
++        WDLOG("A0 %s: %s 0x%08lX -> region %d, dcache %c, icache %c, dbuf %c, data AP %s, instr AP %s\n", tag, pts[k].name, pts[k].addr, r,
++              a0Bit(m->have, WD_HAVE_DC, m->dCache, (u32)r), a0Bit(m->have, WD_HAVE_IC, m->iCache, (u32)r), a0Bit(m->have, WD_HAVE_DB, m->dBuf, (u32)r),
++              (m->have & WD_HAVE_APD) ? wdApName(ap) : "?", (m->have & WD_HAVE_API) ? wdApName(apI) : "?");
++    }
++}
++
++static void wdA0Timing(void)
++{
++    if((A0_TIMER_CNT(0) & 0x80) || (A0_TIMER_CNT(1) & 0x80))
++    {
++        WDLOG("A0 cpu rate: timer 0 or 1 is already running (cnt 0x%04lX 0x%04lX), not measured\n", (u32)A0_TIMER_CNT(0), (u32)A0_TIMER_CNT(1));
++        return;
++    }
++
++    u32 best = 0xFFFFFFFFu, ticks[3];
++    wdprobeBusy(64);                       //warm up
++    for(u32 run = 0; run < 3; run++)
++    {
++        A0_TIMER_CNT(0) = 0;
++        A0_TIMER_CNT(1) = 0;
++        A0_TIMER_VAL(0) = 0;
++        A0_TIMER_VAL(1) = 0;
++        A0_TIMER_CNT(1) = 0x84;           //enable, count-up (cascade from timer 0)
++        A0_TIMER_CNT(0) = 0x80;           //enable, prescaler F/1 = 67.027964 MHz
++
++        u32 a1, a0, b1, b0;
++        do { a1 = A0_TIMER_VAL(1); a0 = A0_TIMER_VAL(0); } while(a1 != A0_TIMER_VAL(1));
++        wdprobeBusy(A0_BUSY_ITERS);
++        do { b1 = A0_TIMER_VAL(1); b0 = A0_TIMER_VAL(0); } while(b1 != A0_TIMER_VAL(1));
++
++        A0_TIMER_CNT(0) = 0;
++        A0_TIMER_CNT(1) = 0;
++        ticks[run] = ((b1 << 16) | b0) - ((a1 << 16) | a0);
++        if(ticks[run] < best) best = ticks[run];
++    }
++
++    u32 mhz = wdCpuMhzX100(A0_BUSY_ITERS * A0_BUSY_CYCLES, best);
++    WDLOG("A0 cpu rate: %lu iterations of a %lu-cycle ITCM loop took %lu %lu %lu timer ticks (F/1, %lu kHz); best %lu\n",
++          A0_BUSY_ITERS, A0_BUSY_CYCLES, ticks[0], ticks[1], ticks[2], (u32)WD_TIMER_KHZ, best);
++    WDLOG("A0 cpu rate: %lu loops/ms, derived ARM9 clock %lu.%02lu MHz (expect about 134, or 67 if the clock is halved; +-6%% from the cycle model); timers 0 and 1 stopped again\n",
++          wdLoopsPerMs(A0_BUSY_ITERS, best), mhz / 100, mhz % 100);
++}
++
++u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u32 kernel9Size, u32 kernel9Address)
++{
++    if(!wantProbe || armMode) return 0;     //dry run only; nothing below writes to Kernel9, Process9 or the FIRM
++
++    const Firm *fw = (const Firm *)firmHeader;
++    WDLOG("A0: survey start (dry run, read-only). K9 image 0x%08lX, %lu bytes (Luma's kernel9Size), section 2 %lu bytes, %s\n",
++          kernel9Address, kernel9Size, section2Size, ISN3DS ? "N3DS" : "O3DS");
++
++    /* 1a. MPU as it is NOW, in the payload (Luma's setup, not Kernel9's) */
++    {
++        WdMpu pm;
++        memset(&pm, 0, sizeof(pm));
++        u32 v;
++        CP15_READ(v, c6, c0, 0); pm.reg[0] = v;
++        CP15_READ(v, c6, c1, 0); pm.reg[1] = v;
++        CP15_READ(v, c6, c2, 0); pm.reg[2] = v;
++        CP15_READ(v, c6, c3, 0); pm.reg[3] = v;
++        CP15_READ(v, c6, c4, 0); pm.reg[4] = v;
++        CP15_READ(v, c6, c5, 0); pm.reg[5] = v;
++        CP15_READ(v, c6, c6, 0); pm.reg[6] = v;
++        CP15_READ(v, c6, c7, 0); pm.reg[7] = v;
++        CP15_READ(v, c2, c0, 0); pm.dCache = v;
++        CP15_READ(v, c2, c0, 1); pm.iCache = v;
++        CP15_READ(v, c3, c0, 0); pm.dBuf = v;
++        CP15_READ(v, c5, c0, 0); pm.apDStd = v;
++        CP15_READ(v, c5, c0, 1); pm.apIStd = v;
++        CP15_READ(v, c5, c0, 2); pm.apD = v;
++        CP15_READ(v, c5, c0, 3); pm.apI = v;
++        CP15_READ(v, c1, c0, 0); pm.ctrl = v;
++        pm.have = 0xFFFFu;
++        WDLOG("A0 payload-time CP15 (Luma's own MPU, NOT Kernel9's; control bit0 MPU, bit2 dcache, bit12 icache):\n");
++        wdA0LogMpu("payload", &pm);
++    }
++
++    /* 1b. Kernel9's MPU setup, from the MCR instructions in its binary */
++    const u32 *img = (const u32 *)arm9Section;
++    u32 nWords = kernel9Size / 4;
++    {
++        WdMpu km;
++        memset(&km, 0, sizeof(km));
++        u32 seen = 0, resolved = 0, logged = 0, ctx = 0;
++        for(u32 i = 0; i < nWords; i++)
++        {
++            WdMcr c;
++            if(!wdDecodeMcrP15(img[i], &c) || c.opc1 != 0) continue;
++            if(c.crn != 1 && c.crn != 2 && c.crn != 3 && c.crn != 5 && c.crn != 6 && c.crn != 9) continue;
++            seen++;
++            u32 val = 0;
++            int ok = wdResolveReg(img, kernel9Address, nWords, i, c.rt, 24, &val);
++            if(ok) { resolved++; wdMpuAbsorb(&km, &c, val); }
++            if(logged < A0_MCR_LOG_MAX)
++            {
++                logged++;
++                if(ok) WDLOG("A0 K9 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- 0x%08lX\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2, val);
++                else   WDLOG("A0 K9 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- unresolved\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2);
++                if(!ok && ctx < 6 && i >= 4)
++                {
++                    ctx++;
++                    WDLOG("A0 K9   words before: %08lX %08lX %08lX %08lX\n", img[i - 4], img[i - 3], img[i - 2], img[i - 1]);
++                }
++            }
++        }
++        WDLOG("A0 K9 CP15 MCR (opc1 0, c1/c2/c3/c5/c6/c9) found: %lu, source value resolved: %lu, logged: %lu (cap %lu)\n", seen, resolved, logged, A0_MCR_LOG_MAX);
++        WDLOG("A0 K9 MPU model from the resolved values (last write wins; '?' = not resolved):\n");
++        wdA0LogMpu("K9", &km);
++    }
++
++    /* 3. idle loop candidates: WFI = mcr p15,0,rX,c7,c0,4 */
++    {
++        u32 hits[A0_WFI_LOG_MAX];
++        u32 total = wdFindMasked(img, nWords, 0xFFFF0FFFu, 0xEE070F90u, hits, A0_WFI_LOG_MAX);
++        WDLOG("A0 K9 WFI (mcr p15,0,rX,c7,c0,4) hits: %lu\n", total);
++        for(u32 k = 0; k < total && k < A0_WFI_LOG_MAX; k++)
++        {
++            u32 i = hits[k], lo = i >= 4 ? i - 4 : 0;
++            u32 loop = wdLoopAround(img, kernel9Address, nWords, i, 8);
++            WDLOG("A0 K9 WFI %lu at 0x%08lX (+0x%lX), Rt r%lu, backward branch within 8 words: %s\n", k, kernel9Address + 4 * i, 4 * i, (img[i] >> 12) & 15, loop ? "YES (idle loop candidate)" : "no");
++            WDLOG("A0 K9   context 0x%08lX: %08lX %08lX %08lX %08lX\n", kernel9Address + 4 * lo, img[lo], img[lo + 1 < nWords ? lo + 1 : lo], img[lo + 2 < nWords ? lo + 2 : lo], img[lo + 3 < nWords ? lo + 3 : lo]);
++            WDLOG("A0 K9   context 0x%08lX: %08lX %08lX %08lX %08lX\n", kernel9Address + 4 * (lo + 4), img[lo + 4 < nWords ? lo + 4 : lo], img[lo + 5 < nWords ? lo + 5 : lo], img[lo + 6 < nWords ? lo + 6 : lo], img[lo + 7 < nWords ? lo + 7 : lo]);
++        }
++    }
++
++    /* 2. ARM9 internal RAM: what NATIVE_FIRM puts there */
++    {
++        WdRange used[10];
++        u32 nUsed = 0;
++        WDLOG("A0 FIRM: arm11Entry 0x%08lX arm9Entry 0x%08lX\n", (u32)fw->arm11Entry, (u32)fw->arm9Entry);
++        for(u32 s = 0; s < 4; s++)
++        {
++            if(fw->section[s].size == 0) continue;
++            WDLOG("A0 FIRM section %lu: file offset 0x%lX, load address 0x%08lX, size 0x%lX, copy method %lu\n", s, fw->section[s].offset, (u32)fw->section[s].address, fw->section[s].size, fw->section[s].procType);
++            u32 a = (u32)fw->section[s].address;
++            if(a >= 0x08000000u && a < 0x08180000u && nUsed < 10)
++            {
++                used[nUsed].lo = a;
++                used[nUsed].hi = a + fw->section[s].size;
++                nUsed++;
++                WDLOG("A0 used: FIRM section %lu 0x%08lX-0x%08lX\n", s, a, a + fw->section[s].size);
++            }
++        }
++        if(kernel9Address > 0x08000000u && nUsed < 10)
++        {
++            used[nUsed].lo = 0x08000000u;
++            used[nUsed].hi = kernel9Address;
++            nUsed++;
++            WDLOG("A0 used: below the Kernel9 load address 0x08000000-0x%08lX (vectors, Luma/boot, assumed in use)\n", kernel9Address);
++        }
++
++        u8 *m = memsearch(arm9Section, "NCCH", section2Size, 4);
++        const Cxi *cxi = m == NULL || m < arm9Section + 0x100 ? NULL : (const Cxi *)(m - 0x100);
++        if(cxi == NULL) WDLOG("A0 Process9: NCCH header not found\n");
++        else
++        {
++            const SystemControlInfo *sc = &cxi->exHeader.systemControlInfo;
++            u32 tA = sc->textCodeSet.address, tP = sc->textCodeSet.phyRegionSize,
++                rA = sc->roCodeSet.address, rP = sc->roCodeSet.phyRegionSize,
++                dA = sc->dataCodeSet.address, dP = sc->dataCodeSet.phyRegionSize,
++                bss = sc->bssSize, stack = sc->stackSize;
++            WDLOG("A0 Process9 (NCCH at K9 section +0x%lX): text 0x%08lX pages %lu size 0x%lX, ro 0x%08lX pages %lu size 0x%lX,\n",
++                  (u32)(m - 0x100 - arm9Section), tA, tP, sc->textCodeSet.size, rA, rP, sc->roCodeSet.size);
++            WDLOG("A0 Process9   data 0x%08lX pages %lu size 0x%lX, bss 0x%lX, stack 0x%lX\n", dA, dP, sc->dataCodeSet.size, bss, stack);
++            u32 dEnd = dA + dP * 0x1000, bssEnd = dEnd + ((bss + 0xFFF) & ~0xFFFu), stackEnd = bssEnd + ((stack + 0xFFF) & ~0xFFFu);
++            const struct { const char *n; u32 lo, hi; } p9[] = {
++                { "text", tA, tA + tP * 0x1000 }, { "ro", rA, rA + rP * 0x1000 }, { "data", dA, dEnd }, { "bss", dEnd, bssEnd }, { "stack (after bss, guess)", bssEnd, stackEnd },
++            };
++            for(u32 k = 0; k < 5; k++)
++                if(p9[k].lo >= 0x08000000u && p9[k].hi <= 0x08180000u && p9[k].lo < p9[k].hi && nUsed < 10)
++                {
++                    used[nUsed].lo = p9[k].lo;
++                    used[nUsed].hi = p9[k].hi;
++                    nUsed++;
++                    WDLOG("A0 used: Process9 %s 0x%08lX-0x%08lX\n", p9[k].n, p9[k].lo, p9[k].hi);
++                }
++                else WDLOG("A0 Process9 %s 0x%08lX-0x%08lX: outside the ARM9 RAM window or empty, not counted\n", p9[k].n, p9[k].lo, p9[k].hi);
++        }
++
++        u32 winHi = ISN3DS ? 0x08180000u : 0x08100000u;
++        WdRange fr[8];
++        u32 nFree = wdFreeRanges(used, nUsed, 0x08000000u, winHi, fr, 8), tot = 0;
++        for(u32 k = 0; k < nFree; k++)
++        {
++            tot += fr[k].hi - fr[k].lo;
++            WDLOG("A0 candidate free: 0x%08lX-0x%08lX (%lu KB)\n", fr[k].lo, fr[k].hi - 1, (fr[k].hi - fr[k].lo) >> 10);
++        }
++        WDLOG("A0 candidate free total in 0x08000000-0x%08lX: %lu KB in %lu range(s). UNVERIFIED until A1: Kernel9 .bss/heap/stacks and Process9 heap are not in the used list.\n", winHi - 1, tot >> 10, nFree);
++    }
++
++    /* 4. ARM9 cycle rate */
++    wdA0Timing();
++
++    if(logLen >= sizeof(logBuf) - 256) logLen += sprintf(logBuf + logLen, "wdprobe: LOG TRUNCATED (buffer full)\n");
++    WDLOG("A0: survey end\n");
++    return 0;
++}
+diff --git a/arm9/source/wdprobe.h b/arm9/source/wdprobe.h
+index c1164f3..435b34f 100644
+--- a/arm9/source/wdprobe.h
++++ b/arm9/source/wdprobe.h
+@@ -43,3 +43,6 @@
+    Both always return 0: a failed hook only means "no probe", never a boot failure. */
+ u32 patchK9IrqHookLocate(u8 *pos, u32 size, u32 kernel9Address);
+ u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address);
++
++/* Stage A0 survey (docs/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only. Call after patchK9IrqHookLocate, before any Kernel9 patch. */
++u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u32 kernel9Size, u32 kernel9Address);
+diff --git a/arm9/source/wdprobe_asm.s b/arm9/source/wdprobe_asm.s
+index 37e9c04..b52a801 100644
+--- a/arm9/source/wdprobe_asm.s
++++ b/arm9/source/wdprobe_asm.s
+@@ -51,3 +51,18 @@ wdprobeIrqStub:
+     ldr pc, wdprobeK9Irq            @ else Kernel9 sees the IRQ with lr and all registers unchanged
+ 
+ wdprobeK9Irq = wdprobeTramp + 20
++
++@ A0 timing loop (ITCM, zero wait states, no cache dependence): r0 iterations of 64 single-cycle adds + subs + taken bne
++@ = 68 cycles per iteration. Only called by the dry-run survey. Clobbers r1, r2.
++.global wdprobeBusy
++.type   wdprobeBusy, %function
++wdprobeBusy:
++    cmp r0, #0
++    bxeq lr
++1:
++    .rept 64
++    add r1, r1, r2
++    .endr
++    subs r0, r0, #1
++    bne 1b
++    bx lr

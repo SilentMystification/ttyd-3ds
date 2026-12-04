@@ -44,6 +44,7 @@ done
 
 # Pure instruction helpers (not part of a patch, so the host self-test compiles the very same file).
 cp "$here/src/wdprobe_arm.h" "$src/arm9/source/wdprobe_arm.h"
+cp "$here/src/wdprobe_a0.h" "$src/arm9/source/wdprobe_a0.h"   # stage A0 survey helpers (also compiled by the self-test)
 
 # Host self-test of the branch encoder, store decoder, handler finder and trampoline builder on the values of the
 # first console crash (site 0x08007B84, word 0xE5A05004, trampoline 0x01FF8DA0). A failure stops the build.

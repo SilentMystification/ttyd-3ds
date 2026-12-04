@@ -11,6 +11,7 @@ typedef uint32_t u32;
 typedef int32_t s32;
 
 #include "../src/wdprobe_arm.h"
+#include "../src/wdprobe_a0.h"
 
 static int fails;
 #define CHECK(c, ...) do { if(!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while(0)
@@ -172,6 +173,122 @@ int main(void)
         CHECK(wdParseMode(fm[i].s, (u32)strlen(fm[i].s)) == fm[i].want, "flag \"%s\" -> %d, want %d", fm[i].s, wdParseMode(fm[i].s, (u32)strlen(fm[i].s)), fm[i].want);
     CHECK(wdParseMode("arm", 0) == 0, "length 0 is dry");
     printf("selftest: flag modes checked (empty/dry/unknown = dry run, only 'arm' arms)\n");
+
+    /* 7. Stage A0 survey helpers (wdprobe_a0.h). */
+    {
+        WdMcr c;
+        CHECK(wdDecodeMcrP15(0xEE060F10u | (3u << 12) | 2u, &c) && c.opc1 == 0 && c.crn == 6 && c.rt == 3 && c.crm == 2 && c.opc2 == 0, "mcr p15,0,r3,c6,c2,0");
+        CHECK(wdDecodeMcrP15(0xEE050F32u, &c) && c.crn == 5 && c.crm == 2 && c.opc2 == 1 && c.rt == 0, "mcr p15,0,r0,c5,c2,1 fields");
+        CHECK(wdDecodeMcrP15(0xEE070F90u, &c) && c.crn == 7 && c.crm == 0 && c.opc2 == 4, "wfi is mcr p15,0,r0,c7,c0,4");
+        CHECK(!wdDecodeMcrP15(0xEE160F10u, &c), "mrc is not mcr");
+        CHECK(!wdDecodeMcrP15(0xEE060E10u, &c), "p14 is not p15");
+        CHECK(!wdDecodeMcrP15(0x1E060F10u, &c), "conditional mcr ignored");
+
+        /* resolver: mov, mov+orr, ldr literal, mvn, sub, refusals */
+        enum { N = 32 };
+        u32 im[N];
+        for(int i = 0; i < N; i++) im[i] = 0xE1A00000u;   /* nop */
+        u32 val = 0;
+        im[0] = 0xE3A0003Fu;                  /* mov r0, #0x3f */
+        im[1] = 0xE3800C01u;                  /* orr r0, r0, #0x100 */
+        im[2] = 0xEE060F10u;                  /* mcr c6,c0 using r0 */
+        CHECK(wdResolveReg(im, 0x08000000u, N, 2, 0, 8, &val) == 1 && val == 0x13Fu, "mov+orr -> 0x%X", val);
+        im[3] = 0xE59F1010u;                  /* ldr r1, [pc, #16]: pc = base+12+8, literal at base+36 */
+        im[9] = 0x20000035u;
+        CHECK(wdResolveReg(im, 0x08000000u, N, 4, 1, 8, &val) == 1 && val == 0x20000035u, "ldr literal -> 0x%X", val);
+        im[3] = 0xE3E01000u;                  /* mvn r1, #0 */
+        CHECK(wdResolveReg(im, 0x08000000u, N, 4, 1, 8, &val) == 1 && val == 0xFFFFFFFFu, "mvn");
+        im[3] = 0xE3A01A0Fu;                  /* mov r1, #0xF000 */
+        im[4] = 0xE2411001u;                  /* sub r1, r1, #1 */
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 1, 8, &val) == 1 && val == 0xEFFFu, "mov+sub -> 0x%X", val);
+        im[4] = 0xEB000000u;                  /* bl: stops the walk */
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 1, 8, &val) == 0, "branch stops the walk");
+        im[4] = 0x13A01001u;                  /* movne r1, #1: conditional write */
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 1, 8, &val) == 0, "conditional write unresolved");
+        im[3] = 0xE5921000u;                  /* ldr r1, [r2] */
+        im[4] = 0xE1A00000u;
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 1, 8, &val) == 0, "ldr from register unresolved");
+        im[3] = 0xE3A01001u;
+        im[4] = 0xE3A01002u;
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 1, 8, &val) == 1 && val == 2, "latest write wins");
+        im[4] = 0xE1A00000u;                  /* nop: the mov r1 at index 3 is two words back */
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 1, 2, &val) == 1 && val == 1, "within the back limit");
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 1, 1, &val) == 0, "beyond the back limit");
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 15, 8, &val) == 0, "r15 refused");
+        im[3] = 0xE59F1FF4u;                  /* ldr r1, [pc, #0xFF4]: literal outside the image */
+        im[4] = 0xE1A00000u;
+        CHECK(wdResolveReg(im, 0x08000000u, N, 5, 1, 8, &val) == 0, "literal outside the image refused");
+
+        /* MPU model: region 0 everything, region 1 ARM9 RAM 2 MB, region 2 FCRAM 256 MB */
+        WdMpu m;
+        memset(&m, 0, sizeof(m));
+        WdMcr c6_0 = {0, 6, 0, 0, 0}, c6_1 = {0, 6, 0, 0, 1}, c6_2 = {0, 6, 0, 0, 2}, c2d = {0, 2, 0, 0, 0}, c2i = {0, 2, 0, 1, 0},
+              c3d = {0, 3, 0, 0, 0}, c5d = {0, 5, 0, 2, 0}, c5i = {0, 5, 0, 3, 0}, bad = {1, 6, 0, 0, 0}, c6_9 = {0, 6, 0, 0, 9}, c7 = {0, 7, 0, 4, 0};
+        CHECK(wdMpuAbsorb(&m, &c6_0, 0x0000003Fu), "c6 region 0");   /* base 0, field 31 = 2^32, enabled */
+        CHECK(wdMpuAbsorb(&m, &c6_1, 0x08000029u), "c6 region 1");   /* 0x08000000, field 20 = 2^21, enabled */
+        CHECK(wdMpuAbsorb(&m, &c6_2, 0x20000037u), "c6 region 2");   /* 0x20000000, field 27 = 2^28, enabled */
+        CHECK(wdMpuAbsorb(&m, &c2d, 0x06), "c2 data");
+        CHECK(wdMpuAbsorb(&m, &c2i, 0x02), "c2 instr");
+        CHECK(wdMpuAbsorb(&m, &c3d, 0x04), "c3 data");
+        CHECK(wdMpuAbsorb(&m, &c5d, 0x00000330u), "c5 ext data AP");
+        CHECK(wdMpuAbsorb(&m, &c5i, 0x00000600u), "c5 ext instr AP");
+        CHECK(!wdMpuAbsorb(&m, &bad, 1) && !wdMpuAbsorb(&m, &c6_9, 1) && !wdMpuAbsorb(&m, &c7, 1), "non-MPU MCRs ignored");
+        u32 b, lg, en;
+        wdMpuRegion(0x08000029u, &b, &lg, &en);
+        CHECK(b == 0x08000000u && lg == 21 && en == 1, "region decode 0x08000029 -> base 0x%X lg %u en %u", b, lg, en);
+        wdMpuRegion(0x20000036u, &b, &lg, &en);
+        CHECK(b == 0x20000000u && lg == 28 && en == 0, "disabled region decode");
+        CHECK(wdMpuLookup(&m, 0x20000000u) == 2, "FCRAM -> region 2, got %d", wdMpuLookup(&m, 0x20000000u));
+        CHECK(wdMpuLookup(&m, 0x2FFFFFFFu) == 2, "last byte of region 2");
+        CHECK(wdMpuLookup(&m, 0x30000000u) == 0, "above region 2 falls to region 0");
+        CHECK(wdMpuLookup(&m, 0x08100000u) == 1 && wdMpuLookup(&m, 0x08200000u) == 0, "ARM9 RAM region 1 covers 2 MB");
+        CHECK(((m.dCache >> 2) & 1) == 1 && ((m.dBuf >> 2) & 1) == 1 && ((m.apD >> 8) & 15) == 3 && ((m.apI >> 8) & 15) == 6, "model fields");
+        CHECK(wdMpuLookup(&m, 0xFFFF0000u) == 0, "region 0 (4 GB) covers the top");
+        WdMpu empty;
+        memset(&empty, 0, sizeof(empty));
+        CHECK(wdMpuLookup(&empty, 0x20000000u) == -1, "empty model has no region");
+        CHECK(!wdMpuRegionHas(0x20000036u, 0x20000000u), "disabled region matches nothing");
+        CHECK(strcmp(wdApName(3), "RW") == 0 && strcmp(wdApName(0), "none") == 0 && strcmp(wdApName(6), "RO") == 0 && strcmp(wdApName(4), "reserved") == 0, "AP names");
+
+        /* WFI scan and loop detection */
+        u32 k9[64];
+        for(int i = 0; i < 64; i++) k9[i] = 0xE1A00000u;
+        k9[10] = 0xEE070F90u;                 /* wfi r0 */
+        k9[11] = 0xEAFFFFFDu;                 /* b: target = 11 + 2 - 3 = index 10 */
+        k9[30] = 0xEE070F90u | (4u << 12);    /* wfi r4, no loop */
+        k9[40] = 0xEE070F9Fu;                 /* not a WFI (CRm 15) */
+        u32 hit[4];
+        CHECK(wdFindMasked(k9, 64, 0xFFFF0FFFu, 0xEE070F90u, hit, 4) == 2 && hit[0] == 10 && hit[1] == 30, "two WFI hits");
+        CHECK(wdFindMasked(k9, 64, 0xFFFF0FFFu, 0xEE070F90u, hit, 1) == 2 && hit[0] == 10, "total counted past max");
+        CHECK(wdDecodeB(0x08000000u + 4 * 11, k9[11], &lg) && lg == 0x08000000u + 4 * 10, "test branch targets index 10");
+        CHECK(wdLoopAround(k9, 0x08000000u, 64, 10, 8) == 11, "loop around the WFI at 10");
+        CHECK(wdLoopAround(k9, 0x08000000u, 64, 30, 8) == 0, "no loop at 30");
+        k9[31] = 0xEA000010u;                 /* forward branch only */
+        CHECK(wdLoopAround(k9, 0x08000000u, 64, 30, 8) == 0, "forward branch is not a loop");
+        k9[31] = 0xEAFFFFF0u;                 /* backward, far before the window */
+        CHECK(wdLoopAround(k9, 0x08000000u, 64, 30, 8) == 0, "far backward branch is not a loop");
+        k9[31] = 0xEAFFFFFAu;                 /* target = 31 + 2 - 6 = index 27: inside idx-8..idx */
+        CHECK(wdLoopAround(k9, 0x08000000u, 64, 30, 8) == 28, "backward branch into the window");
+
+        /* free ranges */
+        WdRange used[5] = { {0x08000000u, 0x08006000u}, {0x08006000u, 0x08100000u}, {0x08028000u, 0x08040000u}, {0x08110000u, 0x08120000u}, {0x08170000u, 0x08190000u} }, fr[8];
+        u32 nf = wdFreeRanges(used, 5, 0x08000000u, 0x08180000u, fr, 8);
+        CHECK(nf == 2 && fr[0].lo == 0x08100000u && fr[0].hi == 0x08110000u && fr[1].lo == 0x08120000u && fr[1].hi == 0x08170000u, "free gaps (n=%u)", nf);
+        CHECK(wdFreeRanges(used, 0, 0x08000000u, 0x08001000u, fr, 8) == 1 && fr[0].lo == 0x08000000u && fr[0].hi == 0x08001000u, "no used ranges: whole window");
+        WdRange all[1] = { {0x07000000u, 0x09000000u} };
+        CHECK(wdFreeRanges(all, 1, 0x08000000u, 0x08180000u, fr, 8) == 0, "fully used: nothing free");
+        CHECK(wdFreeRanges(used, 5, 0x08000000u, 0x08180000u, fr, 1) == 1, "maxOut respected");
+        WdRange empt[2] = { {0x08010000u, 0x08010000u}, {0x08020000u, 0x08010000u} };
+        CHECK(wdFreeRanges(empt, 2, 0x08000000u, 0x08100000u, fr, 8) == 1 && fr[0].hi == 0x08100000u, "empty and inverted ranges ignored");
+
+        /* timer arithmetic: 8000 iterations * 68 cycles at 134.056 MHz = 544000 cycles in 272003 ticks of 67.028 MHz */
+        CHECK(wdCpuMhzX100(544000u, 272003u) >= 13380 && wdCpuMhzX100(544000u, 272003u) <= 13430, "134 MHz case: %u", wdCpuMhzX100(544000u, 272003u));
+        CHECK(wdCpuMhzX100(544000u, 544006u) >= 6690 && wdCpuMhzX100(544000u, 544006u) <= 6715, "67 MHz case: %u", wdCpuMhzX100(544000u, 544006u));
+        CHECK(wdCpuMhzX100(1, 0) == 0 && wdCpuMhzX100(700000u, 100) == 0, "range guards");
+        CHECK(wdLoopsPerMs(8000, 272003u) >= 1970 && wdLoopsPerMs(8000, 272003u) <= 1975, "loops per ms: %u", wdLoopsPerMs(8000, 272003u));
+        CHECK(wdLoopsPerMs(70000, 1000) == 0 && wdLoopsPerMs(1, 0) == 0, "loops/ms guards");
+        printf("selftest: A0 helpers checked (MCR decode, register resolver, MPU model, WFI scan, free ranges, timer maths)\n");
+    }
 
     printf("selftest: %s (%d failure%s)\n", fails ? "FAILED" : "PASS", fails, fails == 1 ? "" : "s");
     return fails ? 1 : 0;

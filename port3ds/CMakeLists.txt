@@ -431,7 +431,7 @@ if(NOT TTYD_RETAIL)
         target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
     endforeach()
 endif()
-target_link_libraries(ttyd PRIVATE ttyd_gx_shader_bin ttyd_probe_min_bin ctrdk_devupdate ctrdk_crash ctrdk_perf ctrdk_gpuprobe ctrdk_supervisor_client ctrdk_gpureset citro3d ctru z m)
+target_link_libraries(ttyd PRIVATE ttyd_gx_shader_bin ttyd_probe_min_bin ctrdk_devupdate ctrdk_crash ctrdk_perf ctrdk_gpuprobe ctrdk_supervisor_client ctrdk_arm9link ctrdk_gpureset citro3d ctru z m)
 # The image must end below 0x01000000 (PORT_IS_ADDR, sound-id flag bits): fail the build, not the boot.
 add_custom_command(TARGET ttyd POST_BUILD
     COMMAND "${Python3_EXECUTABLE}" -I "${TTYD_REPO_DIR}/tools/port3ds/check_image_end.py"

@@ -69,6 +69,16 @@ int plat_options_menu_is_open(void);
 /* boot.c: 1 for a development build (PORT3DS_VERSION contains "-dev"); the one test for it. */
 int plat_is_dev_build(void);
 
+/* arm9link.c: the ARM9 coprocessor channel (libs/ctr-devkit/arm9link; switch arm9link=1, dev builds, Debug mode only).
+ * Every call is a no-op while the channel is off. */
+void plat_a9l_init(void);                          /* boot: allocates the block when wanted */
+int plat_a9l_on(void);                             /* the block exists */
+void plat_a9l_beat(unsigned role, uint32_t stage); /* 0 main, 1 render, 2 decode (unused), 3 audio */
+void plat_a9l_frame(uint32_t frame, uint64_t now_tick); /* the game thread, once per frame */
+void plat_a9l_pause(int reason, int on);           /* reason bits: 1 HOME/sleep (gpuown), 2 held watchdog */
+void plat_a9l_exit(void);                          /* E8 start, before the log quiesce */
+int plat_a9l_vlog(int level, const char* fmt, va_list ap); /* 1 = written as a binary record (a9log=1 and an ARM9 answers) */
+
 /* devupdate.c (glue to libs/ctr-devkit/devupdate; switch devupdate) */
 typedef bool (*PlatRecoveryHook)(const char* report, void* user);
 int plat_devupdate_enabled(void);

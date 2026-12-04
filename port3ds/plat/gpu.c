@@ -10194,6 +10194,7 @@ static void render_thread(void* arg) {
         if (__atomic_load_n(&s_render_quit, __ATOMIC_ACQUIRE)) {
             return;
         }
+        plat_a9l_beat(1, 0); /* ARM9 channel heartbeat (switch arm9link) */
         while (s_dead) {
             if (__atomic_load_n(&s_render_quit, __ATOMIC_ACQUIRE)) {
                 return;

@@ -230,6 +230,7 @@ def main():
     ap.add_argument("--paths", default=",".join(PATHS), help="comma list of: " + ", ".join(PATHS))
     ap.add_argument("-n", type=int, default=20, help="iterations per path (the gate: 20)")
     ap.add_argument("--gxsplit", choices=["default", "0", "1"], default="default")
+    ap.add_argument("--extra", default="", help='more switches for every run, e.g. "arm9link=1"')
     ap.add_argument("--profile", type=Path, default=REPO / "build/azahar-profile-exit")
     ap.add_argument("--no-b", action="store_true", help="skip run B (the next boot)")
     args = ap.parse_args()
@@ -242,7 +243,7 @@ def main():
         spec = PATHS[path]
         rows = []
         for i in range(1, args.n + 1):
-            sw = BASE + (f" gxsplit={args.gxsplit}" if args.gxsplit != "default" else "")
+            sw = BASE + (f" gxsplit={args.gxsplit}" if args.gxsplit != "default" else "") + (f" {args.extra}" if args.extra else "")
             a_sw = sw + " " + spec["sw"].format(F=FRAME[path])
             last = OUT / f"{path}_{i}"
             (last / "A").mkdir(parents=True, exist_ok=True)

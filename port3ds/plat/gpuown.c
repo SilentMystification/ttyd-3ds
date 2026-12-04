@@ -15,6 +15,7 @@ static int s_inited;
 static void supervisor_suspended(int on) {
     (void)on;
     ctrdk_supervisor_set_suspended(on != 0); /* the supervisor watchdog holds its timer while HOME or sleep runs */
+    plat_a9l_pause(1, on != 0);              /* the same for the ARM9 hang check (A9L_F_PAUSED) */
 }
 
 static void hook(APT_HookType type, void* param) {

@@ -41,6 +41,8 @@ against the firmware at boot (if the pattern is not found, nothing is patched).
 | `0003-Mark-...` | Version marking for GPLv3 7.c (menu title, exception screen title). |
 | `0004-A0-...` | Stage A0 survey (design `docs/ARM9_COPROCESSOR_DESIGN.md`): `patchK9A0Survey` in `wdprobe.c`, one call in `firm.c`, `wdprobeBusy` (ITCM timing loop) in `wdprobe_asm.s`. DRY RUN only (does nothing in `arm` mode or without the flag file) and read-only: it writes no byte of Kernel9, Process9 or the FIRM. Pure helpers: `src/wdprobe_a0.h` (host self-test). |
 
+| `0005-ctrdk-loader-...` | Module loader and dispatchers (section "ctrdk-loader" below). Changes only existing files: `linker.ld` (dispatcher code and state in ITCM), `firm.c` (one call `patchCtrdkLoader`), `wdprobe.c/.h` (timer 3 now ticks every 10 ms and calls `ctrdkTick`; the MCU write moved to `ctrdk_disp.c`; the module flags also decide the IRQ hook; `wdA0Free` = the A0 RAM map as a function). The new code is in `src/ctrdk_*`, copied into the Luma tree by `build.sh`. |
+
 ### A0 survey (dry-run log lines, all start with `A0`)
 
 Written to `sdmc:/luma/watchdog_probe.log` (buffer 15000 bytes, the file stays below 16 KB; `LOG TRUNCATED` if full). One owner boot with the flag file `dry` answers these:
@@ -64,12 +66,126 @@ Written to `sdmc:/luma/watchdog_probe.log` (buffer 15000 bytes, the file stays b
 - **Modes (the content of the flag file).** DRY RUN is the default: an empty file, the text `dry`, any other text, or a file that cannot be read gives a dry run. The patch then finds the hook site, the K9 IRQ handler and everything else, writes all of it to the log, and patches NOTHING (Kernel9 and ITCM stay untouched, the probe never runs). Only the word `arm` (any case, no `dry` in the file) installs the hook. Order for the next console boot: first a dry run, read `watchdog_probe.log` (real first 8 handler words, displaced words with PC independence, planned entry words and trampoline, `B/BL to handler+4`, and so on), and only if it all looks right change the file to `arm`.
 - Dry run log lines: `mode: DRY RUN`, the 12 original words before the store site, the site word and its decode, the handler address, the handler's real words, `displaced word 0/1 = ..., PC independent: yes/NO`, `B/BL to handler+4: n, literal words equal to handler+4: n (both must be 0)`, `plan: handler words become ... ; trampoline ...`, and `DRY RUN: nothing was patched`. The same plan lines are written in arm mode before `hook installed`.
 - Log file: `sdmc:/luma/watchdog_probe.log`, written at patch time (every boot with the flag file): `hook installed at K9 0x...` or the reason there is no hook (`pattern not found`, `no hook site`, `word at the site is ...`). Read it first if the LED never changes.
-- Mechanism: Kernel9 installs its IRQ handler with one store to `0x08000004`. Evidence for the veneer layout: Luma's own `arm9ExceptionHandlerAddressTable` (`arm9/source/arm9_exception_handlers_asm.s`) lists the veneers in order IRQ, FIQ, SVC, undefined, prefetch abort, data abort, and `installArm9Handlers` (`exceptions.c`) writes veneer `i` as `ldr pc, [pc, #-4]` plus the handler address at `0x08000000 + 8*i`. So the address word of the IRQ veneer is `0x08000004` and that of SVC is `0x08000014` (Luma's `patchArm9ExceptionHandlersInstall` keeps exactly these two stores). A `b` from the store site (K9 `0x08007B84`) to ITCM is about 100 MB away and out of the +-32 MB ARM branch range (the first build wrapped the offset and crashed at `0x09FF8DA0`; `wdEncodeB` now refuses it). The patch therefore finds the Kernel9 IRQ handler (the value loaded into the stored register, `wdFindHandler`) and overwrites its first two words with `ldr pc, [pc, #-4]` plus the ITCM stub address; the two displaced words (checked PC independent, `wdPcIndependent`, and no `B`/`BL` or pointer anywhere in Kernel9 may target handler + 4, because that word becomes the stub address) run verbatim in an ITCM trampoline that jumps back to handler + 8. The store site is not modified. Luma's own rewrite already turns the store `str rD, [r0, #4]!` into the non-writeback form. `selftest/wdprobe_selftest.c` checks the helpers on the crash values at every build. On every IRQ the stub arms ARM9 timer 3 (prescaler F/1024, reload for 0.5 s, IRQ id 11) and its IRQ enable bit, handles the timer IRQ itself, and gives every other IRQ to Kernel9 unchanged.
+- Mechanism: Kernel9 installs its IRQ handler with one store to `0x08000004`. Evidence for the veneer layout: Luma's own `arm9ExceptionHandlerAddressTable` (`arm9/source/arm9_exception_handlers_asm.s`) lists the veneers in order IRQ, FIQ, SVC, undefined, prefetch abort, data abort, and `installArm9Handlers` (`exceptions.c`) writes veneer `i` as `ldr pc, [pc, #-4]` plus the handler address at `0x08000000 + 8*i`. So the address word of the IRQ veneer is `0x08000004` and that of SVC is `0x08000014` (Luma's `patchArm9ExceptionHandlersInstall` keeps exactly these two stores). A `b` from the store site (K9 `0x08007B84`) to ITCM is about 100 MB away and out of the +-32 MB ARM branch range (the first build wrapped the offset and crashed at `0x09FF8DA0`; `wdEncodeB` now refuses it). The patch therefore finds the Kernel9 IRQ handler (the value loaded into the stored register, `wdFindHandler`) and overwrites its first two words with `ldr pc, [pc, #-4]` plus the ITCM stub address; the two displaced words (checked PC independent, `wdPcIndependent`, and no `B`/`BL` or pointer anywhere in Kernel9 may target handler + 4, because that word becomes the stub address) run verbatim in an ITCM trampoline that jumps back to handler + 8. The store site is not modified. Luma's own rewrite already turns the store `str rD, [r0, #4]!` into the non-writeback form. `selftest/wdprobe_selftest.c` checks the helpers on the crash values at every build. On every IRQ the stub arms ARM9 timer 3 (prescaler F/1024, reload for 10 ms since patch 0005 (0.5 s before), IRQ id 11) and its IRQ enable bit, handles the timer IRQ itself, and gives every other IRQ to Kernel9 unchanged.
 - Patch order: Luma's `patchArm9ExceptionHandlersInstall` rewrites the same instructions (it may remove the search pattern). The hook site is therefore located before that call (`patchK9IrqHookLocate`, original code, with the same address arithmetic as Luma) and patched after it (`patchK9IrqHook`, where the kept store has the normal form `str rD, [r0, #4]`).
 - Timer 3 ownership: before arming, the probe reads timer 3 control and the IRQ enable bit. If the timer already runs, or its IRQ is enabled, by someone else, the probe never arms and never touches the IRQ flag. Later, if the control or enable bit no longer match what the probe wrote, the probe stops. It clears the IRQ flag bit 11 only while it owns the timer.
-- Visible signal: the notification LED (MCU register `0x2D`) alternates static magenta and off. **Restricted mode, the only mode:** the ARM9 cannot use a framebuffer marker. The Kernel9 MPU (3dbrew Memory_layout, "ARM9 MPU Regions") maps no VRAM (`0x18000000`) and no LCD/PDC registers (`0x10400000`) (IO is only `0x10000000` 128 KiB and `0x10100000` 512 KiB), so reading the framebuffer address or writing to the screen from the IRQ hook is a data abort. The LED shares I2C bus 2 (`0x10144000`) with the ARM11 i2c service, so the write is restricted: a custom routine without the I2C IRQ enable bit (Luma's `I2C_writeRegBuf` sets it and would raise IRQs the ARM11 driver does not expect), at most one write per 10 s, and only after the bus was idle in 4 consecutive 0.5 s polls. A transfer that the ARM11 starts during our write of about 3 ms cannot be excluded; a NACK or timeout ends our transfer.
+- Visible signal: the notification LED (MCU register `0x2D`) alternates static magenta and off. **Restricted mode, the only mode:** the ARM9 cannot use a framebuffer marker. The Kernel9 MPU (3dbrew Memory_layout, "ARM9 MPU Regions") maps no VRAM (`0x18000000`) and no LCD/PDC registers (`0x10400000`) (IO is only `0x10000000` 128 KiB and `0x10100000` 512 KiB), so reading the framebuffer address or writing to the screen from the IRQ hook is a data abort. The LED shares I2C bus 2 (`0x10144000`) with the ARM11 i2c service, so the write is restricted: a custom routine without the I2C IRQ enable bit (Luma's `I2C_writeRegBuf` sets it and would raise IRQs the ARM11 driver does not expect), at most one write per 10 s, and only after the bus was idle in 50 consecutive 10 ms polls (4 polls of 0.5 s before patch 0005). A transfer that the ARM11 starts during our write of about 3 ms cannot be excluded; a NACK or timeout ends our transfer.
 - Reading the result at a black-screen hang: LED changed colour within the last 20 s = ARM9 (Kernel9 IRQ path, timer, I2C) still runs. LED steady or off for more than 20 s = ARM9 is stalled too, or the probe is stopped (check the log and the normal-play test first). No reset action.
 - Do the normal-play test first: with the probe on, the LED must change colour every 10 s while the Home Menu or an application runs.
+
+## ctrdk-loader: module loader and dispatchers (patch 0005)
+
+Design: `docs/ARM9_COPROCESSOR_DESIGN.md` sections 2, 3, 5, 7a. Protocol: `libs/ctr-devkit/include/ctrdk/arm9link_proto.h` (MIT, v1.0, the shared control block; this directory only reads it). The payload is a thin loader with two hook dispatchers. It contains no debugger and no performance code. The debugger is `debug.ctrdkmod`, the performance work will be `perf.ctrdkmod`. Any combination (none, debug, perf, both) boots; a module that is refused is logged and left out.
+
+**Nothing of this is tested on a console.** What exists: the host self-test (`selftest/ctrdk_selftest.c`, 1000+ checks on the module format, allocator, idle planner and the whole debug module on a synthetic 128 MB FCRAM image with an access checker) and the build checks. The list of unverified items is at the end of this section.
+
+### Files
+
+| File | Where it runs | What |
+|---|---|---|
+| `src/ctrdk_api.h` | everywhere | slot table (UNVERIFIED), loader API (`CtrdkApi`), ITCM module table, timing constants |
+| `src/ctrdk_mod.h` | patch time + host | `.ctrdkmod` format: parse and refusal rules, CRC32, slot check, allocator, Kernel9 pattern patches, flag file modes, file name rules |
+| `src/ctrdk_idle.h` | patch time + host | idle hook planner (WFI sites, three windows, jump target checks) |
+| `src/ctrdk_loader.c/.h` | patch time (main RAM) | flag files, module directory, parse, log, patches, FIRM section 3, ITCM table |
+| `src/ctrdk_disp.c`, `src/ctrdk_asm.s` | ITCM | tick dispatcher, idle dispatcher and stub, restricted MCU write/reboot, timer 2 |
+| `src/dbg_logic.h`, `src/mod/debug_mod.c` | ARM9 module | all logic of `debug.ctrdkmod` (host-tested), and its ARM946E-S binding |
+| `src/mod/perf_mod.c` | ARM9 module | skeleton: attaches, alive counter |
+| `src/mod/mod.ld`, `src/mod/modpack.c` | build | module linker script (`__mod_base` = slot base), host packer |
+
+### SD card layout and flags
+
+```
+sdmc:/luma/ctrdk/modules/debug.ctrdkmod      module files (name = [a-z0-9_-]{1,24}.ctrdkmod)
+sdmc:/luma/ctrdk/modules/perf.ctrdkmod
+sdmc:/luma/ctrdk/debug                       flag file per module name: off / dry / on   (missing = off)
+sdmc:/luma/ctrdk/perf
+sdmc:/luma/ctrdk/loader.log                  written at every boot when the modules directory exists
+sdmc:/luma/watchdog_probe                    the old probe flag (dry / arm), independent of the module flags
+```
+
+| Flag text | Effect |
+|---|---|
+| file missing, or `off` | module not read at all |
+| `dry` (also: empty file, unknown text) | the file is read, parsed, CRC-checked, slot-checked; every Kernel9 pattern patch is checked (exactly one match); the IRQ hook site and the idle hook site are analysed and logged. **Nothing is written** to Kernel9, ITCM or the FIRM, nothing is loaded. |
+| `on` | as dry, then the module is really loaded: Kernel9 patches applied, module image staged as FIRM section 3, ITCM table filled, IRQ hook (tick) installed, idle hook installed. **Refused (treated as dry) unless the payload was built with `A0_VERIFIED=1`.** |
+
+`off` wins over `dry` wins over `on` when a flag file holds several words. The probe flag (`watchdog_probe`) keeps its meaning: `arm` installs the hook for the LED blink; the LED blinks only when the probe flag says `arm`, not because a module is on.
+
+### Module format (`.ctrdkmod`, format version 1)
+
+Little endian. `header (64 bytes) | patch table (16 bytes each) | patch pool | code image`. CRC-32 (IEEE, as zlib) over the whole file with the `crc32` field (offset 60) read as 0.
+
+| Offset | Field |
+|---|---|
+| 0 | magic `CDKM` (0x4D4B4443) |
+| 4 | u16 format version (1), u16 header size (64) |
+| 8 | module id (`A9L_MOD_*`: 1 debug, 2 perf) |
+| 12 | module version |
+| 16 | load address (= link address = slot base) |
+| 20 | code size (multiple of 4) |
+| 24 | ARM9 RAM request in bytes from the load address (code + bss, >= code size) |
+| 28 | ITCM request (v1: must be 0, nothing is grantable) |
+| 32, 36, 40 | entry offsets from the load address: init (required), tick, idle (`0xFFFFFFFF` = none; at least one of tick and idle) |
+| 44, 48 | tick budget, idle budget in microseconds (0 = default 20 / 100; at most 200 / 1000) |
+| 52, 56 | patch count (max 16), patch pool bytes (max 4096) |
+| 60 | CRC-32 |
+
+Patch entry (16 bytes): u16 pattern length (4..256), u16 replacement length (multiple of 4), s16 write offset from the match start (multiple of 4, >= 0, offset + length <= pattern length), u16 flags (0), u32 pattern offset and u32 replacement offset into the pool. Every pattern must match **exactly once** in the Kernel9 image, or the module is refused; patches of one module are applied all or nothing.
+
+Refusal reasons (logged as text): file too short, bad magic, unknown format version, bad header size, file size does not match the header, bad CRC32, unknown module id, budget out of range, bad alignment, bad entry offset, bad RAM request, ITCM request, bad patch table, load address or size does not fit the slot, overlaps another module, no free module entry, module id loaded twice, pattern not found, pattern found more than once, slot not inside the ARM9 RAM ranges computed from this firmware.
+
+### Allocation (fixed table)
+
+One slot per module id in `ctrdk_api.h`; the module is linked to its slot base (`build.sh` takes the base from the same header). Defaults, **UNVERIFIED guesses** at the top of the N3DS ARM9 RAM window until the A0 log exists:
+
+| Module | Base | Size |
+|---|---|---|
+| debug | 0x08140000 | 0x30000 (history ring 128 KB + state ~16 KB + code ~13 KB) |
+| perf | 0x08170000 | 0x10000 |
+
+The loader refuses a module whose load address is not its slot base, whose request exceeds its slot, whose slot overlaps an earlier grant, or (in `on` mode) whose slot is not inside one of the "candidate free" ranges that the A0 code (`wdA0Free`) computes from the firmware being booted. To change a slot after reading the A0 log: `CTRDK_CFG_EXTRA='#define CTRDK_SLOT_DEBUG_BASE 0x...u' A0_VERIFIED=1 build.sh` (the modules and the loader are built from the same numbers).
+
+### How a loaded module gets into ARM9 RAM
+
+At the end of Luma's NATIVE_FIRM patching the loader fills FIRM section 3 (unused in NATIVE_FIRM): the module images, with the bss zero-filled, are staged in FCRAM at 0x23000000 (module files are read to 0x22000000 + n * 0x40000 first) and described as one section from the lowest slot base to the end of the highest module. Luma's chainloader copies all four sections to their load addresses before it starts Kernel9, so the module is in place before Kernel9 runs and the bss is already zero. No byte of Kernel9's own sections is touched except by the module's pattern patches.
+
+### Dispatchers (ITCM)
+
+* **Tick.** The existing Kernel9 IRQ hook (S3) calls `wdprobeIrqC` on every IRQ. Timer 3 now fires every **10 ms** (it was 0.5 s; the LED counters were rescaled, the LED still changes every 10 s). Each timer 3 IRQ calls `ctrdkTick`, which calls every module's `mod_tick()`. First tick: take timer 2 (only if nobody else uses it; otherwise the dispatcher is FAILED and no module runs), then call `mod_init(api)` once.
+* **Budget.** Timer 2 (F/64, 1047 ticks per ms, 16 bit) is read before and after every call. Tick budget default 20 us (`debug.ctrdkmod`: 50 us), idle budget default 100 us, both from the header. A call over budget is counted (`tickOverruns` / `idleOverruns` in the ITCM table; `debug.ctrdkmod` mirrors them into `module[].status`: bits 16-23 tick, 24-31 idle, 0x400 = switched off) and the module is **skipped for the next tick** (idle: the next 8 idle calls). 16 consecutive overruns switch the module off. The budget is measured after the call (there is no preemption): a module must keep itself inside its budget.
+* **Idle.** The idle hook is planned with the A0 logic: exactly one WFI (`mcr p15,0,rX,c7,c0,4`) with a short loop around it, and one of three two-word windows (WFI + next word, WFI + unconditional B, previous word + WFI) whose second word is not a jump target. Hook = the same absolute-jump mechanism as the IRQ hook (`ldr pc,[pc,#-4]` + stub address; an ARM B cannot reach ITCM). The stub keeps all registers and the flags, calls `ctrdkIdleC` and runs the displaced words in an ITCM trampoline. `ctrdkIdleC` calls each module's `mod_idle(budget_us)` at most once per `4 * budget` (25 % duty) **with IRQs masked** (tick and idle share the module state and must not interleave); the added IRQ latency is at most the idle budget. In dry mode the chosen site and window are only logged.
+* **Safety.** ITCM code may not call libc, libgcc or any code outside ITCM; `build.sh` checks the disassembly (allowed: calls between the dispatcher functions, `blx rN` only in the dispatchers). The ITCM limit check (`__itcm_end__ < 0x01FFA800`) stays; this build ends at 0x01FF97E0 (4128 bytes left).
+
+### debug.ctrdkmod
+
+All of it is `src/dbg_logic.h`, run by the self-test on a synthetic FCRAM.
+
+* **Discovery.** Idle slices scan the whole FCRAM at 4 KB steps for the 8-word magic; a hit is accepted only if all 8 words, the major version, the block size and `self_phys == address` match (false matches, copies at another address, other versions are skipped). A pass that finds nothing pauses 1 s. The tick re-checks magic, `self_phys` and `generation` every 10 ms; when the magic is cleared (exit controller) or the generation changes, the module detaches (stops acting), checks the same address first, then scans again.
+* **Mirror rule (ARM11 client note).** The game's cache clean of a line can write back a stale copy of an ARM9-written word (in-ring tail, out-ring head, `ack_seq` share lines with game words). So the ARM9 keeps its own fields in ARM9 RAM (in-ring tail, out-ring head and drop count, `ack_seq`, `ack_result`, all `a9_*` words, the module slot) and **never reads them back**; the block holds write-only mirrors that every tick rewrites (invalidate the line, store, clean). The self-test fails on any read of such a word and on any store into a game-owned word.
+* **Status.** `a9_alive` (counts ticks with a valid block, written last), `a9_version` (loader version), `a9_ticks_per_ms` (1047: the **nominal** rate of timer 2; the ARM9 cannot measure it against the ARM11), `a9_idle_us` (idle time used in the last second), `a9_action`, `a9_history_fill`, `heap_bad_*`, `module[]` slot (id written last).
+* **Recorder.** `A9L_F_RECORDER`: the in-ring is drained in idle slices (at most 8 KB per call) into a 128 KB history ring in ARM9 RAM. PAD records and a ring-end gap of less than 8 bytes are skipped (the reader accepts both, because a 4-byte gap cannot hold a PAD header). A corrupt record size drops the rest of the ring and is counted (`status` 0x200).
+* **Statistics.** `A9L_F_STATS`: `A9L_R_FRAME` records (stage 0 = whole frame) build 1 ms histogram bins, per-stage sums and maxima (ARM11 ticks to microseconds with a fixed-point constant), `A9L_OP_STATS` writes an `A9lStats` record to the out-ring (p50/p95/p99 from the histogram, interpolated inside the bin, the last bin answers `max_us`) and resets the window.
+* **Requests.** `A9L_OP_HISTORY` (last N bytes from a record boundary, in 4088-byte `A9L_R_HISTORY` records, resumes when the out-ring is full), `A9L_OP_STATS`, `A9L_OP_TEST_HANG` (status only for 2 s, never dumps). `ack_result` is written before `ack_seq`.
+* **Heap guard.** `A9L_F_HEAPAUDIT`: the guard table (at most 8192 entries; entries outside FCRAM are ignored) is scanned in slices, restarted when `guard_seq` changes, one pass per 100 ms. The first mismatch sets `heap_bad_index/value` and `A9L_ACT_HEAP_BAD` until the game changes the table.
+* **Hang.** Every tick, if `A9L_F_HANG_DRY` or `A9L_F_HANG_DUMP` is set and the magic is valid: all heartbeats that are non-zero (0 = role unused) must be unchanged for more than `hang_limit_ms` (0 = 3000, clamped to 500..600000), and `A9L_F_PAUSED` is not set (while paused the clocks restart). `HANG_DRY` (also when both flags are set): `a9_action = A9L_ACT_HANG_SEEN` only, nothing else. `HANG_DUMP` alone: write the dump, clean the D-cache (boot ROM helper `0xFFFF0830`, as Luma's exception handler does), request the MCU reboot (reg 0x20 bit 2, the restricted I2C routine, 3 tries).
+* **Dump** (FCRAM 0x25000000, Luma v13.5 `ExceptionDumpHeader`, verified field by field by the self-test against a copy of Luma's `types.h` struct and the rule of `detectAndProcessExceptionDumps`: both magic words and processor 9 or 11): header (40 bytes: magic `0xDEADC0DE 0xDEADCAFE`, version 1.3, processor 9, core 0, type 3, `totalSize` = exact bytes, register dump 68, code 0, stack 0, additional data = the rest), 17 register words (R0 `"HANG"`, R1 reason, R2 `hang_limit_ms`, R3 `frame`, R4 `heartbeat[0]`, CPSR 0x13), then the additional data: `A9lDumpHdr`, a copy of the block (game words from FCRAM, ARM9 words from the private state), the game's crash ring (`crash_phys/crash_size`, at most 64 KB, moved with memmove semantics because the source may lie in the dump area), and the newest history records (at most 128 KB, whole records, PAD removed). Stock Luma then shows the screen at the next boot and saves `luma/dumps/arm9/crash_dump_NNNNNNNN.dmp` after the A key (design section 5); this fork's S1 auto-continues only when it is `boot.firm`.
+
+### perf.ctrdkmod
+
+Skeleton only: attaches to the block with the same scan rules, takes its own `module[]` slot (id 2), counts an alive value in idle calls. It proves composition (both modules in the table, separate slots, separate RAM). No no3d, core 3 or offload code.
+
+### UNVERIFIED until A0 / console data (the reason `on` mode needs `A0_VERIFIED=1`)
+
+1. The two RAM slots: not checked against Kernel9 `.bss`/heap/stacks or the Process9 heap. The runtime check only uses the same "candidate free" estimate as the A0 survey.
+2. FIRM section 3 as a delivery path: Luma's chainloader copies four sections in a loop (read in `chainloader.c`), but no console boot has confirmed that nothing between the patching and the launch ignores or rejects a fourth section.
+3. The idle hook site: one WFI with a loop in Kernel9 is expected; the stack depth and the IRQ state of that context are unknown (the module uses at most ~512 bytes and the dispatcher masks IRQs itself).
+4. Timer 2 and timer 3 are free under Kernel9 and Process9 (checked at run time only for "enabled by somebody": if not, the dispatcher gives up).
+5. ARM946E-S D-cache behaviour for FCRAM (allocate on read miss only, 32-byte lines) and the cacheability of FCRAM in the Kernel9 MPU. The code does invalidate-before-read, store, clean-after-write on every access, which is correct under both readings, but only the console shows it.
+6. The boot ROM flush helper at 0xFFFF0830 is reachable from Kernel9's MPU (Luma uses it from its exception handler).
+7. MCU reboot register 0x20 while the ARM11 may hold the I2C bus.
+8. Slot/ITCM budgets: 4192 bytes of ITCM remain; modules get no ITCM in v1.
+
+Self-test coverage (host): module header parse, CRC, every refusal, allocator overlap/duplicate/full/free-range refusals, Kernel9 pattern patches (once, none, twice, all-or-nothing), flag parsing, idle planner (three windows, jump-target refusal, no loop, two loops), magic scanner (false matches, stale generation, magic cleared, new process), ring drain (PAD, wrap, 4-byte gap, corrupt records), statistics and percentiles, guard scan, hang decision (stale, PAUSED, unused roles, limit clamp, dry/dump/both), dump layout against Luma's struct and validation rule (including a crash ring and a block that lie inside the dump area), requests, a **stale-mirror overwrite** of tail, ack_seq, ack_result, out head, a9_alive, and the cache rules (every ARM9 read of game data after an invalidate, no read of own fields, no store into game fields).
 
 ## Build
 
@@ -79,14 +195,17 @@ Needs docker, `git`, and network access to github.com (clone, firmtool download)
 third_party/luma-watchdog/build.sh
 ```
 
-The script also fails the build if `__itcm_end__` is not below `0x01FFA800` (the ITCM stack), if a probe symbol is not in ITCM, or if the ITCM IRQ function `wdprobeIrqC` contains a call. Output (in `build/luma-watchdog/`, gitignored): `boot.firm`, and `start_x.firm` (a copy; `PAYLOAD_BUTTON=<button> build.sh` changes the name).
+The script runs two host self-tests (`wdprobe_selftest`, `ctrdk_selftest`; a failure stops the build) and fails the build if `__itcm_end__` is not below `0x01FFA800` (the ITCM stack), if a probe or loader symbol is not in ITCM, or if the ITCM code calls anything outside the allowlist (see the dispatcher section). It then builds the two modules (arm-none-eabi-gcc, `-mcpu=arm946e-s -marm -ffreestanding`, linked to the slot base, no undefined symbol allowed) and packs them with `modpack`. Output (in `build/luma-watchdog/`, gitignored): `boot.firm`, `start_x.firm` (a copy; `PAYLOAD_BUTTON=<button> build.sh` changes the name), `debug.ctrdkmod`, `perf.ctrdkmod`.
 The first run builds a docker image (`ctrdk-luma-wd:<hash>`) and clones Luma3DS into `build/luma-watchdog/Luma3DS`.
+
+`A0_VERIFIED=1 third_party/luma-watchdog/build.sh` builds the same sources with `on` mode possible. Do that only after the A0 log (`sdmc:/luma/watchdog_probe.log`, lines `A0 ...`) confirmed the slot table in `src/ctrdk_api.h`, the idle hook site (`sdmc:/luma/ctrdk/loader.log`, line `idle hook: chosen WFI ...`), and the FIRM section 3 path.
 
 ## Install (held-button payload; `boot.firm` stays stock)
 
 1. Back up `luma/config.ini`, `luma/dumps/`, `luma/sysmodules/` on the SD card.
 2. Copy `start_<button>.firm` to `sdmc:/luma/payloads/start_<button>.firm`. Luma runs it when that button is held while powering on (a normal power on runs stock Luma). Example: `start_x.firm` for X. Check the button name against the README of the installed Luma release.
-3. For S3: create the file `sdmc:/luma/watchdog_probe`. Empty or `dry` = dry run (log only). First boot: dry run, read the log. Then put the word `arm` in the file for the real probe.
+3. Modules (dry first): copy `debug.ctrdkmod` / `perf.ctrdkmod` to `sdmc:/luma/ctrdk/modules/`, create `sdmc:/luma/ctrdk/debug` (and `perf`) with the text `dry`, boot once, read `sdmc:/luma/ctrdk/loader.log` and `watchdog_probe.log`. `on` works only with an `A0_VERIFIED` build.
+3b. For S3: create the file `sdmc:/luma/watchdog_probe`. Empty or `dry` = dry run (log only). First boot: dry run, read the log. Then put the word `arm` in the file for the real probe.
 4. Power on while holding the button. The Luma menu title (hold SELECT) shows `ctrdk-wd-modified` if the payload runs.
 
 Installing as `sdmc:/boot.firm` instead (needed for S1): rename the stock file to `boot_orig.firm` first. Never delete the stock file.
@@ -95,9 +214,10 @@ Installing as `sdmc:/boot.firm` instead (needed for S1): rename the stock file t
 
 - Payload: delete `sdmc:/luma/payloads/start_<button>.firm`. The next power on is stock Luma.
 - Probe only: delete `sdmc:/luma/watchdog_probe`.
+- Modules: delete the flag files `sdmc:/luma/ctrdk/debug` and `perf` (missing = off), or the module files.
 - Guard state: delete `sdmc:/luma/dumps/autocontinue.dat`.
 - If it is `boot.firm`: copy `boot_orig.firm` back to `boot.firm`. If the console does not boot at all, delete `sdmc:/boot.firm` on a PC: Boot9Strap then starts the NAND firmware (T: not yet tested on this console, see the design doc, section 4.2).
 
 ## Status
 
-Built, not run (second review 2026-12-04: handler finder refuses a clobbered register, handler+4 reference check, 8-byte stack alignment in the stub, dry-run default). No test was done on a console or in an emulator. The items marked T in the design doc (section 8, points 2, 3, 4, 7) and the notes in `build.sh` / `wdprobe.c` are open until the first console test.
+Built, not run. ctrdk-loader (patch 0005, modules, dispatchers): built and host-tested only, see its UNVERIFIED list. S3 and A0: built, not run (second review 2026-12-04: handler finder refuses a clobbered register, handler+4 reference check, 8-byte stack alignment in the stub, dry-run default). No test was done on a console or in an emulator. The items marked T in the design doc (section 8, points 2, 3, 4, 7) and the notes in `build.sh` / `wdprobe.c` are open until the first console test.

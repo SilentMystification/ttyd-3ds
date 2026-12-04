@@ -43,7 +43,7 @@ for p in "$here"/patches/*.patch; do
 done
 
 dockerfile="$here/docker/Dockerfile"
-tag="ttyd3ds-luma-wd:$(sha256sum "$dockerfile" | cut -c1-12)"
+tag="ctrdk-luma-wd:$(sha256sum "$dockerfile" | cut -c1-12)"
 if ! docker image inspect "$tag" >/dev/null 2>&1; then
     echo "build.sh: building image $tag"
     docker build -t "$tag" "$here/docker"
@@ -58,6 +58,48 @@ docker run --rm \
     -w /work \
     "$tag" \
     sh -c 'make clean >/dev/null 2>&1; make -j"$(nproc)" boot.firm'
+
+# ITCM budget: the ITCM image (code, data, bss) must end below the ITCM stack, 0x01FFA800, and the probe state
+# must really live in ITCM (Kernel9 reuses the main-memory copy of Luma).
+docker run --rm \
+    --user "$(id -u):$(id -g)" \
+    -v "$src:/work" \
+    -w /work \
+    "$tag" \
+    sh -c '"$DEVKITARM/bin/arm-none-eabi-nm" arm9/arm9.elf' > "$out/arm9.nm"
+itcm_end=$(awk '$3 == "__itcm_end__" {print $1}' "$out/arm9.nm")
+if [ -z "$itcm_end" ]; then
+    echo "build.sh: __itcm_end__ not found in arm9.elf" >&2
+    exit 1
+fi
+echo "build.sh: __itcm_end__ = 0x$itcm_end (limit 0x01ffa800)"
+if [ $((16#$itcm_end)) -ge $((16#01ffa800)) ]; then
+    echo "build.sh: ITCM image overlaps the ITCM stack (__itcm_end__ >= 0x01FFA800)" >&2
+    exit 1
+fi
+for sym in wdprobeIrqC wdprobeIrqStub wdprobeTramp ledPattern armed gaveUp ledState idlePolls ticksSinceWrite; do
+    a=$(awk -v s="$sym" '$3 == s {print $1}' "$out/arm9.nm")
+    if [ -z "$a" ] || [ $((16#$a)) -lt $((16#01ff8000)) ] || [ $((16#$a)) -ge $((16#01ffa800)) ]; then
+        echo "build.sh: symbol $sym is not in ITCM (address: ${a:-missing})" >&2
+        exit 1
+    fi
+done
+
+# The ITCM IRQ code must not call anything outside ITCM (no memset, no division helper, no non-inlined helper).
+docker run --rm \
+    --user "$(id -u):$(id -g)" \
+    -v "$src:/work" \
+    -w /work \
+    "$tag" \
+    sh -c '"$DEVKITARM/bin/arm-none-eabi-objdump" -d --disassemble=wdprobeIrqC arm9/arm9.elf' > "$out/wdprobeIrqC.dis"
+if ! grep -q 'wdprobeIrqC' "$out/wdprobeIrqC.dis"; then
+    echo "build.sh: wdprobeIrqC not disassembled" >&2
+    exit 1
+fi
+if grep -Eq '[[:space:]]bl(x)?(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?[[:space:]]' "$out/wdprobeIrqC.dis"; then
+    echo "build.sh: wdprobeIrqC contains a call (bl/blx); it must be self-contained in ITCM" >&2
+    exit 1
+fi
 
 cp "$src/boot.firm" "$out/boot.firm"
 cp "$src/boot.firm" "$out/start_${PAYLOAD_BUTTON}.firm"

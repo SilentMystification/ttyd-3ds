@@ -8,7 +8,7 @@ Test plan S7.0 to S7.3 of `ARM9_WATCHDOG_DESIGN.md` (section 7) and the MPCore w
 
 ## WARNING: MP.W
 
-`MP.W` arms the MPCore watchdog in watchdog mode and never services it. **It may hard-reset the console** (or stop one core). It is never in the default list. Put it in `tests.txt` only when you want that result. The log line `MP.W armed` is written (and fsynced) before the arming write.
+`MP.W` arms the MPCore watchdog in watchdog mode and never services it. **It may hard-reset the console** (or stop one core). It is never in the default list. It runs only when `tests.txt` has the exact, case-sensitive line `MP.W=YES` (the id `MP.W` alone does nothing). Any line that contains `#` is ignored, so `# MP.W=YES` and `MP.W=YES # x` do not run it. Add the line only when you want that result. The log line `MP.W armed` is written (and fsynced) before the arming write.
 
 ## Install
 

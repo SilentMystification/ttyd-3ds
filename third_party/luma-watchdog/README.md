@@ -1,4 +1,6 @@
-# Luma3DS watchdog patches (ttyd-wd)
+# Luma3DS watchdog patches (ctrdk-wd)
+
+This directory belongs to the ctr-devkit tool family (it is game-agnostic: no game names, title IDs or game paths; the flag files are under `sdmc:/luma/`). It stays in `third_party/` because it is GPLv3, not MIT.
 
 Small patch series for [Luma3DS](https://github.com/LumaTeam/Luma3DS). Design: `docs/ARM9_WATCHDOG_DESIGN.md` (stages S1 and S3).
 
@@ -9,11 +11,11 @@ Luma3DS is GPLv3 with Additional Terms 7.b and 7.c. These terms stay in every fi
 
 - 7.b: legal notices and author attributions must be preserved. The patches do not remove any.
 - 7.c: modified versions must be marked as different from the original. This series marks every build:
-  the configuration menu title reads `Luma3DS v13.5-ttyd-wd-modified configuration`, the exception screen reads
-  `An exception occurred (Luma3DS + ttyd-wd, modified version)`, and each new file has a "MODIFIED VERSION" notice.
+  the configuration menu title reads `Luma3DS v13.5-ctrdk-wd-modified configuration`, the exception screen reads
+  `An exception occurred (Luma3DS + ctrdk-wd, modified version)`, and each new file has a "MODIFIED VERSION" notice.
   Do not report problems with this build to the Luma3DS authors.
 
-The MIT code (ctr-devkit, the game) does not include any Luma source. The two are connected only by the documented
+The MIT code (ctr-devkit and the programs that use it) does not include any Luma source. The two are connected only by the documented
 behaviour (files on the SD card, LED colours). The patches (`patches/*.patch`) and the pinned Luma source are the
 "Corresponding Source" of the built firmware. If you give the built `.firm` to other people, give them this directory
 and the pinned Luma3DS tag too.
@@ -35,12 +37,12 @@ against the firmware at boot (if the pattern is not found, nothing is patched).
 | File | What |
 |---|---|
 | `0001-S1-...` | `arm9/source/exceptions.c`. After an exception dump is found at boot: no key wait. Shows the screen 5 s, saves the dump file as before, continues the boot. Boot-loop guard (below). |
-| `0002-S3-...` | New `wdprobe.c/.h/wdprobe_asm.s`, `linker.ld` (3 lines: put the IRQ stub in ITCM), `firm.c` (one call). ARM9 liveness probe, only if `sdmc:/luma/watchdog_probe` exists. |
+| `0002-S3-...` | New `wdprobe.c/.h/wdprobe_asm.s`, `linker.ld` (put the IRQ stub and its state in ITCM), `firm.c` (two calls around Luma's exception handler patch). ARM9 liveness probe, only if `sdmc:/luma/watchdog_probe` exists. |
 | `0003-Mark-...` | Version marking for GPLv3 7.c (menu title, exception screen title). |
 
 ### S1 guard
 
-- File: `sdmc:/luma/dumps/autocontinue.dat`: magic word plus up to 8 MCU-clock times (seconds since 2000-01-01), one per automatic continue.
+- File: `sdmc:/luma/dumps/autocontinue.dat` (the directory is created before the first write): magic word plus up to 8 MCU-clock times (seconds since 2000-01-01), one per automatic continue.
 - Allowed only if fewer than 3 entries are younger than 10 minutes. Then the new time is written, and the boot continues.
 - Stock behaviour (screen, wait for a key, A saves, other key powers off) is used instead if: 3 automatic continues are already within 10 minutes; the MCU clock is unreadable or invalid; the guard file cannot be written (CTRNAND mode, SD error); an entry is dated in the future (clock changed).
 - Reset the guard: delete the file, or wait 10 minutes.
@@ -49,10 +51,13 @@ against the firmware at boot (if the pattern is not found, nothing is patched).
 ### S3 probe
 
 - Flag file: `sdmc:/luma/watchdog_probe` (any content, may be empty). Checked when Luma patches the firmware, once per boot. No flag file: nothing is patched, nothing runs.
-- Mechanism: Kernel9 installs its IRQ handler with one store to `0x08000004` (the IRQ veneer pointer; `0x08000014` is the SVC pointer, the design doc names the wrong one). The patch replaces that store by a branch to a trampoline in ITCM that stores the stub address instead and remembers the Kernel9 handler. On every IRQ the stub arms ARM9 timer 3 (prescaler F/1024, reload for 0.5 s, IRQ id 11) and the IRQ enable bit, handles the timer IRQ itself, and gives every other IRQ to Kernel9 unchanged.
-- Visible signal: the notification LED (MCU register `0x2D`) alternates static magenta and off every 0.5 s (1 Hz). No reset action.
-- Reading the result at a black-screen hang: LED blinking = ARM9 (Kernel9 IRQ path, timer, I2C) still runs. LED steady or off = ARM9 is stalled too (or the probe never armed: if it never blinked during normal play, the hook did not work, which is not a result).
-- Do the normal-play test first: with the probe on, the LED must blink while the Home Menu or the game runs.
+- Log file: `sdmc:/luma/watchdog_probe.log`, written at patch time (every boot with the flag file): `hook installed at K9 0x...` or the reason there is no hook (`pattern not found`, `no hook site`, `word at the site is ...`). Read it first if the LED never changes.
+- Mechanism: Kernel9 installs its IRQ handler with one store to `0x08000004`. Evidence for the veneer layout: Luma's own `arm9ExceptionHandlerAddressTable` (`arm9/source/arm9_exception_handlers_asm.s`) lists the veneers in order IRQ, FIQ, SVC, undefined, prefetch abort, data abort, and `installArm9Handlers` (`exceptions.c`) writes veneer `i` as `ldr pc, [pc, #-4]` plus the handler address at `0x08000000 + 8*i`. So the address word of the IRQ veneer is `0x08000004` and that of SVC is `0x08000014` (Luma's `patchArm9ExceptionHandlersInstall` keeps exactly these two stores). The patch replaces the IRQ store by a branch to a trampoline in ITCM that stores the stub address instead and remembers the Kernel9 handler. On every IRQ the stub arms ARM9 timer 3 (prescaler F/1024, reload for 0.5 s, IRQ id 11) and its IRQ enable bit, handles the timer IRQ itself, and gives every other IRQ to Kernel9 unchanged.
+- Patch order: Luma's `patchArm9ExceptionHandlersInstall` rewrites the same instructions (it may remove the search pattern). The hook site is therefore located before that call (`patchK9IrqHookLocate`, original code, with the same address arithmetic as Luma) and patched after it (`patchK9IrqHook`, where the kept store has the normal form `str rD, [r0, #4]`).
+- Timer 3 ownership: before arming, the probe reads timer 3 control and the IRQ enable bit. If the timer already runs, or its IRQ is enabled, by someone else, the probe never arms and never touches the IRQ flag. Later, if the control or enable bit no longer match what the probe wrote, the probe stops. It clears the IRQ flag bit 11 only while it owns the timer.
+- Visible signal: the notification LED (MCU register `0x2D`) alternates static magenta and off. **Restricted mode, the only mode:** the ARM9 cannot use a framebuffer marker. The Kernel9 MPU (3dbrew Memory_layout, "ARM9 MPU Regions") maps no VRAM (`0x18000000`) and no LCD/PDC registers (`0x10400000`) (IO is only `0x10000000` 128 KiB and `0x10100000` 512 KiB), so reading the framebuffer address or writing to the screen from the IRQ hook is a data abort. The LED shares I2C bus 2 (`0x10144000`) with the ARM11 i2c service, so the write is restricted: a custom routine without the I2C IRQ enable bit (Luma's `I2C_writeRegBuf` sets it and would raise IRQs the ARM11 driver does not expect), at most one write per 10 s, and only after the bus was idle in 4 consecutive 0.5 s polls. A transfer that the ARM11 starts during our write of about 3 ms cannot be excluded; a NACK or timeout ends our transfer.
+- Reading the result at a black-screen hang: LED changed colour within the last 20 s = ARM9 (Kernel9 IRQ path, timer, I2C) still runs. LED steady or off for more than 20 s = ARM9 is stalled too, or the probe is stopped (check the log and the normal-play test first). No reset action.
+- Do the normal-play test first: with the probe on, the LED must change colour every 10 s while the Home Menu or an application runs.
 
 ## Build
 
@@ -62,15 +67,15 @@ Needs docker, `git`, and network access to github.com (clone, firmtool download)
 third_party/luma-watchdog/build.sh
 ```
 
-Output (in `build/luma-watchdog/`, gitignored): `boot.firm`, and `start_x.firm` (a copy; `PAYLOAD_BUTTON=<button> build.sh` changes the name).
-The first run builds a docker image (`ttyd3ds-luma-wd:<hash>`) and clones Luma3DS into `build/luma-watchdog/Luma3DS`.
+The script also fails the build if `__itcm_end__` is not below `0x01FFA800` (the ITCM stack), if a probe symbol is not in ITCM, or if the ITCM IRQ function `wdprobeIrqC` contains a call. Output (in `build/luma-watchdog/`, gitignored): `boot.firm`, and `start_x.firm` (a copy; `PAYLOAD_BUTTON=<button> build.sh` changes the name).
+The first run builds a docker image (`ctrdk-luma-wd:<hash>`) and clones Luma3DS into `build/luma-watchdog/Luma3DS`.
 
 ## Install (held-button payload; `boot.firm` stays stock)
 
 1. Back up `luma/config.ini`, `luma/dumps/`, `luma/sysmodules/` on the SD card.
 2. Copy `start_<button>.firm` to `sdmc:/luma/payloads/start_<button>.firm`. Luma runs it when that button is held while powering on (a normal power on runs stock Luma). Example: `start_x.firm` for X. Check the button name against the README of the installed Luma release.
 3. For S3: create the empty file `sdmc:/luma/watchdog_probe`.
-4. Power on while holding the button. The Luma menu title (hold SELECT) shows `ttyd-wd-modified` if the payload runs.
+4. Power on while holding the button. The Luma menu title (hold SELECT) shows `ctrdk-wd-modified` if the payload runs.
 
 Installing as `sdmc:/boot.firm` instead (needed for S1): rename the stock file to `boot_orig.firm` first. Never delete the stock file.
 

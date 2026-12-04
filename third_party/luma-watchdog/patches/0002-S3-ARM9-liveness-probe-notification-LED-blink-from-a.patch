@@ -1,15 +1,16 @@
-From 83a230c35bd1c0f3f8a37edfed22cb0b47650bb4 Mon Sep 17 00:00:00 2001
-From: ttyd-wd <ttyd-wd@localhost>
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ctrdk-wd <ctrdk-wd@localhost>
 Date: Fri, 4 Dec 2026 11:30:01 +0900
 Subject: [PATCH 2/3] S3: ARM9 liveness probe (notification LED blink from a
  Kernel9 IRQ hook)
 
 Only active if sdmc:/luma/watchdog_probe exists when the firmware is patched. Hooks the
-Kernel9 IRQ handler pointer (0x08000004), arms ARM9 timer 3 and blinks the notification LED
-at 1 Hz through the MCU. No reset action.
+Kernel9 IRQ handler pointer (0x08000004), arms ARM9 timer 3 (only if nobody else uses it) and
+toggles the notification LED every 10 s through the MCU, without the I2C IRQ enable bit and only
+when the MCU bus was idle. Writes sdmc:/luma/watchdog_probe.log at patch time. No reset action.
 
 diff --git a/arm9/linker.ld b/arm9/linker.ld
-index aa5ac82..75ab1e5 100644
+index aa5ac82..f7f552d 100644
 --- a/arm9/linker.ld
 +++ b/arm9/linker.ld
 @@ -46,6 +46,8 @@ SECTIONS
@@ -21,24 +22,16 @@ index aa5ac82..75ab1e5 100644
          KEEP (*(.emunand_patch))
  
          *(.arm9_exception_handlers.rodata*)
-@@ -57,6 +59,7 @@ SECTIONS
-         chainloader.o(.data*)
-         i2c.o(.data*)
-         arm9_exception_handlers.o(.data*)
-+        wdprobe.o(.data*)
-         . = ALIGN(32);
-     } >itcm AT>main :itcm
- 
-@@ -69,6 +72,7 @@ SECTIONS
+@@ -69,6 +71,7 @@ SECTIONS
          chainloader.o(.bss* COMMON)
          i2c.o(.bss* COMMON)
          arm9_exception_handlers.o(.bss* COMMON)
-+        wdprobe.o(.bss* COMMON)
++        wdprobe.o(.bss.ledPattern .bss.armed .bss.gaveUp .bss.ledState .bss.idlePolls .bss.ticksSinceWrite)
          . = ALIGN(32);
          PROVIDE (__itcm_end__ = ABSOLUTE(.));
      } >itcm :NONE
 diff --git a/arm9/source/firm.c b/arm9/source/firm.c
-index 917ff32..678c531 100755
+index 917ff32..7d96840 100755
 --- a/arm9/source/firm.c
 +++ b/arm9/source/firm.c
 @@ -25,6 +25,7 @@
@@ -49,20 +42,24 @@ index 917ff32..678c531 100755
  #include "config.h"
  #include "utils.h"
  #include "fs.h"
-@@ -634,6 +635,7 @@ u32 patchNativeFirm(u32 firmVersion, FirmwareSource nandType, bool loadFromStora
+@@ -631,9 +632,11 @@ u32 patchNativeFirm(u32 firmVersion, FirmwareSource nandType, bool loadFromStora
+     }
+ 
+     //Arm9 exception handlers
++    ret += patchK9IrqHookLocate(arm9Section, kernel9Size, (u32)firm->section[2].address); //ctrdk-wd S3: before Luma rewrites the stores
      ret += patchArm9ExceptionHandlersInstall(arm9Section, kernel9Size);
      ret += patchSvcBreak9(arm9Section, kernel9Size, (u32)firm->section[2].address);
      ret += patchKernel9Panic(arm9Section, kernel9Size);
-+    ret += patchK9IrqHook(arm9Section, kernel9Size, (u32)firm->section[2].address); //ttyd-wd S3, no-op without the flag file
++    ret += patchK9IrqHook(arm9Section, kernel9Size, (u32)firm->section[2].address); //ctrdk-wd S3, no-op without the flag file
  
      ret += patchP9AccessChecks(process9Offset, process9Size);
  
 diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
 new file mode 100644
-index 0000000..44e3500
+index 0000000..53df97f
 --- /dev/null
 +++ b/arm9/source/wdprobe.c
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,321 @@
 +/*
 +*   This file is part of Luma3DS
 +*   Copyright (C) 2016-2020 Aurora Wright, TuxSH
@@ -88,7 +85,7 @@ index 0000000..44e3500
 +*         or requiring that modified versions of such material be marked in
 +*         reasonable ways as different from the original version.
 +*
-+*   MODIFIED VERSION: this file belongs to the "ttyd-wd" modification of
++*   MODIFIED VERSION: this file belongs to the "ctrdk-wd" modification of
 +*   Luma3DS (ARM9 liveness probe, exception auto-continue). It is NOT the
 +*   original Luma3DS. Do not report problems with it to the Luma3DS authors.
 +*/
@@ -98,16 +95,33 @@ index 0000000..44e3500
 +#include "memory.h"
 +#include "i2c.h"
 +#include "utils.h"
++#include "fmt.h"
 +#include "fatfs/ff.h"
 +
 +/*
 +    Design (docs/ARM9_WATCHDOG_DESIGN.md, stage 3):
-+    Kernel9 installs its IRQ handler by "str rD, [r0, #4]" (address 0x08000004, the IRQ veneer pointer;
-+    0x08000014 is the SVC pointer) during its own init. Luma already keeps that store. When the flag file
-+    exists, this patch replaces that single store by a branch to a trampoline in ITCM. The trampoline saves
-+    the Kernel9 handler address, stores wdprobeIrqStub instead, and returns. On every IRQ, the stub arms
-+    ARM9 timer 3 (prescaler F/1024, IRQ every 0.5 s) and the IRQ enable bit, handles the timer IRQ itself
-+    (toggles the notification LED through the MCU) and forwards everything else to Kernel9 unchanged.
++    Kernel9 installs its IRQ handler by one store "str rD, [r0, #4]" (address 0x08000004). Luma's own
++    arm9ExceptionHandlerAddressTable (arm9_exception_handlers_asm.s) shows the veneer layout: 8 bytes per
++    veneer at 0x08000000, "ldr pc, [pc, #-4]" plus the handler address; index 0 is IRQ (the address word is at
++    0x08000004, Luma leaves it to Kernel9), index 2 is SVC (0x08000014). When the flag file exists, this patch
++    replaces that single store by a branch to a trampoline in ITCM. The trampoline saves the Kernel9 handler
++    address, stores wdprobeIrqStub instead, and returns. On every IRQ the stub arms ARM9 timer 3 (prescaler
++    F/1024, IRQ every 0.5 s) if nobody else uses it, handles the timer IRQ itself, and forwards everything else
++    to Kernel9 unchanged.
++
++    Patch order: Luma's patchArm9ExceptionHandlersInstall rewrites the same instruction range (it nops stores and
++    normalises the two kept ones to "str rD, [r0, #imm]"), and may destroy the search pattern. So the hook site is
++    LOCATED before Luma's rewrite (patchK9IrqHookLocate, original code, same walk and address arithmetic as
++    Luma's) and PATCHED after it (patchK9IrqHook), when the word at the site is the normalised form.
++
++    Runtime signal: the notification LED (MCU register 0x2D). The ARM9 cannot draw a marker instead: the
++    Kernel9 MPU maps no VRAM (0x18000000) and no PDC/LCD registers (0x10400000), only 0x10000000-0x1001FFFF and
++    0x10100000-0x1017FFFF of IO (3dbrew Memory_layout, "ARM9 MPU Regions"), so reading the framebuffer address
++    or writing a marker would be a data abort. The LED write shares MCU I2C bus 2 (0x10144000) with the ARM11
++    i2c service, so it is restricted: custom routine without the I2C IRQ enable bit (Luma's I2C_writeRegBuf sets
++    it, which would raise IRQs the ARM11 driver does not expect), at most once per 10 s, and only after the bus
++    was seen idle in 4 consecutive 0.5 s polls. A collision with a transfer that starts during our ~3 ms write
++    cannot be excluded; a NACK or timeout aborts our transfer.
 +*/
 +
 +#define REG_TIMER3_VAL   (*(vu16 *)0x1000300C)
@@ -119,25 +133,89 @@ index 0000000..44e3500
 +/* F/1024 = 65460 Hz. 32730 ticks = 0.5 s. */
 +#define TIMER3_RELOAD    (0x10000u - 32730u)
 +#define TIMER3_CNT_RUN   (0x80u | 0x40u | 0x3u) /* enable, IRQ, F/1024 */
++#define TIMER3_CNT_MASK  (0x80u | 0x40u | 0x4u | 0x3u) /* enable, IRQ, count-up, prescaler */
 +
-+#define I2C_MCU_BUS_CNT  (*(vu8 *)0x10144001)   /* ARM9 I2C bus 2, the MCU bus (see i2c.c) */
++#define MCU_REGS         ((vu8 *)0x10144000)    /* ARM9 I2C bus 2: data at +0, control at +1 (see i2c.c) */
++#define MCU_DEV_ADDR     0x4A
++#define MCU_REG_LED      0x2D
++#define I2C_SPIN         200000u
++
++#define IDLE_POLLS_NEEDED 4u                    /* consecutive idle polls (0.5 s each) before a write */
++#define TICKS_PER_WRITE   20u                   /* 10 s */
 +
 +extern u32 wdprobeTramp[8];
 +extern void wdprobeIrqStub(void);
 +
-+static volatile u8 ledPattern[100]; //volatile: no memset call may be generated, ITCM code must not call out of ITCM
-+static bool ledState = false;
++//ITCM state (wdprobe.o .bss/.data). volatile: no memset call may be generated, ITCM code must not call out of ITCM
++static volatile u8 ledPattern[100];
++static u32 armed, gaveUp, ledState, idlePolls, ticksSinceWrite;
++
++//Waits for the transfer to finish: false on timeout
++static inline __attribute__((always_inline)) bool wdWait(vu8 *cnt)
++{
++    for(u32 i = 0; i < I2C_SPIN; i++)
++        if(!(*cnt & I2C_ENABLE)) return true;
++    return false;
++}
++
++//Writes ledPattern to the MCU. No I2C_IRQ_ENABLE anywhere. Gives up on any NACK or timeout.
++static inline __attribute__((always_inline)) void wdLedWrite(void)
++{
++    vu8 *data = MCU_REGS, *cnt = MCU_REGS + 1;
++
++    *data = MCU_DEV_ADDR;
++    *cnt = I2C_ENABLE | I2C_START;
++    if(!wdWait(cnt)) return;
++    if(!I2C_GET_ACK(*cnt)) goto fail;
++
++    *data = MCU_REG_LED;
++    *cnt = I2C_ENABLE | I2C_DIRE_WRITE;
++    if(!wdWait(cnt)) return;
++    if(!I2C_GET_ACK(*cnt)) goto fail;
++
++    for(u32 i = 0; i < sizeof(ledPattern); i++)
++    {
++        bool last = i == sizeof(ledPattern) - 1;
++        *data = ledPattern[i];
++        *cnt = I2C_ENABLE | I2C_DIRE_WRITE | (last ? I2C_STOP : 0);
++        if(!wdWait(cnt)) return;
++        if(!I2C_GET_ACK(*cnt)) goto fail;
++    }
++    return;
++
++fail:
++    *cnt = I2C_ENABLE | I2C_ERROR | I2C_STOP;
++}
 +
 +/* Called from wdprobeIrqStub with IRQs masked. Returns 1 if no other IRQ source is pending
-+   (the IRQ is fully handled), 0 if Kernel9 must see it. */
++   (the IRQ is fully handled), 0 if Kernel9 must see it. Never clears an IF bit that is not ours. */
 +u32 wdprobeIrqC(void)
 +{
-+    if(!(REG_IRQ_IE & IRQ_TIMER3))
++    if(gaveUp) return 0;
++
++    if(!armed)
 +    {
++        //Timer 3 in use, or its IRQ already enabled, by someone else: leave it alone, forever
++        if((REG_TIMER3_CNT & 0x80) || (REG_IRQ_IE & IRQ_TIMER3))
++        {
++            gaveUp = 1;
++            return 0;
++        }
++
 +        REG_TIMER3_CNT = 0;
 +        REG_TIMER3_VAL = TIMER3_RELOAD;
 +        REG_TIMER3_CNT = TIMER3_CNT_RUN;
 +        REG_IRQ_IE |= IRQ_TIMER3;
++        armed = 1;
++        return 0;
++    }
++
++    //Somebody reprogrammed timer 3 or its IRQ enable: it is not ours any more
++    if((REG_TIMER3_CNT & TIMER3_CNT_MASK) != TIMER3_CNT_RUN || !(REG_IRQ_IE & IRQ_TIMER3))
++    {
++        armed = 0;
++        gaveUp = 1;
++        return 0;
 +    }
 +
 +    u32 pending = REG_IRQ_IF;
@@ -145,11 +223,15 @@ index 0000000..44e3500
 +
 +    REG_IRQ_IF = IRQ_TIMER3;
 +
-+    ledState = !ledState;
++    if(MCU_REGS[1] & I2C_ENABLE) idlePolls = 0;
++    else if(idlePolls < 255) idlePolls++;
++    if(ticksSinceWrite < 255) ticksSinceWrite++;
 +
-+    //Skip this toggle instead of colliding with a transfer in progress on the MCU bus
-+    if(!(I2C_MCU_BUS_CNT & I2C_ENABLE))
++    if(ticksSinceWrite >= TICKS_PER_WRITE && idlePolls >= IDLE_POLLS_NEEDED)
 +    {
++        ticksSinceWrite = 0;
++        ledState = !ledState;
++
 +        //Notification LED pattern: [0] delay, [1] smoothing, [2] loop delay, [3] blink speed, [4..35] R, [36..67] G, [68..99] B
 +        //Static magenta when on, black when off.
 +        ledPattern[0] = 0x20;
@@ -159,61 +241,152 @@ index 0000000..44e3500
 +            ledPattern[36 + i] = 0;
 +            ledPattern[68 + i] = ledState ? 0xFF : 0;
 +        }
-+        I2C_writeRegBuf(I2C_DEV_MCU, 0x2D, (const u8 *)ledPattern, sizeof(ledPattern));
++        wdLedWrite();
 +    }
 +
 +    return (pending & ~IRQ_TIMER3 & REG_IRQ_IE) == 0 ? 1 : 0;
 +}
 +
-+u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
++/* ---- patch time (not ITCM) ---- */
++
++static bool wantProbe;
++static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
++static char logBuf[384];
++static u32 logLen;
++
++#define WDLOG(...) do { if(logLen < sizeof(logBuf) - 96) logLen += sprintf(logBuf + logLen, __VA_ARGS__); } while(0)
++
++static void wdFlushLog(void)
 +{
++    if(logLen != 0) fileWrite(logBuf, WDPROBE_LOG_PATH, logLen);
++}
++
++u32 patchK9IrqHookLocate(u8 *pos, u32 size, u32 kernel9Address)
++{
++    wantProbe = false;
++    hookSite = NULL;
++    logLen = 0;
++
 +    if(!mountSdCardPartition(false)) return 0;
 +
 +    FILINFO fi;
 +    if(f_stat(WDPROBE_FLAG_PATH, &fi) != FR_OK) return 0;
++    wantProbe = true;
++    WDLOG("wdprobe: flag file found\n");
 +
-+    //Same search as patchArm9ExceptionHandlersInstall
++    //Same search as patchArm9ExceptionHandlersInstall, on the original Kernel9 code
 +    static const u8 pattern[] = {0x80, 0xE5, 0x40, 0x1C};
 +
 +    u8 *temp = memsearch(pos, pattern, size, sizeof(pattern));
-+    if(temp == NULL) return 0;
-+
-+    u32 *off;
-+    for(off = (u32 *)(temp - 2); *off != 0xE5801000; off--); //Until str r1, [r0]
-+
-+    for(; *off != 0xE3A01040; off++) //Until mov r1, #0x40
++    if(temp == NULL)
 +    {
-+        //Luma rewrote the preserved IRQ store to exactly "str rD, [r0, #4]"
-+        if((*off & 0xFFFF0FFF) != 0xE5800004) continue;
-+
-+        u32 rD = (*off >> 12) & 0xF;
-+        if(rD == 0 || rD == 15) return 0;
-+
-+        u32 *t = wdprobeTramp;
-+        t[0] = 0xE58F0000 | (rD << 12) | 12;          //str rD, [pc, #12]   -> t[5] (Kernel9 IRQ handler)
-+        t[1] = 0xE59F0000 | (rD << 12) | 12;          //ldr rD, [pc, #12]   <- t[6] (wdprobeIrqStub)
-+        t[2] = 0xE5800004 | (rD << 12);               //str rD, [r0, #4]
-+        t[3] = 0xE59F0000 | (rD << 12) | 0;           //ldr rD, [pc, #0]    <- t[5] (restore rD)
-+        t[4] = 0xE59FF000 | 4;                        //ldr pc, [pc, #4]    <- t[7] (return)
-+        t[5] = 0;
-+        t[6] = (u32)wdprobeIrqStub;
-+        t[7] = kernel9Address + (u32)((u8 *)(off + 1) - pos);
-+
-+        //b wdprobeTramp, relative to the runtime address of the instruction
-+        u32 here = kernel9Address + (u32)((u8 *)off - pos);
-+        s32 rel = ((s32)((u32)t - (here + 8))) >> 2;
-+        *off = 0xEA000000 | ((u32)rel & 0x00FFFFFF);
++        WDLOG("wdprobe: pattern not found (veneer store sequence), no hook\n");
 +        return 0;
 +    }
 +
++    u32 *off = (u32 *)(temp - 2);
++    for(u32 n = 0; *off != 0xE5801000; off--)
++    {
++        if(++n > 512)
++        {
++            WDLOG("wdprobe: no 'str r1, [r0]' within 512 words before the pattern, no hook\n");
++            return 0;
++        }
++    }
++
++    //Same r0 / address arithmetic as Luma's rewrite, to find the store that ends up at 0x08000004
++    u32 r0 = 0x08000000, hits = 0;
++    u32 *end = off, *site = NULL;
++    for(u32 n = 0; *end != 0xE3A01040; end++, n++)
++    {
++        if(n > 512)
++        {
++            WDLOG("wdprobe: no 'mov r1, #0x40' within 512 words, no hook\n");
++            return 0;
++        }
++        if((*end & 0xFE5F0000) != 0xE4000000) continue;
++
++        u32 offset = (*end & 0xFFF) * ((((*end >> 23) & 1) == 0) ? -1 : 1);
++        bool writeback = ((*end >> 21) & 1) != 0,
++             pre = ((*end >> 24) & 1) != 0;
++
++        u32 addr = r0 + ((pre || !writeback) ? offset : 0);
++        if(addr == 0x08000004)
++        {
++            if(site == NULL) site = end;
++            hits++;
++        }
++
++        if(!pre) addr += offset;
++        if(writeback) r0 = addr;
++    }
++
++    if(hits != 1)
++    {
++        WDLOG("wdprobe: %lu stores to 0x08000004 found (need exactly 1), no hook\n", hits);
++        return 0;
++    }
++
++    hookSite = site;
++    WDLOG("wdprobe: hook site at K9 0x%08lX, original word 0x%08lX\n", kernel9Address + (u32)((u8 *)site - pos), *site);
++    return 0;
++}
++
++u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
++{
++    (void)size;
++    if(!wantProbe) return 0;
++
++    if(hookSite == NULL)
++    {
++        WDLOG("wdprobe: NOT installed (no hook site)\n");
++        wdFlushLog();
++        return 0;
++    }
++
++    u32 *off = hookSite;
++
++    //After Luma's rewrite the kept store is exactly "str rD, [r0, #4]"
++    if((*off & 0xFFFF0FFF) != 0xE5800004)
++    {
++        WDLOG("wdprobe: NOT installed (word at the site is 0x%08lX after Luma's rewrite)\n", *off);
++        wdFlushLog();
++        return 0;
++    }
++
++    u32 rD = (*off >> 12) & 0xF;
++    if(rD == 0 || rD == 15)
++    {
++        WDLOG("wdprobe: NOT installed (store uses r%lu)\n", rD);
++        wdFlushLog();
++        return 0;
++    }
++
++    u32 *t = wdprobeTramp;
++    t[0] = 0xE58F0000 | (rD << 12) | 12;          //str rD, [pc, #12]   -> t[5] (Kernel9 IRQ handler)
++    t[1] = 0xE59F0000 | (rD << 12) | 12;          //ldr rD, [pc, #12]   <- t[6] (wdprobeIrqStub)
++    t[2] = 0xE5800004 | (rD << 12);               //str rD, [r0, #4]
++    t[3] = 0xE59F0000 | (rD << 12) | 0;           //ldr rD, [pc, #0]    <- t[5] (restore rD)
++    t[4] = 0xE59FF000 | 4;                        //ldr pc, [pc, #4]    <- t[7] (return)
++    t[5] = 0;
++    t[6] = (u32)wdprobeIrqStub;
++    t[7] = kernel9Address + (u32)((u8 *)(off + 1) - pos);
++
++    //b wdprobeTramp, relative to the runtime address of the instruction
++    u32 here = kernel9Address + (u32)((u8 *)off - pos);
++    s32 rel = ((s32)((u32)t - (here + 8))) >> 2;
++    *off = 0xEA000000 | ((u32)rel & 0x00FFFFFF);
++
++    WDLOG("wdprobe: hook installed at K9 0x%08lX (r%lu), trampoline 0x%08lX\n", here, rD, (u32)t);
++    wdFlushLog();
 +    return 0;
 +}
 diff --git a/arm9/source/wdprobe.h b/arm9/source/wdprobe.h
 new file mode 100644
-index 0000000..9e5b8e4
+index 0000000..c1164f3
 --- /dev/null
 +++ b/arm9/source/wdprobe.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,45 @@
 +/*
 +*   This file is part of Luma3DS
 +*   Copyright (C) 2016-2020 Aurora Wright, TuxSH
@@ -239,7 +412,7 @@ index 0000000..9e5b8e4
 +*         or requiring that modified versions of such material be marked in
 +*         reasonable ways as different from the original version.
 +*
-+*   MODIFIED VERSION: this file belongs to the "ttyd-wd" modification of
++*   MODIFIED VERSION: this file belongs to the "ctrdk-wd" modification of
 +*   Luma3DS (ARM9 liveness probe, exception auto-continue). It is NOT the
 +*   original Luma3DS. Do not report problems with it to the Luma3DS authors.
 +*/
@@ -248,16 +421,20 @@ index 0000000..9e5b8e4
 +
 +#include "types.h"
 +
-+/* ttyd-wd S3: ARM9 liveness probe. See third_party/luma-watchdog/README.md */
++/* ctrdk-wd S3: ARM9 liveness probe. See third_party/luma-watchdog/README.md */
 +
 +#define WDPROBE_FLAG_PATH "sdmc:/luma/watchdog_probe"
++#define WDPROBE_LOG_PATH  "sdmc:/luma/watchdog_probe.log"
 +
-+/* Patches the Kernel9 image in memory (before launch) if the flag file exists on the SD card.
-+   Always returns 0: a failed hook only means "no probe", never a boot failure. */
++/* Two steps around Luma's patchArm9ExceptionHandlersInstall (which rewrites the same code):
++   1. Locate: before it, on the original Kernel9 code. Does nothing without the flag file.
++   2. Patch: after it. Writes sdmc:/luma/watchdog_probe.log ("hook installed at ..." or why not).
++   Both always return 0: a failed hook only means "no probe", never a boot failure. */
++u32 patchK9IrqHookLocate(u8 *pos, u32 size, u32 kernel9Address);
 +u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address);
 diff --git a/arm9/source/wdprobe_asm.s b/arm9/source/wdprobe_asm.s
 new file mode 100644
-index 0000000..d21a40c
+index 0000000..c8dbe5b
 --- /dev/null
 +++ b/arm9/source/wdprobe_asm.s
 @@ -0,0 +1,50 @@
@@ -285,7 +462,7 @@ index 0000000..d21a40c
 +@         or requiring that modified versions of such material be marked in
 +@         reasonable ways as different from the original version.
 +@
-+@   MODIFIED VERSION: this file belongs to the "ttyd-wd" modification of
++@   MODIFIED VERSION: this file belongs to the "ctrdk-wd" modification of
 +@   Luma3DS (ARM9 liveness probe, exception auto-continue). It is NOT the
 +@   original Luma3DS. Do not report problems with it to the Luma3DS authors.
 +
@@ -311,3 +488,6 @@ index 0000000..d21a40c
 +    ldr pc, wdprobeK9Irq            @ else Kernel9 sees the IRQ with lr and all registers unchanged
 +
 +wdprobeK9Irq = wdprobeTramp + 20
+-- 
+2.53.0
+

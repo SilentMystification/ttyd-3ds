@@ -42,6 +42,15 @@ for p in "$here"/patches/*.patch; do
     git -C "$src" apply --whitespace=nowarn "$p"
 done
 
+# Pure instruction helpers (not part of a patch, so the host self-test compiles the very same file).
+cp "$here/src/wdprobe_arm.h" "$src/arm9/source/wdprobe_arm.h"
+
+# Host self-test of the branch encoder, store decoder, handler finder and trampoline builder on the values of the
+# first console crash (site 0x08007B84, word 0xE5A05004, trampoline 0x01FF8DA0). A failure stops the build.
+echo "build.sh: host self-test"
+cc -Wall -Wextra -Werror -O1 -o "$out/wdprobe_selftest" "$here/selftest/wdprobe_selftest.c"
+"$out/wdprobe_selftest" | tee "$out/wdprobe_selftest.log"
+
 dockerfile="$here/docker/Dockerfile"
 tag="ctrdk-luma-wd:$(sha256sum "$dockerfile" | cut -c1-12)"
 if ! docker image inspect "$tag" >/dev/null 2>&1; then

@@ -2186,7 +2186,7 @@ void gx_split_copy_tex(void* dest, GXBool clear) {
 }
 
 u32 gx_split_gframe;     /* gxsplit=1: the frames the game thread ended (gx_perf_frame_no there) */
-static int s_nofence = 1; /* gxnofence: the frame end does not wait for its own events (see gx_split_copy_disp) */
+static int s_nofence = 0; /* gxnofence: the frame end does not wait for its own events (see gx_split_copy_disp) */
 static int s_upk_due;     /* gxnofence: the previous frame's upkeep is due (its COPYDISP event is at s_pend_pos) */
 static u32 s_pend_pos;
 static u32 s_cd_wr;       /* the write index just after the last COPYDISP event (gxnofence) */
@@ -2323,7 +2323,7 @@ void gx_split_ring_init(void) {
         if (s_ref_mode != 0) {
             PLOG_I("gxsplitref=%d: stable vertex arrays go by reference%s", s_ref_mode, s_ref_mode == 2 ? " (hash checked)" : "");
         }
-        s_nofence = plat_switch_int("gxnofence", 1) != 0; /* TEMPORARY (docs/PORT_3DS_SWITCHES.md) */
+        s_nofence = plat_switch_int("gxnofence", 0) != 0; /* TEMPORARY (docs/PORT_3DS_SWITCHES.md) */
         const int pb = plat_switch_int("gxsplitpub", 0);
         s_pub = pb <= 1 ? 1u : (u32)pb;
         int bp = plat_debug() ? plat_switch_int("gxbprof", 0) : 0;

@@ -1,0 +1,110 @@
+{
+ "format": 1,
+ "note": "mobjdc: switch mobjdc (Debug mode, temporary A/B; src/driver/mobjdrv.c) for the map object update (mobjMain, gameprof row `mobj`: 24.5 drmiss per Kcyc in pik_00, p1204b). 0 off, 1 skip the slots known unused (a per-table bitmask; no flags line read for them), 2 = 1 plus PLD of every used slot's lines and of its pose before the loop. New gameprof rows: `mobjPose` (animPoseMain of each object, GT2 id) and `mobjFunc` (each object's mainFunc), so the `mobj` row alone is the entry walk (flags, hit checks, shadow, cull, dispEntry); the draw side is the row cb@<mobjDisp> (gameprof_names.py names it). OWNER-GATED: do not run without the owner's go. Not run. Build the dev CIA from the mobjdc branch: `tools/port3ds/build.sh --dev` -> cp build/3ds/game-dev/ttyd.cia build/3ds/mobjdc/dev.cia (the default `cias.dev` below). Per scene (gor_01, pik_00, seed=1):  MP = plain fps for each setting (vsync=0, nothing instrumented), MG = gameprof=120 with drmiss,imiss (default events), MR = gameprof=120 with drmiss,dwmiss (read misses and write misses: animPoseMain writes the vertex arrays, so a write-allocate miss would show in dwmiss, not drmiss). Read: rows `mobj`, `mobjPose`, `mobjFunc` (us, Kcyc, drmiss per Kcyc and drmiss per frame) for mobjdc=0 against 1 against 2. Decision rule: keep mode 1 or 2 only if the `mobj` + `mobjPose` drmiss per frame fall (mode 1 can remove at most the flags lines of the unused slots, about 10 to 14 lines per frame: expect no visible change) and plain fps is the same or better; mode 2 is the one that can move `mobjPose` (the pose struct and its first lines are in L1 when animPoseMain starts). If no mode moves drmiss of `mobjPose` by more than 5%, the restructure is not the lever: the misses are in the animation data and vertex arrays that animPoseMain reads and writes (animdrv.c), and the switch is removed (git revert of the mobjdc commit). pmu must be 0 in gameprof runs; gameprof inflates absolute busy: compare drmiss counts per frame and the plain fps.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/mobjdc/dev.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "MP0": "vsync=0 gxthreadstats=60 seed=1",
+  "MP1": "vsync=0 gxthreadstats=60 seed=1 mobjdc=1",
+  "MP2": "vsync=0 gxthreadstats=60 seed=1 mobjdc=2",
+  "MG0": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1",
+  "MG1": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1 mobjdc=1",
+  "MG2": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1 mobjdc=2",
+  "MR0": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1 gameprofev=drmiss,dwmiss",
+  "MR2": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1 mobjdc=2 gameprofev=drmiss,dwmiss"
+ },
+ "steps": [
+  {
+   "id": "MD_FPS",
+   "phase": "N",
+   "title": "mobjdc: plain fps, mobjdc 0 / 1 / 2 (cia dev, install once)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "MP0",
+    "MP1",
+    "MP2"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 420,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "MD_GP",
+   "phase": "N",
+   "title": "mobjdc: gameprof drmiss,imiss on the mobj, mobjPose, mobjFunc rows, mobjdc 0 / 1 / 2",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "MG0",
+    "MG1",
+    "MG2"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 560,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "MD_RATIO",
+   "phase": "N",
+   "title": "mobjdc: gameprof drmiss and dwmiss (read and write misses of the mobj rows), mobjdc 0 against 2",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "MR0",
+    "MR2"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 380,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

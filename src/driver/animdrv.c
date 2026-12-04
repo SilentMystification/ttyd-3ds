@@ -8045,6 +8045,13 @@ void animStrippedPool(f32* p, u32 n) {
 }
 
 /** Returns pose poseId's entry. */
+#ifdef TARGET_PORT
+/* address of pose poseId without the early-job settle of animPoseGetAnimPosePtr: for prefetch (switch mobjdc) only, never dereferenced */
+const void* port_anim_pose_addr(s32 poseId) {
+    return &wp->poses[poseId];
+}
+#endif
+
 AnimationPose* animPoseGetAnimPosePtr(s32 poseId) {
 #ifdef TARGET_PORT
     PORT_APJ_SETTLE(poseId);

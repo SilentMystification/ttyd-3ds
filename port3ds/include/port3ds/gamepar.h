@@ -104,6 +104,8 @@ enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_
        /* third level (Debug mode only): Mario and partner collision (inclusive times; they nest) */
        GT2_M_MOVEMAIN, GT2_M_SCREENPOS, GT2_M_CHKWALL, GT2_M_SEARCHFRONTWALL, GT2_M_WALLAROUND, GT2_M_DOU10, GT2_M_STAYWALL, GT2_M_SEARCHUNDER, GT2_M_SEARCHGROUND, GT2_M_CHKFRONTSTEP, GT2_M_CHKRUB,
        GT2_P_USEPARTY, GT2_P_DRIVE, GT2_P_MOVEFUNC, GT2_P_WAIT, GT2_P_KEMURI, GT2_P_SCREENPOS, GT2_P_PREDISP, GT2_P_CHKWALL, GT2_P_CHKGND, GT2_P_SEARCHGND, GT2_P_FRONTSTEP, GT2_P_WALLFRONT, GT2_P_FRONTWALL, GT2_P_HEAD, GT2_P_WALLAROUND, GT2_P_BETWEEN,
+       /* mobjMain's callees (Debug mode only): animPoseMain of each object, each object's mainFunc */
+       GT2_MOBJ_POSE, GT2_MOBJ_FUNC,
        GT2_NONE, GT2_NSLOT };
 /* ---- Core-0 profiler (Debug mode only; switch gameprof=N, port3ds/game/gameprof.c) ----
  * Hierarchical scopes on the game thread with EXCLUSIVE time (a scope's children are taken off), calls per frame and

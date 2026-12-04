@@ -151,6 +151,17 @@ static inline u32 wdFindHandler(const u32 *img, u32 base, u32 sizeBytes, u32 sit
         u32 w = img[i], at = base + 4 * i;
         if((w & 0x0E000000u) == 0x0A000000u) break;     //crossed a branch: another basic block
         if(((w >> 12) & 0xF) != rD) continue;
+        if((w & 0xFF7F0000u) != 0xE51F0000u && (w & 0xFFFF0000u) != 0xE28F0000u && (w & 0xFFFF0000u) != 0xE24F0000u)
+        {
+            //Another instruction with Rd == rD. Stores and compares/tests do not write rD, skip them; anything else
+            //(mov, add rD, rD, ..., ldr rD, [rX], ...) changes rD after or instead of the literal: give up.
+            u32 cls = (w >> 26) & 3, op = (w >> 21) & 0xF;
+            bool store = cls == 1 && !((w >> 20) & 1);
+            bool mulOrHalf = !((w >> 25) & 1) && (w & 0x90u) == 0x90u;     //not data processing
+            bool cmp = cls == 0 && !mulOrHalf && op >= 8 && op <= 11 && ((w >> 20) & 1);   //tst/teq/cmp/cmn
+            if(store || cmp) continue;
+            break;
+        }
         if((w & 0xFF7F0000u) == 0xE51F0000u)            //ldr rD, [pc, #+-imm]
         {
             u32 imm = w & 0xFFF, lit = (w & (1u << 23)) ? at + 8 + imm : at + 8 - imm;
@@ -187,16 +198,38 @@ typedef struct {
      t[4]        0
      t[5]        tAddr  (wdprobeIrqStub forwards every IRQ it does not consume with "ldr pc, [t + 20]")
      t[6], t[7]  0
-   Returns 0 and writes (img words + t) only if every check passes; otherwise a negative code and nothing is
-   written: -1 handler outside the image, -2 displaced word not PC independent, -3 decode-back mismatch. */
-static inline int wdInstallAtHandler(u32 *img, u32 base, u32 sizeBytes, u32 handler,
-                                     u32 *t, u32 tAddr, u32 stubAddr, WdHookInfo *info)
+   -1 handler outside the image, -2 displaced word not PC independent, -3 decode-back mismatch,
+   -4 something else in the image jumps to handler + 4 (the second displaced word would be overwritten by the
+   stub address). wdPlanHook only checks and fills 'nt' (8 words) and 'info': it NEVER writes the image. It is what
+   the dry run calls. wdInstallAtHandler = wdPlan + the writes (img words + t), only if every check passes. */
+
+/* How many B/BL words (any condition but 0xF) and how many literal words in the image point at 'target'. */
+static inline void wdCountRefs(const u32 *img, u32 base, u32 sizeBytes, u32 target, u32 *branches, u32 *literals)
+{
+    u32 nb = 0, nl = 0;
+    for(u32 i = 0; i < sizeBytes / 4; i++)
+    {
+        u32 w = img[i], at = base + 4 * i;
+        if(w == target) nl++;
+        u32 t;
+        if((w >> 28) != 0xF && wdDecodeB(at, w, &t) && t == target) nb++;
+    }
+    *branches = nb;
+    *literals = nl;
+}
+
+static inline int wdPlanHook(const u32 *img, u32 base, u32 sizeBytes, u32 handler,
+                             u32 *nt, u32 tAddr, u32 stubAddr, WdHookInfo *info)
 {
     if((handler & 3) || handler < base || handler + 8 > base + sizeBytes) return -1;
     u32 hi = (handler - base) / 4, w0 = img[hi], w1 = img[hi + 1];
     if(!wdPcIndependent(w0) || !wdPcIndependent(w1)) return -2;
 
-    u32 nt[8] = { w0, w1, WD_LDR_PC_PCM4, handler + 8, 0, tAddr, 0, 0 };
+    u32 nbr, nlit;
+    wdCountRefs(img, base, sizeBytes, handler + 4, &nbr, &nlit);
+    if(nbr != 0 || nlit != 0) return -4;
+
+    nt[0] = w0; nt[1] = w1; nt[2] = WD_LDR_PC_PCM4; nt[3] = handler + 8; nt[4] = 0; nt[5] = tAddr; nt[6] = 0; nt[7] = 0;
 
     //Decode back what the CPU will do. Entry: ldr pc,[pc,#-4] at 'handler' reads the word at handler + 4,
     //which will hold stubAddr. Return: the ldr at t[2] reads t[3].
@@ -204,16 +237,57 @@ static inline int wdInstallAtHandler(u32 *img, u32 base, u32 sizeBytes, u32 hand
     if(!wdDecodeLdrPcLiteralAddr(handler, WD_LDR_PC_PCM4, &lit) || lit != handler + 4) return -3;
     if(!wdDecodeLdrPcLiteralAddr(tAddr + 8, nt[2], &lit) || lit != tAddr + 12 || nt[3] != handler + 8) return -3;
 
+    if(info)
+    {
+        info->handler = handler; info->disp0 = w0; info->disp1 = w1;
+        info->entry0 = WD_LDR_PC_PCM4; info->entry1 = stubAddr;
+        info->entryTarget = stubAddr;      //the word the entry jump reads at handler + 4
+        info->returnTarget = nt[3];
+    }
+    return 0;
+}
+
+static inline int wdInstallAtHandler(u32 *img, u32 base, u32 sizeBytes, u32 handler,
+                                     u32 *t, u32 tAddr, u32 stubAddr, WdHookInfo *info)
+{
+    u32 nt[8];
+    int rc = wdPlanHook(img, base, sizeBytes, handler, nt, tAddr, stubAddr, info);
+    if(rc != 0) return rc;
+
+    u32 hi = (handler - base) / 4;
     for(u32 i = 0; i < 8; i++) t[i] = nt[i];
     img[hi] = WD_LDR_PC_PCM4;
     img[hi + 1] = stubAddr;
 
-    if(info)
+    if(info)    //read back what was really written
     {
-        info->handler = handler; info->disp0 = w0; info->disp1 = w1;
         info->entry0 = img[hi]; info->entry1 = img[hi + 1];
-        info->entryTarget = img[(handler + 4 - base) / 4];   //the word the entry jump reads
+        info->entryTarget = img[(handler + 4 - base) / 4];
         info->returnTarget = t[3];
     }
     return 0;
+}
+
+/* ---- flag file mode ---- */
+
+/* Content of sdmc:/luma/watchdog_probe. Returns 1 (ARM: patch) only if a whitespace separated word "arm"
+   (any case) is present and no word "dry" is. Empty file, "dry", unknown text, a read failure: 0 (DRY RUN, log
+   only, patch nothing). */
+static inline int wdParseMode(const char *s, u32 len)
+{
+    int arm = 0, dry = 0;
+    u32 i = 0;
+    while(i < len)
+    {
+        while(i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == 0)) i++;
+        u32 st = i;
+        while(i < len && !(s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == 0)) i++;
+        if(i - st == 3)
+        {
+            char a = s[st] | 0x20, b = s[st + 1] | 0x20, c = s[st + 2] | 0x20;
+            if(a == 'a' && b == 'r' && c == 'm') arm = 1;
+            if(a == 'd' && b == 'r' && c == 'y') dry = 1;
+        }
+    }
+    return arm && !dry;
 }

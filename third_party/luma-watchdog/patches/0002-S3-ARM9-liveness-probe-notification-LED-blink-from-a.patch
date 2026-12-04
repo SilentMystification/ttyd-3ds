@@ -62,7 +62,7 @@ new file mode 100644
 index 0000000..c1209af
 --- /dev/null
 +++ b/arm9/source/wdprobe.c
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,389 @@
 +/*
 +*   This file is part of Luma3DS
 +*   Copyright (C) 2016-2020 Aurora Wright, TuxSH
@@ -129,6 +129,9 @@ index 0000000..c1209af
 +    it, which would raise IRQs the ARM11 driver does not expect), at most once per 10 s, and only after the bus
 +    was seen idle in 4 consecutive 0.5 s polls. A collision with a transfer that starts during our ~3 ms write
 +    cannot be excluded; a NACK or timeout aborts our transfer.
++
++    Modes (flag file content): empty, "dry" or anything without the word "arm": DRY RUN, the whole analysis runs and
++    is logged, nothing is patched. Only the word "arm" (and no "dry") installs the hook.
 +*/
 +
 +#define REG_TIMER3_VAL   (*(vu16 *)0x1000300C)
@@ -256,12 +259,13 @@ index 0000000..c1209af
 +
 +/* ---- patch time (not ITCM) ---- */
 +
-+static bool wantProbe;
++static bool wantProbe, armMode;
 +static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
-+static char logBuf[1280];
++static char logBuf[4096];
 +static u32 logLen;
++static char flagBuf[65];
 +
-+#define WDLOG(...) do { if(logLen < sizeof(logBuf) - 200) logLen += sprintf(logBuf + logLen, __VA_ARGS__); } while(0)
++#define WDLOG(...) do { if(logLen < sizeof(logBuf) - 256) logLen += sprintf(logBuf + logLen, __VA_ARGS__); } while(0)
 +
 +static void wdFlushLog(void)
 +{
@@ -271,6 +275,7 @@ index 0000000..c1209af
 +u32 patchK9IrqHookLocate(u8 *pos, u32 size, u32 kernel9Address)
 +{
 +    wantProbe = false;
++    armMode = false;
 +    hookSite = NULL;
 +    logLen = 0;
 +
@@ -279,7 +284,13 @@ index 0000000..c1209af
 +    FILINFO fi;
 +    if(f_stat(WDPROBE_FLAG_PATH, &fi) != FR_OK) return 0;
 +    wantProbe = true;
-+    WDLOG("wdprobe: flag file found\n");
++
++    //Mode: only the word "arm" in the flag file patches anything. Empty file, "dry", other text, read error: dry run.
++    u32 flagLen = fileRead(flagBuf, WDPROBE_FLAG_PATH, sizeof(flagBuf) - 1);
++    flagBuf[flagLen] = 0;
++    armMode = wdParseMode(flagBuf, flagLen) != 0;
++    WDLOG("wdprobe: flag file found, %lu bytes, mode: %s\n", flagLen,
++          armMode ? "ARM (the hook will be installed)" : "DRY RUN (log only, nothing is patched)");
 +
 +    //Same search as patchArm9ExceptionHandlersInstall, on the original Kernel9 code
 +    static const u8 pattern[] = {0x80, 0xE5, 0x40, 0x1C};
@@ -335,7 +346,18 @@ index 0000000..c1209af
 +    }
 +
 +    hookSite = site;
-+    WDLOG("wdprobe: hook site at K9 0x%08lX, original word 0x%08lX\n", kernel9Address + (u32)((u8 *)site - pos), *site);
++    u32 siteAddr = kernel9Address + (u32)((u8 *)site - pos);
++    WDLOG("wdprobe: hook site at K9 0x%08lX, original word 0x%08lX\n", siteAddr, *site);
++
++    //The 12 original words before the site and the site word, for offline analysis of the handler loader
++    u32 first = (u32)(site - (u32 *)pos) >= 12 ? 12 : (u32)(site - (u32 *)pos);
++    for(u32 i = 0; i <= first; i += 4)
++    {
++        u32 *p = site - first + i;
++        WDLOG("wdprobe: orig K9 0x%08lX:", siteAddr - 4 * (first - i));
++        for(u32 k = 0; k < 4 && i + k <= first; k++) WDLOG(" %08lX", p[k]);
++        WDLOG("\n");
++    }
 +    return 0;
 +}
 +
@@ -355,7 +377,7 @@ index 0000000..c1209af
 +
 +    //After Luma's rewrite the kept store is exactly "str rD, [r0, #4]" (Luma drops the writeback of every kept store)
 +    WdMemOp st = wdDecodeMemOp(*off);
-+    WDLOG("wdprobe: site word now 0x%08lX: str r%lu, [r%lu, #%c%lu]%s\n", *off, st.rd, st.rn, st.up ? '+' : '-', st.imm, st.wb ? "!" : "");
++    WDLOG("wdprobe: site K9 0x%08lX now 0x%08lX: str r%lu, [r%lu, #%c%lu]%s\n", here, *off, st.rd, st.rn, st.up ? '+' : '-', st.imm, st.wb ? "!" : "");
 +    if(!st.valid || st.load || st.byte || !st.immForm || !st.pre || !st.up || st.wb || st.rn != 0 || st.imm != 4 || st.rd == 0 || st.rd >= 12)
 +    {
 +        WDLOG("wdprobe: NOT installed (unexpected store at the site)\n");
@@ -377,8 +399,46 @@ index 0000000..c1209af
 +        return 0;
 +    }
 +
++    //The real first 8 words of the handler, and the PC independence of the two that would be displaced
++    u32 *hw = (u32 *)(pos + (handler - kernel9Address));
++    WDLOG("wdprobe: K9 IRQ handler 0x%08lX, real words:\n", handler);
++    for(u32 i = 0; i < 8 && handler + 4 * i + 4 <= kernel9Address + size; i += 4)
++    {
++        WDLOG("wdprobe:   0x%08lX:", handler + 4 * i);
++        for(u32 k = 0; k < 4 && handler + 4 * (i + k) + 4 <= kernel9Address + size; k++) WDLOG(" %08lX", hw[i + k]);
++        WDLOG("\n");
++    }
++    WDLOG("wdprobe: displaced word 0 = 0x%08lX, PC independent: %s\n", hw[0], wdPcIndependent(hw[0]) ? "yes" : "NO");
++    WDLOG("wdprobe: displaced word 1 = 0x%08lX, PC independent: %s\n", hw[1], wdPcIndependent(hw[1]) ? "yes" : "NO");
++    u32 nbr, nlit;
++    wdCountRefs((const u32 *)pos, kernel9Address, size, handler + 4, &nbr, &nlit);
++    WDLOG("wdprobe: B/BL to handler+4: %lu, literal words equal to handler+4: %lu (both must be 0)\n", nbr, nlit);
++    WDLOG("wdprobe: word 0 is 'sub lr, lr, #4' (0xE24EE004, typical IRQ entry): %s\n", hw[0] == 0xE24EE004u ? "yes" : "no");
++
 +    WdHookInfo info;
-+    int rc = wdInstallAtHandler((u32 *)pos, kernel9Address, size, handler, wdprobeTramp, (u32)wdprobeTramp, (u32)wdprobeIrqStub, &info);
++    u32 plan[8];
++    int rc = wdPlanHook((const u32 *)pos, kernel9Address, size, handler, plan, (u32)wdprobeTramp, (u32)wdprobeIrqStub, &info);
++    if(rc != 0)
++    {
++        WDLOG("wdprobe: NOT installed (handler 0x%08lX, install check %d: -1 outside image, -2 displaced word not PC independent, -3 decode mismatch, -4 handler+4 is referenced)\n", handler, rc);
++        wdFlushLog();
++        return 0;
++    }
++
++    //The plan, the same words in dry run and arm mode
++    WDLOG("wdprobe: plan: handler words become 0x%08lX 0x%08lX (ldr pc,[pc,#-4] ; stub), entry jump target 0x%08lX\n", info.entry0, info.entry1, info.entryTarget);
++    WDLOG("wdprobe: plan: trampoline at 0x%08lX: %08lX %08lX %08lX %08lX %08lX %08lX, return jump target 0x%08lX (handler + 8)\n",
++          (u32)wdprobeTramp, plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], info.returnTarget);
++    WDLOG("wdprobe: stub at 0x%08lX\n", (u32)wdprobeIrqStub);
++
++    if(!armMode)
++    {
++        WDLOG("wdprobe: DRY RUN: nothing was patched (Kernel9 and ITCM are untouched). Put the word 'arm' in the flag file to install the hook.\n");
++        wdFlushLog();
++        return 0;
++    }
++
++    rc = wdInstallAtHandler((u32 *)pos, kernel9Address, size, handler, wdprobeTramp, (u32)wdprobeTramp, (u32)wdprobeIrqStub, &info);
 +    if(rc != 0)
 +    {
 +        WDLOG("wdprobe: NOT installed (handler 0x%08lX, install check %d)\n", handler, rc);
@@ -448,7 +508,7 @@ new file mode 100644
 index 0000000..c8dbe5b
 --- /dev/null
 +++ b/arm9/source/wdprobe_asm.s
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,53 @@
 +@   This file is part of Luma3DS
 +@   Copyright (C) 2016-2020 Aurora Wright, TuxSH
 +@
@@ -491,10 +551,13 @@ index 0000000..c8dbe5b
 +.global wdprobeIrqStub
 +.type   wdprobeIrqStub, %function
 +wdprobeIrqStub:
-+    push {r0-r3, r12, lr}
++    push {r0-r4, r12, lr}           @ r4: callee-saved in C, keeps the unaligned sp over the call
++    mov r4, sp
++    bic sp, sp, #7                  @ AAPCS: 8-byte aligned sp at the call (the K9 IRQ sp alignment is not known)
 +    bl wdprobeIrqC
++    mov sp, r4
 +    cmp r0, #0
-+    ldmfd sp!, {r0-r3, r12, lr}     @ does not change the flags
++    ldmfd sp!, {r0-r4, r12, lr}     @ does not change the flags
 +    subsne pc, lr, #4               @ fully handled: return from IRQ
 +    ldr pc, wdprobeK9Irq            @ else Kernel9 sees the IRQ with lr and all registers unchanged
 +

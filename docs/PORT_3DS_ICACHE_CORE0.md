@@ -280,9 +280,8 @@ The numbers above stand on two console aggregates and static sizes. Three cheap 
   span is listed code (100.0% in both builds below).
 * **LTO (release) build.** Checked on the release build (`tools/port3ds/build.sh . -DTTYD_HOT_ORDER=ON`): the ltrans objects keep `-ffunction-sections`,
   so the sections are named `.text.NAME` (or `.text.NAME.isra.0`, `.constprop.0`, `.lto_priv.N`; the second pattern of each line catches them). 58 of the 64
-  names of the first list were found, 89 symbols, **188 904 B contiguous**, 100% listed code in the span (the release `GX*` setters are 4.2 times larger,
-  section 1). **Limit:** a function that LTO inlines has no section and drops out (`dispDraw` into `camDraw`, `lightGetCharaAmbient`, `gx_dlcache_run_lists` ...;
-  `camDraw` was added as a root for this reason); a function that LTO clones appears several times. The list is made from the dev (non-LTO) names, so
+  names of the first list were found, 89 symbols, **188 904 B contiguous** (final build with the split: 178 504 B, 89 symbols; release `.text` 5 179 596 -> 5 176 484 B with the split), 100% listed code in the span (the release `GX*` setters are 4.2 times larger,
+  section 1). **Limit:** a function that LTO inlines has no section and drops out (`dispDraw` and `camDraw` themselves, `lightGetCharaAmbient`, `gx_dlcache_run_lists` ...; 58 of 65 names found in the final release build); a function that LTO clones appears several times. The list is made from the dev (non-LTO) names, so
   it is a good, not an exact, description of the release build. For an exact list run `hot_order.py gen --elf build/3ds/game/ttyd.elf` on the release ELF
   (the same code reads any ELF; its tree is then the post-LTO tree). The list is not checked by the build: a stale name costs nothing, a missing one only
   loses some of the effect.

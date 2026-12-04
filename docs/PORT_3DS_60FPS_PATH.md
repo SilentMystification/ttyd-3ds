@@ -1771,3 +1771,16 @@ Reading: core 2 is latency-bound (stalls on data dependencies and memory), not i
 less than fewer dependent loads, fewer cache lines touched and more independent work per stall (prefetch, batching).
 
 Gate (Azahar, seed 1, determ_ab, old build `gxcull=1 gxsvcflush=1` against the new default): gor_01 6 of 6 identical (shots 185-190). pik_00 not run (cap of 3 Azahar runs: one scene is two runs).
+
+## Console 2026-12-04: all winners combined
+
+Build HEAD 29aba82f (dev, LTO and GX -O3 off), manifest `base1204.json`, run `sum_1204`, `vsync=0 seed=1`, 6 windows.
+Contains gxcull, gxsvcflush, vshent, vramtabledyn, c2lay, c2size as plain code.
+
+| Scene | Old default | Combined | GPU busy | GPU idle before the run (record late, starved) |
+|---|---|---|---|---|
+| gor_01 | 34-35 fps | 39.4-41.8 fps | 18.9 ms | 5.0 ms (4.7 ms) |
+| pik_00 | 31 fps | 33.4-34.1 fps | 20.8 ms | 8.5 ms (8.1 ms) |
+
+No crash in this run (the collected crash.txt is an old one: build #154, `ARQInit: no DMA thread`, the thread-limit
+failure fixed by the create retry). The GPU still waits on core 2 (record late) for most of its idle time.

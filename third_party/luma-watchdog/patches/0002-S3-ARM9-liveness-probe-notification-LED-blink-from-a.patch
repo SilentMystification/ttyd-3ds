@@ -1,0 +1,313 @@
+From 83a230c35bd1c0f3f8a37edfed22cb0b47650bb4 Mon Sep 17 00:00:00 2001
+From: ttyd-wd <ttyd-wd@localhost>
+Date: Fri, 4 Dec 2026 11:30:01 +0900
+Subject: [PATCH 2/3] S3: ARM9 liveness probe (notification LED blink from a
+ Kernel9 IRQ hook)
+
+Only active if sdmc:/luma/watchdog_probe exists when the firmware is patched. Hooks the
+Kernel9 IRQ handler pointer (0x08000004), arms ARM9 timer 3 and blinks the notification LED
+at 1 Hz through the MCU. No reset action.
+
+diff --git a/arm9/linker.ld b/arm9/linker.ld
+index aa5ac82..75ab1e5 100644
+--- a/arm9/linker.ld
++++ b/arm9/linker.ld
+@@ -46,6 +46,8 @@ SECTIONS
+         chainloader.o(.text*)
+         i2c.o(.text*)
+         arm9_exception_handlers.o(.text*)
++        wdprobe.o(.text.wdprobeIrqC)
++        wdprobe_asm.o(.text*)
+         KEEP (*(.emunand_patch))
+ 
+         *(.arm9_exception_handlers.rodata*)
+@@ -57,6 +59,7 @@ SECTIONS
+         chainloader.o(.data*)
+         i2c.o(.data*)
+         arm9_exception_handlers.o(.data*)
++        wdprobe.o(.data*)
+         . = ALIGN(32);
+     } >itcm AT>main :itcm
+ 
+@@ -69,6 +72,7 @@ SECTIONS
+         chainloader.o(.bss* COMMON)
+         i2c.o(.bss* COMMON)
+         arm9_exception_handlers.o(.bss* COMMON)
++        wdprobe.o(.bss* COMMON)
+         . = ALIGN(32);
+         PROVIDE (__itcm_end__ = ABSOLUTE(.));
+     } >itcm :NONE
+diff --git a/arm9/source/firm.c b/arm9/source/firm.c
+index 917ff32..678c531 100755
+--- a/arm9/source/firm.c
++++ b/arm9/source/firm.c
+@@ -25,6 +25,7 @@
+ */
+ 
+ #include "firm.h"
++#include "wdprobe.h"
+ #include "config.h"
+ #include "utils.h"
+ #include "fs.h"
+@@ -634,6 +635,7 @@ u32 patchNativeFirm(u32 firmVersion, FirmwareSource nandType, bool loadFromStora
+     ret += patchArm9ExceptionHandlersInstall(arm9Section, kernel9Size);
+     ret += patchSvcBreak9(arm9Section, kernel9Size, (u32)firm->section[2].address);
+     ret += patchKernel9Panic(arm9Section, kernel9Size);
++    ret += patchK9IrqHook(arm9Section, kernel9Size, (u32)firm->section[2].address); //ttyd-wd S3, no-op without the flag file
+ 
+     ret += patchP9AccessChecks(process9Offset, process9Size);
+ 
+diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
+new file mode 100644
+index 0000000..44e3500
+--- /dev/null
++++ b/arm9/source/wdprobe.c
+@@ -0,0 +1,145 @@
++/*
++*   This file is part of Luma3DS
++*   Copyright (C) 2016-2020 Aurora Wright, TuxSH
++*
++*   This program is free software: you can redistribute it and/or modify
++*   it under the terms of the GNU General Public License as published by
++*   the Free Software Foundation, either version 3 of the License, or
++*   (at your option) any later version.
++*
++*   This program is distributed in the hope that it will be useful,
++*   but WITHOUT ANY WARRANTY; without even the implied warranty of
++*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++*   GNU General Public License for more details.
++*
++*   You should have received a copy of the GNU General Public License
++*   along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*
++*   Additional Terms 7.b and 7.c of GPLv3 apply to this file:
++*       * Requiring preservation of specified reasonable legal notices or
++*         author attributions in that material or in the Appropriate Legal
++*         Notices displayed by works containing it.
++*       * Prohibiting misrepresentation of the origin of that material,
++*         or requiring that modified versions of such material be marked in
++*         reasonable ways as different from the original version.
++*
++*   MODIFIED VERSION: this file belongs to the "ttyd-wd" modification of
++*   Luma3DS (ARM9 liveness probe, exception auto-continue). It is NOT the
++*   original Luma3DS. Do not report problems with it to the Luma3DS authors.
++*/
++
++#include "wdprobe.h"
++#include "fs.h"
++#include "memory.h"
++#include "i2c.h"
++#include "utils.h"
++#include "fatfs/ff.h"
++
++/*
++    Design (docs/ARM9_WATCHDOG_DESIGN.md, stage 3):
++    Kernel9 installs its IRQ handler by "str rD, [r0, #4]" (address 0x08000004, the IRQ veneer pointer;
++    0x08000014 is the SVC pointer) during its own init. Luma already keeps that store. When the flag file
++    exists, this patch replaces that single store by a branch to a trampoline in ITCM. The trampoline saves
++    the Kernel9 handler address, stores wdprobeIrqStub instead, and returns. On every IRQ, the stub arms
++    ARM9 timer 3 (prescaler F/1024, IRQ every 0.5 s) and the IRQ enable bit, handles the timer IRQ itself
++    (toggles the notification LED through the MCU) and forwards everything else to Kernel9 unchanged.
++*/
++
++#define REG_TIMER3_VAL   (*(vu16 *)0x1000300C)
++#define REG_TIMER3_CNT   (*(vu16 *)0x1000300E)
++#define REG_IRQ_IE       (*(vu32 *)0x10001000)
++#define REG_IRQ_IF       (*(vu32 *)0x10001004)
++#define IRQ_TIMER3       (1u << 11)
++
++/* F/1024 = 65460 Hz. 32730 ticks = 0.5 s. */
++#define TIMER3_RELOAD    (0x10000u - 32730u)
++#define TIMER3_CNT_RUN   (0x80u | 0x40u | 0x3u) /* enable, IRQ, F/1024 */
++
++#define I2C_MCU_BUS_CNT  (*(vu8 *)0x10144001)   /* ARM9 I2C bus 2, the MCU bus (see i2c.c) */
++
++extern u32 wdprobeTramp[8];
++extern void wdprobeIrqStub(void);
++
++static volatile u8 ledPattern[100]; //volatile: no memset call may be generated, ITCM code must not call out of ITCM
++static bool ledState = false;
++
++/* Called from wdprobeIrqStub with IRQs masked. Returns 1 if no other IRQ source is pending
++   (the IRQ is fully handled), 0 if Kernel9 must see it. */
++u32 wdprobeIrqC(void)
++{
++    if(!(REG_IRQ_IE & IRQ_TIMER3))
++    {
++        REG_TIMER3_CNT = 0;
++        REG_TIMER3_VAL = TIMER3_RELOAD;
++        REG_TIMER3_CNT = TIMER3_CNT_RUN;
++        REG_IRQ_IE |= IRQ_TIMER3;
++    }
++
++    u32 pending = REG_IRQ_IF;
++    if(!(pending & IRQ_TIMER3)) return 0;
++
++    REG_IRQ_IF = IRQ_TIMER3;
++
++    ledState = !ledState;
++
++    //Skip this toggle instead of colliding with a transfer in progress on the MCU bus
++    if(!(I2C_MCU_BUS_CNT & I2C_ENABLE))
++    {
++        //Notification LED pattern: [0] delay, [1] smoothing, [2] loop delay, [3] blink speed, [4..35] R, [36..67] G, [68..99] B
++        //Static magenta when on, black when off.
++        ledPattern[0] = 0x20;
++        for(u32 i = 0; i < 32; i++)
++        {
++            ledPattern[4 + i] = ledState ? 0xFF : 0;
++            ledPattern[36 + i] = 0;
++            ledPattern[68 + i] = ledState ? 0xFF : 0;
++        }
++        I2C_writeRegBuf(I2C_DEV_MCU, 0x2D, (const u8 *)ledPattern, sizeof(ledPattern));
++    }
++
++    return (pending & ~IRQ_TIMER3 & REG_IRQ_IE) == 0 ? 1 : 0;
++}
++
++u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
++{
++    if(!mountSdCardPartition(false)) return 0;
++
++    FILINFO fi;
++    if(f_stat(WDPROBE_FLAG_PATH, &fi) != FR_OK) return 0;
++
++    //Same search as patchArm9ExceptionHandlersInstall
++    static const u8 pattern[] = {0x80, 0xE5, 0x40, 0x1C};
++
++    u8 *temp = memsearch(pos, pattern, size, sizeof(pattern));
++    if(temp == NULL) return 0;
++
++    u32 *off;
++    for(off = (u32 *)(temp - 2); *off != 0xE5801000; off--); //Until str r1, [r0]
++
++    for(; *off != 0xE3A01040; off++) //Until mov r1, #0x40
++    {
++        //Luma rewrote the preserved IRQ store to exactly "str rD, [r0, #4]"
++        if((*off & 0xFFFF0FFF) != 0xE5800004) continue;
++
++        u32 rD = (*off >> 12) & 0xF;
++        if(rD == 0 || rD == 15) return 0;
++
++        u32 *t = wdprobeTramp;
++        t[0] = 0xE58F0000 | (rD << 12) | 12;          //str rD, [pc, #12]   -> t[5] (Kernel9 IRQ handler)
++        t[1] = 0xE59F0000 | (rD << 12) | 12;          //ldr rD, [pc, #12]   <- t[6] (wdprobeIrqStub)
++        t[2] = 0xE5800004 | (rD << 12);               //str rD, [r0, #4]
++        t[3] = 0xE59F0000 | (rD << 12) | 0;           //ldr rD, [pc, #0]    <- t[5] (restore rD)
++        t[4] = 0xE59FF000 | 4;                        //ldr pc, [pc, #4]    <- t[7] (return)
++        t[5] = 0;
++        t[6] = (u32)wdprobeIrqStub;
++        t[7] = kernel9Address + (u32)((u8 *)(off + 1) - pos);
++
++        //b wdprobeTramp, relative to the runtime address of the instruction
++        u32 here = kernel9Address + (u32)((u8 *)off - pos);
++        s32 rel = ((s32)((u32)t - (here + 8))) >> 2;
++        *off = 0xEA000000 | ((u32)rel & 0x00FFFFFF);
++        return 0;
++    }
++
++    return 0;
++}
+diff --git a/arm9/source/wdprobe.h b/arm9/source/wdprobe.h
+new file mode 100644
+index 0000000..9e5b8e4
+--- /dev/null
++++ b/arm9/source/wdprobe.h
+@@ -0,0 +1,41 @@
++/*
++*   This file is part of Luma3DS
++*   Copyright (C) 2016-2020 Aurora Wright, TuxSH
++*
++*   This program is free software: you can redistribute it and/or modify
++*   it under the terms of the GNU General Public License as published by
++*   the Free Software Foundation, either version 3 of the License, or
++*   (at your option) any later version.
++*
++*   This program is distributed in the hope that it will be useful,
++*   but WITHOUT ANY WARRANTY; without even the implied warranty of
++*   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++*   GNU General Public License for more details.
++*
++*   You should have received a copy of the GNU General Public License
++*   along with this program.  If not, see <http://www.gnu.org/licenses/>.
++*
++*   Additional Terms 7.b and 7.c of GPLv3 apply to this file:
++*       * Requiring preservation of specified reasonable legal notices or
++*         author attributions in that material or in the Appropriate Legal
++*         Notices displayed by works containing it.
++*       * Prohibiting misrepresentation of the origin of that material,
++*         or requiring that modified versions of such material be marked in
++*         reasonable ways as different from the original version.
++*
++*   MODIFIED VERSION: this file belongs to the "ttyd-wd" modification of
++*   Luma3DS (ARM9 liveness probe, exception auto-continue). It is NOT the
++*   original Luma3DS. Do not report problems with it to the Luma3DS authors.
++*/
++
++#pragma once
++
++#include "types.h"
++
++/* ttyd-wd S3: ARM9 liveness probe. See third_party/luma-watchdog/README.md */
++
++#define WDPROBE_FLAG_PATH "sdmc:/luma/watchdog_probe"
++
++/* Patches the Kernel9 image in memory (before launch) if the flag file exists on the SD card.
++   Always returns 0: a failed hook only means "no probe", never a boot failure. */
++u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address);
+diff --git a/arm9/source/wdprobe_asm.s b/arm9/source/wdprobe_asm.s
+new file mode 100644
+index 0000000..d21a40c
+--- /dev/null
++++ b/arm9/source/wdprobe_asm.s
+@@ -0,0 +1,50 @@
++@   This file is part of Luma3DS
++@   Copyright (C) 2016-2020 Aurora Wright, TuxSH
++@
++@   This program is free software: you can redistribute it and/or modify
++@   it under the terms of the GNU General Public License as published by
++@   the Free Software Foundation, either version 3 of the License, or
++@   (at your option) any later version.
++@
++@   This program is distributed in the hope that it will be useful,
++@   but WITHOUT ANY WARRANTY; without even the implied warranty of
++@   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++@   GNU General Public License for more details.
++@
++@   You should have received a copy of the GNU General Public License
++@   along with this program.  If not, see <http://www.gnu.org/licenses/>.
++@
++@   Additional Terms 7.b and 7.c of GPLv3 apply to this file:
++@       * Requiring preservation of specified reasonable legal notices or
++@         author attributions in that material or in the Appropriate Legal
++@         Notices displayed by works containing it.
++@       * Prohibiting misrepresentation of the origin of that material,
++@         or requiring that modified versions of such material be marked in
++@         reasonable ways as different from the original version.
++@
++@   MODIFIED VERSION: this file belongs to the "ttyd-wd" modification of
++@   Luma3DS (ARM9 liveness probe, exception auto-continue). It is NOT the
++@   original Luma3DS. Do not report problems with it to the Luma3DS authors.
++
++.syntax unified
++.arm
++.section .text.wdprobe, "ax", %progbits
++.align 4
++
++@ 8 words, written at patch time by patchK9IrqHook (see wdprobe.c). Word 5 receives the Kernel9 IRQ handler address.
++.global wdprobeTramp
++.type   wdprobeTramp, %object
++wdprobeTramp:
++    .space 32
++
++.global wdprobeIrqStub
++.type   wdprobeIrqStub, %function
++wdprobeIrqStub:
++    push {r0-r3, r12, lr}
++    bl wdprobeIrqC
++    cmp r0, #0
++    ldmfd sp!, {r0-r3, r12, lr}     @ does not change the flags
++    subsne pc, lr, #4               @ fully handled: return from IRQ
++    ldr pc, wdprobeK9Irq            @ else Kernel9 sees the IRQ with lr and all registers unchanged
++
++wdprobeK9Irq = wdprobeTramp + 20

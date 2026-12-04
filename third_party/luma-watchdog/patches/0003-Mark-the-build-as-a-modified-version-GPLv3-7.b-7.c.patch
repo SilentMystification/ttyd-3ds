@@ -1,0 +1,33 @@
+From f87b1a14d75e88612a0d62d1875b6fa6a5ab25c7 Mon Sep 17 00:00:00 2001
+From: ttyd-wd <ttyd-wd@localhost>
+Date: Fri, 4 Dec 2026 11:30:20 +0900
+Subject: [PATCH 3/3] Mark the build as a modified version (GPLv3 7.b/7.c)
+
+The configuration menu title and the exception screen say 'ttyd-wd (modified)'.
+
+diff --git a/arm9/Makefile b/arm9/Makefile
+index 04a15c3..2fd09d6 100644
+--- a/arm9/Makefile
++++ b/arm9/Makefile
+@@ -167,7 +167,7 @@ $(OUTPUT).elf	:	$(OFILES)
+ $(OFILES_SRC)	: $(HFILES_BIN)
+ 
+ memory.o strings.o:	CFLAGS +=	-O3
+-patches.o config.o:	CFLAGS +=	-DCONFIG_TITLE="\"$(APP_TITLE) $(REVISION) configuration\""\
++patches.o config.o:	CFLAGS +=	-DCONFIG_TITLE="\"$(APP_TITLE) $(REVISION)-ttyd-wd-modified configuration\""\
+ 								-DVERSION_MAJOR="$(VERSION_MAJOR)" -DVERSION_MINOR="$(VERSION_MINOR)"\
+ 								-DVERSION_BUILD="$(VERSION_BUILD)" -DISRELEASE="$(IS_RELEASE)" -DCOMMIT_HASH="0x$(COMMIT)"
+ config.o ini.o:		CFLAGS +=	-DINI_HANDLER_LINENO=1 -DINI_STOP_ON_FIRST_ERROR=1
+diff --git a/arm9/source/exceptions.c b/arm9/source/exceptions.c
+index 7e2c445..24e851b 100644
+--- a/arm9/source/exceptions.c
++++ b/arm9/source/exceptions.c
+@@ -165,7 +165,7 @@ void detectAndProcessExceptionDumps(void)
+ 
+     initScreens();
+ 
+-    drawString(true, 10, 10, COLOR_RED, "An exception occurred");
++    drawString(true, 10, 10, COLOR_RED, "An exception occurred (Luma3DS + ttyd-wd, modified version)");
+     u32 posY;
+     if(dumpHeader->processor == 11) posY = drawFormattedString(true, 10, 30, COLOR_WHITE, "Processor:       Arm11 (core %u)", dumpHeader->core);
+     else posY = drawString(true, 10, 30, COLOR_WHITE, "Processor:       Arm9");

@@ -1,0 +1,150 @@
+From 2b38289ac2c259dfa6180b8dee5cb7984f4dac93 Mon Sep 17 00:00:00 2001
+From: ttyd-wd <ttyd-wd@localhost>
+Date: Fri, 4 Dec 2026 11:30:01 +0900
+Subject: [PATCH 1/3] S1: save the exception dump and continue booting without
+ a key, with a boot-loop guard
+
+After an ARM11 or ARM9 exception dump is found at boot, show the screen for 5 s, keep the
+dump file and continue the boot. After 3 automatic continues within 10 minutes (MCU clock,
+guard file sdmc:/luma/dumps/autocontinue.dat), or if the clock or the file cannot be used,
+the stock behaviour (wait for a key) applies.
+
+diff --git a/arm9/source/exceptions.c b/arm9/source/exceptions.c
+index 0710684..7e2c445 100644
+--- a/arm9/source/exceptions.c
++++ b/arm9/source/exceptions.c
+@@ -33,6 +33,7 @@
+ #include "fmt.h"
+ #include "buttons.h"
+ #include "arm9_exception_handlers.h"
++#include "i2c.h"
+ 
+ // See https://github.com/LumaTeam/luma3ds_exception_dump_parser
+ 
+@@ -50,6 +51,85 @@ void installArm9Handlers(void)
+     }
+ }
+ 
++/*
++    ttyd-wd S1: automatic continue after an exception dump, with a boot-loop guard.
++    The guard file holds up to AUTO_MAX_ENTRIES u32 values after a magic word: the MCU clock (seconds since
++    2000-01-01) of each automatic continue. After AUTO_MAX_RECENT automatic continues within AUTO_WINDOW_SECS,
++    or if the clock or the file cannot be used, the stock behaviour (wait for a key) is used instead.
++    Delete the file to reset the guard.
++*/
++#define AUTO_GUARD_PATH     "sdmc:/luma/dumps/autocontinue.dat"
++#define AUTO_GUARD_MAGIC    0x57444743u
++#define AUTO_MAX_ENTRIES    8
++#define AUTO_MAX_RECENT     3
++#define AUTO_WINDOW_SECS    600u
++#define AUTO_SHOW_MS        5000ULL
++
++static bool bcdToBin(u8 bcd, u8 *out)
++{
++    if((bcd & 0xF) > 9 || (bcd >> 4) > 9) return false;
++    *out = (u8)((bcd >> 4) * 10 + (bcd & 0xF));
++    return true;
++}
++
++static bool readMcuSeconds(u32 *out)
++{
++    u8 raw[7], v[7];
++    if(!I2C_readRegBuf(I2C_DEV_MCU, 0x30, raw, 7)) return false;
++    for(u32 i = 0; i < 7; i++)
++        if(!bcdToBin(raw[i], &v[i])) return false;
++    //v: seconds, minutes, hours, weekday, day, month, year (2000+)
++    if(v[0] > 59 || v[1] > 59 || v[2] > 23 || v[4] < 1 || v[4] > 31 || v[5] < 1 || v[5] > 12) return false;
++
++    static const u16 daysBeforeMonth[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
++    u32 year = v[6];
++    u32 days = year * 365 + (year + 3) / 4 + daysBeforeMonth[v[5] - 1] + (v[4] - 1);
++    if(v[5] > 2 && (year % 4) == 0) days++;
++
++    *out = days * 86400u + v[2] * 3600u + v[1] * 60u + v[0];
++    return true;
++}
++
++//Returns true and records this automatic continue if it is allowed
++static bool autoContinueAllowed(void)
++{
++    u32 now;
++    if(!readMcuSeconds(&now)) return false;
++
++    u32 data[1 + AUTO_MAX_ENTRIES];
++    u32 size = fileRead(data, AUTO_GUARD_PATH, sizeof(data));
++
++    u32 entries[AUTO_MAX_ENTRIES], count = 0, recent = 0;
++    if(size >= 4 && (size % 4) == 0 && data[0] == AUTO_GUARD_MAGIC)
++    {
++        for(u32 i = 1; i < size / 4 && count < AUTO_MAX_ENTRIES; i++)
++        {
++            u32 t = data[i];
++            //An entry in the future (clock changed) counts as recent: the safe choice
++            if(t > now || now - t < AUTO_WINDOW_SECS)
++            {
++                entries[count++] = t;
++                recent++;
++            }
++        }
++    }
++
++    if(recent >= AUTO_MAX_RECENT) return false;
++
++    if(count == AUTO_MAX_ENTRIES) //drop the oldest
++    {
++        for(u32 i = 1; i < count; i++) entries[i - 1] = entries[i];
++        count--;
++    }
++    entries[count++] = now;
++
++    data[0] = AUTO_GUARD_MAGIC;
++    for(u32 i = 0; i < count; i++) data[1 + i] = entries[i];
++
++    //If the guard cannot be written, it cannot protect: do not continue automatically
++    return fileWrite(data, AUTO_GUARD_PATH, 4 * (1 + count));
++}
++
+ void detectAndProcessExceptionDumps(void)
+ {
+     volatile ExceptionDumpHeader *dumpHeader = (volatile ExceptionDumpHeader *)0x25000000;
+@@ -171,13 +251,21 @@ void detectAndProcessExceptionDumps(void)
+ 
+     static const char *choiceMessage[] = {"Press A to save the crash dump", "Press any other button to shutdown"};
+ 
+-    drawString(true, 10, posY + SPACING_Y, COLOR_WHITE, choiceMessage[0]);
+-    drawString(true, 10, posY + SPACING_Y + SPACING_Y , COLOR_WHITE, choiceMessage[1]);
++    //ttyd-wd S1: save the dump and continue booting without a key press, within the boot-loop guard
++    bool autoContinue = autoContinueAllowed();
++
++    if(autoContinue)
++        drawString(true, 10, posY + SPACING_Y, COLOR_YELLOW, "ttyd-wd: saving the dump, boot continues automatically");
++    else
++    {
++        drawString(true, 10, posY + SPACING_Y, COLOR_WHITE, choiceMessage[0]);
++        drawString(true, 10, posY + SPACING_Y + SPACING_Y , COLOR_WHITE, choiceMessage[1]);
+ 
+-    if(waitInput(false) != BUTTON_A) goto exit;
++        if(waitInput(false) != BUTTON_A) goto exit;
+ 
+-    drawString(true, 10, posY + SPACING_Y, COLOR_BLACK, choiceMessage[0]);
+-    drawString(true, 10, posY + SPACING_Y + SPACING_Y , COLOR_BLACK, choiceMessage[1]);
++        drawString(true, 10, posY + SPACING_Y, COLOR_BLACK, choiceMessage[0]);
++        drawString(true, 10, posY + SPACING_Y + SPACING_Y , COLOR_BLACK, choiceMessage[1]);
++    }
+ 
+     char folderPath[32],
+          path[128],
+@@ -194,6 +282,13 @@ void detectAndProcessExceptionDumps(void)
+     }
+     else posY = drawString(true, 10, posY + SPACING_Y, COLOR_RED, "Error writing the dump file");
+ 
++    if(autoContinue)
++    {
++        wait(AUTO_SHOW_MS);
++        memset((void *)dumpHeader, 0, dumpHeader->totalSize);
++        return; //Luma3DS (ttyd-wd): the boot goes on
++    }
++
+     drawString(true, 10, posY + SPACING_Y, COLOR_WHITE, "Press any button to shutdown");
+ 
+     waitInput(false);

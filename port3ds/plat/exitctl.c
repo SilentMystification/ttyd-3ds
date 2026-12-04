@@ -192,11 +192,14 @@ static void rec(const char* fmt, ...) {
         s_rec_n += n;
         s_rec[s_rec_n++] = '\n';
         s_rec[s_rec_n] = '\0';
+        PLOG_I("exit: %.*s", n, s_rec + s_rec_n - 1 - n); /* the same line to the live log */
     }
 }
 
 /* FSFILE_Write at offset 0 and SetSize: one IPC call each, no stdio, no lock of ours. */
 static void rec_write(void) {
+    /* The live log first: its writer lags up to 275 ms, and the next step may end the whole console. */
+    plat_log_flush_now();
     if (!s_fh_ok) {
         return;
     }
@@ -452,7 +455,6 @@ static void run_states(void) {
     rec("exit #%lu build %s reason %s flavour %s by %s uptime %lu ms own %s", (unsigned long)(++s_req.seq),
         PORT3DS_BUILD_STRING, k_reason[s_req.reason], k_flavour[s_flavour], s_req.by, (unsigned long)up_ms, gpuown_name(own0));
     rec_write();
-    PLOG_I("exit: %s %s by %s, GPU %s", k_reason[s_req.reason], k_flavour[s_flavour], s_req.by, gpuown_name(own0));
 
     /* E1 DISARM: every other killer off; the core-1 limit back to the game value (no 30 % cap on the exit path) */
     state_begin(1, E1_MS);
@@ -461,6 +463,7 @@ static void run_states(void) {
     crash_guard_arm("exit controller", GUARD_MS);
     plat_cpu_limit_game();
     rec("E1 disarm ok %lu ms", (unsigned long)ms_since(s_state_t0));
+    rec_write();
 
     /* E2 STOP_GAME: the game thread parks at its next frame end (or already parked: the requester, an update pause) */
     state_begin(2, E2_MS);
@@ -474,8 +477,10 @@ static void run_states(void) {
     }
     if (dead_game) {
         rec("E2 stop_game not waited for (%s: the game thread is crashed or hung; fenced by gpu_closed)", k_reason[s_req.reason]);
+        rec_write();
     } else if (game_parked_now()) {
         rec("E2 stop_game ok %lu ms (parked at frame %lu)", (unsigned long)ms_since(s_state_t0), (unsigned long)plat_wd_frames());
+        rec_write();
     } else {
         to_recovery();
         rec("E2 stop_game timeout %u ms (game thread in phase \"%s\", frame %lu)", (unsigned)E2_MS, plat_get_phase(),
@@ -493,6 +498,7 @@ static void run_states(void) {
     int left = __atomic_load_n(&s_left_threads, __ATOMIC_ACQUIRE);
     if (left == 0 && ms_since(s_state_t0) < E3_MS) {
         rec("E3 producers ok %lu ms (%d hooks, render ok)", (unsigned long)ms_since(s_state_t0), s_nquit_hooks);
+        rec_write();
     } else {
         to_recovery();
         rec("E3 producers timeout %lu ms (%d threads left running)", (unsigned long)ms_since(s_state_t0), left);
@@ -505,6 +511,7 @@ static void run_states(void) {
     exitgpu_close();
     plat_vblank_stop();
     rec("E4 gpu_closed %lu ms (vblank stopped)", (unsigned long)ms_since(s_state_t0));
+    rec_write();
 
     /* E5 GPU_IDLE: polled against the tick. Not owned (HOME, an applet, sleep): no GPU wait at all. */
     int owned = gpuown_can_reset();
@@ -520,6 +527,7 @@ static void run_states(void) {
         if (idle) {
             rec("E5 gpu_idle ok %lu ms (done %lu = submitted %lu)", (unsigned long)ms_since(s_state_t0), (unsigned long)done,
                 (unsigned long)sub);
+            rec_write();
         } else {
             to_recovery();
             rec("E5 gpu_idle timeout %u ms (done %lu submitted %lu)", (unsigned)e5_bound, (unsigned long)done, (unsigned long)sub);
@@ -530,14 +538,21 @@ static void run_states(void) {
     /* E6 GPU_RESET: every flavour but a happy exit with an idle GPU; only when owned; bounded helper */
     state_begin(6, E6_MS);
     int reset_done = 0;
-    if (s_flavour == PLAT_EXIT_HAPPY && idle) {
-        rec("E6 reset skipped (happy idle)");
+    /* Policy (section 13, flagged for the owner): the reset runs only when the GPU is NOT proven idle (E5 timed out) or the
+     * flavour is RECOVERY. A RESTART (devupdate, Reboot Game, Options relaunch) with a proven idle GPU skips it like a
+     * happy exit: GSPGPU_ResetGpuCore on a healthy GPU is not a no-op, and it is the one new step against the old exit
+     * path that worked (that path never reset a healthy GPU) when build #1269 stopped the console in the first gate. */
+    if (idle && s_flavour != PLAT_EXIT_RECOVERY) {
+        rec("E6 reset skipped (%s, GPU proven idle)", k_flavour[s_flavour]);
+        rec_write();
     } else if (!gpuown_can_reset()) {
         rec("E6 reset skipped (not owned: %s)", gpuown_name(gpuown_state()));
     } else if (__atomic_exchange_n(&s_reset_started, 1, __ATOMIC_ACQ_REL)) {
         rec("E6 reset skipped (the terminal path made it)");
     } else {
         Result rc = (Result)0xFFFFFFFFu;
+        rec("E6 reset begin (flavour %s, idle %d)", k_flavour[s_flavour], idle);
+        rec_write(); /* an exit that dies inside the reset still says so */
         if (run_bounded(job_reset, &rc, E6_MS, 16 * 1024)) {
             reset_done = 1;
             rec("E6 reset done rc %08lx in %lu ms", (unsigned long)rc, (unsigned long)ms_since(s_state_t0));
@@ -545,12 +560,15 @@ static void run_states(void) {
             to_recovery();
             rec("E6 reset no answer %u ms (gsp)", (unsigned)E6_MS);
         }
+        rec_write();
     }
 
     /* E7 GSP_RELEASE: C3D_Fini only after a proven idle GPU on a happy exit; else the queue is unbound; then gfxExit */
     state_begin(7, E7_MS);
-    ReleaseArg ra = {s_flavour == PLAT_EXIT_HAPPY && idle && !reset_done && owned};
+    ReleaseArg ra = {idle && !reset_done && owned};
     int rel_ok = 1;
+    rec("E7 gsp release begin (c3d_fini %s)", ra.c3d_fini ? "yes" : "no");
+    rec_write();
     if (!__atomic_exchange_n(&s_release_started, 1, __ATOMIC_ACQ_REL)) {
         rel_ok = run_bounded(job_release, &ra, E7_MS, 32 * 1024);
     }

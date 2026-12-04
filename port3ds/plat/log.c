@@ -710,6 +710,19 @@ void plat_log_stop(void) {
     }
 }
 
+/* The exit controller: everything queued so far goes to the card file and the live socket now, on the caller's thread
+ * (the writer lags by up to 275 ms). No fsync (the card). Nothing when the writer is off or a crash owns the drain. */
+void plat_log_flush_now(void) {
+    if (!__atomic_load_n(&s_writer_on, __ATOMIC_ACQUIRE) || __atomic_load_n(&s_crashed, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    if (LightLock_TryLock(&s_drain_lock) != 0) {
+        return; /* the writer is draining right now */
+    }
+    drain_locked();
+    LightLock_Unlock(&s_drain_lock);
+}
+
 void plat_log_crash_flush(void) {
     if (!__atomic_load_n(&s_writer_on, __ATOMIC_ACQUIRE)) {
         return;

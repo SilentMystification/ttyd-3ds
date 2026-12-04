@@ -152,7 +152,7 @@ static struct {
     u32 foreign;  /* threaded: words-side draw boundaries on the game thread (a bug: expected 0) */
 } __attribute__((aligned(32))) s_st; /* the game side writes it on every commit: its own lines */
 /* words side, threaded: busy ticks (wake to sleep, spins included), sleeps; atomics (read by the game side's log) */
-static u64 s_d_busy;
+static u64 s_d_busy, s_d_spin; /* s_d_spin: the part of busy spent polling for the next event (not decode work) */
 static u32 s_d_sleeps, s_d_events;
 
 /* ---- Debug tool gxbprof=N (gx_internal.h): the gxback profile. All of it runs on gxback only. ---- */
@@ -1108,11 +1108,19 @@ static void dec_main(void* arg) {
                 }
                 store_sc(&s_rd_pub, s_rd);
                 /* a short spin before the sleep: the game thread writes the next events soon */
+                /* relaxed polls (a plain load each, no barrier); one acquire fence once a change shows, so the entry reads
+                 * below see the game's writes */
+                const u64 ts0 = plat_ticks();
                 u32 k = 0;
-                while ((w = load_sc(&s_wr_pub)) == s_rd && ++k < s_spin) {
+                while ((w = __atomic_load_n(&s_wr_pub, __ATOMIC_RELAXED)) == s_rd && ++k < s_spin) {
                 }
+                __atomic_thread_fence(__ATOMIC_ACQUIRE);
+                __atomic_fetch_add(&s_d_spin, plat_ticks() - ts0, __ATOMIC_RELAXED);
                 if (w == s_rd) {
-                    break;
+                    w = load_sc(&s_wr_pub); /* the last look before the sleep: sequentially consistent */
+                    if (w == s_rd) {
+                        break;
+                    }
                 }
             }
             if (__builtin_expect(gx_bp_on, 0)) {
@@ -1293,7 +1301,15 @@ static inline void words_put(SE* s, u32 w0, u32 w1) {
     if (__builtin_expect(s_abl & 4, 0) && gx_perf_frame_no() >= 800u) {
         w = 0; /* gxsplitabl=4 (Debug, timing only, with 16): from frame 800 the runs are written, the state words are not copied */
     }
-    for (u32 i = 0; i < w; i++) {
+    u32 i = 0;
+    for (; i + 4u <= w; i += 4u) { /* four words per pass: one ldm/stm-sized step */
+        const u32 a0 = g[i], a1 = g[i + 1u], a2 = g[i + 2u], a3 = g[i + 3u];
+        d[i] = a0;
+        d[i + 1u] = a1;
+        d[i + 2u] = a2;
+        d[i + 3u] = a3;
+    }
+    for (; i < w; i++) {
         d[i] = g[i];
     }
     s->n += k;
@@ -1825,6 +1841,8 @@ static inline u32 mac_pack(const u8* c) { return (u32)c[0] | (u32)c[1] << 8 | (u
 
 /* Pass p's state into the state words st (gx or gx_split_w): the baked delta, then the pass's inputs (iw: 12 matrix words,
  * tev colour, material colour). 1 when a word changed (then *dirty and *fx hold what to mark and bump). */
+static inline int memdiff(const void* a, const void* b, u32 n) { return !gx_mem_equal(a, b, n); } /* memcmp's 0/non-0 by word loads */
+
 static u32 mac_apply(u8* st, const GxMacro* m, u32 p, const u32* iw, u32* dirty, u32* fx) {
     u32 ch = 0;
     if (m->bk[p] != NULL) {
@@ -1839,7 +1857,7 @@ static u32 mac_apply(u8* st, const GxMacro* m, u32 p, const u32* iw, u32* dirty,
     const u32 v = m->pass[p].vars;
     if (v & GXM_POSMTX0) {
         u8* d = st + offsetof(GxState, pos_mtx[0]);
-        if (memcmp(d, iw, 48) != 0) {
+        if (memdiff(d, iw, 48) != 0) {
             memcpy(d, iw, 48);
             ch = 1;
             *dirty |= GXD_CLIP;
@@ -1850,7 +1868,7 @@ static u32 mac_apply(u8* st, const GxMacro* m, u32 p, const u32* iw, u32* dirty,
         const u32 c = iw[12];
         const GXColorS10 t = {(s16)(c & 0xFFu), (s16)(c >> 8 & 0xFFu), (s16)(c >> 16 & 0xFFu), (s16)(c >> 24)};
         u8* d = st + offsetof(GxState, tev_reg[GX_TEVREG0]);
-        if (memcmp(d, &t, sizeof(t)) != 0) {
+        if (memdiff(d, &t, sizeof(t)) != 0) {
             memcpy(d, &t, sizeof(t));
             ch = 1;
             *dirty |= GXD_TEV;
@@ -1860,7 +1878,7 @@ static u32 mac_apply(u8* st, const GxMacro* m, u32 p, const u32* iw, u32* dirty,
         const u32 c = iw[13];
         const GXColor t = {(u8)c, (u8)(c >> 8), (u8)(c >> 16), (u8)(c >> 24)};
         u8* d = st + offsetof(GxState, mat[0]);
-        if (memcmp(d, &t, sizeof(t)) != 0) {
+        if (memdiff(d, &t, sizeof(t)) != 0) {
             memcpy(d, &t, sizeof(t));
             ch = 1;
             *dirty |= GXD_CHAN;
@@ -2371,9 +2389,9 @@ void gx_split_ring_init(void) {
 
 static u32 us_of(u64 ticks, u32 frames) { return (u32)(ticks / (PLAT_TICKS_PER_SEC / 1000000u) / (frames ? frames : 1)); }
 
-/* The `gxthread   split frame N:` line just after the gxthread frame line (gx_frame_copydisp): ` busy <us> wait <us> syncs
- * <n> fences <n> full <n> sleeps <n> events <n> kb <n>` per frame; busy is the decode thread's time on core 2 (wake to
- * sleep, its short spins included), wait the game thread's sleeps in its waits (spins not timed). Empty when gxsplit is
+/* The `gxthread   split frame N:` line just after the gxthread frame line (gx_frame_copydisp): ` busy <us> spin <us> wait <us> syncs
+ * <n> fences <n> full <n> sleeps <n> events <n> kb <n>` per frame; busy is the decode thread's decode work on core 2 (wake to
+ * sleep minus the spin), spin its polling for the next event, wait the game thread's sleeps in its waits (spins not timed). Empty when gxsplit is
  * off. */
 void gx_split_frame_stats(u32 frames, char* out, u32 cap) {
     out[0] = 0;
@@ -2386,9 +2404,11 @@ void gx_split_frame_stats(u32 frames, char* out, u32 cap) {
         ev += s_st.ev[k];
         by += s_st.bytes[k];
     }
-    const u64 busy = __atomic_exchange_n(&s_d_busy, 0, __ATOMIC_RELAXED);
-    snprintf(out, cap, " busy %lu wait %lu syncs %lu fences %lu full %lu sleeps %lu events %lu kb %lu fullus %lu refkb %lu",
-             (unsigned long)us_of(busy, f), (unsigned long)us_of(s_st.t_wait, f), (unsigned long)(s_st.syncs / f),
+    const u64 busy_all = __atomic_exchange_n(&s_d_busy, 0, __ATOMIC_RELAXED);
+    const u64 spin = __atomic_exchange_n(&s_d_spin, 0, __ATOMIC_RELAXED);
+    const u64 busy = busy_all > spin ? busy_all - spin : 0; /* decode work only */
+    snprintf(out, cap, " busy %lu spin %lu wait %lu syncs %lu fences %lu full %lu sleeps %lu events %lu kb %lu fullus %lu refkb %lu",
+             (unsigned long)us_of(busy, f), (unsigned long)us_of(spin, f), (unsigned long)us_of(s_st.t_wait, f), (unsigned long)(s_st.syncs / f),
              (unsigned long)(s_st.fences / f), (unsigned long)(s_st.fullw / f), (unsigned long)(s_st.sleeps / f),
              (unsigned long)(ev / f), (unsigned long)(by / f / 1024u), (unsigned long)us_of(s_st.t_full, f),
              (unsigned long)(s_st.refbytes / f / 1024u));

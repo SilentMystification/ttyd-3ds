@@ -1438,6 +1438,9 @@ void plat_gpu_vsh_const(const PlatGpuVshConst* c, uint32_t id) {
     PlatGpuVshConst fixed;
     enum { REST = (offsetof(PlatGpuVshConst, flags) - offsetof(PlatGpuVshConst, tex)) / 4 };
     int bad_ = 0;
+    if (id != 0 && s_last_vconst_valid && id == s_last_vconst_id) {
+        return; /* the same block as the last one (a stored bad block has id 0): no scan of its ~464 bytes */
+    }
     if (s_finite_on) {
         P2(SCAN, bad_ = vsh_words_bad((const u32*)c->clip, 16, 0xBFu) || vsh_words_bad((const u32*)c->tex, REST, 0xFFu));
     }

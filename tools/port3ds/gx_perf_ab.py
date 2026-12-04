@@ -101,7 +101,7 @@ LINE = re.compile(r"gxthread (\d) frame (\d+): game us: frame (\d+) busy (\d+) f
                   r"(?:translator \d+ \(copydisp \d+\) )?render (\d+)")  # the translator field since the core split
 RENDER = re.compile(r"gxthread   render \(last frame\): (\d+) us, (\d+) of them")
 # gxsplit=1 (docs/PORT_3DS_CORESPLIT.md, S6): the line just after the gxthread line; busy = the decode thread on core 2
-SPLIT = re.compile(r"gxthread   split frame (\d+): busy (\d+) wait (\d+) syncs (\d+) fences (\d+) full (\d+) sleeps (\d+) "
+SPLIT = re.compile(r"gxthread   split frame (\d+): busy (\d+)(?: spin \d+)? wait (\d+) syncs (\d+) fences (\d+) full (\d+) sleeps (\d+) "
                    r"events (\d+) kb (\d+)(?: fullus (\d+) refkb (\d+))?")
 WARP = re.compile(r"warp: \S+ [^\n]*\(switch\) at game frame (\d+)")
 BATCH = re.compile(r"gxbatch frame (\d+): per frame (\d+) opens drawing (\d+) lists")

@@ -411,9 +411,11 @@ void plat_quit(int relaunch) {
     s_qx_n = snprintf(s_qx, sizeof(s_qx), "plat_quit(%d)\n", relaunch);
     qx("start");
     plat_wd_quiesce();
+    qx("wd_quiesce");
     /* The devupdate server first: its relaunch deadline (8 s, devupdate.c RELAUNCH_GRACE_S) must not fire while the
      * joins below run, or its recovery exit relaunches without the switches (console 2026-12-03: every restart came
      * back with args ""). */
+    qx("devupdate_stop begin");
     plat_devupdate_stop();
     qx("devupdate_stop");
     /* Every thread the game made ends here, joined, so a relaunch (devupdate restart, Reboot Game) leaves none behind:

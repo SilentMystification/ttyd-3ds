@@ -23,7 +23,7 @@
  "vars": {},
  "extra_scenes": {},
  "extra_configs": {
-  "S0": "supervisor"
+  "S0": "svinstall supervisor"
  },
  "steps": [
   {

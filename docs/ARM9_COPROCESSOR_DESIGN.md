@@ -127,6 +127,31 @@ Code placement: ARM9 side in the GPLv3 fork (`third_party/luma-watchdog`, rename
 layout header and the ARM11 client in MIT `libs/ctr-devkit/arm9link/` (game-agnostic, [[portability-rule]]); the
 game only calls the client.
 
+## 7a. Two products, one boot: debugger and performance (owner 2026-12-04)
+
+Owner: separate the debugger and the performance work (no3d, core 3, QTM reclaim, ARM9 offload) into two FIRMs that
+work together. Limit: the console boots exactly one FIRM; a FIRM cannot add patches to a NATIVE_FIRM that another FIRM
+already launched. So "two FIRMs" becomes one thin loader plus two separate modules:
+
+- `ctrdk-loader` (start_x.firm, the Luma fork): Luma v13.5 plus a module loader and two hook dispatchers (Kernel9 IRQ
+  tick, Kernel9 idle). It contains no debugger and no performance code.
+- `debug.ctrdkmod` (sdmc:/luma/ctrdk/modules/): watchdog, flight recorder, statistics, heap audit, hang dump.
+- `perf.ctrdkmod`: no3d patches (qtm stub via luma/sysmodules), core 3 and QTM reclaim, ARM9 offload work.
+- Each module is a separate build with its own version: code blob + patch list + resource request (ARM9 RAM size,
+  ITCM bytes, hook entries, control-block section id). The loader gives each module its own non-overlapping ranges
+  from a fixed table and refuses a module whose request does not fit or whose patch patterns do not match. A
+  refused module is logged; the console boots without it.
+- Any combination boots: none, debug only, perf only, both. One flag file per module
+  (`luma/ctrdk/debug`, `luma/ctrdk/perf`: off / dry / on).
+- The game side: one control block with one section per module (section 3 grows a module table); the ctr-devkit
+  client finds each module by its section and uses only the modules that answer.
+- Test matrix per release: none / debug / perf / both, each with the exit gate.
+
+## 7b. Owner decisions
+
+- 2026-12-04: hang dump with stock boot.firm; the owner presses A (section 5 step 4, attended). S1 stays deferred.
+- 2026-12-04: debugger and performance as separate modules that work together (7a).
+
 ## 8. Risks
 
 - Process9 or Kernel9 patterns differ per firmware: the fork matches by pattern and refuses to hook on no match (the

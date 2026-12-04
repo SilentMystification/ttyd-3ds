@@ -1323,6 +1323,41 @@ static inline void words_put(SE* s, u32 w0, u32 w1) {
     s->words += k;
 }
 
+/* Cold arms of state_event_i, outlined (docs/PORT_3DS_ICACHE_CORE0.md, option A): the first event and the events after a
+ * reset send every word; the copy fields join the marked words; the gxsplitstat counters. Same code as before, in their own
+ * functions so the hot path keeps its bytes in the I-cache. */
+static __attribute__((noinline, cold)) void se_full_words(u32* sm, u32* cm) {
+    sm[0] = ~0u;
+    sm[1] = ~0u >> (64u - GX_WM_WORDS);
+    for (u32 i = 0; i < GX_WM_WORDS; i++) {
+        cm[i] = ~0u;
+    }
+    cm[GX_WM_WORDS - 1u] = GX_NWORDS % 32u == 0 ? ~0u : (1u << (GX_NWORDS % 32u)) - 1u;
+}
+
+static __attribute__((noinline, cold)) void se_copy_words(u32* sm, u32* cm) {
+    /* The copy fields join the marked words. A run of their own after the marked ones would be cut by words_put,
+     * which skips what lies below the end of the last run: the setters' marks above the copy fields (the widened
+     * proj_g, vp_g, wide) made it drop them (gxsplit=3 mismatch at frame 1, state byte 4958). */
+    for (u32 w = s_rw_copy; w < GX_NWORDS; w++) {
+        const u32 g = w >> 5;
+        if ((sm[g >> 5] & 1u << (g & 31u)) == 0) {
+            sm[g >> 5] |= 1u << (g & 31u);
+            cm[g] = 0;
+        }
+        cm[g] |= 1u << (w & 31u);
+    }
+}
+
+static __attribute__((noinline, cold)) void se_stat_event(void) {
+    s_sc.ev++;
+    s_sc.evsame += s_sc_diff == 0;
+    const u32 nr = (u32)__builtin_popcount(s_sc_regs);
+    s_sc.evcls[nr <= 1 ? 0 : nr == 2 ? 1 : nr <= 4 ? 2 : 3]++;
+    s_sc_diff = 0;
+    s_sc_regs = 0;
+}
+
 /* The state event for what changed since the last one (none when nothing did). `copy`: a copy event follows, which
  * reads the copy fields (they are sent with it and with the first event only). Only the words the setters marked
  * (gx_wm) are copied, as runs; a single unmarked word between two marked ones is copied too (one run word less). No
@@ -1350,26 +1385,11 @@ static void state_event_i(int copy) {
         vdv == s_m_vdv && s_pcls == NULL) {
         return; /* nothing for the words side */
     }
-    if (full) {
-        sm[0] = ~0u;
-        sm[1] = ~0u >> (64u - GX_WM_WORDS);
-        for (u32 i = 0; i < GX_WM_WORDS; i++) {
-            cm[i] = ~0u;
-        }
-        cm[GX_WM_WORDS - 1u] = GX_NWORDS % 32u == 0 ? ~0u : (1u << (GX_NWORDS % 32u)) - 1u;
+    if (__builtin_expect(full, 0)) {
+        se_full_words(sm, cm);
     }
     if (copy && !full) {
-        /* The copy fields join the marked words. A run of their own after the marked ones would be cut by words_put,
-         * which skips what lies below the end of the last run: the setters' marks above the copy fields (the widened
-         * proj_g, vp_g, wide) made it drop them (gxsplit=3 mismatch at frame 1, state byte 4958). */
-        for (u32 w = s_rw_copy; w < GX_NWORDS; w++) {
-            const u32 g = w >> 5;
-            if ((sm[g >> 5] & 1u << (g & 31u)) == 0) {
-                sm[g >> 5] |= 1u << (g & 31u);
-                cm[g] = 0;
-            }
-            cm[g] |= 1u << (w & 31u);
-        }
+        se_copy_words(sm, cm);
     }
     u32* e = ring_reserve(STATE_MAX_W);
     const u32 hdr = (s_pflags & F_PL) ? EV_PL_HDR : EV_STATE_HDR;
@@ -1390,12 +1410,7 @@ static void state_event_i(int copy) {
     }
     s_st.rw += se.words;
     if (__builtin_expect(s_stat, 0)) {
-        s_sc.ev++;
-        s_sc.evsame += s_sc_diff == 0;
-        const u32 nr = (u32)__builtin_popcount(s_sc_regs);
-        s_sc.evcls[nr <= 1 ? 0 : nr == 2 ? 1 : nr <= 4 ? 2 : 3]++;
-        s_sc_diff = 0;
-        s_sc_regs = 0;
+        se_stat_event();
     }
     e[1] = d;
     e[2] = xfv;

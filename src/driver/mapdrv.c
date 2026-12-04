@@ -2723,6 +2723,64 @@ static void nmapCullFrame(void) {
     }
 }
 
+/* Cold arms of nmapDrawParts, outlined (docs/PORT_3DS_ICACHE_CORE0.md, option A): verify mode (nmapcov debug) and the
+ * rebake of a lit part whose key changed. The same code as the inline arms they replace; the hot loop keeps its bytes. */
+static __attribute__((noinline, cold)) void nmapPartVerify(MapObject* obj, NmPart* p, MapFileMesh* mesh, MapMaterial* mat,
+                                                           LightEntry** lights, s32 count, int i, u32 ctx) {
+    // verify: the native state, then the GX path's from the same state (kept), compared; the mesh by GX
+    gx_ret_vbegin();
+    if (p->lit) {
+        mapSetMaterialL(obj, mat, lights, count, TRUE);
+        gx_ret_apply(p->mat);
+        if (p->cbcand) {
+            nmapReplayCallback(obj, p);
+        }
+    }
+    gx_ret_apply(p->st);
+    gx_ret_vmid();
+    if (p->lit) {
+        mapSetMaterialL(obj, mat, lights, count, FALSE);
+        GXSetCullMode(culling[obj->joints->drawMode->cullMode]);
+        mapSetPolygonVtxDesc(obj, mesh);
+    } else {
+        mapSetPolygonVtxDesc(obj, mesh);
+        GXCallDisplayList(obj->displayList[i], obj->displayListSize[i]);
+    }
+    gx_ret_vend((u32)(obj - mapGetWork()->entries[obj->groupIndex].objects) << 4 | (u32)i);
+    gx_ret_classes(&p->cls, ctx); // the native class path from the same state
+    gx_ret_vclasses((u32)(obj - mapGetWork()->entries[obj->groupIndex].objects) << 4 | (u32)i);
+    gx_ret_vmesh(&p->mesh);
+    gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
+    gx_ret_count(GX_RET_R_VERIFY);
+    MC_LAP(MC_VERIFY);
+}
+
+static __attribute__((noinline, cold)) void nmapPartRebake(MapObject* obj, NmPart* p, MapMaterial* mat, LightEntry** lights,
+                                                           s32 count, u32 nk, const u32* key) {
+    NmSlot* s = &nmSlot[(u32)(mapGetWork() - mapWork) * 2 + (u32)obj->groupIndex];
+    NmBakeMat b = {obj, mat, lights, count};
+    p->rebakes++;
+    p->mat = gx_ret_bake_state(s->arena, nmapBakeMatFn, &b, GX_RET_EX_LIGHTS);
+    if (p->cbcand && p->mat != NULL) {
+        if (nmCbCap.valid && nmCbCap.fn == p->cbfn) {
+            p->cbDrawMode = nmCbCap.drawMode;
+            p->cbStage = nmCbCap.stage;
+            p->cbCoord = nmCbCap.coord;
+            p->cbMap = nmCbCap.map;
+            p->cbInd = nmCbCap.ind;
+            p->cbok = 1;
+        } else {
+            p->mat = NULL; // the bake did not run the callback it was built for
+        }
+    }
+    p->nkey = (u8)nk;
+    memcpy(p->key, key, nk * 4);
+    if (p->mat == NULL) {
+        p->reason = GX_RET_R_BAKE;
+    }
+    MC_LAP(MC_REBAKE);
+}
+
 /**
  * _mapDispMapObj's part loop under nmap: each part native or by its GX path (the same calls as the loop).
  * FALSE: nmap has no record for the object (the caller's loop draws it).
@@ -2787,33 +2845,8 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
             }
             MC_LAP(MC_LIGHTSEL);
         }
-        if (r == GX_RET_R_NONE && gx_ret_mode == 2) {
-            // verify: the native state, then the GX path's from the same state (kept), compared; the mesh by GX
-            gx_ret_vbegin();
-            if (p->lit) {
-                mapSetMaterialL(obj, mat, lights, count, TRUE);
-                gx_ret_apply(p->mat);
-                if (p->cbcand) {
-                    nmapReplayCallback(obj, p);
-                }
-            }
-            gx_ret_apply(p->st);
-            gx_ret_vmid();
-            if (p->lit) {
-                mapSetMaterialL(obj, mat, lights, count, FALSE);
-                GXSetCullMode(culling[obj->joints->drawMode->cullMode]);
-                mapSetPolygonVtxDesc(obj, mesh);
-            } else {
-                mapSetPolygonVtxDesc(obj, mesh);
-                GXCallDisplayList(obj->displayList[i], obj->displayListSize[i]);
-            }
-            gx_ret_vend((u32)(obj - mapGetWork()->entries[obj->groupIndex].objects) << 4 | (u32)i);
-            gx_ret_classes(&p->cls, ctx); // the native class path from the same state
-            gx_ret_vclasses((u32)(obj - mapGetWork()->entries[obj->groupIndex].objects) << 4 | (u32)i);
-            gx_ret_vmesh(&p->mesh);
-            gx_ret_ctx_after(p->st, p->lit ? p->mat : NULL);
-            gx_ret_count(GX_RET_R_VERIFY);
-            MC_LAP(MC_VERIFY);
+        if (__builtin_expect(r == GX_RET_R_NONE && gx_ret_mode == 2, 0)) {
+            nmapPartVerify(obj, p, mesh, mat, lights, count, i, ctx);
         } else if (r == GX_RET_R_NONE) {
             if (p->lit) {
                 mapSetMaterialL(obj, mat, lights, count, TRUE); // the light objects: the game's loop
@@ -2853,28 +2886,7 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
                 mapSetPolygon(obj, mesh);
                 MC_LAP(MC_GX_LIT);
                 if (r == GX_RET_R_KEY) { // baked again with this frame's inputs, used from the next draw
-                    NmSlot* s = &nmSlot[(u32)(mapGetWork() - mapWork) * 2 + (u32)obj->groupIndex];
-                    NmBakeMat b = {obj, mat, lights, count};
-                    p->rebakes++;
-                    p->mat = gx_ret_bake_state(s->arena, nmapBakeMatFn, &b, GX_RET_EX_LIGHTS);
-                    if (p->cbcand && p->mat != NULL) {
-                        if (nmCbCap.valid && nmCbCap.fn == p->cbfn) {
-                            p->cbDrawMode = nmCbCap.drawMode;
-                            p->cbStage = nmCbCap.stage;
-                            p->cbCoord = nmCbCap.coord;
-                            p->cbMap = nmCbCap.map;
-                            p->cbInd = nmCbCap.ind;
-                            p->cbok = 1;
-                        } else {
-                            p->mat = NULL; // the bake did not run the callback it was built for
-                        }
-                    }
-                    p->nkey = (u8)nk;
-                    memcpy(p->key, key, nk * 4);
-                    if (p->mat == NULL) {
-                        p->reason = GX_RET_R_BAKE;
-                    }
-                    MC_LAP(MC_REBAKE);
+                    nmapPartRebake(obj, p, mat, lights, count, nk, key);
                 } else if (r == GX_RET_R_CHURN) {
                     p->reason = GX_RET_R_CHURN;
                 }

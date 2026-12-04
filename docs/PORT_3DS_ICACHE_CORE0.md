@@ -259,3 +259,67 @@ The numbers above stand on two console aggregates and static sizes. Three cheap 
   frame, before and after, entries moved, runs regrouped.
 * **D, CMake option `TTYD_DRAW_OPT`** (empty = unchanged; `O3`, `O2` or `Os`): sets the optimisation level of `port3ds/game/gx/*.c`, `animdrv.c`,
   `mapdrv.c` and `npcdrv.c` (`-DTTYD_DRAW_OPT=O2` on the `build.sh` line). Temporary A/B: the console decides (tools/port3ds/console_session/icache1.json).
+
+## 11. Implementation of options B and A (2026-12-04, branch of this task)
+
+### 11.1 Option B: function ordering, CMake option `TTYD_HOT_ORDER` (default OFF)
+
+* **Mechanism.** Every game object is built with `-ffunction-sections` (the decomp, the port and MusyX; `port3ds/CMakeLists.txt`), and the link already
+  uses `--gc-sections`. `-DTTYD_HOT_ORDER=ON` adds `-Wl,--section-ordering-file=tools/port3ds/hot_order.txt` (ld 2.46 of the pinned container; verified).
+  The file is a `SECTIONS` fragment (not a plain name list): `.text : { ... *(.text.NAME .text.NAME.*) ... }`. ld puts these input sections at the **start**
+  of the output section, in file order. The stock `3dsx.ld` `.text` starts with `KEEP(*(.crt0))` and the 3dsx entry is its first word, so the fragment
+  repeats `KEEP(*(.crt0))` and `KEEP(*(.init))` first; without them the hot code would sit before the entry point and the game would not start.
+  Names that do not exist are ignored; `.text.unlikely.*` (the cold parts GCC splits off) and `.text.startup.*` do not match and stay in the cold area.
+* **The list.** `tools/port3ds/hot_order.py gen` (input: the ELF of a dev build, where every function is a symbol; objdump and nm come from PATH or the build
+  container). Roots in frame order: `camDraw`, `dispDraw`, `mapDispMapObj`, `mapDispMapGrp`, `npcDisp`, `marioDisp`, `partyDisp`, `mobjDisp`, `shadowDisp`.
+  The static call tree (the `icache_reach.py` parser, depth <= 6) is walked depth first in call-site order, each function once at its first visit; a function
+  is listed when it is a core-0 function of `docs/PORT_3DS_HOTPATHS.md` (every table row of section 2), a function named in section 4.3 above, or within two
+  call levels of a root (the setter entry points). Functions the tree did not reach but the hot-path table names follow. Logging, statistics, assert, libc
+  leaf and crash functions are skipped. Result for the dev build of this branch: 60 functions from the tree (90 152 B) and 5 from the hot-path table
+  (7 716 B), 65 lines, **97 868 B contiguous at 0x1000ac**. `hot_order.py check --elf ELF` prints how many listed names the ELF has and how much of the
+  span is listed code (100.0% in both builds below).
+* **LTO (release) build.** Checked on the release build (`tools/port3ds/build.sh . -DTTYD_HOT_ORDER=ON`): the ltrans objects keep `-ffunction-sections`,
+  so the sections are named `.text.NAME` (or `.text.NAME.isra.0`, `.constprop.0`, `.lto_priv.N`; the second pattern of each line catches them). 58 of the 64
+  names of the first list were found, 89 symbols, **188 904 B contiguous** (final build with the split: 178 504 B, 89 symbols; release `.text` 5 179 596 -> 5 176 484 B with the split), 100% listed code in the span (the release `GX*` setters are 4.2 times larger,
+  section 1). **Limit:** a function that LTO inlines has no section and drops out (`dispDraw` and `camDraw` themselves, `lightGetCharaAmbient`, `gx_dlcache_run_lists` ...; 58 of 65 names found in the final release build); a function that LTO clones appears several times. The list is made from the dev (non-LTO) names, so
+  it is a good, not an exact, description of the release build. For an exact list run `hot_order.py gen --elf build/3ds/game/ttyd.elf` on the release ELF
+  (the same code reads any ELF; its tree is then the post-LTO tree). The list is not checked by the build: a stale name costs nothing, a missing one only
+  loses some of the effect.
+* **Cache lines.** Functions are 4-byte aligned in ARM state, so the order packs the set densely; the set (98 KB dev, 189 KB release) is far above 16 KB,
+  so the gain model is the removal of conflict misses between hot functions and cold neighbours (section 3), not a fit. Whether it pays is a console
+  question (`icache1.json`, CIA `hotorder`).
+
+### 11.2 Option A: hot/cold split (always compiled in)
+
+Rare arms moved into `__attribute__((noinline, cold))` functions; the code in them is the original code, moved. Only port code and `#ifdef TARGET_PORT` code
+changed, so the matching build is untouched. `.text` of the function, dev build (`nm -S`, no LTO), before and after:
+
+| Function (file) | Before | After | Moved out (size) |
+|---|---|---|---|
+| `nmapDrawParts` (mapdrv.c) | 5 680 | 3 992 | verify mode `nmapPartVerify` (1 348), rebake of a lit part `nmapPartRebake` (320) |
+| `state_event_i` (gx_split.c) | 2 464 | 2 244 | `se_full_words` (52), `se_copy_words` (84), `se_stat_event` (136) |
+| `dispProc` (animdrv.c, with the inlined `materialProc`) | 5 052 | 640 | Vivian hair arm `dispProcVivian` (1 212); the rest of the former size was inlining that no longer happens |
+| `shadowDisp` (shadowdrv.c, with `cylinderShadowDraw` inlined) | 11 124 | 10 724 | `shvInit` (first use, 152), `shadowAblVolume` (ablate arm, 52) |
+| `renderProc`, `portAnimPoseMainBody` | 7 476, 7 608 | unchanged | not split: the rare arms there are profile-counter macros (`PC_*`) and version `#if`s inside the draw loop, no separable block; left for a restructure |
+
+The whole dev `.text` falls from 4 621 828 to 4 619 476 B (-2 352 B). Hot function sizes: map object path -1 688 B (`nmapDrawParts`), setter core -220 B,
+pose group walk -4 412 B (`dispProc`), shadow -400 B. These are static sizes of whole functions; the executed bytes (`gameprof` imiss) decide.
+Cold functions go to `.text.unlikely.*`, away from the hot code, and the branches to them carry the unlikely hint (`__builtin_expect` where the test sits in the loop).
+
+### 11.3 Identity (Azahar, `determ_ab.py`, shots 185..190 after the map warp, dev builds)
+
+Six Azahar runs (the limit), dev builds, `--build` = base (the parent commit), shots of `determ` (EFB, 608x480 PPM), same seed path as the other A/B tools:
+
+| Pair | gor_01 | pik_00 |
+|---|---|---|
+| base against `cold` (hot/cold split, `TTYD_HOT_ORDER=OFF`) | 6 of 6 shots byte-identical | 6 of 6 byte-identical |
+| base against `ho` (split + `TTYD_HOT_ORDER=ON`) | 6 of 6 byte-identical | 6 of 6 byte-identical |
+
+The shots are not blank (gor_01: 91.5% of the pixels off the commonest colour, about 33 700 colours; pik_00: 72.9%, about 20 600 colours). The ordering alone
+(`ho` against `cold`) follows from the two rows. The dev build and the release build both link with the option ON (section 11.1).
+
+### 11.4 Console
+
+`tools/port3ds/console_session/icache1.json`: CIAs `hotcold` (split only, `-DTTYD_HOT_ORDER=OFF`) and `hotorder` (split + ordering, `-DTTYD_HOT_ORDER=ON`), steps
+`IC_HOTCOLD` and `IC_HOTORDER` (plain fps, `gameprof` with `drmiss,imiss` and `imiss,stall_ibuf`). The base CIA of this pair is built from the commit before
+the split; the build commands are in the `note` of the manifest.

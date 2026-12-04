@@ -1154,6 +1154,7 @@ static void ndsp_thread(void* arg) {
         if (__atomic_load_n(&s_audio_stop, __ATOMIC_ACQUIRE)) {
             return; /* ndsp_shutdown waits for this: no NDSP or DSP call from this thread after ndspExit */
         }
+        plat_a9l_beat(3, 0); /* ARM9 channel heartbeat (switch arm9link) */
         uint64_t t0 = svcGetSystemTick();
         if (t0 - prev_wake > (uint64_t)SYSCLOCK_ARM11 / 2) {
             PLOG_W("audio: ndsp thread woke after %lu ms (suspended? the DSP ran dry)",

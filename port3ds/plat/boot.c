@@ -281,6 +281,7 @@ int plat_frame_poll(void) {
     }
     s_last_poll = nowt;
     plat_wd_progress();
+    plat_a9l_frame(plat_wd_frames(), nowt); /* switch arm9link: heartbeat + the frame record + one cache clean */
     plat_exit_test_frame(plat_wd_frames()); /* switch exittest=KIND:FRAME (the exit stress test) */
     plat_exit_frame_check(); /* an exit by another thread is under way: this thread stops here (synced), never returns */
     if (supervisor_wanted()) {
@@ -513,6 +514,7 @@ int main(int argc, char** argv) {
     plat_log_start_writer();
     plat_crash_init();
     plat_exit_start(); /* the exit controller thread and the last exit's record; before anything that can ask for an exit */
+    plat_a9l_init(); /* switch arm9link=1 (dev build, Debug mode): the ARM9 channel's control block; the exit zeroes its magic */
     plat_devupdate_init();
     if (probe_mode) {
         plat_gpuprobe_mode_run(); /* never returns */

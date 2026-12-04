@@ -598,6 +598,7 @@ static void run_states(void) {
     rec("E8 services begin");
     rec_write(); /* an exit that dies in here still names the stage below next boot */
     s_services_stage = "-";
+    plat_a9l_exit(); /* ARM9 channel: the magic is zeroed first (bounded, no I/O), the ARM9 stops watching */
     plat_log_exit_quiesce(); /* the two jobs below log from two threads: no log call may block on the card or socket stop */
     Thread t_svc, t_du;
     Job* j_du = job_start(job_devupdate, NULL, 32 * 1024, &t_du); /* two helpers at once: one bound for both */

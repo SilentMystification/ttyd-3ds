@@ -394,6 +394,9 @@ void plat_vlog(int level, const char* fmt, va_list ap) {
     if (PLAT_RETAIL_BUILD || level > s_max) {
         return;
     }
+    if (plat_a9l_vlog(level, fmt, ap)) {
+        return; /* a binary record for the ARM9 (switch a9log=1 and an ARM9 module answers): no formatting here */
+    }
     int on = __atomic_load_n(&s_writer_on, __ATOMIC_ACQUIRE);
     if (on && __atomic_load_n(&s_head, __ATOMIC_RELAXED) - __atomic_load_n(&s_tail, __ATOMIC_ACQUIRE) >= SLOTS) {
         __atomic_fetch_add(&s_dropped, 1, __ATOMIC_RELAXED);

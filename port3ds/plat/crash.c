@@ -46,7 +46,10 @@ void plat_set_map_name(const char* map) {
 }
 
 void plat_wd_progress(void) { crash_wd_progress(); }
-void plat_wd_hold(int on) { crash_wd_hold(on != 0); }
+void plat_wd_hold(int on) {
+    crash_wd_hold(on != 0);
+    plat_a9l_pause(2, on != 0); /* a held watchdog (load, probe, paused game thread) is no hang for the ARM9 either */
+}
 void plat_wd_quiesce(void) { crash_wd_quiesce(); }
 void plat_wd_stop_threads(void) { crash_stop_threads(2500); }
 uint32_t plat_wd_frames(void) { return crash_frame_count(); }

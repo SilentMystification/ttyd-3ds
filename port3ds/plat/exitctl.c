@@ -21,6 +21,7 @@
  * this process owns the GPU (gpuown_can_reset: state OWNED and the GSP right held) and on a helper thread bounded to
  * 300 ms. Never in HOME, an applet, the power menu or sleep (the exit then does no reset and no GPU wait at all).
  */
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +49,7 @@
 #define E8_MS 700u
 #define E9_APT_MS 1500u
 #define E9_PREP_MS 700u
+#define E1_ARGS_MS 1200u /* the args file write (card), from E1 to before E8 */
 #define TICKS_PER_MS (SYSCLOCK_ARM11 / 1000u)
 
 extern void exitgpu_close(void);
@@ -384,16 +386,72 @@ static void job_devupdate(void* p) {
     plat_devupdate_stop(); /* its own helper: the server's join must not wait behind the audio and SD stops */
 }
 
-static void job_prepare(void* p) {
-    (void)p;
+/* The relaunch decision and the args file, at E1 (the request is known; the card is still in use). The next launch's
+ * switches are set in memory here; the file is written by a helper (raw FS calls) that runs next to E2 to E7 and is
+ * collected before E8 stops the card. E9 then only sets the chainloader (no I/O). */
+static int s_want_args; /* the next launch needs the args file and the chainloader args */
+static volatile int s_args_rc; /* devupdate_write_args_file result; INT_MIN: not finished */
+static volatile uint32_t s_args_ms;
+static Job* s_args_job;
+static Thread s_args_thr;
+
+static void decide_relaunch(void) {
+    s_want_args = 0;
     switch (s_req.target) {
-    case PLAT_EXIT_T_DEVUPDATE: devupdate_prepare_relaunch(); break;
+    case PLAT_EXIT_T_DEVUPDATE: s_want_args = 1; break;
     case PLAT_EXIT_T_SELF:
         if (s_req.args[0] != '\0') {
             devupdate_set_next_args(s_req.args);
-            devupdate_prepare_relaunch(); /* the args file and the chainloader (the deliver argument can arrive empty) */
+            s_want_args = 1;
         } else if (devupdate_relaunch_requested()) {
-            devupdate_prepare_relaunch();
+            s_want_args = 1;
+        }
+        break;
+    default: break;
+    }
+}
+
+static void job_args(void* p) {
+    u64 t0 = *(u64*)p;
+    s_args_rc = devupdate_write_args_file();
+    s_args_ms = ms_since(t0);
+}
+
+static u64 s_args_t0;
+static void args_start(void) {
+    s_args_rc = INT_MIN;
+    if (s_want_args) {
+        s_args_t0 = tick();
+        s_args_job = job_start(job_args, &s_args_t0, 16 * 1024, &s_args_thr);
+    }
+}
+
+/* Before E8: the args file must be on the card (or recorded as not) before the card stops. Bounded. */
+static void args_collect(void) {
+    if (!s_want_args) {
+        return;
+    }
+    while (!__atomic_load_n(&s_args_job->done, __ATOMIC_ACQUIRE) && ms_since(s_args_t0) < E1_ARGS_MS) {
+        svcSleepThread(1000000LL);
+    }
+    if (__atomic_load_n(&s_args_job->done, __ATOMIC_ACQUIRE)) {
+        rec("E7 args file %d bytes (negative: failed) %lu ms", s_args_rc, (unsigned long)s_args_ms);
+    } else {
+        rec("E7 args file no answer %u ms (left)", (unsigned)E1_ARGS_MS);
+    }
+    rec_write();
+    job_reap(s_args_job, s_args_thr);
+}
+
+static volatile const char* s_prep_stage = "-";
+static void job_prepare(void* p) {
+    (void)p;
+    s_prep_stage = "chainloader";
+    switch (s_req.target) {
+    case PLAT_EXIT_T_DEVUPDATE: devupdate_set_chainloader(); break;
+    case PLAT_EXIT_T_SELF:
+        if (s_want_args) {
+            devupdate_set_chainloader();
         } else {
             aptSetChainloaderToSelf();
         }
@@ -401,6 +459,7 @@ static void job_prepare(void* p) {
     case PLAT_EXIT_T_TITLE: aptSetChainloader(s_req.title_id, MEDIATYPE_SD); break;
     default: break;
     }
+    s_prep_stage = "done";
 }
 
 static volatile int s_apt_done;
@@ -462,6 +521,8 @@ static void run_states(void) {
     crash_exit_mode();
     crash_guard_arm("exit controller", GUARD_MS);
     plat_cpu_limit_game();
+    decide_relaunch();
+    args_start();
     rec("E1 disarm ok %lu ms", (unsigned long)ms_since(s_state_t0));
     rec_write();
 
@@ -593,6 +654,8 @@ static void run_states(void) {
     }
     rec_write();
 
+    args_collect();
+
     /* E8 SERVICES: audio, jobs, disc, supervisor, devupdate (no GSP use), cpu limit, SD flush, thread report, log */
     state_begin(8, E8_MS);
     rec("E8 services begin");
@@ -624,6 +687,9 @@ static void run_states(void) {
     state_begin(9, E9_PREP_MS);
     int reboot = s_req.reason == PLAT_EXIT_DEVUPDATE_REBOOT;
     int prep_ok = run_bounded(job_prepare, NULL, E9_PREP_MS, 32 * 1024);
+    if (!prep_ok) {
+        rec("E9 prepare no answer %u ms in step \"%s\"", (unsigned)E9_PREP_MS, (const char*)s_prep_stage);
+    }
     const char* what = reboot ? "reboot own title" : s_req.target == PLAT_EXIT_T_SELF ? "chainload self" :
                        s_req.target == PLAT_EXIT_T_DEVUPDATE ? "chainload devupdate target" :
                        s_req.target == PLAT_EXIT_T_TITLE ? "chainload title" : "home";

@@ -1569,5 +1569,5 @@ void plat_calib_mode_run(void) {
         }
         gspWaitForVBlank();
     }
-    plat_quit(0);
+    plat_exit_now(PLAT_EXIT_TOOL_MODE, PLAT_EXIT_RESTART, PLAT_EXIT_T_NONE, 0, NULL);
 }

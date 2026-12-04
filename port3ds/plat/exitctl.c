@@ -1,0 +1,748 @@
+/* The exit controller: the ONE place that ends this process (docs/PORT_3DS_EXIT_ROOTCAUSE.md sections 7 to 13).
+ *
+ * ALL EXITS GO THROUGH HERE. Nothing else calls svcExitProcess, exit(), _exit(), aptExit, svcTerminateProcess,
+ * PMAPP_TerminateTitle, NS_RebootToTitle, APT_HardwareResetAsync, PTMSYSM_Reboot/ShutdownAsync, svcKernelSetState,
+ * aptSetChainloader*, a GPU reset (GSPGPU_ResetGpuCore, gpureset_core) or the GPU teardown (C3D_Fini, gfxExit, gspExit)
+ * on an exit path. tools/port3ds/lint_sanity.py (rule "exitprim") fails the build when a file outside this one (and
+ * the named library primitive files) does. A path that wants the process to end calls plat_exit_request (any thread,
+ * any context, lock-free); the first request wins and a later one can only raise the flavour.
+ *
+ * Rules (section 7): one owner; no raw end; no end with GPU work outstanding (producers stopped or fenced off by
+ * plat_gpu_closed, the GPU proven idle or reset, no GSP call in flight); every wait is a poll against svcGetSystemTick
+ * with a bound, and a timeout advances the sequence exactly as success would (the flavour becomes RECOVERY, which adds
+ * the GPU reset); no SD write and no CPU cap on the critical path; the same order for every path.
+ *
+ * The sequence, E0 to E9, runs on the controller thread (core 0, priority 0x18, above every app thread there). The
+ * game thread that asks for an exit parks (plat_exit_now): no exit work runs on it. Each state's time and result go
+ * to lastexit.txt through a handle opened at boot (FSFILE_Write, not stdio), at E0, E8 start, after E7, on a timeout
+ * and in E9; the next boot logs it ("lastexit: ...") and says "incomplete, last state Ex" when E9 is missing.
+ *
+ * The GPU reset (E6): never on the happy exit with an idle GPU; on every other flavour and after any timeout; only when
+ * this process owns the GPU (gpuown_can_reset: state OWNED and the GSP right held) and on a helper thread bounded to
+ * 300 ms. Never in HOME, an applet, the power menu or sleep (the exit then does no reset and no GPU wait at all).
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <3ds.h>
+
+#include "ctrdk/crash.h"
+#include "ctrdk/devupdate.h"
+#include "ctrdk/supervisor.h"
+#include "gpuown.h"
+#include "plat_internal.h"
+#include "port3ds_build.h"
+
+#define HARD_BOUND_MS 7000u
+#define GUARD_MS (HARD_BOUND_MS + 3000u) /* the last resort (plat_exit_terminal) fires 3 s after the hard bound */
+#define E1_MS 50u
+#define E2_MS 1500u
+#define E3_MS 1500u
+#define E4_MS 300u
+#define E5_HAPPY_MS 500u
+#define E5_OTHER_MS 300u
+#define E6_MS 300u
+#define E7_MS 800u
+#define E8_MS 700u
+#define E9_APT_MS 1500u
+#define E9_PREP_MS 700u
+#define TICKS_PER_MS (SYSCLOCK_ARM11 / 1000u)
+
+extern void exitgpu_close(void);
+extern int exitgpu_idle(u32* done, u32* sub);
+extern Result exitgpu_reset(void);
+extern void exitgpu_release(int c3d_fini);
+extern int plat_gpu_exit_inflight(void);
+extern volatile int plat_gpu_closed;
+
+/* ---- The request ---- */
+
+enum { REQ_NONE = 0, REQ_FILLING = 1, REQ_READY = 2 };
+static volatile uint32_t s_word; /* REQ_*: one CAS, the winner fills the record, then publishes */
+static volatile uint32_t s_flavour; /* the highest flavour asked so far */
+static struct {
+    PlatExitReason reason;
+    PlatExitTarget target;
+    uint64_t title_id;
+    char args[512];
+    char by[16];
+    uint32_t seq;
+    int by_game;
+} s_req;
+static LightEvent s_ev;
+static Thread s_ctl_thread;
+static volatile int s_ctl_ready; /* the controller thread runs: requests are served there, else inline */
+static volatile int s_running;   /* run() started */
+static volatile int s_stop_game; /* E2: the game thread parks at its next frame */
+static volatile int s_game_parked;
+static volatile int s_exit_unowned; /* the exit began while the GPU was not owned: the guard uses the plain uptime */
+static volatile uint32_t s_state_no; /* the state in progress (0 to 9), for the guard and the record */
+static volatile int s_terminal;
+static volatile int s_reset_started, s_release_started;
+static volatile int s_extra_gfx; /* a boot-error screen made its own gfx reference */
+static volatile int s_left_threads; /* joins that timed out while the exit ran */
+
+static const char* const k_reason[PLAT_EXIT_REASONS] = {
+    "HOME_EXIT", "POWER_OFF", "APT_EXIT", "REBOOT_GAME", "OPTIONS_RELAUNCH", "CHAINLOAD", "DEVUPDATE_RESTART",
+    "DEVUPDATE_PUSH", "DEVUPDATE_LAUNCH", "DEVUPDATE_REBOOT", "SUPERVISOR", "CRASH", "FATAL", "WATCHDOG",
+    "RECOVERY_EXIT", "BOOT_ERROR", "TOOL_MODE", "TEST"};
+static const char* const k_flavour[] = {"HAPPY", "RESTART", "RECOVERY"};
+
+static u64 tick(void) { return svcGetSystemTick(); }
+static u32 ms_since(u64 t0) { return (u32)((tick() - t0) / TICKS_PER_MS); }
+
+static __thread int t_game_thread;
+void plat_exit_mark_game_thread(void) { t_game_thread = 1; }
+int plat_exit_is_game_thread(void) { return t_game_thread; }
+
+int plat_exit_active(void) { return __atomic_load_n(&s_word, __ATOMIC_ACQUIRE) != REQ_NONE; }
+
+static void raise_flavour(uint32_t f) {
+    uint32_t cur = __atomic_load_n(&s_flavour, __ATOMIC_ACQUIRE);
+    while (f > cur && !__atomic_compare_exchange_n(&s_flavour, &cur, f, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    }
+}
+
+static void plat_exit_run(void);
+
+void plat_exit_request(PlatExitReason reason, PlatExitFlavour flavour, PlatExitTarget target, uint64_t title_id,
+                       const char* args) {
+    if (reason >= PLAT_EXIT_REASONS) {
+        reason = PLAT_EXIT_TEST;
+    }
+    uint32_t none = REQ_NONE;
+    if (!__atomic_compare_exchange_n(&s_word, &none, REQ_FILLING, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        raise_flavour((uint32_t)flavour); /* a second request only raises the severity */
+        return;
+    }
+    s_req.reason = reason;
+    s_req.target = target;
+    s_req.title_id = title_id;
+    s_req.args[0] = '\0';
+    if (args != NULL) {
+        snprintf(s_req.args, sizeof(s_req.args), "%s", args);
+    }
+    s_req.by_game = plat_exit_is_game_thread();
+    snprintf(s_req.by, sizeof(s_req.by), "%s", s_req.by_game ? "game" : plat_thread_name_self());
+    raise_flavour((uint32_t)flavour);
+    __atomic_store_n(&s_word, REQ_READY, __ATOMIC_RELEASE);
+    LightEvent_Signal(&s_ev);
+    if (!__atomic_load_n(&s_ctl_ready, __ATOMIC_ACQUIRE)) {
+        /* Early boot or a failed thread create: no controller thread. The requester runs the sequence itself; it
+         * is the only exit there is (the first request won), and it is not the game thread's work to hold a lock. */
+        if (s_req.by_game) {
+            __atomic_store_n(&s_game_parked, 1, __ATOMIC_RELEASE);
+        }
+        plat_exit_run();
+    }
+}
+
+void plat_exit_park_self(void) {
+    if (!plat_no_game_gpu()) {
+        plat_gpu_sync(); /* the render thread has run everything this thread recorded (bounded, plat_gpu_closed ends it) */
+    }
+    __atomic_store_n(&s_game_parked, 1, __ATOMIC_RELEASE);
+    for (;;) {
+        svcSleepThread(100000000LL);
+    }
+}
+
+void plat_exit_now(PlatExitReason reason, PlatExitFlavour flavour, PlatExitTarget target, uint64_t title_id,
+                   const char* args) {
+    plat_exit_request(reason, flavour, target, title_id, args);
+    plat_exit_park_self();
+    for (;;) {
+    }
+}
+
+void plat_shutdown(void) {
+    PLOG_I("shutdown: the system asked the app to close");
+    plat_exit_now(PLAT_EXIT_APT_EXIT, PLAT_EXIT_HAPPY, PLAT_EXIT_T_NONE, 0, NULL);
+}
+
+/* The game thread's frame boundary (plat_frame_poll): an exit by another thread is under way, so this thread stops
+ * here, after its GPU work is synced. */
+void plat_exit_frame_check(void) {
+    if (__atomic_load_n(&s_word, __ATOMIC_ACQUIRE) != REQ_NONE && s_req.by_game == 0) {
+        plat_exit_park_self();
+    }
+}
+int plat_exit_stop_game_requested(void) { return __atomic_load_n(&s_stop_game, __ATOMIC_ACQUIRE); }
+
+/* ---- The record (lastexit.txt) ---- */
+
+static char s_rec[2304];
+static int s_rec_n;
+static Handle s_fh;
+static int s_fh_ok;
+static u64 s_t0;
+
+static void rec(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void rec(const char* fmt, ...) {
+    if (s_rec_n >= (int)sizeof(s_rec) - 4) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(s_rec + s_rec_n, sizeof(s_rec) - (size_t)s_rec_n - 2, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        s_rec_n += n;
+        s_rec[s_rec_n++] = '\n';
+        s_rec[s_rec_n] = '\0';
+    }
+}
+
+/* FSFILE_Write at offset 0 and SetSize: one IPC call each, no stdio, no lock of ours. */
+static void rec_write(void) {
+    if (!s_fh_ok) {
+        return;
+    }
+    u32 written = 0;
+    FSFILE_SetSize(s_fh, (u64)s_rec_n);
+    FSFILE_Write(s_fh, &written, 0, s_rec, (u32)s_rec_n, FS_WRITE_FLUSH);
+}
+
+/* The previous run's record, logged at boot (a relaunch loses the RAM log), and the handle for this run's. */
+void plat_exit_init(void) {
+    static int s_done;
+    if (s_done) {
+        return;
+    }
+    s_done = 1;
+    LightEvent_Init(&s_ev, RESET_ONESHOT);
+    FILE* f = fopen("sdmc:/3ds/ttyd/lastexit.txt", "r");
+    if (f != NULL) {
+        char line[200];
+        int last_state = -1, complete = 0, any = 0;
+        while (fgets(line, sizeof(line), f) != NULL) {
+            line[strcspn(line, "\n")] = '\0';
+            PLOG_I("lastexit: %s", line);
+            any = 1;
+            if (line[0] == 'E' && line[1] >= '0' && line[1] <= '9') {
+                last_state = line[1] - '0';
+                if (last_state == 9) {
+                    complete = 1;
+                }
+            }
+        }
+        fclose(f);
+        if (any && !complete) {
+            PLOG_W("lastexit: incomplete, last state %s%d", last_state >= 0 ? "E" : "none ", last_state >= 0 ? last_state : 0);
+        }
+    }
+    FS_Archive ar;
+    if (R_SUCCEEDED(FSUSER_OpenArchive(&ar, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) {
+        FS_Path p = fsMakePath(PATH_ASCII, "/3ds/ttyd/lastexit.txt");
+        /* no truncate: the old record stays until E0 writes the new one */
+        if (R_SUCCEEDED(FSUSER_OpenFile(&s_fh, ar, p, FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
+            s_fh_ok = 1;
+        }
+    }
+    if (!s_fh_ok) {
+        PLOG_W("exit: lastexit.txt cannot be opened for writing: no exit record this run");
+    }
+    s_ctl_thread = NULL;
+}
+
+/* ---- Budgets: every join and flush on the exit path clamps to the state in progress ---- */
+
+static volatile u64 s_budget_end; /* tick at which the state in progress ends; 0: none */
+
+uint32_t plat_exit_clamp_ms(uint32_t ms) {
+    u64 end = __atomic_load_n(&s_budget_end, __ATOMIC_ACQUIRE);
+    if (end == 0) {
+        return ms;
+    }
+    u64 now = tick();
+    uint32_t left = now >= end ? 1u : (uint32_t)((end - now) / TICKS_PER_MS) + 1u;
+    return left < ms ? left : ms;
+}
+void plat_exit_note_left_thread(void) { __atomic_fetch_add(&s_left_threads, 1, __ATOMIC_ACQ_REL); }
+
+/* ---- Bounded helpers ---- */
+
+typedef struct {
+    void (*fn)(void*);
+    void* arg;
+    volatile int done;
+} Job;
+
+static void job_main(void* p) {
+    Job* j = p;
+    j->fn(j->arg);
+    __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
+}
+
+/* Runs fn(arg) on a helper thread and polls its done flag against the system tick for at most ms. 1 when it
+ * finished. The helper is left when it did not (it may be inside a service call). With no thread to be had, fn
+ * runs inline (the controller's guard is then the bound). */
+static Job* job_start(void (*fn)(void*), void* arg, uint32_t stack, Thread* out) {
+    static Job s_jobs[8];
+    static volatile uint32_t s_nj;
+    Job* j = &s_jobs[__atomic_fetch_add(&s_nj, 1, __ATOMIC_ACQ_REL) % 8u]; /* static: a left helper still writes its flag */
+    j->fn = fn;
+    j->arg = arg;
+    j->done = 0;
+    Thread t = threadCreate(job_main, j, stack, 0x19, -2, false);
+    if (t == NULL) {
+        t = threadCreate(job_main, j, stack, 0x19, 0, false);
+    }
+    if (t == NULL) {
+        fn(arg); /* no thread to be had: inline (the guard is then the bound) */
+        j->done = 1;
+    }
+    *out = t;
+    return j;
+}
+static void job_reap(Job* j, Thread t) {
+    if (t != NULL && __atomic_load_n(&j->done, __ATOMIC_ACQUIRE)) {
+        threadJoin(t, 100000000ULL);
+        threadFree(t);
+    }
+}
+static int run_bounded(void (*fn)(void*), void* arg, uint32_t ms, uint32_t stack) {
+    Thread t;
+    Job* j = job_start(fn, arg, stack, &t);
+    u64 t0 = tick();
+    while (!__atomic_load_n(&j->done, __ATOMIC_ACQUIRE) && ms_since(t0) < ms) {
+        svcSleepThread(1000000LL);
+    }
+    int ok = __atomic_load_n(&j->done, __ATOMIC_ACQUIRE);
+    job_reap(j, t);
+    return ok;
+}
+
+/* ---- The quit hooks (the game side's thread stops) ---- */
+
+static void (*s_quit_hooks[16])(void);
+static int s_nquit_hooks;
+void plat_quit_hook_add(void (*fn)(void)) {
+    if (fn != NULL && s_nquit_hooks < 16) {
+        s_quit_hooks[s_nquit_hooks++] = fn;
+    }
+}
+
+/* ---- The states ---- */
+
+static int s_cur_state;
+static u64 s_state_t0;
+static void state_begin(int n, uint32_t bound_ms) {
+    s_cur_state = n;
+    __atomic_store_n(&s_state_no, (uint32_t)n, __ATOMIC_RELEASE);
+    s_state_t0 = tick();
+    __atomic_store_n(&s_budget_end, bound_ms ? s_state_t0 + (u64)bound_ms * TICKS_PER_MS : 0, __ATOMIC_RELEASE);
+}
+static void to_recovery(void) { raise_flavour(PLAT_EXIT_RECOVERY); }
+
+static int game_parked_now(void) {
+    return __atomic_load_n(&s_game_parked, __ATOMIC_ACQUIRE) || plat_devupdate_game_paused();
+}
+
+typedef struct {
+    int c3d_fini;
+} ReleaseArg;
+static void job_release(void* p) { exitgpu_release(((ReleaseArg*)p)->c3d_fini); }
+static void job_reset(void* p) {
+    Result* rc = p;
+    *rc = exitgpu_reset();
+}
+
+static volatile const char* s_services_stage = "-";
+static void job_services(void* p) {
+    (void)p;
+    s_services_stage = "audio";
+    plat_audio_stop();
+    s_services_stage = "job";
+    plat_job_stop();
+    s_services_stage = "disc";
+    plat_disc_stop();
+    s_services_stage = "supervisor";
+    if (plat_supervisor_link()) {
+        ctrdk_supervisor_stop(300);
+    }
+    s_services_stage = "cpu limit";
+    plat_cpu_limit_restore();
+    s_services_stage = "sd stop";
+    plat_sd_stop();
+    s_services_stage = "thread report";
+    plat_threadreg_report("exit");
+    s_services_stage = "log stop";
+    plat_log_stop();
+    s_services_stage = "log close";
+    plat_log_crash_close();
+    s_services_stage = "done";
+}
+
+static void job_devupdate(void* p) {
+    (void)p;
+    plat_devupdate_stop(); /* its own helper: the server's join must not wait behind the audio and SD stops */
+}
+
+static void job_prepare(void* p) {
+    (void)p;
+    switch (s_req.target) {
+    case PLAT_EXIT_T_DEVUPDATE: devupdate_prepare_relaunch(); break;
+    case PLAT_EXIT_T_SELF:
+        if (s_req.args[0] != '\0') {
+            devupdate_set_next_args(s_req.args);
+            devupdate_prepare_relaunch(); /* the args file and the chainloader (the deliver argument can arrive empty) */
+        } else if (devupdate_relaunch_requested()) {
+            devupdate_prepare_relaunch();
+        } else {
+            aptSetChainloaderToSelf();
+        }
+        break;
+    case PLAT_EXIT_T_TITLE: aptSetChainloader(s_req.title_id, MEDIATYPE_SD); break;
+    default: break;
+    }
+}
+
+static volatile int s_apt_done;
+static void job_aptexit(void* p) {
+    (void)p;
+    aptExit();
+    __atomic_store_n(&s_apt_done, 1, __ATOMIC_RELEASE);
+}
+
+static void end_process(const char* why) __attribute__((noreturn));
+static void end_process(const char* why) {
+    (void)why;
+    svcExitProcess();
+    for (;;) {
+    }
+}
+
+/* The last state; also the tail of the terminal path. aptExit is bounded by this controller (it tells APT the
+ * application closes and runs the chainloader); then the process ends: the GPU is idle or reset and released. */
+static void final_exit(int reboot) {
+    if (reboot) {
+        Result r = devupdate_reboot_own_title(devupdate_title_id());
+        rec("E9 reboot NS_RebootToTitle rc %08lx", (unsigned long)r);
+        rec_write();
+        if (R_SUCCEEDED(r)) {
+            u64 t = tick();
+            while (ms_since(t) < 15000u) {
+                svcSleepThread(50000000LL); /* the console goes down; a bounded poll, then the second step */
+            }
+        }
+        Result h = devupdate_hardware_reset();
+        rec("E9 reboot APT_HardwareResetAsync rc %08lx", (unsigned long)h);
+        rec_write();
+    }
+    s_apt_done = 0;
+    run_bounded(job_aptexit, NULL, E9_APT_MS, 16 * 1024);
+    if (!__atomic_load_n(&s_apt_done, __ATOMIC_ACQUIRE)) {
+        rec("E9 aptExit did not return in %u ms: svcExitProcess", (unsigned)E9_APT_MS);
+        rec_write();
+    }
+    end_process("final");
+}
+
+static void run_states(void) {
+    s_t0 = tick();
+    s_state_t0 = s_t0;
+    GpuOwnState own0 = gpuown_state();
+    s_exit_unowned = own0 != GPUOWN_OWNED;
+    u32 up_ms = plat_uptime_ms();
+    s_rec_n = 0;
+    s_rec[0] = '\0';
+    rec("exit #%lu build %s reason %s flavour %s by %s uptime %lu ms own %s", (unsigned long)(++s_req.seq),
+        PORT3DS_BUILD_STRING, k_reason[s_req.reason], k_flavour[s_flavour], s_req.by, (unsigned long)up_ms, gpuown_name(own0));
+    rec_write();
+    PLOG_I("exit: %s %s by %s, GPU %s", k_reason[s_req.reason], k_flavour[s_flavour], s_req.by, gpuown_name(own0));
+
+    /* E1 DISARM: every other killer off; the core-1 limit back to the game value (no 30 % cap on the exit path) */
+    state_begin(1, E1_MS);
+    devupdate_exit_begin();
+    crash_exit_mode();
+    crash_guard_arm("exit controller", GUARD_MS);
+    plat_cpu_limit_game();
+    rec("E1 disarm ok %lu ms", (unsigned long)ms_since(s_state_t0));
+
+    /* E2 STOP_GAME: the game thread parks at its next frame end (or already parked: the requester, an update pause) */
+    state_begin(2, E2_MS);
+    __atomic_store_n(&s_stop_game, 1, __ATOMIC_RELEASE);
+    /* A crash, a fatal, a watchdog report or a recovery exit: the crashed or hung game thread will not reach a frame end
+     * (it waits in the crash screen or spins). It is not waited for; plat_gpu_closed fences it off the GPU (E4). */
+    const int dead_game = s_req.reason == PLAT_EXIT_CRASH || s_req.reason == PLAT_EXIT_FATAL ||
+                          s_req.reason == PLAT_EXIT_WATCHDOG || s_req.reason == PLAT_EXIT_RECOVERY_EXIT;
+    while (!dead_game && !game_parked_now() && ms_since(s_state_t0) < E2_MS) {
+        svcSleepThread(2000000LL);
+    }
+    if (dead_game) {
+        rec("E2 stop_game not waited for (%s: the game thread is crashed or hung; fenced by gpu_closed)", k_reason[s_req.reason]);
+    } else if (game_parked_now()) {
+        rec("E2 stop_game ok %lu ms (parked at frame %lu)", (unsigned long)ms_since(s_state_t0), (unsigned long)plat_wd_frames());
+    } else {
+        to_recovery();
+        rec("E2 stop_game timeout %u ms (game thread in phase \"%s\", frame %lu)", (unsigned)E2_MS, plat_get_phase(),
+            (unsigned long)plat_wd_frames());
+        rec_write();
+    }
+
+    /* E3 STOP_PRODUCERS: OS host threads, gx_split decode, the render thread, card, ARQ, alarm */
+    state_begin(3, E3_MS);
+    __atomic_store_n(&s_left_threads, 0, __ATOMIC_RELEASE);
+    for (int i = 0; i < s_nquit_hooks; i++) {
+        s_quit_hooks[i]();
+    }
+    plat_gpu_stop_threads();
+    int left = __atomic_load_n(&s_left_threads, __ATOMIC_ACQUIRE);
+    if (left == 0 && ms_since(s_state_t0) < E3_MS) {
+        rec("E3 producers ok %lu ms (%d hooks, render ok)", (unsigned long)ms_since(s_state_t0), s_nquit_hooks);
+    } else {
+        to_recovery();
+        rec("E3 producers timeout %lu ms (%d threads left running)", (unsigned long)ms_since(s_state_t0), left);
+        rec_write();
+    }
+
+    /* E4 SET gpu_closed: no app thread starts a GPU or GSP call from here; the vblank thread stops */
+    state_begin(4, E4_MS);
+    plat_console_halt(); /* the log writer must not print to the console once gfxExit has closed GSP */
+    exitgpu_close();
+    plat_vblank_stop();
+    rec("E4 gpu_closed %lu ms (vblank stopped)", (unsigned long)ms_since(s_state_t0));
+
+    /* E5 GPU_IDLE: polled against the tick. Not owned (HOME, an applet, sleep): no GPU wait at all. */
+    int owned = gpuown_can_reset();
+    int idle = 0;
+    u32 done = 0, sub = 0;
+    uint32_t e5_bound = s_flavour == PLAT_EXIT_HAPPY ? E5_HAPPY_MS : E5_OTHER_MS;
+    state_begin(5, e5_bound);
+    if (!owned) {
+        rec("E5 gpu_idle skipped (not owned: %s)", gpuown_name(gpuown_state()));
+    } else {
+        while (!(idle = exitgpu_idle(&done, &sub)) && ms_since(s_state_t0) < e5_bound) {
+        }
+        if (idle) {
+            rec("E5 gpu_idle ok %lu ms (done %lu = submitted %lu)", (unsigned long)ms_since(s_state_t0), (unsigned long)done,
+                (unsigned long)sub);
+        } else {
+            to_recovery();
+            rec("E5 gpu_idle timeout %u ms (done %lu submitted %lu)", (unsigned)e5_bound, (unsigned long)done, (unsigned long)sub);
+            rec_write();
+        }
+    }
+
+    /* E6 GPU_RESET: every flavour but a happy exit with an idle GPU; only when owned; bounded helper */
+    state_begin(6, E6_MS);
+    int reset_done = 0;
+    if (s_flavour == PLAT_EXIT_HAPPY && idle) {
+        rec("E6 reset skipped (happy idle)");
+    } else if (!gpuown_can_reset()) {
+        rec("E6 reset skipped (not owned: %s)", gpuown_name(gpuown_state()));
+    } else if (__atomic_exchange_n(&s_reset_started, 1, __ATOMIC_ACQ_REL)) {
+        rec("E6 reset skipped (the terminal path made it)");
+    } else {
+        Result rc = (Result)0xFFFFFFFFu;
+        if (run_bounded(job_reset, &rc, E6_MS, 16 * 1024)) {
+            reset_done = 1;
+            rec("E6 reset done rc %08lx in %lu ms", (unsigned long)rc, (unsigned long)ms_since(s_state_t0));
+        } else {
+            to_recovery();
+            rec("E6 reset no answer %u ms (gsp)", (unsigned)E6_MS);
+        }
+    }
+
+    /* E7 GSP_RELEASE: C3D_Fini only after a proven idle GPU on a happy exit; else the queue is unbound; then gfxExit */
+    state_begin(7, E7_MS);
+    ReleaseArg ra = {s_flavour == PLAT_EXIT_HAPPY && idle && !reset_done && owned};
+    int rel_ok = 1;
+    if (!__atomic_exchange_n(&s_release_started, 1, __ATOMIC_ACQ_REL)) {
+        rel_ok = run_bounded(job_release, &ra, E7_MS, 32 * 1024);
+    }
+    if (s_extra_gfx) {
+        gfxExit(); /* the boot-error screen's own gfx reference */
+        s_extra_gfx = 0;
+    }
+    if (!rel_ok) {
+        to_recovery();
+    }
+    /* rule 3: not while a GSP call is in flight; up to the hard bound, then GSP itself is hung (section 9.4) */
+    while (plat_gpu_exit_inflight() > 0 && ms_since(s_t0) < HARD_BOUND_MS) {
+        svcSleepThread(2000000LL);
+    }
+    int inflight = plat_gpu_exit_inflight();
+    gpuown_close();
+    if (inflight > 0) {
+        rec("E7 gsp: no answer (in-flight %d at %lu ms)", inflight, (unsigned long)ms_since(s_t0));
+    } else {
+        rec("E7 gsp %s %lu ms (c3d_fini %s, in-flight 0)", rel_ok ? "ok" : "timeout", (unsigned long)ms_since(s_state_t0),
+            ra.c3d_fini ? "yes" : "no");
+    }
+    rec_write();
+
+    /* E8 SERVICES: audio, jobs, disc, supervisor, devupdate (no GSP use), cpu limit, SD flush, thread report, log */
+    state_begin(8, E8_MS);
+    rec("E8 services begin");
+    rec_write(); /* an exit that dies in here still names the stage below next boot */
+    s_services_stage = "-";
+    Thread t_svc, t_du;
+    Job* j_du = job_start(job_devupdate, NULL, 32 * 1024, &t_du); /* two helpers at once: one bound for both */
+    Job* j_svc = job_start(job_services, NULL, 32 * 1024, &t_svc);
+    while ((!__atomic_load_n(&j_svc->done, __ATOMIC_ACQUIRE) || !__atomic_load_n(&j_du->done, __ATOMIC_ACQUIRE)) &&
+           ms_since(s_state_t0) < E8_MS) {
+        svcSleepThread(1000000LL);
+    }
+    int du_ok = __atomic_load_n(&j_du->done, __ATOMIC_ACQUIRE);
+    int svc_ok = __atomic_load_n(&j_svc->done, __ATOMIC_ACQUIRE);
+    job_reap(j_du, t_du);
+    job_reap(j_svc, t_svc);
+    if (svc_ok && du_ok) {
+        rec("E8 services ok %lu ms", (unsigned long)ms_since(s_state_t0));
+    } else {
+        to_recovery();
+        rec("E8 services timeout %u ms:%s%s%s%s%s", (unsigned)E8_MS, du_ok ? "" : " devupdate_stop in \"",
+            du_ok ? "" : devupdate_stop_stage(), du_ok ? "" : "\";", svc_ok ? "" : " other services in \"",
+            svc_ok ? "" : (const char*)s_services_stage);
+        rec_write();
+    }
+
+    /* E9 FINAL: the chainloader and its args (here and only here), aptExit (bounded), then the process ends */
+    state_begin(9, E9_PREP_MS);
+    int reboot = s_req.reason == PLAT_EXIT_DEVUPDATE_REBOOT;
+    int prep_ok = run_bounded(job_prepare, NULL, E9_PREP_MS, 32 * 1024);
+    const char* what = reboot ? "reboot own title" : s_req.target == PLAT_EXIT_T_SELF ? "chainload self" :
+                       s_req.target == PLAT_EXIT_T_DEVUPDATE ? "chainload devupdate target" :
+                       s_req.target == PLAT_EXIT_T_TITLE ? "chainload title" : "home";
+    rec("E9 %s%s (args %lu bytes) %s", what, prep_ok ? "" : " (prepare timed out)", (unsigned long)strlen(s_req.args),
+        s_req.target == PLAT_EXIT_T_TITLE ? "title" : "");
+    rec("total %lu ms%s", (unsigned long)ms_since(s_t0), s_flavour == PLAT_EXIT_RECOVERY ? " (recovery)" : "");
+    rec_write();
+    final_exit(reboot);
+}
+
+static void plat_exit_run(void) {
+    if (__atomic_exchange_n(&s_running, 1, __ATOMIC_ACQ_REL)) {
+        for (;;) {
+            svcSleepThread(1000000000LL);
+        }
+    }
+    run_states();
+    end_process("run");
+}
+
+static void ctl_main(void* arg) {
+    (void)arg;
+    plat_thread_register("exitctl", 32 * 1024);
+    __atomic_store_n(&s_ctl_ready, 1, __ATOMIC_RELEASE);
+    for (;;) {
+        /* A lost signal costs 100 ms, not a hang: the word is polled too. */
+        LightEvent_WaitTimeout(&s_ev, 100000000LL);
+        if (__atomic_load_n(&s_word, __ATOMIC_ACQUIRE) == REQ_READY) {
+            plat_exit_run();
+        }
+    }
+}
+
+/* Started once, early, after the crash handler and the log exist. */
+void plat_exit_start(void) {
+    plat_exit_init();
+    if (s_ctl_thread != NULL) {
+        return;
+    }
+    s_ctl_thread = threadCreate(ctl_main, NULL, 32 * 1024, 0x18, 0, false);
+    if (s_ctl_thread == NULL) {
+        PLOG_E("exit: no controller thread: exits run on the requesting thread");
+    }
+}
+
+/* The last resort (the crash library's guard: the controller did not reach E9 in HARD_BOUND_MS + 3 s). The same
+ * guarded and bounded GPU steps, then aptExit and the end; never a bare svcExitProcess. */
+void plat_exit_terminal(const char* what) {
+    if (__atomic_exchange_n(&s_terminal, 1, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    rec("TERMINAL: guard \"%s\" fired in state E%lu after %lu ms", what != NULL ? what : "?",
+        (unsigned long)__atomic_load_n(&s_state_no, __ATOMIC_ACQUIRE), (unsigned long)ms_since(s_t0));
+    rec_write();
+    exitgpu_close();
+    if (gpuown_can_reset() && !__atomic_exchange_n(&s_reset_started, 1, __ATOMIC_ACQ_REL)) {
+        Result rc = (Result)0xFFFFFFFFu;
+        run_bounded(job_reset, &rc, 300, 16 * 1024);
+    }
+    if (!__atomic_exchange_n(&s_release_started, 1, __ATOMIC_ACQ_REL)) {
+        ReleaseArg ra = {0};
+        run_bounded(job_release, &ra, 300, 32 * 1024);
+    }
+    rec("TERMINAL: aptExit, then the process ends");
+    rec_write();
+    final_exit(0);
+}
+
+/* ---- Test switch (Debug mode): exittest=KIND:FRAME ----
+ * At game frame FRAME the game thread asks for an exit the way a game path does: home (an APT exit: the user closed to
+ * HOME or powered off; HAPPY), reboot (Reboot Game, OSResetSystem: RESTART, self), relaunch (the Options relaunch with
+ * the current switches: RESTART, self with args), tool (the dev modes' end). Once per boot; the exit stress test
+ * (tools/port3ds/exit_stress.py) drives it. */
+void plat_exit_test_frame(uint32_t frame) {
+    static int s_parsed, s_frame = -1, s_kind;
+    if (!s_parsed) {
+        s_parsed = 1;
+        char v[32];
+        if (plat_debug() && plat_switch_value("exittest", v, sizeof(v))) {
+            char* c = strchr(v, ':');
+            s_frame = c != NULL ? atoi(c + 1) : 1;
+            if (c != NULL) {
+                *c = '\0';
+            }
+            s_kind = strcmp(v, "home") == 0 ? 1 : strcmp(v, "reboot") == 0 ? 2 : strcmp(v, "relaunch") == 0 ? 3 : 0;
+            if (s_kind == 0) {
+                s_frame = -1;
+                PLOG_W("exittest=%s: not understood (home, reboot or relaunch, then :FRAME)", v);
+            }
+        }
+    }
+    if (s_frame < 0 || (int)frame < s_frame) {
+        return;
+    }
+    s_frame = -1;
+    PLOG_W("exittest: %s at game frame %lu", s_kind == 1 ? "home" : s_kind == 2 ? "reboot" : "relaunch", (unsigned long)frame);
+    switch (s_kind) {
+    case 1: plat_exit_now(PLAT_EXIT_TEST, PLAT_EXIT_HAPPY, PLAT_EXIT_T_NONE, 0, NULL); break;
+    case 2: plat_exit_now(PLAT_EXIT_REBOOT_GAME, PLAT_EXIT_RESTART, PLAT_EXIT_T_SELF, 0, NULL); break;
+    default: plat_exit_now(PLAT_EXIT_OPTIONS_RELAUNCH, PLAT_EXIT_RESTART, PLAT_EXIT_T_SELF, 0, plat_switches_text()); break;
+    }
+}
+
+/* ---- Glue for the other modules ---- */
+
+/* The crash library's requests (plat/crash.c wires them). */
+void plat_exit_from_crash(int why) {
+    switch (why) {
+    case CRASH_EXIT_RECOVERY: plat_exit_request(PLAT_EXIT_RECOVERY_EXIT, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL); break;
+    case CRASH_EXIT_RECOVERY_CHAINLOAD:
+        plat_exit_request(PLAT_EXIT_RECOVERY_EXIT, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_DEVUPDATE, 0, NULL);
+        break;
+    case CRASH_EXIT_WATCHDOG: plat_exit_request(PLAT_EXIT_WATCHDOG, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL); break;
+    case CRASH_EXIT_START: plat_exit_request(PLAT_EXIT_CRASH, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL); break;
+    default: plat_exit_request(PLAT_EXIT_CRASH, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL); break;
+    }
+}
+
+/* A boot error (no disc, wrong console, no memory): the message on the top screen until START, then a happy exit.
+ * The GPU of the game is taken down first when it runs (message screens cover errors after plat_gpu_init too). */
+void plat_exit_boot_screen(const char* text, void (*gpu_shutdown)(void)) {
+    if (gpu_shutdown != NULL) {
+        gpu_shutdown(); /* citro3d and gfx down, so the console can take the screen */
+    }
+    plat_vblank_stop();
+    gfxInitDefault();
+    s_extra_gfx = 1;
+    consoleInit(GFX_TOP, NULL);
+    printf("\n  Paper Mario: The Thousand-Year Door\n  (3DS port v%s, build %s)\n\n", PORT3DS_VERSION, PORT3DS_BUILD_STRING);
+    printf("%s\n\n  Press START to exit.\n", text);
+    while (aptMainLoop()) {
+        hidScanInput();
+        if (hidKeysDown() & KEY_START) {
+            break;
+        }
+        gfxFlushBuffers();
+        gfxSwapBuffers();
+        gspWaitForVBlank();
+    }
+    plat_exit_now(PLAT_EXIT_BOOT_ERROR, PLAT_EXIT_HAPPY, PLAT_EXIT_T_NONE, 0, NULL);
+}

@@ -12,7 +12,7 @@
  *     lowers the core 1 limit to 30% (the network has more of core 1) and
  *     holds the watchdog;
  *   - on_ready waits for a save write in progress (see below);
- *   - on_relaunch wakes the game thread, which leaves through plat_quit(1):
+ *   - on_relaunch wakes the game thread, which the exit controller handles (plat/exitctl.c):
  *     the normal exit, whose aptExit starts the new build with the switches
  *     as APT deliver arguments (plat_switches_load reads them);
  *   - on_resume undoes on_begin when there is no relaunch;
@@ -104,10 +104,10 @@ void plat_devupdate_address(char* out, size_t n) {
 void plat_relaunch(void) {
     PLOG_I("relaunch requested, args \"%s\"", plat_switches_text());
     plat_options_save();
-    devupdate_set_next_args(plat_switches_text());
-    devupdate_prepare_relaunch();
-    plat_quit(1);
+    plat_exit_now(PLAT_EXIT_OPTIONS_RELAUNCH, PLAT_EXIT_RESTART, PLAT_EXIT_T_SELF, 0, plat_switches_text());
 }
+
+int plat_devupdate_game_paused(void) { return s_paused; }
 
 /* The files and queue commands write the card through plat/sdio.c (core 1), like every other writer. */
 static int st_write(const char* path, uint64_t off, const void* data, size_t n, void* user) {
@@ -158,17 +158,20 @@ void plat_devupdate_frame(void) {
     /* Bounded: a PC that dies in the middle of a transfer must not leave the game paused for good. The longest
      * legitimate update (a CIA over WLAN, the install, the relaunch) is far below 4 min. */
     int resumed = 0;
-    for (int i = 0; i < 120 && !resumed; i++) {
-        resumed = LightEvent_WaitTimeout(&s_resume, 2000000000LL) == 0;
+    const uint32_t own0 = plat_owned_ms(); /* owned time: HOME and sleep during the pause do not count (H8) */
+    while (!resumed && plat_owned_ms() - own0 < 240000u) {
+        resumed = LightEvent_WaitTimeout(&s_resume, 500000000LL) == 0;
     }
     if (!resumed) {
         PLOG_W("devupdate: no resume or relaunch in 240 s: the game thread goes on");
         s_pause_req = 0;
     }
     s_paused = 0;
-    if (s_relaunch) {
-        PLOG_I("devupdate: relaunching");
-        plat_quit(1);
+    if (plat_exit_active()) {
+        /* The exit controller runs (a restart, a push, an exit by another thread): this thread is stopped for good,
+         * after its GPU work was synced above. It does not run any exit step itself. */
+        PLOG_I("devupdate: the exit controller has the process; the game thread stops");
+        plat_exit_park_self();
     }
     PLOG_I("devupdate: game thread resumed");
 }
@@ -316,12 +319,20 @@ static bool on_ready(void* user) {
 static void on_relaunch(void* user) {
     (void)user;
     s_relaunch = 1;
-    /* The library's own relaunch deadline (8 s) lives on the server thread; this guard does not depend on
-     * any thread or lock: if the exit has not ended the process in 15 s, the process ends. */
-    crash_guard_arm("relaunch", 15000);
-    s_pause_req = 1; /* a game thread that has not paused yet stops at its next frame and leaves */
+    s_pause_req = 1; /* a game thread that has not paused yet stops at its next frame */
     crash_wd_hold(false);
-    LightEvent_Signal(&s_resume);
+    /* The one exit controller does the rest (docs/PORT_3DS_EXIT_ROOTCAUSE.md): no deadline here, no crash guard, no
+     * wake of the game thread to run plat_quit. The title and arguments are the library's next target. */
+    plat_exit_request(PLAT_EXIT_DEVUPDATE_RESTART, PLAT_EXIT_RESTART, PLAT_EXIT_T_DEVUPDATE, 0, NULL);
+}
+
+/* The "reboot" command and the recovery view's exits: requests, never an end on the server thread. */
+static void on_exit_request(int kind, bool relaunch, void* user) {
+    (void)user;
+    (void)relaunch;
+    if (kind == DEVUPDATE_EXIT_REBOOT) {
+        plat_exit_request(PLAT_EXIT_DEVUPDATE_REBOOT, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL);
+    }
 }
 
 static void on_recovery_exit(bool relaunch, void* user) {
@@ -450,18 +461,6 @@ void plat_devupdate_init(void) {
         devupdate_launch_args_file(&fst, &fage);
         PLOG_I("devupdate: args file: state %d age %ld s (time %ld)", fst, fage, (long)time(NULL));
     }
-    {
-        /* The last exit's steps (plat_quit writes lastexit.txt just before exit()). */
-        FILE* f = fopen("sdmc:/3ds/ttyd/lastexit.txt", "r");
-        if (f != NULL) {
-            char line[200];
-            while (fgets(line, sizeof(line), f) != NULL) {
-                line[strcspn(line, "\n")] = '\0';
-                PLOG_I("lastexit: %s", line);
-            }
-            fclose(f);
-        }
-    }
     DevUpdateConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.port = (uint16_t)plat_switch_int("devupdateport", DEVUPDATE_DEFAULT_PORT);
@@ -477,6 +476,7 @@ void plat_devupdate_init(void) {
     cfg.on_relaunch = on_relaunch;
     cfg.on_status = on_status;
     cfg.on_recovery_exit = on_recovery_exit;
+    cfg.on_exit_request = on_exit_request; /* the library never sets the chainloader or ends the process itself */
     cfg.on_thread = on_thread;
     cfg.recovery_net_seconds = -1; /* after a crash the server waits for the network as long as it takes (START exits) */
     cfg.log = log_line;
@@ -496,14 +496,3 @@ void plat_devupdate_init(void) {
 }
 
 void plat_devupdate_stop(void) { devupdate_stop(); }
-
-/* A devupdate restart set the chainloader and its arguments (devupdate_prepare_relaunch on the server thread); the exit
- * sets them again just before exit() so nothing on the way (aptSetChainloaderToSelf, a menu path) leaves the relaunch
- * without its switches. 1 when a devupdate relaunch was asked. */
-int plat_devupdate_rearm_relaunch(void) {
-    if (!devupdate_relaunch_requested()) {
-        return 0;
-    }
-    devupdate_prepare_relaunch();
-    return 1;
-}

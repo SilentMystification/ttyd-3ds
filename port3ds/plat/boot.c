@@ -22,6 +22,7 @@
 #include <netinet/in.h>
 #include <3ds/3dslink.h>
 
+#include "gpuown.h"
 #include "plat_internal.h"
 #include "ctrdk/crash.h"
 #include "ctrdk/supervisor.h"
@@ -257,6 +258,9 @@ void plat_cpu_limit_init(void) {
     aptHook(&s_apt_cookie, apt_hook, NULL);
 }
 
+/* The exit controller's first step (E1): the game's value, not the 30 % of a transfer, HOME or sleep. */
+void plat_cpu_limit_game(void) { cpu_limit_set(s_cpu_limit, "exit"); }
+
 /* devupdate (plat/devupdate.c): during a transfer the network gets more of core 1. */
 void plat_cpu_limit_transfer(int on) {
     cpu_limit_set(on ? 30 : s_cpu_limit, on ? "devupdate transfer" : "devupdate transfer done");
@@ -277,6 +281,8 @@ int plat_frame_poll(void) {
     }
     s_last_poll = nowt;
     plat_wd_progress();
+    plat_exit_test_frame(plat_wd_frames()); /* switch exittest=KIND:FRAME (the exit stress test) */
+    plat_exit_frame_check(); /* an exit by another thread is under way: this thread stops here (synced), never returns */
     if (supervisor_wanted()) {
         /* ctr-devkit supervisor (docs/CTR_DEVKIT_PLAN.md "Supervisor"): stores two words; a client
          * thread sends them once per second. A held watchdog (load, menu) is reported as loading. */
@@ -375,120 +381,14 @@ void plat_crash_gpu_down(void) {
     }
 }
 
-/* Normal exit. exit() runs the atexit handlers (ndsp, apt, gfx, soc), which
- * the raw svcExitProcess in plat_exit_process would skip. relaunch: ask APT
- * to start this app again when the process ends (the Homebrew Launcher may
- * ignore it and just return). */
-static void (*s_quit_hooks[16])(void);
-static int s_nquit_hooks;
+/* The exit itself is plat/exitctl.c (docs/PORT_3DS_EXIT_ROOTCAUSE.md): plat_exit_request, plat_exit_now, the one
+ * controller thread. plat_user_error and the boot screens end there too. */
 
-void plat_quit_hook_add(void (*fn)(void)) {
-    if (fn != NULL && s_nquit_hooks < 16) {
-        s_quit_hooks[s_nquit_hooks++] = fn;
-    }
-}
-
-/* The exit's steps with their times, written to lastexit.txt just before exit() and logged at the next boot
- * (a relaunch loses the RAM log): why a restart came back without its switches (2026-12-03). */
-static char s_qx[1024];
-static int s_qx_n;
-static u64 s_qx_t0;
-static void qx(const char* step) {
-    if (s_qx_n < (int)sizeof(s_qx) - 48) {
-        s_qx_n += snprintf(s_qx + s_qx_n, sizeof(s_qx) - s_qx_n, "%s %lu ms\n", step,
-                           (unsigned long)((svcGetSystemTick() - s_qx_t0) / (SYSCLOCK_ARM11 / 1000u)));
-    }
-    /* Written after every step: an exit that dies on the way still leaves its last step on the card. */
-    FILE* f = fopen("sdmc:/3ds/ttyd/lastexit.txt", "w");
-    if (f != NULL) {
-        fwrite(s_qx, 1, (size_t)s_qx_n, f);
-        fclose(f);
-    }
-}
-
-void plat_quit(int relaunch) {
-    s_qx_t0 = svcGetSystemTick();
-    s_qx_n = snprintf(s_qx, sizeof(s_qx), "plat_quit(%d)\n", relaunch);
-    qx("start");
-    plat_wd_quiesce();
-    /* The devupdate server first: its relaunch deadline (8 s, devupdate.c RELAUNCH_GRACE_S) must not fire while the
-     * joins below run, or its recovery exit relaunches without the switches (console 2026-12-03: every restart came
-     * back with args ""). */
-    plat_devupdate_stop();
-    qx("devupdate_stop");
-    /* Every thread the game made ends here, joined, so a relaunch (devupdate restart, Reboot Game) leaves none behind:
-     * the APPLICATION resource limit counts the threads of every app process (console 2026-12-03: 0xC860180C at the
-     * next start). The game side first (OS threads, gxback, card, ARQ, alarm: the quit hooks), then the plat side. */
-    for (int i = 0; i < s_nquit_hooks; i++) {
-        s_quit_hooks[i]();
-    }
-    qx("quit hooks");
-    plat_console_halt(); /* the log writer must not print to the console once gfxExit has closed GSP */
-    if (s_gpu_shutdown != NULL) {
-        s_gpu_shutdown(); /* waits for the render thread, then C3D_Fini and gfxExit (a hung GPU: reset, gfxExit) */
-        s_gpu_shutdown = NULL;
-    }
-    qx("gpu shutdown");
-    plat_vblank_stop(); /* also when the GPU stayed up (hung): no thread may use GSP while exit() closes it */
-    /* Every path, also the gpuprobe and calib modes (no gpu_shutdown registered) and a gpu_shutdown that ran
-     * before: a GX queue still running is waited for, a hung GPU is reset, so the HOME Menu gets a working GPU.
-     * A no-op after a clean gpu_shutdown (the queue is idle, gfx is down). */
-    plat_gpu_exit_release("plat_quit");
-    plat_gpu_stop_threads(); /* render thread (the GPU is down or parked) */
-    plat_audio_stop();       /* audio thread, then the DSP (the atexit handler finds it done) */
-    plat_job_stop();
-    plat_disc_stop();
-    qx("audio job disc");
-    if (supervisor_wanted()) {
-        ctrdk_supervisor_stop(3000); /* heartbeat and ensure threads; a start still inside PM is waited for up to 3 s */
-    }
-    plat_cpu_limit_restore();
-    plat_sd_stop(); /* flushes first */
-    qx("sd stop");
-    plat_wd_stop_threads(); /* watchdog monitor and guard (the monitor was told to quit by plat_wd_quiesce) */
-    plat_log_stop();
-    qx("log stop");
-    plat_threadreg_report(relaunch ? "relaunch" : "quit"); /* one line: all ended, or the names of those that did not */
-    plat_log_crash_close();
-    int rearm = relaunch ? plat_devupdate_rearm_relaunch() : 0;
-    if (relaunch && !rearm) {
-        aptSetChainloaderToSelf();
-    }
-    s_qx_n += snprintf(s_qx + s_qx_n, sizeof(s_qx) - s_qx_n, "chainloader %s\n", !relaunch ? "none" : rearm ? "devupdate args" : "self");
-    qx("exit()");
-    FILE* qf = fopen("sdmc:/3ds/ttyd/lastexit.txt", "w");
-    if (qf != NULL) {
-        fwrite(s_qx, 1, (size_t)s_qx_n, qf);
-        fclose(qf);
-    }
-    exit(0);
-}
-
-void plat_shutdown(void) {
-    PLOG_I("shutdown: the system asked the app to close");
-    plat_quit(0);
-}
-
+static void message_screen(const char* text) __attribute__((noreturn));
 static void message_screen(const char* text) {
-    if (s_gpu_shutdown != NULL) {
-        s_gpu_shutdown(); /* citro3d and gfx down, so the console can take the screen */
-        s_gpu_shutdown = NULL;
+    plat_exit_boot_screen(text, s_gpu_shutdown); /* the message until START, then a happy exit through the controller */
+    for (;;) {
     }
-    plat_vblank_stop();
-    gfxInitDefault();
-    consoleInit(GFX_TOP, NULL);
-    printf("\n  Paper Mario: The Thousand-Year Door\n  (3DS port v%s, build %s)\n\n", PORT3DS_VERSION, PORT3DS_BUILD_STRING);
-    printf("%s\n\n  Press START to exit.\n", text);
-    while (aptMainLoop()) {
-        hidScanInput();
-        if (hidKeysDown() & KEY_START) {
-            break;
-        }
-        gfxFlushBuffers();
-        gfxSwapBuffers();
-        gspWaitForVBlank();
-    }
-    gfxExit();
 }
 
 void plat_user_error(const char* fmt, ...) {
@@ -500,8 +400,8 @@ void plat_user_error(const char* fmt, ...) {
     PLOG_E("user error: %s", text);
     plat_log_stop();
     message_screen(text);
-    plat_log_crash_close();
-    exit(0);
+    for (;;) {
+    }
 }
 
 extern char __end__[];
@@ -513,6 +413,7 @@ extern char __end__[];
 
 int main(int argc, char** argv) {
     s_boot_tick = svcGetSystemTick();
+    plat_exit_mark_game_thread();
     plat_threadreg_baseline(); /* libctru's own threads (APT) are not the game's */
     if ((u32)__end__ > 0x01000000u) {
         /* port_addr_impl.h: sound ids with flag bits (up to 0x07FFFFFF) must
@@ -602,6 +503,7 @@ int main(int argc, char** argv) {
     }
 
     plat_cpu_limit_init();
+    gpuown_init(); /* the GPU ownership state: before citro3d's own APT hook */
     /* After the core-1 limit: the SD worker is a thread on core 1 (include/plat/sdio.h). */
     plat_sd_start();
     /* Development tool mode (switch gpuprobe, dev builds only): the probe runs instead of the game. */
@@ -610,6 +512,7 @@ int main(int argc, char** argv) {
     plat_memplace_init(); /* the log queue lives in the placed memory */
     plat_log_start_writer();
     plat_crash_init();
+    plat_exit_start(); /* the exit controller thread and the last exit's record; before anything that can ask for an exit */
     plat_devupdate_init();
     if (probe_mode) {
         plat_gpuprobe_mode_run(); /* never returns */

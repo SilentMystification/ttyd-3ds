@@ -560,7 +560,7 @@ void plat_sd_flush(void) {
     r.kind = K_FENCE;
     r.done = &s_flush_done;
     post(&r);
-    if (LightEvent_WaitTimeout(&s_flush_done, 10000000000LL) != 0) {
+    if (LightEvent_WaitTimeout(&s_flush_done, (s64)plat_exit_clamp_ms(10000) * 1000000LL) != 0) {
         __atomic_store_n(&s_flush_dead, 1, __ATOMIC_RELEASE);
     }
     LightLock_Unlock(&s_flush_lock);
@@ -575,7 +575,7 @@ void plat_sd_stop(void) {
     plat_sd_flush();
     s_quit = 1;
     LightEvent_Signal(&s_event);
-    if (threadJoin(s_thread, 2000000000ULL) == 0) {
+    if (threadJoin(s_thread, (u64)plat_exit_clamp_ms(2000) * 1000000ULL) == 0) {
         threadFree(s_thread);
         s_thread = NULL;
         s_started = 0;

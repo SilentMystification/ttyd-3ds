@@ -498,3 +498,56 @@ hang report, no watchdog entry, fps back to the pre-test value within 2 s of res
    exits into the controller; `plat_exit_terminal` as the last resort.
 4. gx_split and fence-wait bounds; supervisor terminate order.
 5. Stress test tooling and the gate (section 14); then the instrumented console run.
+
+## 16. Enforcement: all exits go through the one controller (owner rule, 2026-12-04)
+
+Every existing and every future exit path calls `plat_exit_request` (or `plat_exit_now` from the game thread). Nothing
+else ends the process, resets the GPU, tears down GSP or starts a system transition.
+
+- **The rule.** Outside the exit controller (`port3ds/plat/exitctl.c`) no file calls: `svcExitProcess`, `exit()`,
+  `_exit()`, `abort()`, `aptExit`, `svcTerminateProcess`, `PMAPP_TerminateTitle`, `NS_RebootToTitle`,
+  `APT_HardwareResetAsync`, `PTMSYSM_RebootAsync`, `PTMSYSM_ShutdownAsync`, `svcKernelSetState`, `aptSetChainloader*`,
+  `APT_PrepareToDoApplicationJump`, `APT_DoApplicationJump`, `GSPGPU_ResetGpuCore`, the port's reset wrapper
+  `gpureset_core`, `gspExit`, `C3D_Fini` or `gfxExit`.
+- **The check.** `tools/port3ds/lint_sanity.py`, rule `exitprim` (it runs with the other lint rules; `--self-test` covers
+  it). A hit that is not in `lint_sanity_baseline.txt` fails the lint. The baseline holds no `exitprim` entry.
+- **The allow-list** (only these call the primitives): `port3ds/plat/exitctl.c` (the controller); the functions named
+  `exitgpu_*` in `port3ds/plat/gpu.c` (the controller's GPU steps: close, idle poll, guarded reset, release, and the
+  in-game hang reset); `libs/ctr-devkit/crash/exitprims.c` and `libs/ctr-devkit/devupdate/exitprims.c` (the libraries'
+  fallbacks for an app without a controller, and the chainloader, reboot and hardware-reset calls the controller makes in
+  its last state); `libs/ctr-devkit/gpureset/gpureset.c` (provides the reset primitive; its callers are linted); and
+  `pm_end` in `libs/ctr-devkit/supervisor/client.c` (ends the supervisor module, another process). The supervisor
+  module itself (`libs/ctr-devkit/supervisor/`, a separate process) is not linted. The dev tool modes (`gpuprobe_mode.c`,
+  `calib_mode.c`) are skipped by the lint as before; their last call is `plat_exit_now(TOOL_MODE, RESTART)`.
+- **Who may only request.** The crash handler (`CrashConfig.on_exit_request`), the watchdog and the guard
+  (`on_guard_expired` goes to `plat_exit_terminal`), devupdate (`on_relaunch`, `on_recovery_exit`, `on_exit_request`),
+  recovery mode, the supervisor client link and the Options menu. A request can only raise the severity (HAPPY, RESTART,
+  RECOVERY); it never starts a second sequence.
+- **A new exit path:** call `plat_exit_request(reason, flavour, target, ...)`. Add a reason to `PlatExitReason` when none
+  fits. Do not add a file to the allow-list without the owner's agreement.
+
+### 16.1 What was built (first implementation)
+
+Controller thread and states E0-E9 (`exitctl.c`), the record through a boot-time FS handle, GPU ownership and the owned
+clock (`gpuown.c`), the GPU steps (`exitgpu_*`), the crash and devupdate library changes (section 8.3), `exittest=` in
+Debug mode (`home`, `reboot`, `relaunch` at a frame) and the stress test (`tools/port3ds/exit_stress.py`). Not done in
+this pass: the supervisor terminate order and its heartbeat flag (another change owns `libs/ctr-devkit/supervisor`; the
+call site for the suspend flag is `gpuown.c`, marked TODO), the H5/H9-H11 timers (listed in 10.2), and the `gpuhangtest`
+exit sequencing test on Azahar.
+
+### 16.2 The Azahar gate as built, and what Azahar cannot show
+
+`tools/port3ds/exit_stress.py [--paths P,...] [-n N] [--gxsplit 0|1]` runs N iterations per path (default 20, the gate) and
+judges `sdmc:/3ds/ttyd/lastexit.txt` after each one, then boots again (run B: the next start must log the previous record
+with an E9, no thread-create retry, a start-up check that answered, and for `restart` the launch arguments). Paths:
+`home` (`exittest=home:F`), `reboot` (`exittest=reboot:F`), `relaunch` (`exittest=relaunch:F`), `restart` (a devupdate
+restart from the PC), `crash` (`crashtest=fatal`, recovery, restart from the PC), `watchdog` (`crashtest=hang wdog=3`,
+recovery, restart), `gpuhang` (`gpuhangtest=F wdog=3`: the render thread never gets its GPU answer, the watchdog fires,
+recovery, restart). Not covered in Azahar: a devupdate PUSH of the same CIA ("already installed", needs the AM install of
+a running title), the supervisor paths, HOME, sleep and the power menu (no APT suspend in Azahar), and what the GPU does
+after a reset (Azahar's reset is a no-op: the runs prove the sequencing, not the hardware). The console gate is
+`tools/port3ds/console_session/exitgate.json` (10 restarts, 3 Reboot Game, 1 HOME close without any push after the first
+install; HOME x5, lid x3 and the power menu are owner-manual prompts).
+
+Azahar's guest clock runs faster than the wall clock, so the args file of a long run reads as "from the future" at the next
+boot and is ignored; the harness checks that E9 wrote the file (`ctrdk-launch-args.txt`) for the paths that run long.

@@ -463,7 +463,7 @@ int plat_take_warp_request(char* map, uint32_t map_size, char* bero, uint32_t be
  * Reboot Game: the GameCube reset button. The menu holds the reset button for a few frames (plat_reset_requested,
  * read by PADRead as OSGetResetButtonState), so the game's own reset path runs (mariost.c: press and release set
  * resetType; L_gcResetCheck blanks the screen, stops sound and the disc thread and waits for the memory card),
- * then OSResetSystem (game/os.c) relaunches this title through plat_quit(1) (aptSetChainloaderToSelf: the CIA
+ * then OSResetSystem (game/os.c) relaunches this title through plat_exit_now(REBOOT_GAME) (the chainloader to self: the CIA
  * starts again; a 3dsx goes back to the Homebrew Launcher, which may start it again). As on the GameCube, the game
  * ignores the button where it does so itself (battleDisableHResetCheck). The relaunch reads options.txt again, so a
  * setting that needs a restart (Debug mode, Dev server) applies.
@@ -527,9 +527,10 @@ static void leave(u64 chain_tid, const char* what) {
         svcSleepThread(10000000LL); /* the card thread finishes the write in progress: up to 10 s */
     }
     if (chain_tid != 0) {
-        aptSetChainloader(chain_tid, MEDIATYPE_SD); /* aptExit (at exit) does the application jump */
+        /* the exit controller sets the chainloader in its last state (E9) */
+        plat_exit_now(PLAT_EXIT_CHAINLOAD, PLAT_EXIT_RESTART, PLAT_EXIT_T_TITLE, chain_tid, NULL);
     }
-    plat_quit(0);
+    plat_exit_now(PLAT_EXIT_HOME_EXIT, PLAT_EXIT_HAPPY, PLAT_EXIT_T_NONE, 0, NULL);
 }
 
 static const char* debug_mode_name(void) {

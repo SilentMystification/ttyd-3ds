@@ -122,24 +122,38 @@ Ladder, in this order:
 
 | Case | Action |
 |---|---|
-| Heartbeat fresh, paused, recovery | nothing |
-| Game process **gone** (not ended by the PC) and `relaunch_on_exit=1` | relaunch: terminate (nothing to end), GPU reset, launch with the last switches; at most `max_relaunches`. Default is off: a clean exit to HOME stays a clean exit |
+| Heartbeat fresh, paused (HOME, sleep, power menu, update), recovery | nothing; the hang timer restarts when the pause ends |
+| Game process **gone** (not ended by the PC) and `relaunch_on_exit=1`, and a heartbeat was seen since the module started | relaunch: terminate (nothing to end), GPU reset, launch with the last switches; at most `max_relaunches`. Default is off: a clean exit to HOME stays a clean exit. A game that never sent a heartbeat is never launched at boot by the watchdog (only a pending post-reboot resume launches) |
+| Game process **gone**, relaunch budget spent | **no reboot** (a stopped game is no hang): the watchdog disarms and logs `disarmed` |
 | State unknown (emulator, no process list) | the same relaunch, while the budget lasts |
 | Game process **runs** and the frame value did not move for `watch` s (4 x while `loading`, and 4 x before the first heartbeat) | **no terminate.** Reboot ladder |
-| Relaunch budget spent and the game is still missing or silent | reboot ladder |
+| State unknown (no process list), budget spent, frame still not moving | reboot ladder |
 
 Reboot ladder, each call on a helper thread with a 5 s bounded wait (so a hung service cannot block the next step), and after a success 20/15/10/10 s of waiting for the console to go down:
 
 1. `NS_RebootToTitle(SD, game)` (boots straight into the game; its `ensure()` starts the supervisor again)
-2. `APT_HardwareResetAsync` (own IPC to `APT:A`, no `aptInit`)
+2. `APT_HardwareResetAsync` (own IPC, no `aptInit`: `APT:A` first, `APT:S` as the fallback, which libctru uses; both are in the rsf service list)
 3. `PTMSYSM_RebootAsync(0)`
-4. `svcKernelSetState(7)` (last, called on the watchdog thread itself: no service, nothing that needs core 1)
+4. `svcKernelSetState(7)` (last, called on the watchdog thread itself: no service, nothing that needs core 1). **Untested**: its effect on hardware is not verified; the breadcrumb for this step says so
 
 Limit: `sdmc:/3ds/ctrdk/sv_reboots.txt` (wall-clock seconds, one per ladder run, written before step 1). At most `reboot_max` (3) per `reboot_window_s` (1800). At the limit the watchdog disarms and logs, and the game is left as it is (it is NOT ended). Delete the file to reset it. An unset RTC counts every entry. A boot loop is therefore impossible: three reboots, then it stops.
 
 Breadcrumbs (only on state changes, never periodic): `sdmc:/3ds/ctrdk/sv_state.txt` (overwritten: `state`, `detail`, `uptime_s`, `wall`, `core`, `resume`, `game`, `switches`) and `sv_crumbs.log` (history, 16 KiB, then `sv_crumbs.old.log`). States: `armed`, `disarmed`, `stale`, `ladder` (each step and its result), `limit`, `failed`, `relaunch`, `relaunched`, `boot` (what the previous run left), `resumed`, `resume-retry`, `resume-failed`, `resume-expired`. The writes run on helper threads with a 3 s bound; the same text also goes to the debug output first.
 
 After the reboot: the ladder sets `resume=1` in `sv_state.txt` before step 1 (config `resume=1`, the default). The next supervisor start that finds it (a) with the game already running (step 1, a title reboot, or a manual start) clears it and logs `resumed`; (b) with the game stopped, waits until 30 s after power-on and launches the game with the saved switches (3 tries, 10 s apart), then clears the flag. A flag older than 15 min (wall clock) is ignored. For the HOME-menu reboots (steps 2 to 4) the supervisor itself has to start at boot, so **autostart must be on** (`devupdate.py supervisor autostart on`; needs the base ExHeader dump and the two Luma options). Without autostart the console reboots to HOME and stays there, with the flag set for the next time the game starts the supervisor.
+
+### HOME, sleep and the power menu (2026-12-04, review of d461ec75)
+
+Owner rule: HOME, sleep and the power menu are normal and must never cause a reset or reboot. While HOME is open or the console sleeps the game's frame counter stops (the game is suspended; the heartbeat client thread, if it still runs, keeps sending the same frame). Four layers keep the watchdog quiet:
+
+1. **Client (`client.c`)**: the heartbeat thread ORs `CTRDK_SV_HB_PAUSED` while suspended. The first `ctrdk_supervisor_heartbeat()` call registers the client's own libctru APT hook (libctru keeps a list of hooks, so the game's `aptHook` calls are not affected). The flag is set from `APTHOOK_ONSUSPEND` to `APTHOOK_ONRESTORE` and from `APTHOOK_ONSLEEP` to `APTHOOK_ONWAKEUP`, each pair cleared only by its own end (a wake into a still-open HOME menu stays paused). Hooks run inside `aptMainLoop()`, so a game that never calls it needs the explicit call below.
+2. **Game API (`ctrdk/supervisor.h`)**: `void ctrdk_supervisor_set_suspended(bool suspended)`. The game calls `ctrdk_supervisor_set_suspended(true)` when it gets a suspend or sleep notice (its APT hook for `APTHOOK_ONSUSPEND` and `APTHOOK_ONSLEEP`) and `ctrdk_supervisor_set_suspended(false)` on `APTHOOK_ONRESTORE` and `APTHOOK_ONWAKEUP`. It is a third independent source; the heartbeat is paused while any source is set. Optional when layer 1 works; harmless to call.
+3. **Policy (`policy.c`)**: a heartbeat with `PAUSED` or `RECOVERY` holds `change_ms` at the heartbeat time, and the first heartbeat after a pause restarts it, so after a wake the game gets a full `watch` time to move its frame. A beat count that moves with an unchanged frame while `PAUSED` is set is never a hang.
+4. **Watchdog thread (`wd.c`)**: `sv_wd_gap()` runs every tick. The module has `RunnableOnSleep: false` and is frozen in sleep; when two ticks are more than 3 s apart the frame timer restarts and that tick does nothing. This works even if the game never reports suspend.
+
+Host tests (`devupdate.py selftest`, supervisor policy): HOME paused for 10 minutes, sleep tick gap, wake with the old frame, a frame that stays frozen after the wake still gets caught one full limit later.
+
+Other fixes from the same review: a stopped game never reboots the console (see the table); helper-thread event handles are closed by exactly one side (atomic `closer` exchange); each concurrent helper thread has its own exception-stack slot (`SV_GUARD_JOB0 + n`); the process-list buffer of `sv_game_state` is on the caller's stack (it was a shared static); helper stacks are 0x3000; the real `svcCreateThread` result for core 3 is probed with a tiny raw thread and logged in the `armed` breadcrumb (`core ... asked: rc`). The rsf `AffinityMask` stays 2; whether the kernel needs bit 3 for a thread on core 3 is not verified (Rosalina uses 3 and runs on core 1; libctru `thread.h` says BASE processes may use core 3 regardless). The `rc` in `sv_state.txt` tells on the first hardware run.
 
 ### What can and cannot be recovered
 

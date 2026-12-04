@@ -317,6 +317,7 @@ static u32 us_of(u64 ticks, u32 frames) {
 
 static u32 s_prev_idle, s_prev_fence, s_prev_gpu; /* PlatGpuStats cumulative counters at the last stats line */
 static u32 s_prev_gidle, s_prev_glate, s_prev_gflush, s_prev_gents, s_prev_gruns;
+static u32 s_prev_kpieces, s_prev_kstarts, s_prev_kdecl, s_prev_kcuts, s_prev_krest, s_prev_kgap, s_prev_kflush; /* gpukick */
 
 void gx_frame_copydisp(void) {
     plat_pmu_frame(); /* switch pmu=N: ARM11 counters per frame, next to these */
@@ -390,7 +391,24 @@ void gx_frame_copydisp(void) {
                "thread %lu (heap flush %lu) | busy (gpu) %lu us | GX entries %lu.%02lu, queue runs %lu.%02lu",
                (unsigned long)di, (unsigned long)dl, (unsigned long)(di > dl ? di - dl : 0), (unsigned long)df,
                (unsigned long)g_sum, (unsigned long)(de / f), (unsigned long)(de * 100 / f % 100), (unsigned long)(dr / f),
-               (unsigned long)(dr * 100 / f % 100));
+               (unsigned long)(dr * 100 / f % 100));        if (gs.gpu_kstarts != s_prev_kstarts || gs.gpu_kdecl != s_prev_kdecl || gs.gpu_kcuts != s_prev_kcuts) {
+            /* gpukick: per game frame; the idle above includes the mid-frame gaps (gap us) */
+            PLOG_I("gxthread   gpukick per frame: pieces %lu.%02lu, streamed records %lu.%02lu, declined %lu.%02lu, drawn again whole "
+                   "%lu.%02lu | GPU waited for a later piece %lu.%02lu times (%lu us) | later pieces' heap flush %lu us",
+                   (unsigned long)((gs.gpu_kpieces - s_prev_kpieces) / f), (unsigned long)((gs.gpu_kpieces - s_prev_kpieces) * 100 / f % 100),
+                   (unsigned long)((gs.gpu_kstarts - s_prev_kstarts) / f), (unsigned long)((gs.gpu_kstarts - s_prev_kstarts) * 100 / f % 100),
+                   (unsigned long)((gs.gpu_kdecl - s_prev_kdecl) / f), (unsigned long)((gs.gpu_kdecl - s_prev_kdecl) * 100 / f % 100),
+                   (unsigned long)((gs.gpu_kcuts - s_prev_kcuts) / f), (unsigned long)((gs.gpu_kcuts - s_prev_kcuts) * 100 / f % 100),
+                   (unsigned long)((gs.gpu_krestarts - s_prev_krest) / f), (unsigned long)((gs.gpu_krestarts - s_prev_krest) * 100 / f % 100),
+                   (unsigned long)((gs.gpu_kgap_us - s_prev_kgap) / f), (unsigned long)((gs.gpu_kflush_us - s_prev_kflush) / f));
+            s_prev_kpieces = gs.gpu_kpieces;
+            s_prev_kstarts = gs.gpu_kstarts;
+            s_prev_kdecl = gs.gpu_kdecl;
+            s_prev_kcuts = gs.gpu_kcuts;
+            s_prev_krest = gs.gpu_krestarts;
+            s_prev_kgap = gs.gpu_kgap_us;
+            s_prev_kflush = gs.gpu_kflush_us;
+        }
     }
     gx_tev_memo_log(f, (u32)(s_dda_skipped), (u32)(s_dda_calls));
     s_dda_skipped = s_dda_calls = 0;

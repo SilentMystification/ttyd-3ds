@@ -193,7 +193,8 @@ void plat_exit_now(PlatExitReason reason, PlatExitFlavour flavour, PlatExitTarge
 }
 
 void plat_shutdown(void) {
-    PLOG_I("shutdown: the system asked the app to close");
+    PLOG_I("shutdown: the system asked the app to close (aptShouldClose %d, active %d, jump-to-home %d, gpu %s)",
+           (int)aptShouldClose(), (int)aptIsActive(), (int)aptShouldJumpToHome(), gpuown_name(gpuown_state()));
     plat_exit_now(PLAT_EXIT_APT_EXIT, PLAT_EXIT_HAPPY, PLAT_EXIT_T_NONE, 0, NULL);
 }
 
@@ -595,6 +596,8 @@ static void run_states(void) {
     s_rec[0] = '\0';
     rec("exit #%lu build %s reason %s flavour %s by %s uptime %lu ms own %s", (unsigned long)(++s_req.seq),
         PORT3DS_BUILD_STRING, k_reason[s_req.reason], k_flavour[s_flavour], s_req.by, (unsigned long)up_ms, gpuown_name(own0));
+    rec("E0 apt: close %d active %d jump-to-home %d, game thread %s", (int)aptShouldClose(), (int)aptIsActive(),
+        (int)aptShouldJumpToHome(), s_req.by_game ? "asked" : "did not ask");
     rec_write();
 
     /* E1 DISARM: every other killer off; the core-1 limit back to the game value (no 30 % cap on the exit path) */
@@ -622,10 +625,21 @@ static void run_states(void) {
                           s_req.reason == PLAT_EXIT_WATCHDOG || s_req.reason == PLAT_EXIT_RECOVERY_EXIT ||
                           s_req.reason == PLAT_EXIT_HANG_FRAME || s_req.reason == PLAT_EXIT_HANG_BOOT ||
                           s_req.reason == PLAT_EXIT_HANG_GPU || s_req.reason == PLAT_EXIT_HANG_RECOVERY;
-    while (!dead_game && !game_parked_now() && ms_since(s_state_t0) < E2_MS) {
+    /* The exit began away from the app (HOME Menu, power-off dialog, applet, sleep) and not by the game thread: that thread
+     * is inside libctru's aptMainLoop, blocked until the HOME Menu sends a wake parameter, and a power-off may never
+     * send one. It will not reach a frame end, and it holds no GPU work (the suspend hook closed it). Short wait only
+     * (it may be one frame from parking), no recovery flavour for it. */
+    const int away_game = !dead_game && own0 != GPUOWN_OWNED && !s_req.by_game;
+    const uint32_t e2_wait = away_game ? 300u : E2_MS;
+    while (!dead_game && !game_parked_now() && ms_since(s_state_t0) < e2_wait) {
         svcSleepThread(2000000LL);
     }
-    if (dead_game) {
+    if (away_game && !game_parked_now()) {
+        demote_game_threads();
+        rec("E2 stop_game not waited for (away: %s, the game thread is blocked in the APT wait; fenced by gpu_closed)",
+            gpuown_name(own0));
+        rec_write();
+    } else if (dead_game) {
         demote_game_threads();
         rec("E2 stop_game not waited for (%s: the game thread is crashed or hung; fenced by gpu_closed)", k_reason[s_req.reason]);
         rec_write();
@@ -850,6 +864,33 @@ static void plat_exit_run(void) {
     end_process("run");
 }
 
+/* The system asked the app to close (power off from the HOME Menu's power dialog, an order to close). libctru's APT
+ * event thread sets the flag at once, but only the game thread's aptMainLoop acts on it, and while the app is away that
+ * thread waits inside aptMainLoop for a parameter from the HOME Menu. A power-off may never send one: the process then
+ * stays up, with every thread running, until the system ends it (console crash, build #1359). So the controller, which
+ * is awake every 100 ms anyway, asks for the exit itself when the flag has stood for APT_CLOSE_GRACE_MS and the game
+ * thread has not asked. An answering game thread (the normal case: a frame or a wake) always wins this race.
+ * Reason POWER_OFF: "the system closed us and the game thread did not answer". */
+#define APT_CLOSE_GRACE_MS 300u
+static void watch_apt_close(void) {
+    static u64 s_seen;
+    if (!aptShouldClose()) {
+        s_seen = 0;
+        return;
+    }
+    if (s_seen == 0) {
+        s_seen = tick();
+        PLOG_I("apt: the system asked the app to close (active %d, jump-to-home %d, gpu %s); the game thread has %u ms to answer",
+               (int)aptIsActive(), (int)aptShouldJumpToHome(), gpuown_name(gpuown_state()), (unsigned)APT_CLOSE_GRACE_MS);
+        return;
+    }
+    if (ms_since(s_seen) >= APT_CLOSE_GRACE_MS) {
+        PLOG_W("apt: close request not answered by the game thread in %u ms (it is away or blocked): exit POWER_OFF",
+               (unsigned)APT_CLOSE_GRACE_MS);
+        plat_exit_request(PLAT_EXIT_POWER_OFF, PLAT_EXIT_HAPPY, PLAT_EXIT_T_NONE, 0, NULL);
+    }
+}
+
 static void ctl_main(void* arg) {
     (void)arg;
     plat_thread_register("exitctl", 32 * 1024);
@@ -857,6 +898,9 @@ static void ctl_main(void* arg) {
     for (;;) {
         /* A lost signal costs 100 ms, not a hang: the word is polled too. */
         LightEvent_WaitTimeout(&s_ev, 100000000LL);
+        if (__atomic_load_n(&s_word, __ATOMIC_ACQUIRE) == REQ_NONE) {
+            watch_apt_close();
+        }
         if (__atomic_load_n(&s_word, __ATOMIC_ACQUIRE) == REQ_READY) {
             plat_exit_run();
         }

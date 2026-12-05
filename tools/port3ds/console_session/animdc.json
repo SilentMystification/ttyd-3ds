@@ -33,7 +33,10 @@
   "AR2": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=2 gameprofev=drmiss,dwmiss",
   "AP3": "vsync=0 gxthreadstats=60 seed=1 animdc=3",
   "AG3": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=3",
-  "AR3": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=3 gameprofev=drmiss,dwmiss"
+  "AR3": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=3 gameprofev=drmiss,dwmiss",
+  "AP5": "vsync=0 gxthreadstats=60 seed=1 animdc=5",
+  "AG5": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=900 pmu=0 seed=1 animdc=5",
+  "AV6": "vsync=0 gxthreadstats=60 seed=1 animdc=6"
  },
  "steps": [
   {

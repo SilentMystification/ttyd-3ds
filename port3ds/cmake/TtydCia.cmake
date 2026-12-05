@@ -92,16 +92,20 @@ function(ttyd_add_cia target)
 
     set(disc_art_deps)
     if(TTYD_DISC_ART AND NOT ARG_ICON AND NOT ARG_BANNER)
-        # Owner 2026-12-06: the disc-art icon and banner carry no "DEV" mark, also in dev CIAs.
+        # Owner 2026-12-06: the disc-art icon carries no "DEV" mark (also in dev CIAs); the banner keeps the DEV band.
         set(disc_sfx "")
+        set(banner_sfx "")
+        if(ARG_DEV)
+            set(banner_sfx "_dev")
+        endif()
         if(TTYD_DISC_ART_DIR)
-            foreach(f icon banner)
-                if(NOT EXISTS "${TTYD_DISC_ART_DIR}/${f}${disc_sfx}.png")
-                    message(FATAL_ERROR "TTYD_DISC_ART: ${TTYD_DISC_ART_DIR}/${f}${disc_sfx}.png is missing (run tools/port3ds/make_disc_art.py --both --out-dir DIR)")
+            foreach(f icon${disc_sfx} banner${banner_sfx})
+                if(NOT EXISTS "${TTYD_DISC_ART_DIR}/${f}.png")
+                    message(FATAL_ERROR "TTYD_DISC_ART: ${TTYD_DISC_ART_DIR}/${f}.png is missing (run tools/port3ds/make_disc_art.py --both --out-dir DIR)")
                 endif()
             endforeach()
             set(icon_png "${TTYD_DISC_ART_DIR}/icon${disc_sfx}.png")
-            set(banner_png "${TTYD_DISC_ART_DIR}/banner${disc_sfx}.png")
+            set(banner_png "${TTYD_DISC_ART_DIR}/banner${banner_sfx}.png")
         else()
             set(disc_src_args)
             if(TTYD_DISC_ART_SRC)
@@ -115,13 +119,13 @@ function(ttyd_add_cia target)
             endif()
             set(disc_dir "${art}/disc")
             add_custom_command(
-                OUTPUT "${disc_dir}/icon${disc_sfx}.png" "${disc_dir}/banner${disc_sfx}.png"
+                OUTPUT "${disc_dir}/icon${disc_sfx}.png" "${disc_dir}/banner${banner_sfx}.png"
                 COMMAND "${Python3_EXECUTABLE}" -I "${disc_gen}" --both ${disc_src_args} --out-dir "${disc_dir}"
                 DEPENDS "${disc_gen}"
                 VERBATIM
                 COMMENT "Making the local icon and banner from the disc for ${target}")
             set(icon_png "${disc_dir}/icon${disc_sfx}.png")
-            set(banner_png "${disc_dir}/banner${disc_sfx}.png")
+            set(banner_png "${disc_dir}/banner${banner_sfx}.png")
         endif()
         message(STATUS "TTYD_DISC_ART: ${target} icon and banner come from the disc (LOCAL ONLY, do not share this build)")
     endif()

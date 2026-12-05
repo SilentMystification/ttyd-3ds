@@ -304,38 +304,44 @@ def main():
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     _, get = tpl_images(disc.read(ICON_TPL))
-    medal = fit(crop_alpha(get(ICON_IMAGE)), 48, 48)
+    # 40 of 48 px (5/6, a 4 px margin each side): the circle keyline of the Material Design icon grid (20 of 24).
+    medal = fit(crop_alpha(get(ICON_IMAGE)), 40, 40)
     _, get = tpl_images(disc.read(LOGO_TPL))
     logo = crop_alpha(get(LOGO_IMAGE))
     # Without --dev: icon.png, banner.png. With --dev: icon_dev.png, banner_dev.png (DEV band). --both: all four.
     for dev in ((False, True) if args.both else (args.dev,)):
         suffix = "_dev" if dev and args.both else ""
         icon, banner = compose(medal, logo, dev)
-        art.write_png(args.out_dir / f"banner{suffix}.png", banner)
+        write_rgba_png(args.out_dir / f"banner{suffix}.png", banner)
         write_rgba_png(args.out_dir / f"icon{suffix}.png", icon)
     print(f"make_disc_art: {src.name} -> {args.out_dir}")
 
 
 def compose(medal, logo, dev):
-    """The 48x48 RGBA icon and the 256x128 RGB banner rows."""
-    banner = [[LOGO_BG + (255,)] * 256 for _ in range(128)]
+    """The 48x48 RGBA icon (opaque) and the 256x128 RGBA banner rows (transparent around the logo).
+
+    Owner 2026-12-06: the banner has no background rectangle (bannertool keeps PNG alpha, RGBA4444 texture); the
+    DEV band stays on the banner of dev CIAs; the icon never has the DEV band."""
+    banner = [[(0, 0, 0, 0)] * 256 for _ in range(128)]
     top = 30 if dev else 4  # leave the DEV band's rows free
     s = min(244 / len(logo[0]), (124 - top) / len(logo))
     nw, nh = max(1, round(len(logo[0]) * s)), max(1, round(len(logo) * s))
-    over(banner, resize(logo, nw, nh), (256 - nw) // 2, top + (124 - top - nh) // 2)
-    banner_rgb = flat(banner)
-    # The SMDH icon is RGB565 (no alpha): put the medallion on the banner's deep blue, the complement of its gold,
+    ox, oy = (256 - nw) // 2, top + (124 - top - nh) // 2
+    for y, row in enumerate(resize(logo, nw, nh)):  # transparent canvas: copy, do not blend with black
+        banner[oy + y][ox:ox + nw] = row
+    if dev:
+        before = flat(banner)
+        rgb = [r[:] for r in before]
+        art.dev_band(rgb, 256, 128)
+        for y in range(128):  # the band is opaque
+            for x in range(256):
+                if rgb[y][x] != before[y][x]:
+                    banner[y][x] = rgb[y][x] + (255,)
+    # The SMDH icon is RGB565 (no alpha): put the medallion on the logo's deep blue, the complement of its gold,
     # so the corners are not black (owner 2026-12-06).
     icon = [[LOGO_BG + (255,)] * 48 for _ in range(48)]
-    over(icon, medal, 0, 0)
-    if dev:
-        art.dev_band(banner_rgb, 256, 128)
-        rgb = flat(icon)
-        art.dev_band(rgb, 48, 48)
-        for y in range(12):  # the band is opaque in the icon
-            for x in range(48 - 26, 48):
-                icon[y][x] = rgb[y][x] + (255,)
-    return icon, banner_rgb
+    over(icon, medal, (48 - len(medal[0])) // 2, (48 - len(medal)) // 2)
+    return icon, banner
 
 
 if __name__ == "__main__":

@@ -4,9 +4,13 @@
 # document it; inferred from the observed behaviour), refreshes it only when the title version changes. A dev CIA
 # with a fixed version installed over the old one kept the old icon.
 #
-# makerom 0.19 (checked with ctrtool on test CIAs) keeps only the major (bits 10-15) and micro (bits 0-3) of the
-# version it is given, by -ver or by -major/-minor/-micro alike: the minor field always comes out 0. So the build
-# number n (the "#n" of PORT3DS_BUILD_STRING, git rev-list --count) goes in the 10 bits that survive:
+# makerom 0.19.0 (checked with ctrtool on test CIAs) keeps only the major (bits 10-15) and micro (bits 0-3) of the
+# version it is given, by -ver or by -major/-minor/-micro alike: the minor field comes out 0. Cause: version.h's macro
+# VER_MINOR (19) hides the enum index VER_MINOR (1) in user_settings.c, so the minor lands in titleVersion[19]. The
+# Docker image now patches that (tools/port3ds/docker/Dockerfile), and the release CIA gets its real minor. This dev
+# encoding stays as it is: a console that has a dev CIA with the old encoding installed would see a LOWER version
+# (the build number n now in the minor bits) and AM could refuse the downgrade. So the build number n (the "#n" of
+# PORT3DS_BUILD_STRING, git rev-list --count) still goes in the 10 bits that the unpatched makerom keeps:
 #     major = (n >> 4) & 63,  micro = n & 15      i.e. the low 10 bits of n: n % 1024, raw version = major<<10 | micro
 # (VERSION_MAJOR is not used). The version wraps every 1024
 # builds (it then goes down from 63.0.15 to 0.0.0). Same build number = same version (a repeat

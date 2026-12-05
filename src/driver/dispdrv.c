@@ -111,12 +111,53 @@ void dispSort(void) {
  * alpha compare and depth state its render mode asks for.
  * Colour updates are always on; alpha updates are off for cameras 4, 5 and 7.
  */
+#if VERSION >= VERSION_US
+#define DF_ZSCALE fadeConstOne
+#else
+#define DF_ZSCALE 1.0f
+#endif
 void dispDraw(CameraId camId) {
     s32 i;
+#ifdef TARGET_PORT
+    const int df_mode = port_dispfast_mode(); // switch dispfast: skip the seven pixel-state setters when they are no-ops
+#endif
 
     for (i = 0; i < entry_n; i++) {
         DispEntry* entry = pSortWork[i];
         if (entry->cameraId == camId) {
+            int df_skip = 0;
+#ifdef TARGET_PORT
+            int df_hit = 0;
+            u32 df_b[2] = {0, 0};
+            if (df_mode != 0) {
+                int prof = -1;
+                switch (entry->renderMode) {
+                    case 0: prof = 0; break;
+                    case 3: prof = 1; break;
+                    case 1: prof = 2; break;
+                    case 4: prof = 3; break;
+                    case 2:
+                    case 5:
+#if VERSION >= VERSION_JP
+                    case 9:
+                    case 10:
+#endif
+                        prof = 4;
+                        break;
+                    default: break;
+                }
+                if (prof >= 0) {
+                    df_hit = gx_disp_same(prof, (camId == 4 || camId == 5 || camId == 7) ? 0 : 1, DF_ZSCALE);
+                    if (df_mode == 1) {
+                        df_skip = df_hit;
+                        port_dispfast_note(df_hit, NULL, NULL);
+                    } else {
+                        gx_disp_stamp(df_b);
+                    }
+                }
+            }
+#endif
+            if (!df_skip) {
             GXSetColorUpdate(GX_TRUE);
             switch (camId) {
                 case 4:
@@ -171,6 +212,14 @@ void dispDraw(CameraId camId) {
                     GXSetZMode(GX_TRUE, GX_LEQUAL, GX_FALSE);
                     break;
             }
+            }
+#ifdef TARGET_PORT
+            if (df_mode == 2 && df_hit) {
+                u32 df_a[2];
+                gx_disp_stamp(df_a);
+                port_dispfast_note(1, df_b, df_a);
+            }
+#endif
             currentWorkPtr = entry;
 #ifdef TARGET_PORT
             if (port_abl_on != 0 && port_abl_cb_skip((const void*)entry->callback)) {

@@ -42,6 +42,13 @@ void port_cnt_qqsort(void* caller, u32 n);
 
 /* switch dispgroup (port3ds/game/dispgroup.c): the dispSort hook and per-file "is this an opaque-band draw callback" tests */
 void port_disp_group(void);
+/* switch dispfast (gx_state.c gx_disp_same, dispgroup.c port_dispfast_mode): dispDraw skips its seven pixel-state
+ * setters when they would all be no-ops. prof: 0 mode 0, 1 mode 3, 2 mode 1, 3 mode 4, 4 modes 2/5/9/10.
+ * gx_disp_same returns 1 only when a mode word is clear and every word already holds the values. */
+int gx_disp_same(int prof, int alpha_update, float zscale);
+void gx_disp_stamp(unsigned int out[2]);
+void port_dispfast_note(int hit, const unsigned int* before, const unsigned int* after);
+int port_dispfast_mode(void); /* 0 off, 1 skip, 2 verify (never skips, checks); Debug mode only, read once */
 int port_dispcls_map(const void* cb);
 int port_dispcls_npc(const void* cb);
 int port_dispcls_mario(const void* cb);

@@ -168,6 +168,7 @@ int gx_opt_fifo;
 #define FIFO_FAST __attribute__((noinline))
 #define FIFO_APPLY __attribute__((noinline))
 #define FB(x) ((u32)(x) & 0xFFu)
+#define PK4C(a, b, c, d) (FB(a) | FB(b) << 8 | FB(c) << 16 | FB(d) << 24)
 static inline u32 ld32(const void* p) {
     u32 v;
     __builtin_memcpy(&v, p, 4);
@@ -2663,4 +2664,52 @@ void gx_state_init(u16 efb_w, u16 efb_h) {
     gx.copy_clear_color = (GXColor){0, 0, 0, 255};
     gx.copy_clear_z = 0xFFFFFF;
     gx.disp_yscale = 1.0f;
+}
+
+/* ---- switch dispfast (user: src/driver/dispdrv.c dispDraw) ----
+ * dispDraw sets seven pixel-engine words before every draw callback (colour/alpha update, z scale, blend, z-comp-loc,
+ * alpha compare, z mode). Each of those setters returns at its own equal-compare when the state already holds the
+ * words, but the seven calls (and their fast bodies) pass through the I-cache for nothing. gx_disp_same answers in
+ * straight-line code (a table row, a few word compares, no call) whether the whole block would be a no-op. The block
+ * is a no-op exactly when (a) gx_set_mode.w == 0 (no display list recording, no open primitive, no gxown: every setter
+ * applies at once and no hook counts it) and (b) every word equals. Then none of the setters changes a byte, bumps
+ * gx.version or sets a dirty class, so skipping them is identical.
+ * `prof`: 0 render mode 0, 1 mode 3, 2 mode 1, 3 mode 4, 4 modes 2/5/9/10. */
+_Static_assert(offsetof(GxState, z_before_tex) == offsetof(GxState, z_enable) + 3 &&
+                   offsetof(GxState, alpha_comp1) == offsetof(GxState, alpha_comp0) + 3 &&
+                   offsetof(GxState, alpha_ref1) == offsetof(GxState, alpha_comp0) + 4,
+               "dispfast: pixel-engine bytes");
+typedef struct {
+    u32 z4;     /* z_enable, z_func, z_update, z_before_tex */
+    u32 blend4; /* blend_type, blend_src, blend_dst, blend_logic */
+    u32 ac4;    /* alpha_comp0, alpha_ref0, alpha_op, alpha_comp1 */
+} DispProf;
+static const DispProf s_disp_prof[5] = {
+    /* 0 (mode 0) */ {PK4C(GX_TRUE, GX_LEQUAL, GX_TRUE, GX_TRUE), PK4C(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_OR),
+                      PK4C(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS)},
+    /* 1 (mode 3) */ {PK4C(GX_FALSE, GX_LEQUAL, GX_FALSE, GX_TRUE), PK4C(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR),
+                      PK4C(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS)},
+    /* 2 (mode 1) */ {PK4C(GX_TRUE, GX_LEQUAL, GX_TRUE, GX_FALSE), PK4C(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR),
+                      PK4C(GX_GEQUAL, 0x80, GX_AOP_OR, GX_NEVER)},
+    /* 3 (mode 4) */ {PK4C(GX_FALSE, GX_LEQUAL, GX_FALSE, GX_FALSE), PK4C(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_CLEAR),
+                      PK4C(GX_GEQUAL, 0x80, GX_AOP_OR, GX_NEVER)},
+    /* 4 (blend) */ {PK4C(GX_TRUE, GX_LEQUAL, GX_FALSE, GX_TRUE),
+                     PK4C(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR),
+                     PK4C(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS)},
+};
+
+int gx_disp_same(int prof, int alpha_update, f32 zscale) {
+    if (gx_set_mode.w != 0) {
+        return 0;
+    }
+    const DispProf* p = &s_disp_prof[prof];
+    return ((ld32(&gx.z_enable) ^ p->z4) | (ld32(&gx.blend_type) ^ p->blend4) | (ld32(&gx.alpha_comp0) ^ p->ac4) |
+            (u32)gx.alpha_ref1 | (u32)(gx.color_update ^ 1u) | (u32)(gx.alpha_update ^ (u32)alpha_update) |
+            (F2U(gx.zscale) ^ F2U(zscale)) | F2U(gx.zoffset)) == 0;
+}
+
+/* verify (dispfast=2): the version and dirty bits before and after the real setters must not move when gx_disp_same said yes */
+void gx_disp_stamp(u32 out[2]) {
+    out[0] = gx.version;
+    out[1] = gx_dirty;
 }

@@ -1,0 +1,261 @@
+diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
+index b483f74..b54dfd5 100644
+--- a/arm9/source/wdprobe.c
++++ b/arm9/source/wdprobe.c
+@@ -101,10 +101,56 @@ extern CtrdkItcmTab ctrdkTab;
+ extern void ctrdkTick(void);
+ extern u32 ctrdkMcuWrite(u32 reg, const volatile u8 *buf, u32 n, u32 force);
+ 
++#define WD_LIVE            ((volatile WdLive *)WD_LIVE_ADDR)
++#define LIVE_MRC(var, crn, crm, op2) __asm__ volatile("mrc p15, 0, %0, " #crn ", " #crm ", " #op2 : "=r"(var))
++#define REG_PXI_SYNC       (*(vu32 *)0x10008000)
++#define REG_PXI_CNT        (*(vu32 *)0x10008004)
++
++/* The first run of the hook inside Kernel9 (IRQ context, ITCM): read-only snapshot of the live CP15 MPU registers, the attribute
++   registers, the TCM registers, the timer control words and PXI_SYNC / PXI_CNT. Plain mrc and ldr, no write to any register, and
++   no read of PXI_RECV (that would pop the FIFO). Always inlined: ITCM code may not call out of ITCM. */
++static inline __attribute__((always_inline)) void wdLiveCapture(volatile WdLive *l)
++{
++    u32 v;
++    LIVE_MRC(v, c1, c0, 0); l->ctrl = v;
++    LIVE_MRC(v, c6, c0, 0); l->reg[0] = v;
++    LIVE_MRC(v, c6, c1, 0); l->reg[1] = v;
++    LIVE_MRC(v, c6, c2, 0); l->reg[2] = v;
++    LIVE_MRC(v, c6, c3, 0); l->reg[3] = v;
++    LIVE_MRC(v, c6, c4, 0); l->reg[4] = v;
++    LIVE_MRC(v, c6, c5, 0); l->reg[5] = v;
++    LIVE_MRC(v, c6, c6, 0); l->reg[6] = v;
++    LIVE_MRC(v, c6, c7, 0); l->reg[7] = v;
++    LIVE_MRC(v, c2, c0, 0); l->dCache = v;
++    LIVE_MRC(v, c2, c0, 1); l->iCache = v;
++    LIVE_MRC(v, c3, c0, 0); l->dBuf = v;
++    LIVE_MRC(v, c5, c0, 0); l->apDStd = v;
++    LIVE_MRC(v, c5, c0, 1); l->apIStd = v;
++    LIVE_MRC(v, c5, c0, 2); l->apD = v;
++    LIVE_MRC(v, c5, c0, 3); l->apI = v;
++    LIVE_MRC(v, c9, c1, 0); l->dtcm = v;
++    LIVE_MRC(v, c9, c1, 1); l->itcm = v;
++    l->timerCnt[0] = *(vu16 *)0x10003002;
++    l->timerCnt[1] = *(vu16 *)0x10003006;
++    l->timerCnt[2] = *(vu16 *)0x1000300A;
++    l->timerCnt[3] = *(vu16 *)0x1000300E;
++    l->extMem = *(vu8 *)0x10000200;
++    l->pxiSync0 = REG_PXI_SYNC;
++    l->pxiCnt0 = REG_PXI_CNT;
++    l->pxiSync1 = 0;
++    l->pxiLast = l->pxiSync0;
++    l->pxiChanges = 0;
++    l->ticks = 0;
++    l->version = WD_LIVE_VERSION;
++    l->magic = WD_LIVE_MAGIC;       //last: a half-written snapshot is never valid
++}
++
+ /* Called from wdprobeIrqStub with IRQs masked. Returns 1 if no other IRQ source is pending
+    (the IRQ is fully handled), 0 if Kernel9 must see it. Never clears an IF bit that is not ours. */
+ u32 wdprobeIrqC(void)
+ {
++    if(WD_LIVE->magic != WD_LIVE_MAGIC) wdLiveCapture(WD_LIVE);
++
+     if(gaveUp) return 0;
+ 
+     if(!armed)
+@@ -137,6 +183,13 @@ u32 wdprobeIrqC(void)
+ 
+     REG_IRQ_IF = IRQ_TIMER3;
+ 
++    {   //PXI_SYNC watch (read only): the last value, the number of changes, one sample after WD_PXI_SAMPLE_TICK ticks
++        u32 px = REG_PXI_SYNC;
++        volatile WdLive *l = WD_LIVE;
++        if(px != l->pxiLast) { l->pxiLast = px; l->pxiChanges++; }
++        if(l->ticks < 0xFFFFFFF0u && ++l->ticks == WD_PXI_SAMPLE_TICK) l->pxiSync1 = px;
++    }
++
+     if(MCU_REGS[1] & I2C_ENABLE) idlePolls = 0;
+     else if(idlePolls < 65535) idlePolls++;
+     if(ticksSinceWrite < 65535) ticksSinceWrite++;
+@@ -384,7 +437,6 @@ u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
+ #define A0_BUSY_CYCLES   ((u32)68)    /* 64 single-cycle adds + subs + taken bne (3), zero-wait ITCM code */
+ #define A0_MCR_LOG_MAX   ((u32)40)
+ #define A0_WFI_LOG_MAX   ((u32)8)
+-#define A0_EMU_STEPS     ((u32)20000)
+ #define A0_BUSY_ITERS16  ((u32)800)    /* one 16 bit timer at F/1: 800 * 68 cycles = 54400 cycles = 27200 ticks at 134 MHz (54400 at 67 MHz), below the 65536 wrap */
+ 
+ extern u32 wdprobeBusy(u32 iters);
+@@ -522,37 +574,39 @@ static void wdA0Timing(void)
+     else WDLOG("A0 cpu rate: all four timers run and none is an F/1 cascade pair, not measured\n");
+ }
+ 
+-//Words of the Kernel9 image as hex lines (so a missed instruction can be decoded from the log), 4 words per line
+-static void wdA0Dump(const char *tag, const u32 *img, u32 base, u32 n, u32 addr, u32 count)
++//The snapshot a previous boot's hook left in ITCM (WD_LIVE_ADDR): the live Kernel9 MPU, TCM, timers and PXI_SYNC. Logged once, then cleared.
++static void wdA0LogLive(void)
+ {
+-    if(addr < base || (addr & 3)) return;
+-    u32 i = (addr - base) / 4;
+-    for(u32 k = 0; k < count && i + k < n; k += 4)
+-    {
+-        char line[64];
+-        u32 len = 0;
+-        for(u32 j = 0; j < 4 && k + j < count && i + k + j < n; j++) len += sprintf(line + len, " %08lX", img[i + k + j]);
+-        WDLOG("A0 dump %s 0x%08lX:%s\n", tag, base + 4 * (i + k), line);
+-    }
+-}
+-
+-static void wdA0LogTree(const char *what, const WdEmuTree *t, const u32 *img, u32 base, u32 n)
+-{
+-    WDLOG("A0 emu tree (%s): %lu path(s), %lu fork(s), %lu repeat(s) forced to 'condition false', best path %lu with %lu MPU values; regions all paths agree on: mask 0x%lX, conflicting: mask 0x%lX\n",
+-          what, t->n, t->forks, t->forced, t->best, t->p[t->best].e.nMcrMpu, t->agreeMask, t->conflictMask);
+-    u32 dumped = 0, lastPc[4] = { 0, 0, 0, 0 };
+-    for(u32 i = 0; i < t->n; i++)
++    volatile WdLive *lv = WD_LIVE;
++    if(lv->magic != WD_LIVE_MAGIC || lv->version != WD_LIVE_VERSION)
++    {
++        WDLOG("A0 live: no hook snapshot in ITCM 0x%08lX (magic 0x%08lX). Normal in a dry boot: the hook runs only when armed, and ITCM may not survive a reboot (UNVERIFIED)\n", (u32)WD_LIVE_ADDR, lv->magic);
++        return;
++    }
++    static WdLive copy;
++    static WdMpu lm;
++    memcpy(&copy, (const void *)lv, sizeof(copy));
++    lv->magic = 0;                  //one report per snapshot
++    memset(&lm, 0, sizeof(lm));
++    wdLiveToMpu(&copy, &lm);
++    WDLOG("A0 live: snapshot found in ITCM, taken by the IRQ hook inside Kernel9 on a previous boot (c1 control 0x%08lX; bit0 MPU, bit2 dcache, bit12 icache, bit16 DTCM, bit18 ITCM)\n", copy.ctrl);
++    wdA0LogMpu("live K9", &lm, true);
++    static const char *const docName[4] = { "-", "match", "match(old size)", "DIFFERS" };
++    WDLOG("A0 live K9 vs documented table (3dbrew Memory layout, NATIVE_FIRM ARM9 kernel, >=8.0.0-18: r0 0xFFFF0000/32K r1 0x01FF8000/32K r2 0x08000000/2M r3 0x10000000/128K r4 0x10100000/512K r5 0x20000000/256M r6 0x08000000/128K r7 0x08020000/32K): r0 %s r1 %s r2 %s r3 %s r4 %s r5 %s r6 %s r7 %s\n",
++          docName[wdMpuDocMatch(&lm, 0)], docName[wdMpuDocMatch(&lm, 1)], docName[wdMpuDocMatch(&lm, 2)], docName[wdMpuDocMatch(&lm, 3)],
++          docName[wdMpuDocMatch(&lm, 4)], docName[wdMpuDocMatch(&lm, 5)], docName[wdMpuDocMatch(&lm, 6)], docName[wdMpuDocMatch(&lm, 7)]);
++    WDLOG("A0 live: TCM c9,c1,0 (DTCM) 0x%08lX c9,c1,1 (ITCM) 0x%08lX; timer control 0x%04lX 0x%04lX 0x%04lX 0x%04lX; CFG9_EXTMEMCNT9 0x%02lX\n",
++          copy.dtcm, copy.itcm, copy.timerCnt[0], copy.timerCnt[1], copy.timerCnt[2], copy.timerCnt[3], copy.extMem);
++    //Mailbox prep: which region could give up its slot for one uncached AXI WRAM line (design: docs/ARM9_CHANNEL_RESEARCH.md section 3)
++    WDLOG("A0 live: AXI WRAM 0x1FF80000 is %s by the live MPU\n", wdMpuLookup(&lm, 0x1FF80000u) < 0 ? "NOT mapped" : "mapped");
++    for(u32 i = 0; i < 8; i++)
+     {
+-        const WdEmu *e = &t->p[i].e;
+-        WDLOG("A0 emu path %lu: %lu steps, %lu bl skipped, %lu forks, %lu mcr p15, %lu MPU values, stopped: %s at 0x%08lX (word 0x%08lX), last fork pc 0x%08lX\n",
+-              i, e->steps, e->nBl, e->nFork, e->nMcr, e->nMcrMpu, wdEmuStopName(e->stop), e->stopPc, e->stopWord, e->nFork ? e->forkPc[e->nFork - 1] : 0);
+-        if(e->stop == WD_EMU_STEPS || dumped >= 4) continue;
+-        bool dup = false;
+-        for(u32 k = 0; k < dumped; k++) if(lastPc[k] == e->stopPc) dup = true;
+-        if(dup) continue;
+-        lastPc[dumped++] = e->stopPc;
+-        wdA0Dump("stop", img, base, n, e->stopPc >= base + 40 ? e->stopPc - 40 : base, 16);
++        int r = wdMpuRepurpose(&lm, i);
++        WDLOG("A0 live mailbox: region %lu %s\n", i, r == -2 ? "is disabled: free to use" : r >= 0 ? "lies inside a lower region (candidate: dropping it keeps the range mapped)" : "maps addresses no other region covers (NOT a candidate)");
++        if(r >= 0) WDLOG("A0 live mailbox:   region %lu inside region %d; its access: apD %s apI %s (the override that would be lost)\n", i, r, wdApName((copy.apD >> (4 * i)) & 15), wdApName((copy.apI >> (4 * i)) & 15));
+     }
++    WDLOG("A0 live PXI: PXI_SYNC (0x10008000) at the first hook run 0x%08lX, PXI_CNT 0x%08lX; after %lu ticks (10 ms each) 0x%08lX; last 0x%08lX; changes seen on %lu ticks: %lu (byte 0 = from remote, byte 1 = to remote; a stable value means Process9 and the pxi sysmodule do not rewrite it)\n",
++          copy.pxiSync0, copy.pxiCnt0, (u32)WD_PXI_SAMPLE_TICK, copy.pxiSync1, copy.pxiLast, copy.ticks, copy.pxiChanges);
+ }
+ 
+ /* ARM9 RAM: what NATIVE_FIRM puts there; returns the number of "candidate free" ranges (also used by the ctrdk loader).
+@@ -659,83 +713,30 @@ u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u
+         wdA0LogMpu("payload", &pm, true);
+     }
+ 
+-    /* 1b. Kernel9's MPU setup. The regions are written in a loop from a table, so a backward walk cannot see the values:
+-       run the boot code on paper (wdprobe_emu.h, read-only), then list the MCRs in the image that the run did not reach */
++    /* 1b. Kernel9's own MPU registers cannot be read at payload time (Kernel9 has not run; Luma's MPU is live). The first run of the IRQ
++       hook inside Kernel9 snapshots them (wdLiveCapture, ITCM, read-only). If an earlier boot left a snapshot in ITCM, it is logged here
++       and cleared. Whether ITCM survives the reboot is not known (UNVERIFIED): no snapshot is a normal result. */
++    wdA0LogLive();
++
++    /* 1c. Static scan of the Kernel9 image for MPU related MCRs (no emulation): literal values that a backward walk can resolve. */
+     const u32 *img = (const u32 *)arm9Section;
+     u32 nWords = kernel9Size / 4;
+-    static WdEmuTree tree1, tree2;
+-    static WdMpu lateMpu;
+-    const WdEmuTree *bt = &tree1;
+-    u32 firstC6 = 0xFFFFFFFFu;
+-    for(u32 i = 0; i < nWords && firstC6 == 0xFFFFFFFFu; i++)
+-    {
+-        WdMcr c;
+-        if(wdDecodeMcrP15(img[i], &c) && c.opc1 == 0 && c.crn == 6 && c.crm == 0 && c.opc2 == 0) firstC6 = i;
+-    }
+     {
+-        wdEmuExplore(&tree1, img, kernel9Address, nWords, (u32)fw->arm9Entry, A0_EMU_STEPS);
+-        char what[56];
+-        sprintf(what, "from the FIRM arm9 entry 0x%08lX", (u32)fw->arm9Entry);
+-        wdA0LogTree(what, &tree1, img, kernel9Address, nWords);
+-
+-        if(tree1.p[tree1.best].e.nMcrMpu < 8)
+-        {
+-            //second try: the function that holds the first c6 write (nearest push with lr before it)
+-            u32 start = 0xFFFFFFFFu;
+-            for(u32 k = 1; firstC6 != 0xFFFFFFFFu && k <= 256 && k <= firstC6 && start == 0xFFFFFFFFu; k++)
+-                if((img[firstC6 - k] & 0xFFFF4000u) == 0xE92D4000u) start = firstC6 - k;
+-            if(start != 0xFFFFFFFFu)
+-            {
+-                wdEmuExplore(&tree2, img, kernel9Address, nWords, kernel9Address + 4 * start, A0_EMU_STEPS);
+-                sprintf(what, "second run from the push at 0x%08lX", kernel9Address + 4 * start);
+-                wdA0LogTree(what, &tree2, img, kernel9Address, nWords);
+-                if(tree2.p[tree2.best].e.nMcrMpu > tree1.p[tree1.best].e.nMcrMpu) bt = &tree2;
+-            }
+-        }
+-    }
+-    const WdEmu *be = &bt->p[bt->best].e;
+-    const WdMpu *bm = &bt->p[bt->best].m;
+-    {
+-        u32 shown = be->nMcr < WD_EMU_MCRLOG ? be->nMcr : WD_EMU_MCRLOG;
+-        WDLOG("A0 emu: best path: %lu mcr p15 executed (log holds %lu), %lu gave an MPU value\n", be->nMcr, shown, be->nMcrMpu);
+-        for(u32 k = 0; k < shown; k++)
+-        {
+-            const WdEmuMcr *m = &be->mcr[k];
+-            if(m->crn != 1 && m->crn != 2 && m->crn != 3 && m->crn != 5 && m->crn != 6 && m->crn != 9) continue;
+-            if(m->known) WDLOG("A0 emu mcr 0x%08lX: c%lu,c%lu,%lu <- 0x%08lX\n", m->pc, m->crn, m->crm, m->opc2, m->val);
+-            else WDLOG("A0 emu mcr 0x%08lX: c%lu,c%lu,%lu <- unknown (r%lu)\n", m->pc, m->crn, m->crm, m->opc2, m->rt);
+-        }
+-        WDLOG("A0 K9 boot MPU model from the emulated run (last write wins; '?' = not known):\n");
+-        wdA0LogMpu("K9 boot", bm, true);
+-        static const char *const docName[4] = { "-", "match", "match(old size)", "DIFFERS" };
+-        WDLOG("A0 K9 boot vs documented table (3dbrew Memory layout, NATIVE_FIRM ARM9 kernel, >=8.0.0-18: r0 0xFFFF0000/32K r1 0x01FF8000/32K r2 0x08000000/2M r3 0x10000000/128K r4 0x10100000/512K r5 0x20000000/256M r6 0x08000000/128K r7 0x08020000/32K): r0 %s r1 %s r2 %s r3 %s r4 %s r5 %s r6 %s r7 %s\n",
+-              docName[wdMpuDocMatch(bm, 0)], docName[wdMpuDocMatch(bm, 1)], docName[wdMpuDocMatch(bm, 2)], docName[wdMpuDocMatch(bm, 3)],
+-              docName[wdMpuDocMatch(bm, 4)], docName[wdMpuDocMatch(bm, 5)], docName[wdMpuDocMatch(bm, 6)], docName[wdMpuDocMatch(bm, 7)]);
+-        //The words around the first region write, as raw hex, so the table and the loop can be decoded by hand if the emulator fell short
+-        if(firstC6 != 0xFFFFFFFFu) wdA0Dump("mpu block", img, kernel9Address, nWords, kernel9Address + 4 * (firstC6 >= 56 ? firstC6 - 56 : 0), 96);
+-    }
+-
+-    {
+-        memset(&lateMpu, 0, sizeof(lateMpu));
+-        u32 seen = 0, reached = 0, resolved = 0, logged = 0, ctx = 0;
+-        u32 shown = be->nMcr < WD_EMU_MCRLOG ? be->nMcr : WD_EMU_MCRLOG;
++        u32 seen = 0, resolved = 0, logged = 0, ctx = 0;
+         for(u32 i = 0; i < nWords; i++)
+         {
+             WdMcr c;
+             if(!wdDecodeMcrP15(img[i], &c) || c.opc1 != 0) continue;
+             if(c.crn != 1 && c.crn != 2 && c.crn != 3 && c.crn != 5 && c.crn != 6 && c.crn != 9) continue;
+             seen++;
+-            bool hit = false;
+-            for(u32 k = 0; k < shown && !hit; k++) hit = be->mcr[k].pc == kernel9Address + 4 * i;
+-            if(hit) { reached++; continue; }
+             u32 val = 0;
+             int ok = wdResolveReg(img, kernel9Address, nWords, i, c.rt, 24, &val);
+-            if(ok) { resolved++; wdMpuAbsorb(&lateMpu, &c, val); }
++            if(ok) resolved++;
+             if(logged < A0_MCR_LOG_MAX)
+             {
+                 logged++;
+-                if(ok) WDLOG("A0 K9 other 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- 0x%08lX\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2, val);
+-                else   WDLOG("A0 K9 other 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- unresolved\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2);
++                if(ok) WDLOG("A0 K9 mcr 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- 0x%08lX\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2, val);
++                else   WDLOG("A0 K9 mcr 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- unresolved\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2);
+                 if(!ok && ctx < 4 && i >= 4)
+                 {
+                     ctx++;
+@@ -743,13 +744,8 @@ u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u
+                 }
+             }
+         }
+-        WDLOG("A0 K9 CP15 MCR (opc1 0, c1/c2/c3/c5/c6/c9) in the image: %lu, reached by the emulated run: %lu, others: %lu (source value resolved: %lu, logged: %lu, cap %lu)\n",
+-              seen, reached, seen - reached, resolved, logged, A0_MCR_LOG_MAX);
+-        if(lateMpu.have != 0)
+-        {
+-            WDLOG("A0 K9 MPU writes outside the boot run (resolved ones only, e.g. a sleep or reconfigure path; NOT part of the boot model):\n");
+-            wdA0LogMpu("K9 other", &lateMpu, false);
+-        }
++        WDLOG("A0 K9 CP15 MCR (opc1 0, c1/c2/c3/c5/c6/c9) in the image: %lu, source value resolved: %lu, logged: %lu (cap %lu). Values of a loop-built table stay unresolved: the live snapshot is the source.\n",
++              seen, resolved, logged, A0_MCR_LOG_MAX);
+     }
+ 
+     /* 2b. Who touches the timers, and the N3DS extra ARM9 RAM switch: literal pool words in the FIRM ARM9 section (kernel9Size = Kernel9, the rest

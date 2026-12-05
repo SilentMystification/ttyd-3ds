@@ -28,14 +28,26 @@
 #ifndef CTRDK_SLOT_DEBUG_SIZE
 #define CTRDK_SLOT_DEBUG_SIZE  0x00030000u
 #endif
+/* The perf slot is in the free ITCM slice (docs/ARM9_A0_RESULTS_20261205.md section 7). ITCM map of the payload build:
+     0x01FF8000 .. __itcm_end__ (0x01FF97E0 in the build before this change)   payload code, data, bss
+     0x01FF9A00 .. 0x01FFA100   perf slot (1792 bytes; perf needs 1632: code 1572 + bss 60)
+     0x01FFA100 .. 0x01FFA700   free (1536 bytes)
+     0x01FFA700 .. 0x01FFA800   live CP15 / PXI snapshot of the IRQ hook (WD_LIVE_ADDR, 256 bytes)
+     0x01FFA800 .. 0x01FFB800   payload ITCM stack
+   Kernel9 region 1 covers 0x01FF8000-0x01FFFFFF (32 KB) (3dbrew Memory_layout, quoted in the A0 results section 5.2), and the
+   payload hook code already runs there. build.sh checks that __itcm_end__ stays at or below the perf slot base. */
 #ifndef CTRDK_SLOT_PERF_BASE
-#define CTRDK_SLOT_PERF_BASE   0x08170000u
+#define CTRDK_SLOT_PERF_BASE   0x01FF9A00u
 #endif
 #ifndef CTRDK_SLOT_PERF_SIZE
-#define CTRDK_SLOT_PERF_SIZE   0x00010000u
+#define CTRDK_SLOT_PERF_SIZE   0x00000700u
 #endif
+#define CTRDK_ITCM_BASE        0x01FF8000u
+#define WD_LIVE_ADDR           0x01FFA700u   /* snapshot of the live CP15 and PXI state, written by the IRQ hook (256 bytes) */
+#define WD_LIVE_BYTES          0x100u
+#define CTRDK_IS_ITCM(a)       ((a) >= CTRDK_ITCM_BASE && (a) < WD_LIVE_ADDR)
 
-#define CTRDK_ITCM_GRANT_BYTES 0u            /* v1: no ITCM for modules (no fixed ITCM slot exists) */
+#define CTRDK_ITCM_GRANT_BYTES 0u            /* a module asks for no extra ITCM; the perf slot is its RAM request itself */
 
 #ifdef A0_VERIFIED
 #define CTRDK_A0_VERIFIED 1

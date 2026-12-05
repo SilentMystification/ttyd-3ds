@@ -331,4 +331,63 @@ static inline u32 wdFindWordRange(const u32 *img, u32 n, u32 lo, u32 hi, u32 *ou
 /* 16 bit timer: ticks between two reads of TIMER_VAL when less than one wrap happened. */
 static inline u32 wdTicks16(u32 a, u32 b) { return (b - a) & 0xFFFFu; }
 
-#include "wdprobe_emu.h"   /* code emulator for the Kernel9 boot MPU setup */
+
+/* ---- live Kernel9 snapshot (taken by the IRQ hook the first time it runs inside Kernel9; read-only mrc and ldr) ---- */
+
+#define WD_LIVE_MAGIC   0x4C495645u     /* "LIVE" */
+#define WD_LIVE_VERSION 1u
+
+/* 256 bytes at WD_LIVE_ADDR in ITCM (ctrdk_api.h). Written by wdprobeIrqC, read and cleared by the next payload run (if ITCM
+   survived the reboot: UNVERIFIED). Only plain 32 bit fields. */
+typedef struct
+{
+    u32 magic, version;
+    u32 ctrl;                               //c1,c0,0
+    u32 reg[8];                             //c6,c0..c7,0
+    u32 dCache, iCache, dBuf;               //c2,c0,0 / c2,c0,1 / c3,c0,0
+    u32 apDStd, apIStd, apD, apI;           //c5,c0,0..3
+    u32 dtcm, itcm;                         //c9,c1,0 / c9,c1,1
+    u32 timerCnt[4];                        //0x10003002 + 4n at hook time
+    u32 extMem;                             //0x10000200 byte (N3DS CFG9_EXTMEMCNT9; not meaningful on O3DS)
+    u32 pxiSync0, pxiCnt0;                  //0x10008000 / 0x10008004 at the first hook run
+    u32 pxiSync1;                           //0x10008000 at the PXI_SAMPLE_TICK-th timer tick
+    u32 pxiLast, pxiChanges, ticks;         //last value seen on a timer tick, number of changes, timer ticks counted
+    u32 reserved[11];
+} WdLive;
+
+#define WD_PXI_SAMPLE_TICK 100u         //timer tick (10 ms each) of the second PXI_SYNC sample = 1 s after the first IRQ
+
+/* Model of the snapshot for the shared logger. */
+static inline void wdLiveToMpu(const WdLive *l, WdMpu *m)
+{
+    for(u32 i = 0; i < 8; i++) { m->reg[i] = l->reg[i]; m->writes[i] = 0; }
+    m->dCache = l->dCache; m->iCache = l->iCache; m->dBuf = l->dBuf;
+    m->apD = l->apD; m->apI = l->apI; m->apDStd = l->apDStd; m->apIStd = l->apIStd;
+    m->ctrl = l->ctrl;
+    m->have = 0xFFFFu;
+}
+
+/* Can region i be repurposed (for one uncached AXI WRAM mailbox line) with the least harm?
+   -2: the region is disabled (free to use). >= 0: the region is enabled and lies completely inside the lower-numbered enabled region j,
+   so it only overrides j's attributes (the ARM946E-S gives the higher number priority); dropping it leaves the range mapped by j with
+   j's attributes. -1: it covers addresses no other region maps, so repurposing it would unmap them. The result says nothing about what
+   the override protects (e.g. privileged-only vs user): the log has the access fields. */
+static inline int wdMpuRepurpose(const WdMpu *m, u32 i)
+{
+    if(i > 7 || !(m->have & WD_HAVE_REG(i))) return -1;
+    u32 base, lg, en;
+    wdMpuRegion(m->reg[i], &base, &lg, &en);
+    if(!en) return -2;
+    if(lg < 12 || lg > 32) return -1;
+    u32 last = base + (lg >= 32 ? 0xFFFFFFFFu : ((1u << lg) - 1u));   //inclusive
+    for(int j = (int)i - 1; j >= 0; j--)
+    {
+        if(!(m->have & WD_HAVE_REG((u32)j))) continue;
+        u32 b2, l2, e2;
+        wdMpuRegion(m->reg[j], &b2, &l2, &e2);
+        if(!e2 || l2 < 12 || l2 > 32) continue;
+        u32 last2 = b2 + (l2 >= 32 ? 0xFFFFFFFFu : ((1u << l2) - 1u));
+        if(b2 <= base && last2 >= last) return j;
+    }
+    return -1;
+}

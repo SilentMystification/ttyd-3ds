@@ -1786,3 +1786,32 @@ ran the same old build and is not valid either.
 
 No crash in this run (the collected crash.txt is an old one: build #154, `ARQInit: no DMA thread`, the thread-limit
 failure fixed by the create retry). The GPU still waits on core 2 (record late) for most of its idle time.
+
+## Core 0 wait, gxlatefence (2026-12-05) - REMOVED
+
+Switch `gxlatefence` (hand the record over first, wait for the GPU after the frame end upkeep) was tested on the console on
+2026-12-05 (build #1334, vsync=0, seed=1, median fps): gor_01 L0 41.2, L1 41.2; pik_00 L0 34.3, L1 31.9. No gain, so the code,
+the stats and `latefence.json` are deleted. The question it answered stays: the core 0 wait that no other switch covers is the
+drawdone fence (1.4 to 1.8 ms of a 24.5 ms frame in gor_01, `build/console-session/head_1204`); the gxback tail behind core 0
+(gxback busy 20 ms against core 0 22.8 ms) is the cause.
+
+## Console 2026-12-05: gpukick, gxnofence (2026-12-05)
+
+Build #1334, vsync=0, seed=1, median fps over the run windows (noisy but consistent).
+
+| Scene | K0 | K1 | K2 | K3 | K5 |
+|---|---|---|---|---|---|
+| gor_01 | 41.3 | 38.0 | 38.2 | 38.0 | 29.7 |
+| pik_00 | 34.3 | 32.0 | 32.7 | 28.5 | 32.0 |
+
+`gpukick` (stream a native record to the GPU in pieces while gxback decodes it) tested 2026-12-05, lost, removed: the switch,
+its counters, `gpukick.json` and its doc rows are deleted. K0 is the plain path.
+
+`gxnofence` (the frame end does not wait for the words side; upkeep one frame later): gor_01 42.8 against 41.2 (+4%), pik_00
+34.6 against 34.3 (no change). KEPT AS A SWITCH, default 0, for the owner to decide. Risks: (1) the switch was set to default 1
+once and reverted (commit b42c183a): console run head_1204 hung with it on (GPU fence wait, `done` 3 behind, `busy` 0, decode
+thread stuck); (2) it needed a race fix (4b7f2f17: the game thread's frame hooks, e.g. the devupdate pause, recorded and submitted
+a record while gxback still ended the frame; lost record, fence wait on a seq never rendered), so `plat_gpu_sync` now waits for
+the decode thread first; (3) the hang cause was not proven fixed, and a CIA push between runs (p1204b.json, step NF) is the race
+test that has not been run to a verdict. The gain is small (+4% on one scene) against a hang that costs the whole console. Decision
+for the owner: keep default 0, or run the NF race test and the exit stress test with `gxnofence=1` first.

@@ -10140,6 +10140,16 @@ static int gpu_reset_try(const char* why) {
         }
         return 0;
     }
+    /* gpuhangtest without gpuhangrecover: the PICA is idle (the record never started) and the test wants the exit path
+     * of a hang no reset can end. A reset of this idle GPU wedged the next process (console 2026-12-05, hangpaths
+     * T5 -> C5: three resets, then the relaunched game stopped at frame 4 with done 3 of 5). */
+    if (__atomic_load_n(&s_hang_test_stop, __ATOMIC_ACQUIRE) && !s_hang_recover) {
+        static u32 s_test_noreset;
+        if (s_test_noreset++ % 8 == 0) {
+            PLOG_W("gpu: %s: no GPU reset, the hang is the gpuhangtest pretend (the GPU is idle)", why);
+        }
+        return 0;
+    }
     /* A process that was suspended (Rosalina menu) wakes with its timeouts expired: wait a little and see
      * whether anything moves before touching the GPU. */
     u32 done0 = __atomic_load_n(&s_gpu_done_seq, __ATOMIC_ACQUIRE), rseq0 = s_rseq, ph0 = s_rphase;

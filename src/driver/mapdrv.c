@@ -1880,6 +1880,132 @@ static void portMtxCollect(MapObject* o) {
     }
 }
 
+
+// mapdc (port3ds/include/port3ds/gamepar.h): the map matrix pass and the mapMain name lookups restructured for the New 3DS
+// caches. 0 off, 1 on, 2 on + each result compared with the original path ([MAPDC] mismatches).
+static int s_dc = -1;
+static struct {
+    u32 recalcs, nodes, dirtyNodes, builds, planBuilds, lookups, mismatches, compared;
+} s_dcs;
+
+static int dcMode(void) {
+    if (s_dc < 0) {
+        s_dc = plat_switch_int("mapdc", 0);
+        if (s_dc < 0 || s_dc > 2) {
+            s_dc = 0;
+        }
+        if (s_dc != 0) {
+            PLOG_I("mapdc=%d: flat preorder matrix pass, cached mapMain lookups%s", s_dc, s_dc == 2 ? ", compared with the original" : "");
+        }
+    }
+    return s_dc;
+}
+
+// One root chain as an array in preorder (the order mapReCalcMatrix visits): node, parent index (-1: the caller's matrix).
+// The nodes' addresses are known up front, so the flag lines are prefetched ahead instead of read through child and next
+// pointers one after the other. A node is dirty when its flag is set or its parent was (the original's force).
+typedef struct {
+    MapObject* root;
+    u32 epoch;
+    u32 n, cap;
+    BOOL bad;
+    MapObject** o;
+    s32* par;
+    u8* dirty;
+} DcFlat;
+static DcFlat s_dcf[8];
+static u32 s_dcf_next;
+
+static void dcCollect(DcFlat* f, MapObject* o, s32 p) {
+    for (; o != NULL; o = o->next) {
+        if (f->n == f->cap) {
+            u32 cap = f->cap ? f->cap * 2 : 256;
+            MapObject** no = realloc(f->o, cap * sizeof(*no));
+            if (no == NULL) { f->bad = TRUE; return; }
+            f->o = no;
+            s32* np = realloc(f->par, cap * sizeof(*np));
+            if (np == NULL) { f->bad = TRUE; return; }
+            f->par = np;
+            u8* nd = realloc(f->dirty, cap);
+            if (nd == NULL) { f->bad = TRUE; return; }
+            f->dirty = nd;
+            f->cap = cap;
+        }
+        s32 idx = (s32)f->n++;
+        f->o[idx] = o;
+        f->par[idx] = p;
+        if (o->child != NULL) {
+            dcCollect(f, o->child, idx);
+            if (f->bad) { return; }
+        }
+    }
+}
+
+static DcFlat* dcFlatFor(MapObject* root) {
+    DcFlat* f = NULL;
+    for (u32 i = 0; i < 8; i++) {
+        if (s_dcf[i].root == root) { f = &s_dcf[i]; break; }
+    }
+    if (f == NULL) {
+        f = &s_dcf[s_dcf_next++ & 7];
+        f->root = root;
+        f->epoch = 0;
+    }
+    if (f->epoch != port_mapdc_epoch) {
+        f->n = 0;
+        f->bad = FALSE;
+        dcCollect(f, root, -1);
+        f->epoch = port_mapdc_epoch;
+        s_dcs.builds++;
+    }
+    return f->bad ? NULL : f;
+}
+
+/** mapReCalcMatrix(root, mtx, 0) over the preorder array. FALSE: no array (out of memory), the caller walks the tree. */
+static BOOL dcRecalc(MapObject* root, Mtx mtx) {
+    DcFlat* f = dcFlatFor(root);
+    if (f == NULL) {
+        return FALSE;
+    }
+    u32 n = f->n;
+    MapObject** o = f->o;
+    s32* par = f->par;
+    u8* dirty = f->dirty;
+    u32 nd = 0;
+    for (u32 k = 0; k < 8 && k < n; k++) {
+        __builtin_prefetch(o[k]);
+    }
+    for (u32 i = 0; i < n; i++) {
+        MapObject* obj = o[i];
+        s32 p = par[i];
+        if (i + 8 < n) {
+            __builtin_prefetch(o[i + 8]);
+        }
+        u32 d = (obj->flags & MAPOBJ_FLAG_MTX_DIRTY) != 0;
+        if (p >= 0) {
+            d |= dirty[p];
+        }
+        dirty[i] = (u8)d;
+        if (d) {
+            f32 (*pm)[4] = p >= 0 ? o[p]->modelWorldMtx : mtx;
+            if (obj->flags & MAPOBJ_FLAG_ANIM_MTX) {
+                PSMTXConcat(pm, obj->animMtx, obj->modelWorldMtx);
+            } else {
+                PSMTXConcat(pm, obj->localMtx, obj->modelWorldMtx);
+            }
+            if (obj->flags & MAPOBJ_FLAG_TRANSFORM_MTX) {
+                PSMTXConcat(obj->modelWorldMtx, obj->transformMtx, obj->modelWorldMtx);
+            }
+            obj->flags &= ~MAPOBJ_FLAG_MTX_DIRTY;
+            nd++;
+        }
+    }
+    s_dcs.recalcs++;
+    s_dcs.nodes += n;
+    s_dcs.dirtyNodes += nd;
+    return TRUE;
+}
+
 static void portMapReCalc(MapObject* root, Mtx mtx) {
     if (s_mmj < 0) {
         s_mmj = plat_switch_int("mapmtxjob", 0);
@@ -1893,6 +2019,37 @@ static void portMapReCalc(MapObject* root, Mtx mtx) {
         }
     }
     if (s_mmj <= 0) {
+        int dc = dcMode();
+        if (dc == 2) {
+            s_mmj_save_n = 0;
+            portMtxCollect(root);
+            if (!dcRecalc(root, mtx)) {
+                mapReCalcMatrix(root, mtx, 0);
+                return;
+            }
+            for (u32 i = 0; i < s_mmj_save_n; i++) { // the flat result, then the original state back
+                PortMtxSave* e = &s_mmj_save[i];
+                e->flags1 = e->o->flags;
+                memcpy(e->m1, e->o->modelWorldMtx, sizeof(Mtx));
+                e->o->flags = e->flags;
+                memcpy(e->o->modelWorldMtx, e->m0, sizeof(Mtx));
+            }
+            mapReCalcMatrix(root, mtx, 0);
+            for (u32 i = 0; i < s_mmj_save_n; i++) {
+                PortMtxSave* e = &s_mmj_save[i];
+                s_dcs.compared++;
+                if (e->flags1 != e->o->flags || memcmp(e->m1, e->o->modelWorldMtx, sizeof(Mtx)) != 0) {
+                    if (s_dcs.mismatches++ < 8) {
+                        PLOG_W("mapdc: object %p differs from mapReCalcMatrix (flags %08lx / %08lx)", (void*)e->o,
+                               (unsigned long)e->flags1, (unsigned long)e->o->flags);
+                    }
+                }
+            }
+            return;
+        }
+        if (dc == 1 && dcRecalc(root, mtx)) {
+            return;
+        }
         mapReCalcMatrix(root, mtx, 0);
         return;
     }
@@ -2167,6 +2324,125 @@ static inline u8* mapMainFindTbl_(const char* nm_) {
         }                                          \
     }
 
+
+#ifdef TARGET_PORT
+// mapdc: what mapMain looks up by name each frame, resolved once per map load (port_mapdc_epoch): the map object of every
+// joint animation item, the material (blend colour / texture transform) data of every material and alpha animation item
+// under the three suffixes. The lookups are pure (names against the loaded tables), so a result stays right until the
+// epoch moves (loads, unloads, light and hit changes also bump it). Lights are looked up as before: their flags change
+// without a rebuild.
+typedef struct {
+    MapAnimHeader* hdr;
+    MapObject** jo;
+    u8** mat;
+    u8** alp;
+} DcAnim;
+typedef struct {
+    u32 epoch;
+    u32 key;
+    u32 cap;
+    DcAnim* an;
+} DcPlan;
+static DcPlan s_dcp[2][4];
+
+static u8* dcFindMat(const char* base, const char* suffix) {
+    char b[0x100];
+    strcpy(b, base);
+    if (suffix) {
+        strcat(b, suffix);
+    }
+    return mapMainFindTbl_(b);
+}
+
+static void dcPlanFree(DcAnim* a) {
+    free(a->jo);
+    free(a->mat);
+    free(a->alp);
+    memset(a, 0, sizeof(*a));
+}
+
+static void dcBuildAnim(DcAnim* a, MapAnimHeader* h) {
+    static const char* const sfx[3] = {NULL, "_v", "_v_x"};
+    MapAnimList* jl = h->jointAnims;
+    MapAnimList* ml = h->materialAnims;
+    MapAnimList* al = h->alphaAnims;
+    dcPlanFree(a);
+    a->hdr = h;
+    s_dcs.planBuilds++;
+    if (jl && jl->count > 0) {
+        a->jo = calloc((u32)jl->count, sizeof(MapObject*));
+        for (s32 k = 0; a->jo && k < jl->count; k++) {
+            a->jo[k] = mapGetMapObj((const char*)jl->items[k]->name);
+        }
+    }
+    if (ml && ml->count > 0) {
+        a->mat = calloc((u32)ml->count * 3, sizeof(u8*));
+        for (s32 k = 0; a->mat && k < ml->count; k++) {
+            for (int x = 0; x < 3; x++) {
+                a->mat[k * 3 + x] = dcFindMat((const char*)ml->items[k]->name, sfx[x]);
+            }
+        }
+    }
+    if (al && al->count > 0) {
+        a->alp = calloc((u32)al->count * 3, sizeof(u8*));
+        for (s32 k = 0; a->alp && k < al->count; k++) {
+            for (int x = 0; x < 3; x++) {
+                a->alp[k * 3 + x] = dcFindMat((const char*)al->items[k]->name, sfx[x]);
+            }
+        }
+    }
+}
+
+/** The plan of animation j of entry i of the active group, built or rebuilt when stale; NULL when memory ran out. */
+static DcAnim* dcPlanFor(MapEntry* entry, int group, int i, int j) {
+    DcPlan* p;
+    DcAnim* a;
+    u32 key = (u32)(uintptr_t)entry->animData ^ ((u32)entry->numAnims << 24);
+    if (i >= 4 || group >= 2 || j >= entry->numAnims) {
+        return NULL;
+    }
+    p = &s_dcp[group][i];
+    if (p->epoch != port_mapdc_epoch || p->key != key || p->cap < (u32)entry->numAnims) {
+        for (u32 k = 0; k < p->cap; k++) {
+            dcPlanFree(&p->an[k]);
+        }
+        free(p->an);
+        p->an = calloc((u32)entry->numAnims, sizeof(DcAnim));
+        p->cap = p->an ? (u32)entry->numAnims : 0;
+        p->epoch = port_mapdc_epoch;
+        p->key = key;
+    }
+    if (p->an == NULL) {
+        return NULL;
+    }
+    a = &p->an[j];
+    if (a->hdr != ((MapEntryAnimData*)entry->animData)[j].anim) {
+        dcBuildAnim(a, ((MapEntryAnimData*)entry->animData)[j].anim);
+    }
+    return a;
+}
+
+void portMapDcFrame(u32 frame) {
+    static u32 s_last;
+    if (s_dc <= 0 || frame % 120 != 0 || s_dcs.recalcs + s_dcs.lookups == s_last) {
+        return;
+    }
+    s_last = s_dcs.recalcs + s_dcs.lookups;
+    PLOG_I("[MAPDC] frame %lu: %lu recalcs, %lu nodes scanned, %lu dirty, %lu flat builds; %lu cached lookups, %lu plan builds; "
+           "compared %lu, mismatches %lu",
+           (unsigned long)frame, (unsigned long)s_dcs.recalcs, (unsigned long)s_dcs.nodes, (unsigned long)s_dcs.dirtyNodes,
+           (unsigned long)s_dcs.builds, (unsigned long)s_dcs.lookups, (unsigned long)s_dcs.planBuilds,
+           (unsigned long)s_dcs.compared, (unsigned long)s_dcs.mismatches);
+}
+
+static inline void dcCheck(const void* cached, const void* orig) {
+    s_dcs.compared++;
+    if (cached != orig && s_dcs.mismatches++ < 8) {
+        PLOG_W("mapdc: cached lookup %p differs from the name walk %p", cached, orig);
+    }
+}
+#endif
+
 /**
  * Per-frame map update from mariost: advances each playing map animation by its clock
  * and rate (looping or stopping at the end, handling pause and resume) and applies its joint, material, alpha,
@@ -2260,8 +2536,20 @@ void mapMain(void) {
                     anim->flags |= MAP_ANIM_FLAG_ENDED;
                 }
             }
+#ifdef TARGET_PORT
+            DcAnim* dca = dcMode() > 0 ? dcPlanFor(entry, activeGroup, i, j) : NULL;
+#endif
             if (jl) {
                 for (k = 0; k < jl->count; k++) {
+#ifdef TARGET_PORT
+                    if (dca != NULL && dca->jo != NULL) {
+                        o = dca->jo[k];
+                        s_dcs.lookups++;
+                        if (s_dc == 2) {
+                            dcCheck(o, mapGetMapObj((const char*)jl->items[k]->name));
+                        }
+                    } else
+#endif
                     o = mapGetMapObj((const char*)jl->items[k]->name);
                     if (o) {
                         mapCalcAnimMatrix(o->animMtx, o->localMtx, anim, (MapAnimJoint*)jl->items[k]);
@@ -2273,6 +2561,21 @@ void mapMain(void) {
             }
             if (ml) {
                 for (k = 0; k < ml->count; k++) {
+#ifdef TARGET_PORT
+                    if (dca != NULL && dca->mat != NULL) {
+                        for (int x_ = 0; x_ < 3; x_++) {
+                            u8* mo_ = dca->mat[k * 3 + x_];
+                            s_dcs.lookups++;
+                            if (s_dc == 2) {
+                                dcCheck(mo_, dcFindMat((const char*)ml->items[k]->name, x_ == 0 ? NULL : (x_ == 1 ? "_v" : "_v_x")));
+                            }
+                            if (mo_) {
+                                mapMainMatKeys_(anim, (void*)ml->items[k], mo_);
+                            }
+                        }
+                        continue;
+                    }
+#endif
                     mapMainMat(anim, ml->items[k], mbuf, NULL);
                     mapMainMat(anim, ml->items[k], mbuf, "_v");
                     mapMainMat(anim, ml->items[k], mbuf, "_v_x");
@@ -2280,6 +2583,21 @@ void mapMain(void) {
             }
             if (al) {
                 for (k = 0; k < al->count; k++) {
+#ifdef TARGET_PORT
+                    if (dca != NULL && dca->alp != NULL) {
+                        for (int x_ = 0; x_ < 3; x_++) {
+                            u8* mo_ = dca->alp[k * 3 + x_];
+                            s_dcs.lookups++;
+                            if (s_dc == 2) {
+                                dcCheck(mo_, dcFindMat((const char*)al->items[k]->name, x_ == 0 ? NULL : (x_ == 1 ? "_v" : "_v_x")));
+                            }
+                            if (mo_) {
+                                mapMainAlphaKeys_(anim, (void*)al->items[k], mo_);
+                            }
+                        }
+                        continue;
+                    }
+#endif
                     mapMainAlpha(anim, al->items[k], abuf, NULL);
                     mapMainAlpha(anim, al->items[k], abuf, "_v");
                     mapMainAlpha(anim, al->items[k], abuf, "_v_x");

@@ -219,16 +219,6 @@ typedef struct {
     u32 ncall;
     u32 xcall;  /* the words the calls stand for less their own: the record as copied stays within s_oh_words */
     u32 owphys; /* physical address of ow */
-    /* gpukick (the gpukick section after ns_frame): the record is handed to the render thread in pieces while it is written */
-    volatile u32 kick_used;    /* bytes of data the render thread may already stream (a command boundary; the release store) */
-    u32 kick_nv, kick_ni, kick_nd, kick_now; /* vertices, indices, dirty ranges and frame-list words at that point */
-    u32 kseq;                  /* the seq the record gets at submit, from the first piece on (0: no piece yet) */
-    u32 kick_words, kick_n;    /* writer: frame-list words at the last piece, pieces handed over */
-    volatile int kick_decl;    /* the render thread (or the writer) will not stream this record */
-    int kick_final;            /* render thread: the record's last piece was streamed (stale requests are dropped) */
-    u8 kick_commit;            /* writer: a piece was handed over */
-    u8 nn;                     /* writer: a command no native frame holds was written */
-    u8 clr_full;               /* writer: the record holds a clear of the whole EFB (colour and depth): drawing it again from its start is exact */
 } Record;
 
 /* GPU fence for the records (switch gpufence, default 1). The game thread refills a record's vertex and index
@@ -396,31 +386,7 @@ typedef struct {
     C3D_RenderTarget* target;
 } TexSlot;
 
-/* switch gxlatefence (docs/PORT_3DS_SWITCHES.md; temporary A/B, default 0): the frame end's hand-over of the record and the
- * wait for the GPU to finish the record that is refilled next are two steps. With the switch on, the decode thread (gxback)
- * hands the frame's record over, runs the rest of the frame end that does not touch the new record (texture cache aging,
- * vertex shader group upkeep), and only then waits for the GPU and prepares the new record (plat_gpu_frame_finish). The
- * game thread waits for gxback at the frame end (the drawdone fence), so the time of those steps is no longer added
- * behind the GPU wait. s_fin_pending: the new record is not ready yet (only the decode thread sets or reads it). */
-static int s_latefence;
-static int s_fin_defer, s_fin_pending;
-static u64 s_fin_t0, s_late_ovl_t, s_late_n; /* hand-over tick; overlapped ticks and frames (read by plat_gpu_stats) */
-static void submit_finish(void);
-static void fin_now(void);
-static inline void fin_if_pending(void) {
-    if (__builtin_expect(s_fin_pending, 0)) {
-        fin_now();
-    }
-}
-
 static Record s_rec[2];
-/* gpukick counters: writer side (pieces handed over, records that went on as a segment because of a command a native frame does
- * not hold) and render side (pieces streamed, records declined at the first piece, mid-frame restarts of the GX queue) */
-static struct {
-    u32 req, badseq;                                           /* writer */
-    u32 replays;                                               /* render thread: streamed records drawn again whole (a command a native frame lacks) */
-    u32 pieces, started, declined, restarts, failed, gap_us, flush_us; /* render thread */
-} s_kst;
 static int s_cur;
 static LightEvent s_submit, s_done;
 static volatile int s_busy;
@@ -630,10 +596,6 @@ static int s_immfl; /* switch gximmfl (GX native step 4; the gximmfl section aft
  * record whose start saw 3D on (stereo_maybe); a mono record then has no mark, no full state sent again after it,
  * no citro3d flush and no list split at it. 2: marks as 0, and counts what 1 would change (see oh_stereo_log). */
 static int s_gxstereo;
-/* switch gpukick (the gpukick section after ns_frame; temporary A/B): 0 off, else the piece policy. The record writer hands a
- * native record to the render thread in pieces while it still writes it. */
-static int s_kick;
-static void kick_check(Record* r);
 /* switch gxonelist (stage 2, docs/PORT_3DS_PICA_RENDER_DESIGN.md): 1 a native frame is one command list (the runs of words
  * are copied behind the block words; no list end between them; a framebuffer flush before a clear and before the present
  * after draws), 2 as 1 and the record is cut once in the middle (streaming: the first half goes to the GPU while the
@@ -676,14 +638,7 @@ static void one_import(const struct OhCap* b);
 static void one_log(u32 frames);
 static const u16* s_oh_idx_end; /* index end (arena or linear range) of the last mergeable shader draw (gxonehop=1) */
 
-/* the commands a native frame (ns_shape) holds */
-static inline int cmd_native(u16 type) {
-    return type == CMD_OH_WORDS || type == CMD_OH_FLUSH || type == CMD_OH_UNIF || type == CMD_OH_MARK || type == CMD_CLEAR ||
-           type == CMD_FRAME_END || type == CMD_SEGMENT_END;
-}
-
 static void* rec_put(u16 type, u32 size) {
-    fin_if_pending(); /* gxlatefence: the new record is prepared before its first command */
     Record* r = &s_rec[s_cur];
     u32 need = (u32)sizeof(CmdHead) + ((size + 3u) & ~3u);
     if (s_onehop == 1 && type != CMD_OH_WORDS) {
@@ -707,7 +662,6 @@ static void* rec_put(u16 type, u32 size) {
     h->type = type;
     h->size = (u16)(need - sizeof(CmdHead));
     r->used += need;
-    r->nn |= (u8)!cmd_native(type); /* gpukick: this record is not a native frame (a streamed record is drawn again whole) */
     s_last_draw = NULL; /* plat_gpu_draw sets it again for a draw */
     s_last_vdraw = NULL;
     s_last_vdrawp = NULL;
@@ -802,15 +756,11 @@ static void submit(int present) {
     if (__atomic_load_n(&plat_gpu_closed, __ATOMIC_ACQUIRE)) {
         return; /* the exit closed the GPU (E4): a record is not handed to the render thread any more */
     }
-    fin_if_pending(); /* (cannot happen: the deferred step ends in the same frame end) */
     Record* r = &s_rec[s_cur];
     r->present = present;
     shot_attach(r);
     r->seq = ++s_submit_seq;
     r->frame = s_frame_counter;
-    if (r->kseq != 0 && r->kseq != r->seq) {
-        s_kst.badseq++; /* gpukick: cannot happen (one thread writes records) */
-    }
     stream_take_dirty(r); /* the streams this record draws: the render thread flushes them */
     u64 ti = svcGetSystemTick();
     wait_idle(); /* the render thread finished the previous record */
@@ -826,16 +776,6 @@ static void submit(int present) {
     }
     s_cur ^= 1;
     s_rec[s_cur].st_on = stereo_master(); /* a change of the master flag starts with this record, never inside one */
-    if (s_fin_defer && present) {
-        s_fin_pending = 1; /* the frame end's tail finishes it: plat_gpu_frame_finish */
-        s_fin_t0 = svcGetSystemTick();
-        return;
-    }
-    submit_finish();
-}
-
-/* The second step of submit: the record refilled next is finished on the GPU, then it is prepared for its writer. */
-static void submit_finish(void) {
     if (s_gpu_fence && s_rec[s_cur].seq != 0) {
         u64 tf = svcGetSystemTick();
         gpu_fence_wait(s_rec[s_cur].seq); /* the record refilled next is finished on the GPU */
@@ -853,15 +793,6 @@ static void submit_finish(void) {
     s_rec[s_cur].used = 0;
     s_rec[s_cur].nverts = 0;
     s_rec[s_cur].nidx = 0;
-    s_rec[s_cur].kick_used = 0;
-    s_rec[s_cur].kick_nv = s_rec[s_cur].kick_ni = s_rec[s_cur].kick_nd = s_rec[s_cur].kick_now = 0;
-    s_rec[s_cur].kseq = 0;
-    s_rec[s_cur].kick_words = s_rec[s_cur].kick_n = 0;
-    s_rec[s_cur].kick_decl = 0;
-    s_rec[s_cur].kick_final = 0;
-    s_rec[s_cur].kick_commit = 0;
-    s_rec[s_cur].nn = 0;
-    s_rec[s_cur].clr_full = 0;
     s_last_draw = NULL;
     s_last_vdraw = NULL;
     s_last_vdrawp = NULL;
@@ -917,7 +848,6 @@ static void flush_segment(void) {
  * vertices over all its records, and the segment flushes (arena or record full) since the last log. */
 
 PlatGpuVertex* plat_gpu_alloc_vertices(uint32_t count) {
-    fin_if_pending();
     Record* r = &s_rec[s_cur];
     if (count > ARENA_VERTICES) {
         PLOG_E("gpu: a draw of %lu vertices is larger than the vertex arena", (unsigned long)count);
@@ -1352,17 +1282,15 @@ static int s_flush_on_render = 1;
 static LightLock s_dirty_lock = 1;
 
 static void stream_take_dirty(Record* r) {
-    if (!r->kick_commit) {
-        r->ndirty = 0; /* gpukick: the pieces handed over before keep their ranges (the render thread cleans the rest) */
-    }
+    r->ndirty = 0;
     LightLock_Lock(&s_dirty_lock);
-    if (!s_flush_on_render || !s_threaded || r->ndirty + s_ndirty > 32u) {
-        stream_flush_dirty(); /* (no room for the ranges in the record: cleaned here) */
+    if (!s_flush_on_render || !s_threaded) {
+        stream_flush_dirty();
         LightLock_Unlock(&s_dirty_lock);
         return;
     }
-    memcpy(r->dirty + r->ndirty, s_dirty, s_ndirty * sizeof(s_dirty[0]));
-    r->ndirty += s_ndirty;
+    memcpy(r->dirty, s_dirty, s_ndirty * sizeof(s_dirty[0]));
+    r->ndirty = s_ndirty;
     s_ndirty = 0;
     LightLock_Unlock(&s_dirty_lock);
 }
@@ -1850,9 +1778,6 @@ void plat_gpu_clear(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint32_t rgb
         oh_c3d_cmd(OHC_CLEAR);
     }
     u32* d = rec_put(CMD_CLEAR, 16);
-    if (d != NULL && clear_color && clear_depth && x == 0 && y == 0 && w >= 600 && h >= 440) {
-        s_rec[s_cur].clr_full = 1; /* gpukick: a replay of the record from its start is exact */
-    }
     if (d != NULL) {
         d[0] = (u32)x | (u32)y << 16;
         d[1] = (u32)w | (u32)h << 16;
@@ -1890,8 +1815,6 @@ void plat_gpu_frame_begin(void) {}
 static uint32_t s_presents;
 uint32_t plat_gpu_present_count(void) { return s_presents; }
 static void resmode_poll(void);
-
-static void frame_end_tail(void);
 
 void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     GMARK("frame_end");
@@ -1931,37 +1854,12 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
         s_ar_framepk = s_ar_frame;
     }
     s_ar_frame = 0;
-    if (s_fin_pending) {
-        return; /* gxlatefence: the streams freed here may still be read by the record on the GPU; plat_gpu_frame_finish goes on */
-    }
-    frame_end_tail();
-}
-
-/* The part of the frame end that needs the previous record finished on the GPU. */
-static void frame_end_tail(void) {
     stream_reap(0);
     if (s_onehop) {
         oh_log();
     }
     resmode_poll(); /* a resolution change asked for (Options, or switch resmodeflip) applies between two frames */
 }
-
-/* gxlatefence: the deferred second step (the GPU wait, the new record, the frame end's tail). */
-static void fin_now(void) {
-    s_fin_pending = 0;
-    s_late_ovl_t += svcGetSystemTick() - s_fin_t0; /* the work done between the hand-over and here ran beside the GPU */
-    s_late_n++;
-    submit_finish();
-    frame_end_tail();
-}
-
-void plat_gpu_frame_end_late(uint16_t efb_w, uint16_t efb_h) {
-    s_fin_defer = s_latefence;
-    plat_gpu_frame_end(efb_w, efb_h);
-    s_fin_defer = 0;
-}
-
-void plat_gpu_frame_finish(void) { fin_if_pending(); }
 
 void (*plat_gpu_sync_pre_hook)(void);
 
@@ -1974,7 +1872,6 @@ void plat_gpu_sync(void) {
     }
     GMARK("sync");
     s_stats.syncs++;
-    fin_if_pending();
     end_segment();
     if (s_gpu_fence) {
         /* the callers read GPU results (GXPeekARGB) or free memory the GPU read (streams): wait until the GPU,
@@ -1991,20 +1888,11 @@ void plat_gpu_stats(PlatGpuStats* out) {
     out->submit_idle_us = (u32)(s_sub_idle_t / (SYSCLOCK_ARM11 / 1000000u));
     out->submit_fence_us = (u32)(s_sub_fence_t / (SYSCLOCK_ARM11 / 1000000u));
     out->gpu_sum_us = (u32)s_gpu_sum_t;
-    out->late_ovl_us = (u32)(s_late_ovl_t / (SYSCLOCK_ARM11 / 1000000u));
-    out->late_n = (u32)s_late_n;
     out->gpu_idle_us = s_nsi.idle;
     out->gpu_late_us = s_nsi.late;
     out->gpu_flush_us = s_nsi.flush;
     out->gpu_ents = s_nsi.ents;
     out->gpu_runs = s_nsi.runs;
-    out->gpu_kpieces = s_kst.pieces;
-    out->gpu_kstarts = s_kst.started;
-    out->gpu_kdecl = s_kst.declined;
-    out->gpu_krestarts = s_kst.restarts;
-    out->gpu_kgap_us = s_kst.gap_us;
-    out->gpu_kflush_us = s_kst.flush_us;
-    out->gpu_kcuts = s_kst.replays;
 }
 
 /* ---- Textures (any thread; citro3d's TexInit only allocates) ---- */
@@ -4610,8 +4498,6 @@ static void oh_need_room(u32 bytes, u32 words) {
     } else if (s_onelist == 2 && !s_ol_cut && s_ol_total != 0 && r->now >= s_ol_total >> 1) {
         s_ol_cut = 1; /* gxonelist=2: the first half of the frame's words goes to the GPU now (at a draw's start) */
         flush_segment();
-    } else if (s_kick && !s_ol_cut) {
-        kick_check(r); /* gpukick: the words so far may go to the GPU now (at a draw's start) */
     }
 }
 
@@ -8906,13 +8792,20 @@ static void ns_flushpt(NsB* b) {
 
 /* Render thread: the record's native lists into s_ns_ent (block words in s_nb[idx]), mirroring render_record's citro3d
  * calls for the kinds ns_shape allows. 0: no room (the record takes the old path). */
-/* The commands in [from, to) (a command boundary at both ends) into the block lists and entries; gpukick calls it for
- * each piece of a record with the same NsB. */
-static void ns_cmds(NsB* bp, const u8* from, const u8* to) {
-    NsB b = *bp;
-    for (const u8* p = from; p < to && b.ok;) {
-        const CmdHead* h = (const CmdHead*)p;
-        const u8* body = p + sizeof(CmdHead);
+static int ns_build(Record* r, int idx) {
+    if (!s_ns_bok && !ns_blocks()) {
+        PLOG_W("gxsubmit: a fixed block does not fit its buffer: off");
+        s_ns = 0;
+        return 0;
+    }
+    NsB b = {s_nb[idx], (u32)idx, 0, 0, 1, 0, 0, 1};
+    s_ns_pos = 0;
+    s_ns_nent = 0;
+    s_ns_ndraw = s_ns_nclear = 0;
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, false);
+    for (u8* p = r->data; p < r->data + r->used && b.ok;) {
+        CmdHead* h = (CmdHead*)p;
+        u8* body = p + sizeof(CmdHead);
         p = body + h->size;
         switch (h->type) {
         case CMD_OH_WORDS: {
@@ -8977,11 +8870,6 @@ static void ns_cmds(NsB* bp, const u8* from, const u8* to) {
         default: break; /* CMD_OH_MARK (mono), the end */
         }
     }
-    *bp = b;
-}
-/* The end of a record's commands: the vertex-shader switch left, the present's blocks, the last list. */
-static void ns_tail(const Record* r, NsB* bp) {
-    NsB b = *bp;
     if (b.vsh) {
         b.vsh = 0;
         C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, false);
@@ -8997,21 +8885,6 @@ static void ns_tail(const Record* r, NsB* bp) {
     }
     /* a record without a present ends as C3D_FrameEnd's split does: what is pending stays pending */
     ns_close(&b);
-    *bp = b;
-}
-static int ns_build(Record* r, int idx) {
-    if (!s_ns_bok && !ns_blocks()) {
-        PLOG_W("gxsubmit: a fixed block does not fit its buffer: off");
-        s_ns = 0;
-        return 0;
-    }
-    NsB b = {s_nb[idx], (u32)idx, 0, 0, 1, 0, 0, 1};
-    s_ns_pos = 0;
-    s_ns_nent = 0;
-    s_ns_ndraw = s_ns_nclear = 0;
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, false);
-    ns_cmds(&b, r->data, r->data + r->used);
-    ns_tail(r, &b);
     return b.ok;
 }
 
@@ -9209,387 +9082,6 @@ static int ns_frame(Record* r, u64 tw) {
         s_nss.segs++;
     }
     plat_vt_frame_native(); /* no C3D_FrameEnd follows a native record: the texture tier's frame step runs here */
-    return 1;
-}
-
-/* ---- switch gpukick: the early GPU submit of a native record (temporary A/B, removed after the console test) ----
- *
- * Without it a record goes to the render thread when the frame is decoded; its command list reaches the GPU only then. The
- * GPU sits idle while gxback decodes ("GPU idle before the run, record late" of the gxthread line) and the frame end waits
- * for gxback. With gpukick=N the record writer (gxback) hands the record over in pieces while it goes on writing:
- *  - Writer (kick_check, at a draw's start, from oh_need_room): when the frame-list words written since the last piece reach
- *    the policy's size, the open run is closed (oh_close: a CMD_OH_WORDS, its own command list with its list end, as any run
- *    that ends at a clear or a flush), the dirty stream ranges are put into the record, and the byte position of the record's
- *    commands is published (kick_used, release) with the counts of the arenas. The render thread is woken.
- *  - Render thread (kick_handle): the first piece starts the native frame as ns_frame does before its lists (waits for the
- *    GPU to finish the record before, publishes it as done, clears and binds the port's GX queue), then each piece builds the
- *    block lists and entries of its commands (ns_cmds, the same code as ns_build), cleans what the writer wrote since the
- *    last piece (the arenas' new range, the new dirty ranges, then the heap as ns_frame does), adds its entries to the queue and
- *    runs it (the first piece) or lets the queue go on (an entry added to a running queue starts at once: libctru). Each list
- *    ends with the framebuffer flush as before, the GPU state carries over from list to list: no state is sent again.
- *  - The record's end (submit, in render_record) is the last piece: the rest of the commands, the present's blocks, the
- *    display transfer and the swap flag. The frame-end fence is as before: the next record's start waits for the queue (ns_wait_gpu)
- *    and publishes this record's seq - 1 as done, so the arenas are reused only after the GPU finished the frame.
- * A piece is never taken back, and the writer cannot know that no command a native frame lacks (a copy, a state, a capture)
- * follows. When the record's end shows one (ns_shape), ns_stream_replay lets the GPU finish and the normal path draws the record
- * again whole from its start: that is exact because a piece is only handed over after the record holds a clear of the whole EFB
- * (colour and depth; clr_full), and costs the early draws twice on the GPU (a capture shows only when a block is new). The
- * render thread declines a record at its first piece (not synced, APT hold, GPU reset, no room): nothing was sent then, and the
- * record goes the normal way whole.
- * The policy (gpukick=N): 1 first piece at 1536 words (6 KB), each next piece as large as twice what was handed over; 2 as 1, first
- * piece 4096; 3 pieces of 6144 words; 4 pieces of 3072 words; 5 as 1, first piece 512. At most 6 pieces a record.
- * Needs gxsubmit=1 (native frames), gxchunk, a threaded renderer; off with texdt, gpuhangloc, flkeye, gxonelist, gxcall. */
-static u32 s_kick_first = 1536, s_kick_fixed, s_kick_max = 6;
-static volatile u32 s_kick_pend;  /* seq of the record with a piece waiting for the render thread (0: none) */
-static volatile int s_kick_idx;   /* its index in s_rec */
-
-/* Record writer. */
-static __attribute__((noinline)) void kick_check(Record* r) {
-    if (r->kick_decl || r->kick_n >= s_kick_max) {
-        return;
-    }
-    const u32 got = r->kick_words;
-    const u32 need = s_kick_fixed ? s_kick_fixed : (got * 2u > s_kick_first ? got * 2u : s_kick_first);
-    if (r->now - got < need) {
-        return;
-    }
-    if (!r->kick_commit) {
-        if (r->nn || r->st_on || s_dt_on || s_hl_n || s_flkeye || s_sync_all || s_call || s_onelist || !s_chunk || s_ns != 1 ||
-            !s_threaded || !s_gpu_fence) {
-            r->kick_decl = 1; /* this record stays whole (a command a native frame lacks, 3D on, or a switch that needs the old way) */
-            return;
-        }
-        if (!r->clr_full) {
-            return; /* not before the record's full clear (a record that goes on from a segment is not drawn twice) */
-        }
-    }
-    oh_close(); /* the open run becomes a list of its own */
-    r = oh_rec();
-    if (!r->kick_commit) {
-        r->kick_commit = 1;
-        r->kseq = s_submit_seq + 1; /* the seq submit gives it */
-    }
-    stream_take_dirty(r); /* kick_commit: the ranges are added to the record's */
-    r->kick_nv = r->nverts;
-    r->kick_ni = r->nidx;
-    r->kick_nd = r->ndirty;
-    r->kick_now = r->now;
-    r->kick_words = r->now;
-    r->kick_n++;
-    s_kst.req++;
-    __atomic_store_n(&r->kick_used, r->used, __ATOMIC_RELEASE);
-    __atomic_store_n(&s_kick_idx, r == &s_rec[1], __ATOMIC_RELAXED);
-    if (s_kick == 6 || s_kick == 7) {
-        return; /* debug: the writer cuts and commits but the render thread is not woken (the pieces go out with the record's end) */
-    }
-    __atomic_store_n(&s_kick_pend, r->kseq, __ATOMIC_RELEASE);
-    LightEvent_Signal(&s_submit);
-}
-
-/* Render thread: the state of the record being streamed. */
-typedef struct {
-    int active, failed, running;
-    Record* r;
-    const u8* p; /* the next command */
-    NsB b;
-    u32 cv, ci, cd, cw; /* arena vertices, indices, dirty ranges and frame-list words cleaned so far */
-    u32 ei;             /* entries of s_ns_ent handed to the queue */
-    u32 flush_ticks;    /* the first piece's heap flush (the part of the idle time before the run) */
-    u32 reset;          /* s_reset_seen at the start */
-    int prev_old;
-    u64 tw;
-} SkState;
-static SkState s_sk;
-
-/* the cleans of rec_clean, for what was written since the last piece */
-static void rec_clean_part(Record* r, u32 nv, u32 ni, u32 nd, u32 nw) {
-    SkState* k = &s_sk;
-    if (nd < k->cd) {
-        nd = k->cd;
-    }
-    if (!s_gpuclean) {
-        for (u32 i = k->cd; i < nd; i++) {
-            plat_gpu_clean((const void*)r->dirty[i].lo, (u32)(r->dirty[i].hi - r->dirty[i].lo));
-            s_dst.fl_bytes += (u32)(r->dirty[i].hi - r->dirty[i].lo);
-        }
-        s_dst.fl_calls += nd - k->cd + (nv > k->cv) + (ni > k->ci);
-        s_dst.fl_ranges += nd - k->cd;
-        if (nv > k->cv) {
-            plat_gpu_clean(r->verts + k->cv, (nv - k->cv) * sizeof(PlatGpuVertex));
-            s_dst.fl_bytes += (nv - k->cv) * (u32)sizeof(PlatGpuVertex);
-        }
-        if (ni > k->ci) {
-            plat_gpu_clean(r->idx + k->ci, (ni - k->ci) * sizeof(u16));
-            s_dst.fl_bytes += (ni - k->ci) * 2u;
-        }
-    } else {
-        for (u32 i = k->cd; i < nd; i++) {
-            const void* p = (const void*)r->dirty[i].lo;
-            u32 n = (u32)(r->dirty[i].hi - r->dirty[i].lo);
-            if (!in_linear_heap(p, n)) {
-                plat_gpu_clean(p, n);
-                s_dst.fl_calls++;
-                s_dst.fl_ranges++;
-                s_dst.fl_bytes += n;
-            }
-        }
-        if (ni > k->ci && !in_linear_heap(r->idx + k->ci, (ni - k->ci) * 2u)) {
-            plat_gpu_clean(r->idx + k->ci, (ni - k->ci) * sizeof(u16));
-            s_dst.fl_calls++;
-            s_dst.fl_bytes += (ni - k->ci) * 2u;
-        }
-    }
-    if (s_chunk && !s_ck_tier_linear && nw > k->cw) {
-        plat_gpu_clean(r->ow + k->cw, (nw - k->cw) * 4u);
-        s_dst.fl_calls++;
-        s_dst.fl_bytes += (nw - k->cw) * 4u;
-    }
-    if (nv > k->cv) {
-        k->cv = nv;
-    }
-    if (ni > k->ci) {
-        k->ci = ni;
-    }
-    k->cd = nd;
-    if (nw > k->cw) {
-        k->cw = nw;
-    }
-}
-
-/* Render thread: the first piece. As ns_frame up to the first list: 0 (nothing was done that the normal way would not redo)
- * when it cannot be a native frame now. */
-static int ns_stream_start(Record* r, u64 tw) {
-    SkState* k = &s_sk;
-    memset(k, 0, sizeof(*k));
-    if (!s_ns_synced || __atomic_load_n(&s_apt_hold, __ATOMIC_ACQUIRE) || s_dead || gpu_reset_pending() ||
-        __atomic_load_n(&plat_gpu_closed, __ATOMIC_ACQUIRE)) {
-        return 0;
-    }
-    const int idx = r == &s_rec[1];
-    s_rseq = r->kseq;
-    s_render_rec = r;
-    vunif_reset();
-    reap_targets();
-    NsUnif keep;
-    ns_unif_save(&keep);
-    k->prev_old = s_ns_prev_old;
-    if (k->prev_old) {
-        RPHASE(1);
-        if (!ns_wait_gpu()) {
-            s_nss.old[NSR_SYNC]++;
-            return 0;
-        }
-    }
-    if (!s_ns_bok && !ns_blocks()) {
-        ns_unif_load(&keep);
-        return 0;
-    }
-    k->b = (NsB){s_nb[idx], (u32)idx, 0, 0, 1, 0, 0, 1};
-    s_ns_pos = 0;
-    s_ns_nent = 0;
-    s_ns_ndraw = s_ns_nclear = 0;
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, s_uloc_vsh, false);
-    RPHASE(1);
-    if (!ns_wait_gpu()) {
-        ns_unif_load(&keep);
-        s_nss.old[NSR_SYNC]++;
-        return 0;
-    }
-    gpu_done_publish(r->kseq - 1);
-    dt_reap();
-    const u64 tg = svcGetSystemTick();
-    s_pace.gpu_wait += tg - tw;
-    RPHASE(2);
-    s_begin_wait_acc += tg - tw;
-    s_begin_records++;
-    gxCmdQueueStop(&s_nq);
-    gxCmdQueueClear(&s_nq);
-    k->p = r->data;
-    k->reset = s_reset_seen;
-    k->tw = tw;
-    k->active = 1;
-    k->r = r;
-    s_kst.started++;
-    return 1;
-}
-
-/* Render thread: the commands up to `to` (all of the record's when `last`) become entries; the writer's data they use is
- * cleaned; the entries go into the queue, which runs them at once. */
-static void ns_stream_run(Record* r, const u8* to, u32 nv, u32 ni, u32 nd, u32 nw, int last) {
-    SkState* k = &s_sk;
-    NsB* b = &k->b;
-    const u32 us = SYSCLOCK_ARM11 / 1000000u;
-    if (!k->failed) {
-        ns_cmds(b, k->p, to);
-        k->p = to;
-        if (last) {
-            ns_tail(r, b);
-        }
-        if (!b->ok) {
-            k->failed = 1; /* no room: the rest of the record is not drawn (cannot happen with the entry and block limits) */
-            s_kst.failed++;
-            s_nss.old[NSR_ROOM]++;
-        }
-    }
-    /* what the GPU reads: the writer's new data, then the heap (the block lists above are in it) */
-    RPHASE(3);
-    rec_clean_part(r, nv, ni, nd, nw);
-    const u64 tcl = svcGetSystemTick();
-    if (s_gpuclean) {
-        svcStoreProcessDataCache(CUR_PROCESS_HANDLE, __ctru_linear_heap, __ctru_linear_heap_size);
-    } else {
-        svcFlushProcessDataCache(CUR_PROCESS_HANDLE, __ctru_linear_heap, __ctru_linear_heap_size);
-    }
-    const u32 dflush = (u32)(svcGetSystemTick() - tcl);
-    s_clean_ticks += dflush;
-    s_clean_n++;
-    if (!k->running) {
-        k->flush_ticks = dflush;
-    } else {
-        s_kst.flush_us += dflush / us;
-    }
-    RPHASE(7);
-    const u32 n0 = s_nq.numEntries;
-    /* a restart: the queue has run everything it had (the GPU waited for this piece); the entry added below starts it */
-    const int restart = k->running && *(volatile u16*)&s_nq.lastEntry == n0 && k->ei < s_ns_nent;
-    if (restart) {
-        const u64 now = svcGetSystemTick();
-        const u64 tfin = s_ns_t_fin;
-        const u32 gap = tfin != 0 && now > tfin ? (u32)((now - tfin) / us) : 0;
-        s_nsi.idle += gap; /* the idle time counted as before the run: mid-frame gaps are part of it */
-        s_kst.gap_us += gap;
-        s_kst.restarts++;
-        s_ns_t_run = now;
-        s_nsi.runs++;
-        __atomic_store_n(&s_ns_runs, s_ns_runs + 1, __ATOMIC_RELEASE);
-    }
-    GX_BindQueue(&s_nq);
-    for (; k->ei < s_ns_nent; k->ei++) {
-        const u32 i = k->ei;
-        if (s_ns_ent[i].w == NULL) { /* spgpu: the EFB clear as a memory fill */
-            const NsFill* f = &s_ns_fill[s_ns_ent[i].n];
-            u32 *c0 = (u32*)f->c0, *c1 = (u32*)f->c1, *d0 = (u32*)f->d0, *d1 = (u32*)f->d1;
-            const u16 ctl_c = GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, ctl_d = GX_FILL_TRIGGER | GX_FILL_24BIT_DEPTH;
-            if (f->do_color && f->do_depth) {
-                GX_MemoryFill(c0, f->color, c1, ctl_c, d0, f->depth, d1, ctl_d);
-            } else if (f->do_color) {
-                GX_MemoryFill(c0, f->color, c1, ctl_c, NULL, 0, NULL, 0);
-            } else {
-                GX_MemoryFill(d0, f->depth, d1, ctl_d, NULL, 0, NULL, 0);
-            }
-            continue;
-        }
-        GX_ProcessCommandList((u32*)s_ns_ent[i].w, s_ns_ent[i].n * 4u, 0); /* cleaned above with the heap */
-    }
-    if (last) {
-        plat_gpudump_record_list(r->seq, r->frame, s_nb[r == &s_rec[1]], s_ns_pos, r->verts, r->nverts * (u32)sizeof(PlatGpuVertex),
-                                 r->idx, r->nidx * 2u);
-        RPHASE(7);
-        if (r->present && !k->failed) {
-            pace_before_present(r);
-            C3D_FrameBufTransfer(&s_screen->frameBuf, GFX_TOP, GFX_LEFT, s_screen->transferFlags);
-            s_ns_swap = 1; /* after the transfer is queued: the finish callback swaps only when this is set */
-        }
-    }
-    GX_BindQueue((gxCmdQueue_s*)(void*)__C3D_Context);
-    if (!k->running) {
-        if (s_nq.numEntries != 0) {
-            const u64 tr = svcGetSystemTick();
-            const u64 tfin = s_ns_t_fin;
-            s_ns_t_run = tr;
-            if (!k->prev_old && tfin != 0 && tr > tfin) { /* the GPU idle time between the last queue and this one */
-                s_nsi.idle += (u32)((tr - tfin) / us);
-                s_nsi.late += k->tw > tfin ? (u32)((k->tw - tfin) / us) : 0; /* the first piece came after the GPU had finished */
-                s_nsi.flush += k->flush_ticks / us;
-                s_ns_idle_last = (u32)((tr - tfin) / us);
-                s_ns_late_last = k->tw > tfin ? (u32)((k->tw - tfin) / us) : 0;
-                s_ns_flush_last = k->flush_ticks / us;
-            }
-            s_nsi.runs++;
-            __atomic_store_n(&s_ns_runs, s_ns_runs + 1, __ATOMIC_RELEASE);
-            gxCmdQueueRun(&s_nq);
-            k->running = 1;
-        } else if (last) {
-            s_ns_swap = 0;
-        }
-    }
-    s_nsi.ents += s_nq.numEntries - n0;
-}
-
-/* Render thread: a piece of the record the writer is still writing. */
-static void kick_handle(void) {
-    const u32 seq = __atomic_exchange_n(&s_kick_pend, 0, __ATOMIC_ACQ_REL);
-    if (seq == 0) {
-        return;
-    }
-    Record* r = &s_rec[__atomic_load_n(&s_kick_idx, __ATOMIC_RELAXED)];
-    if (r->kseq != seq || r->kick_final || r->kick_decl) {
-        return; /* a request for a record that ended or is declined */
-    }
-    const u64 tw = svcGetSystemTick();
-    const u32 used = __atomic_load_n(&r->kick_used, __ATOMIC_ACQUIRE);
-    if (!s_sk.active) {
-        if (!ns_stream_start(r, tw)) {
-            s_kst.declined++;
-            __atomic_store_n(&r->kick_decl, 1, __ATOMIC_RELEASE);
-            return;
-        }
-    } else if (s_sk.r != r) {
-        return; /* (the earlier stream was never finished: its record's end clears it) */
-    }
-    if (used > r->used || used == 0) {
-        return;
-    }
-    ns_stream_run(r, r->data + used, r->kick_nv, r->kick_ni, r->kick_nd, r->kick_now, 0);
-    s_kst.pieces++;
-}
-
-/* Render thread: a streamed record that is not replayed (APT hold, exit, a GPU reset): what went out stays, the rest is dropped. */
-static void ns_stream_abort(Record* r) {
-    if (s_sk.active) {
-        s_sk.active = 0;
-        s_ns_touched = 1;
-    }
-    if (r != NULL) {
-        r->kick_final = 1;
-    }
-}
-
-/* Render thread, render_record: the streamed record turned out not to be a native frame (a copy, a state, a capture...). The
- * GPU finishes what it has; the record is drawn again from its start by the normal path (it holds a clear of the whole EFB
- * before its first piece: the picture is the same, the GPU did the early draws twice). */
-static void ns_stream_replay(Record* r) {
-    s_kst.replays++;
-    (void)ns_wait_gpu(); /* citro3d's queue and ours are not run together */
-    gxCmdQueueStop(&s_nq);
-    gxCmdQueueClear(&s_nq);
-    s_ns_swap = 0;
-    s_sk.active = 0;
-    s_ns_touched = 1; /* the old path marks citro3d's state dirty first */
-    r->kick_final = 1;
-}
-
-/* Render thread, render_record: the record's end is the last piece. 1: done (as ns_frame). */
-static int ns_stream_finish(Record* r) {
-    SkState* k = &s_sk;
-    if (s_reset_seen != k->reset || !s_ns_synced) {
-        ns_stream_abort(r); /* the GPU was reset while the frame was streamed: the state it had is gone */
-        s_nss.old[NSR_SYNC]++;
-        return 0;
-    }
-    ns_stream_run(r, r->data + r->used, r->nverts, r->nidx, r->ndirty, r->now, 1);
-    r->ndirty = 0;
-    s_ns_touched = 1;
-    s_ns_prev_old = 0;
-    s_ns_lists += s_nq.numEntries;
-    if (r->present) {
-        s_nss.native++;
-    } else {
-        s_nss.segs++;
-    }
-    plat_vt_frame_native(); /* no C3D_FrameEnd follows a native record: the texture tier's frame step runs here */
-    k->active = 0;
-    r->kick_final = 1;
     return 1;
 }
 
@@ -9898,20 +9390,6 @@ static void render_record(Record* r) {
     }
     u32 n_draw = 0, n_clear = 0, n_copy = 0, n_skip = 0, after_last_draw = 0; /* for the screenshot log */
     int ns_sh = -1, ns_nat = 0, ns_vfy = 0; /* gxsubmit: the record's shape (NSR_*), native, verify */
-    if (s_sk.active) {
-        if (s_sk.r == r && ns_shape(r) == NSR_OK) {
-            ns_stream_finish(r); /* gpukick: the record's pieces went to the GPU as it was written; this is the last */
-            ns_nat = 1;
-            n_draw = s_ns_ndraw;
-            n_clear = s_ns_nclear;
-            goto ns_done;
-        }
-        if (s_sk.r == r) {
-            ns_stream_replay(r); /* it holds a command a native frame lacks: it is drawn again whole, the way it needs */
-        } else {
-            ns_stream_abort(NULL);
-        }
-    }
     if (s_ns) {
         ns_sh = ns_shape(r);
         int why = ns_sh != NSR_OK ? ns_sh : !s_ns_synced ? NSR_SYNC : NSR_OK;
@@ -10739,17 +10217,12 @@ static void render_thread(void* arg) {
             }
             svcSleepThread(50000000LL);
         }
-        if (!__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE)) {
-            kick_handle(); /* gpukick: a piece of the record the writer still writes (or a wake with no record) */
-            continue;
-        }
         Record* rr = &s_rec[__atomic_load_n(&s_render_idx, __ATOMIC_ACQUIRE)];
         if (render_gate()) {
             plat_pmu_begin(PLAT_PMU_RENDER);
             render_record(rr);
             plat_pmu_end(PLAT_PMU_RENDER);
         } else {
-            ns_stream_abort(rr);
             gpu_done_publish(rr->seq); /* not replayed (no GPU access now): nothing of it is in flight */
         }
         __atomic_store_n(&s_busy, 0, __ATOMIC_RELEASE);
@@ -11928,31 +11401,6 @@ void plat_gpu_init(void) {
         PLOG_I("gxonelist=%d: a native frame is one command list (runs copied behind the block words, a framebuffer flush before a "
                "clear and before the present, no list end between)%s",
                s_onelist, s_onelist == 2 ? "; the record is cut once in the middle of the frame's words (streaming)" : "");
-    }
-    s_kick = plat_switch_int("gpukick", 0); /* temporary A/B switch (docs/PORT_3DS_SWITCHES.md) */
-    if (s_kick < 0 || s_kick > 7 || s_ns != 1 || !s_chunk || s_call || s_onelist || !s_threaded || !s_gpu_fence) {
-        if (s_kick != 0) {
-            PLOG_W("gpukick=%d: off (it needs gxsubmit=1, gxchunk=1, gxcall=0, gxonelist=0, a render thread and gpufence=1)", s_kick);
-        }
-        s_kick = 0;
-    }
-    s_latefence = plat_switch_int("gxlatefence", 0) != 0; /* temporary A/B switch (docs/PORT_3DS_SWITCHES.md) */
-    if (s_latefence && (!s_threaded || !s_gpu_fence || s_kick)) {
-        PLOG_W("gxlatefence: off (it needs a render thread and gpufence=1, and no gpukick)");
-        s_latefence = 0;
-    }
-    if (s_latefence) {
-        PLOG_I("gxlatefence=1: the frame end hands the record over first and waits for the GPU after the texture and shader-group upkeep");
-    }
-    if (s_kick) {
-        s_kick_fixed = 0;
-        s_kick_first = s_kick == 2 ? 4096u : s_kick == 5 ? 512u : 1536u;
-        s_kick_fixed = s_kick == 3 ? 6144u : s_kick == 4 ? 3072u : 0u;
-        s_kick_max = (u32)plat_switch_int("gpukickmax", (int)s_kick_max);   /* debug: pieces a record */
-        s_kick_first = (u32)plat_switch_int("gpukickfirst", (int)s_kick_first); /* debug: words of the first piece */
-        PLOG_I("gpukick=%d: a native record goes to the GPU in pieces while it is written (%s, at most %lu pieces)%s", s_kick,
-               s_kick_fixed ? "pieces of fixed size" : "first piece, then each as large as twice what went out",
-               (unsigned long)s_kick_max, s_kick == 6 || s_kick == 7 ? " [debug: the render thread is not woken]" : "");
     }
     s_vr.direct = s_direct != 0;
     s_vg.direct = 1;

@@ -1787,21 +1787,31 @@ ran the same old build and is not valid either.
 No crash in this run (the collected crash.txt is an old one: build #154, `ARQInit: no DMA thread`, the thread-limit
 failure fixed by the create retry). The GPU still waits on core 2 (record late) for most of its idle time.
 
-## Core 0 wait, gxlatefence (2026-12-05)
+## Core 0 wait, gxlatefence (2026-12-05) - REMOVED
 
-Question: which core 0 wait is the largest that no switch of gpukick, mobjdc, animdc, animinc or gxsplit covers. Source: console log
-`build/console-session/head_1204` (gor_01, `gxthreadstats=60`, vsync=0, seed=1) and the Azahar census above.
+Switch `gxlatefence` (hand the record over first, wait for the GPU after the frame end upkeep) was tested on the console on
+2026-12-05 (build #1334, vsync=0, seed=1, median fps): gor_01 L0 41.2, L1 41.2; pik_00 L0 34.3, L1 31.9. No gain, so the code,
+the stats and `latefence.json` are deleted. The question it answered stays: the core 0 wait that no other switch covers is the
+drawdone fence (1.4 to 1.8 ms of a 24.5 ms frame in gor_01, `build/console-session/head_1204`); the gxback tail behind core 0
+(gxback busy 20 ms against core 0 22.8 ms) is the cause.
 
-| Core 0 wait per frame | Console gor_01 | Note |
-|---|---|---|
-| drawdone fence (frame end waits for gxback) | 1.4 to 1.8 ms of a 24.5 ms frame (6 to 7%) | `fences per frame: drawdone 1.00 1422..1813`, `split ... sleeps 1 (1.3 to 1.6 ms)`; Azahar 1.64 ms |
-| ring-full, other fences (sync, readback, release, verify) | 0 | every `gxsplit S6` and `fences per frame` line |
-| wait gpu / wait render (submit, runs on gxback) | 0.25 to 0.41 ms / under 0.01 ms | inside the gxback tail, so part of the drawdone wait |
-| retrace idle | 0.2 to 0.3 ms | vsync=0 |
+## Console 2026-12-05: gpukick, gxnofence (2026-12-05)
 
-The drawdone wait is the lag of gxback behind core 0 at the frame end (gxback busy 20 ms against core 0 22.8 ms). `gxnofence` hides it by
-deferring the upkeep one frame, but its A/B ran on a stale build and is not valid. `gxlatefence` shortens the tail itself: in the frame
-end event gxback now hands the record over, runs `gx_tex_frame_end` and `gx_draw_frame_begin`, and only then waits for the GPU (`wait gpu`)
-and prepares the next record. The GPU wait overlaps with that upkeep. Expected gain: up to the smaller of the GPU wait (0.25 to 0.4 ms
-on gor_01, more in a GPU-bound scene) and the upkeep time; about 0.2 to 0.4 ms of the 1.5 ms drawdone wait. Honest limit: no console
-number exists for it. The remaining core 0 time is work, not wait (22.5 ms `work` in the same lines).
+Build #1334, vsync=0, seed=1, median fps over the run windows (noisy but consistent).
+
+| Scene | K0 | K1 | K2 | K3 | K5 |
+|---|---|---|---|---|---|
+| gor_01 | 41.3 | 38.0 | 38.2 | 38.0 | 29.7 |
+| pik_00 | 34.3 | 32.0 | 32.7 | 28.5 | 32.0 |
+
+`gpukick` (stream a native record to the GPU in pieces while gxback decodes it) tested 2026-12-05, lost, removed: the switch,
+its counters, `gpukick.json` and its doc rows are deleted. K0 is the plain path.
+
+`gxnofence` (the frame end does not wait for the words side; upkeep one frame later): gor_01 42.8 against 41.2 (+4%), pik_00
+34.6 against 34.3 (no change). KEPT AS A SWITCH, default 0, for the owner to decide. Risks: (1) the switch was set to default 1
+once and reverted (commit b42c183a): console run head_1204 hung with it on (GPU fence wait, `done` 3 behind, `busy` 0, decode
+thread stuck); (2) it needed a race fix (4b7f2f17: the game thread's frame hooks, e.g. the devupdate pause, recorded and submitted
+a record while gxback still ended the frame; lost record, fence wait on a seq never rendered), so `plat_gpu_sync` now waits for
+the decode thread first; (3) the hang cause was not proven fixed, and a CIA push between runs (p1204b.json, step NF) is the race
+test that has not been run to a verdict. The gain is small (+4% on one scene) against a hang that costs the whole console. Decision
+for the owner: keep default 0, or run the NF race test and the exit stress test with `gxnofence=1` first.

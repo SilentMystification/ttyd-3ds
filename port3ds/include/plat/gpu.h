@@ -216,12 +216,6 @@ void plat_gpu_copy_tex(uint16_t x, uint16_t y, uint16_t w, uint16_t h, int half,
 /* Ends the frame: copy the EFB rectangle to the screen and hand the record
  * to the render thread. */
 void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h);
-/* Switch gxlatefence (gxback only): as plat_gpu_frame_end, but the wait for the GPU and the preparation of the next record
- * (and what follows them) wait for plat_gpu_frame_finish. The caller runs it before it writes anything for the next frame;
- * any other plat_gpu_* call that writes the record or syncs finishes it first. Without the switch it is plat_gpu_frame_end
- * and plat_gpu_frame_finish does nothing. */
-void plat_gpu_frame_end_late(uint16_t efb_w, uint16_t efb_h);
-void plat_gpu_frame_finish(void);
 /* 1 once the exit closed or opened the GPU fences: no GPU wait lasts any more (plat/gpu.c). */
 int plat_gpu_is_closed(void);
 /* Waits until the render thread has executed everything recorded so far
@@ -467,17 +461,11 @@ typedef struct {
     /* cumulative since boot (wrap-safe: take differences), plat_gpu_stats only: us the game thread waited in submit()
      * for the render thread (wait_idle) and for the GPU (gpu_fence_wait); sum of the GPU drawing time of the presents */
     uint32_t submit_idle_us, submit_fence_us, gpu_sum_us;
-    uint32_t late_ovl_us, late_n; /* gxlatefence: us between hand-over and finish (cumulative) and frames deferred */
     /* cumulative since boot, native submit (gxsubmit) only, wrap-safe: us the GPU sat idle between the end of the last queue
      * and the start of the next (gpu_idle_us), of it the part before the record reached the render thread (gpu_late_us:
      * the recording side was not done: starvation) and the render thread's cache flush of the linear heap
      * (gpu_flush_us); GX entries and queue runs started */
     uint32_t gpu_idle_us, gpu_late_us, gpu_flush_us, gpu_ents, gpu_runs;
-    /* gpukick (cumulative, wrap-safe): pieces of records streamed before the record's end, records whose first piece started a
-     * native frame, records declined at their first piece, mid-frame restarts of the GX queue (the GPU waited for the next
-     * piece) and the idle us of them (also in gpu_idle_us), us of the heap flushes of the later pieces, streamed records
-     * that held a command a native frame lacks and were drawn again whole by the normal path (gpu_kcuts) */
-    uint32_t gpu_kpieces, gpu_kstarts, gpu_kdecl, gpu_krestarts, gpu_kgap_us, gpu_kflush_us, gpu_kcuts;
 } PlatGpuStats;
 void plat_gpu_stats(PlatGpuStats* out);
 uint32_t plat_gpu_present_count(void); /* frames presented so far (the shot number) */

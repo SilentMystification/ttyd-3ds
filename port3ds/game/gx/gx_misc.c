@@ -457,19 +457,11 @@ void gx_copy_disp(void* dest, GXBool clear, const void* caller) {
 void gx_copy_disp_w(GXBool clear, const void* caller) {
     (void)caller;
     u64 t0 = GX_PERF_T();
-    /* gxlatefence (decode thread only): the hand-over of the record comes first, the wait for the GPU and the next record's
-     * preparation after the upkeep below (which does not write a record); without the switch both are one step */
-    const int late = gx_split_dec != 0;
-    if (late) {
-        plat_gpu_frame_end_late(GXW.copy_src[2] ? GXW.copy_src[2] : 640, GXW.copy_src[3] ? GXW.copy_src[3] : 480);
-    } else {
-        plat_gpu_frame_end(GXW.copy_src[2] ? GXW.copy_src[2] : 640, GXW.copy_src[3] ? GXW.copy_src[3] : 480);
-    }
+    plat_gpu_frame_end(GXW.copy_src[2] ? GXW.copy_src[2] : 640, GXW.copy_src[3] ? GXW.copy_src[3] : 480);
     u64 t_present = gx_perf_on > 0 ? plat_ticks() - t0 : 0;
     gx_tex_frame_end();
     plat_gpu_frame_begin();
     gx_draw_frame_begin();
-    plat_gpu_frame_finish(); /* before the clear writes the new record */
     gx_perf.t_present += t_present; /* lands in the next frame's sums (the counters were just logged and reset) */
     if (clear) {
         u32 rgba = clear_rgba();

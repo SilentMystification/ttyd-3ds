@@ -466,11 +466,6 @@ typedef struct {
      * the recording side was not done: starvation) and the render thread's cache flush of the linear heap
      * (gpu_flush_us); GX entries and queue runs started */
     uint32_t gpu_idle_us, gpu_late_us, gpu_flush_us, gpu_ents, gpu_runs;
-    /* gpukick (cumulative, wrap-safe): pieces of records streamed before the record's end, records whose first piece started a
-     * native frame, records declined at their first piece, mid-frame restarts of the GX queue (the GPU waited for the next
-     * piece) and the idle us of them (also in gpu_idle_us), us of the heap flushes of the later pieces, streamed records
-     * that held a command a native frame lacks and were drawn again whole by the normal path (gpu_kcuts) */
-    uint32_t gpu_kpieces, gpu_kstarts, gpu_kdecl, gpu_krestarts, gpu_kgap_us, gpu_kflush_us, gpu_kcuts;
 } PlatGpuStats;
 void plat_gpu_stats(PlatGpuStats* out);
 uint32_t plat_gpu_present_count(void); /* frames presented so far (the shot number) */

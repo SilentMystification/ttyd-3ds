@@ -83,6 +83,12 @@ void plat_a9l_pause(int reason, int on);           /* reason bits: 1 HOME/sleep 
 void plat_a9l_exit(void);                          /* E8 start, before the log quiesce */
 int plat_a9l_vlog(int level, const char* fmt, va_list ap); /* 1 = written as a binary record (a9log=1 and an ARM9 answers) */
 
+/* axiprobe.c: read-only probe of the Luma physical-memory mapping (switch axiprobe=1, dev builds, Debug mode only). */
+void plat_axi_init(void);
+void plat_axi_frame(uint32_t frame, uint64_t now_tick); /* the game thread, once per frame */
+void plat_axi_pause(int on);                            /* HOME/sleep begin or end (gpuown) */
+void plat_axi_exit(void);                               /* E8 start */
+
 /* devupdate.c (glue to libs/ctr-devkit/devupdate; switch devupdate) */
 typedef bool (*PlatRecoveryHook)(const char* report, void* user);
 int plat_devupdate_enabled(void);

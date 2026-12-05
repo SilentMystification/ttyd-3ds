@@ -60,7 +60,7 @@ for p in "$here"/patches/*.patch; do
 done
 
 # Pure helpers and the loader files (not part of a patch, so the host self-test compiles the very same files).
-for f in wdprobe_arm.h wdprobe_a0.h wdprobe_emu.h ctrdk_api.h ctrdk_mod.h ctrdk_idle.h ctrdk_loader.h ctrdk_loader.c ctrdk_disp.c ctrdk_asm.s; do
+for f in wdprobe_arm.h wdprobe_a0.h ctrdk_api.h ctrdk_mod.h ctrdk_idle.h ctrdk_loader.h ctrdk_loader.c ctrdk_disp.c ctrdk_asm.s; do
     cp "$here/src/$f" "$src/arm9/source/$f"
 done
 cp "$cfg/ctrdk_cfg.h" "$src/arm9/source/ctrdk_cfg.h"
@@ -178,6 +178,18 @@ int main(void)
 EOF
 cc -DCTRDK_USE_CFG_H -I"$cfg" -I"$here/src" -o "$mb/slots" "$mb/slots.c"
 eval "$("$mb/slots")"
+# ITCM slot: the payload image (code, data, bss) must end at or below the slot base, and the slot must end below the live snapshot (WD_LIVE_ADDR)
+if [ $((PERF_BASE)) -lt $((16#01ffa700)) ] && [ $((PERF_BASE)) -ge $((16#01ff8000)) ]; then
+    if [ $((16#$itcm_end)) -gt $((PERF_BASE)) ]; then
+        echo "build.sh: payload ITCM image ends at 0x$itcm_end, above the perf slot base $PERF_BASE" >&2
+        exit 1
+    fi
+    if [ $((PERF_BASE + PERF_SIZE)) -gt $((16#01ffa700)) ]; then
+        echo "build.sh: perf slot end $((PERF_BASE + PERF_SIZE)) is above the live snapshot 0x01ffa700" >&2
+        exit 1
+    fi
+    echo "build.sh: ITCM: payload image ends 0x$itcm_end, perf slot $PERF_BASE+$PERF_SIZE ($((PERF_BASE - 16#$itcm_end)) bytes gap before it), live snapshot 0x01ffa700-0x01ffa7ff, ITCM stack 0x01ffa800"
+fi
 cc -O1 -Wall -Wextra -Werror -DCTRDK_USE_CFG_H -I"$cfg" -I"$here/src" -o "$mb/modpack" "$here/src/mod/modpack.c"
 
 build_mod() {   # name base extra-link-flags
@@ -226,6 +238,10 @@ build_mod() {   # name base extra-link-flags
 build_mod debug "$DEBUG_BASE" "-Wl,-u,mod_tick -Wl,-u,mod_idle"
 "$mb/modpack" "$out/debug.ctrdkmod" 1 0x00010000 "$DEBUG_BASE" "$mb/debug.bin" "$MOD_RAM" "$MOD_INIT" "$MOD_TICK" "$MOD_IDLE" 50 100
 build_mod perf "$PERF_BASE" "-Wl,-u,mod_idle"
+if [ "$MOD_RAM" -gt $((PERF_SIZE)) ]; then
+    echo "build.sh: perf needs $MOD_RAM bytes, its slot has $((PERF_SIZE))" >&2
+    exit 1
+fi
 "$mb/modpack" "$out/perf.ctrdkmod" 2 0x00010000 "$PERF_BASE" "$mb/perf.bin" "$MOD_RAM" "$MOD_INIT" "$MOD_TICK" "$MOD_IDLE" 0 50
 
 # Leave the checkout clean again so the next run starts from the tag.

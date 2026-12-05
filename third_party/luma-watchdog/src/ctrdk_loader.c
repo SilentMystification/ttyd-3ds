@@ -147,7 +147,7 @@ u32 patchCtrdkLoader(Firm *firm, u8 *arm9Section, u32 section2Size, u32 kernel9S
     if(!ckAny) return 0;
 
     bool wantOn = ctrdkLoaderWantsArm();
-    WdRange fr[8];
+    WdRange fr[9];
     u32 nfr = 0;
 
     CKLOG("Kernel9 image 0x%08lX, %lu bytes; IRQ hook %s\n", kernel9Address, kernel9Size, irqHookInstalled ? "INSTALLED" : "not installed");
@@ -155,6 +155,14 @@ u32 patchCtrdkLoader(Firm *firm, u8 *arm9Section, u32 section2Size, u32 kernel9S
     if(wantOn)
     {
         nfr = wdA0Free(firm, arm9Section, section2Size, kernel9Size, kernel9Address, fr, 8, false);
+        if(nfr > 8) nfr = 8;
+        {   //the free ITCM slice: from the end of the payload image up to the live snapshot (ctrdk_api.h ITCM map)
+            extern char __itcm_end__[];
+            fr[nfr].lo = (u32)__itcm_end__;
+            fr[nfr].hi = WD_LIVE_ADDR;
+            CKLOG("free ITCM range: 0x%08lX-0x%08lX (payload image end to the live snapshot)\n", fr[nfr].lo, fr[nfr].hi - 1);
+            nfr++;
+        }
         for(u32 k = 0; k < nfr; k++) CKLOG("free ARM9 RAM range %lu: 0x%08lX-0x%08lX (computed from this firmware, UNVERIFIED beyond A0)\n", k, fr[k].lo, fr[k].hi - 1);
         if(!irqHookInstalled) CKLOG("modules in mode on need the IRQ hook (tick): none of them is loaded\n");
         if(firm->section[3].size != 0 || firm->section[3].offset != 0) { CKLOG("FIRM section 3 is in use: nothing is staged\n"); wantOn = false; }
@@ -180,12 +188,22 @@ u32 patchCtrdkLoader(Firm *firm, u8 *arm9Section, u32 section2Size, u32 kernel9S
 
         u32 slo = m->info.h.load_addr, shi = slo + m->info.h.ram_bytes;
         int pr = wdMpuSpanRegion(&pmpu, slo, shi);
-        bool k9doc = slo >= wdDocK9Region[2].base && shi - 1 <= wdDocK9Region[2].base + ((1u << wdDocK9Region[2].lg) - 1);
-        CKLOG("%s: slot 0x%08lX-0x%08lX: payload MPU %s; documented Kernel9 region 2 (3dbrew, 2 MB at 0x08000000, >=8.0.0-18) %s\n", m->name, slo, shi - 1,
-              pr < 0 ? "NO region (the staged copy would data-abort)" : "mapped", k9doc ? "covers it (data RW, exec)" : "does not cover it");
+        bool itcm = CTRDK_IS_ITCM(slo);
+        u32 dr = itcm ? 1 : 2;      //documented Kernel9 region that holds the slot: region 1 (ITCM, 32 KB) or region 2 (ARM9 RAM, 2 MB)
+        bool k9doc = slo >= wdDocK9Region[dr].base && shi - 1 <= wdDocK9Region[dr].base + ((1u << wdDocK9Region[dr].lg) - 1);
+        CKLOG("%s: slot 0x%08lX-0x%08lX: payload MPU %s; documented Kernel9 region %lu (3dbrew, %s, >=8.0.0-18) %s\n", m->name, slo, shi - 1,
+              pr < 0 ? "NO region (the staged copy would data-abort)" : "mapped", dr, itcm ? "32 KB at 0x01FF8000" : "2 MB at 0x08000000",
+              k9doc ? "covers it (data RW, exec)" : "does not cover it");
         if(pr < 0 && m->mode == CTRDK_MODE_ON)
         {
             CKLOG("%s: REFUSED: slot outside Luma's payload MPU; staging as FIRM section 3 is impossible. Needs a copy at run time after Kernel9 shows the extra RAM (not implemented)\n", m->name);
+            m->err = CTRDK_E_SLOT;
+            continue;
+        }
+
+        if(!k9doc && m->mode == CTRDK_MODE_ON)
+        {
+            CKLOG("%s: REFUSED: no documented Kernel9 region covers the slot; a slot is loaded only where a region is proven\n", m->name);
             m->err = CTRDK_E_SLOT;
             continue;
         }

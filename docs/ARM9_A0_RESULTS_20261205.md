@@ -3,6 +3,7 @@
 First real A0 dry boot of the ctrdk-wd payload (Luma v13.5 fork, `third_party/luma-watchdog`) on the N3DS.
 Mode: dry. Nothing was patched. Build: `A0_VERIFIED` off. Design: `docs/ARM9_COPROCESSOR_DESIGN.md`.
 
+Section 7 (2026-12-06) is the latest: research, simplification, what boot 3 logs.
 Section 1 is the raw logs, copied unchanged. Section 2 is the analysis. Section 3 lists what changed in the code after this
 boot and what the next dry boot will log.
 
@@ -400,3 +401,85 @@ slot reach: payload MPU (Luma) region 3 reg 0x08000027; CFG9_EXTMEMCNT9 now 0x<v
 What the owner must do for boot 3: (1) power the console OFF fully, then boot with the held button, so no timer state of an earlier armed probe is left; (2) run the dry
 payload as before (flag files in dry mode, no `arm`); (3) copy `watchdog_probe.log` and `loader.log` back (the log can reach about 20 KB now). Nothing is installed and
 `boot.firm` stays stock.
+
+## 7. Simplification after boot 2 (2026-12-06, research first)
+
+Branch `a9simple`, patch `0008`. Code only; no console was used. Marks: **PROVEN** = read in a source file or log (cited); **INFERRED** = our reasoning.
+3dbrew.org returns HTTP 403 to our tools, so 3dbrew facts come from section 5.2 above (quoted from the earlier fetch) and from GitHub copies. Every source below was read through
+the GitHub contents API on 2026-12-06 (`gh api repos/<owner>/<repo>/contents/<path>`).
+
+### 7.1 Research: how other ARM9 code places itself, sets the MPU, uses timers, shares memory with the ARM11
+
+| # | Fact | Source | Mark |
+|---|---|---|---|
+| R1 | GodMode9 (bare-metal ARM9 payload) links vectors at `0x08000000` (64 B), code at `0x08000040` (512 KB - 64), data/bss at `0x080A0000` (384 KB). The range `0x08080000` (128 KB) is marked "BootROM mirrors, don't touch!". Heap and stacks are in FCRAM. | `d0k3/GodMode9` `arm9/link.ld`; `arm9/source/system/memmap.h` (`__HEAP_ADDR`, `__STACK_TOP` from `__FCRAM0_ADDR`) | PROVEN |
+| R2 | GodMode9 sets all 8 MPU regions itself: `0xFFFF001F` boot ROM, `0x3000801B` DTCM, `0x01FF801D` ITCM, `0x08000029` ARM9 RAM 2 MB, `0x10000029` IO 2 MB, `0x20000037` FCRAM 256 MB, **`0x1FF00027` "dsp / axi wram" 1 MB**, `0x1800002D` VRAM 8 MB. Cache bits `0b00101000` (regions 3, 5), write-buffer bits `0b10101000` (regions 3, 5, 7), so AXI WRAM (region 6) is uncached and unbuffered. Access permissions `0x11111115` (data) and `0x00505005` (instructions: execute only in ARM9 RAM, FCRAM, boot ROM). TCMs: `c9,c1,0 <- 0x3000800A`, `c9,c1,1 <- 0x00000024`. | `d0k3/GodMode9` `arm9/source/start.s` | PROVEN. It replaces the whole MPU; it does not show what a Kernel9-owned MPU allows. |
+| R3 | boot9strap stage 2 (ARM9) links at `0x08000500`-`0x0807F000` with a 14 KB "Unused ITCM slice" (`0x07FF8000` in the mirror, stack at +0x2800): the same slice Luma copied. Its first stage (`boot9strap.s`) sets `c5,c0,2` and `c5,c0,3` to `0x33333333` (all regions RW) and parks the ARM9 copy of boot9/boot11 at `0x08080000` / `0x08090000`. | `SciresM/boot9strap` `stage2/arm9/linker.ld`, `boot9strap.s` | PROVEN |
+| R4 | boot9strap uses **AXI WRAM as a polled one-word mailbox** between the ARM9 and the ARM11 core: the ARM9 loops on `ldr r1,[0x1FFC0000-4]` until the boot11 hook sets it, and later stores to the same word ("Ensure that b11 knows when we are ready"). The ARM11 code is loaded at `0x1FF80000`. Boot time only, before any kernel runs. | `SciresM/boot9strap` `boot9strap.s` (`b11_axi_addr equ 0x1FFC0000`, `wait_for_b11_exec`) | PROVEN (boot time). Under a running Horizon: INFERRED only. |
+| R5 | GodMode9 shares ARM9/ARM11 data by a **pointer that travels over the PXI FIFO**: `ARM_InitSHMEM()` = `PXI_DoCMD(PXICMD_GET_SHMEM_ADDRESS)`; the shared struct is 2 KB of data plus HID state, compiler barrier on every access ("contents are extremely likely to change"). Where the ARM11 allocates it was not read (GM9 `arm11/` paths gave 404). | `d0k3/GodMode9` `common/shmem.h`, `common/pxi.h` | PROVEN for the mechanism; location NOT read |
+| R6 | GodMode9 uses all four timers as one 64 bit counter: timer 0 at F/1, timers 1-3 count-up (`TIMER_COUNT_UP`), re-initialised when inconsistent. So the timers are free for bare-metal code; under Kernel9 the usage is still documented only as "Used by: Boot9, Kernel9" (section 5.2 item 3). | `d0k3/GodMode9` `arm9/source/common/timer.c` | PROVEN (GM9), INFERRED for Kernel9 |
+| R7 | Luma (pinned v13.5) payload: `start.s:76-95` region 6 = `0x1FF00027`. Same shape as GM9 R2. | local clone `arm9/source/start.s` | PROVEN |
+
+Not found: any open-source ARM9 code that stays resident under Kernel9 and edits its MPU. GodMode9 and boot9strap both run instead of Kernel9 or before it.
+So the mailbox in Horizon (the `docs/ARM9_CHANNEL_RESEARCH.md` design) has no direct prior art on the ARM9 side: INFERRED to work, needs the live regions (7.5).
+
+What the research changes:
+- R3 and Luma's linker script: the ITCM slice `0x01FF8000`-`0x01FFB800` is the conventional "free" ITCM area. Using the free part for `perf` is consistent with both (INFERRED: Kernel9 does not use it; documented only as "unknown", section 5.2 item 4).
+- R2: AXI WRAM as an uncached RW region is a known-good ARM9 setting on real hardware (GM9, Luma). The risk is not the attribute, it is the Horizon ARM11 kernel's use of that memory (channel research F8).
+- R4 and R5: a polled word in AXI WRAM is the pattern already used at boot; a pointer exchanged over PXI is the pattern used by GM9. Both stay compatible with the channel research (primary: polled AXI WRAM line; fallback: PXI_SYNC bytes).
+
+### 7.2 What changed (patch `0008`, `ctrdk_api.h`, loader, `build.sh`)
+
+1. **Boot-code emulator removed.** `src/wdprobe_emu.h`, `wdEmuExplore`, every `A0 emu` / `A0 K9 boot` / `A0 dump` survey line and their host tests are gone. The static MCR scan of the Kernel9 image stays (`A0 K9 mcr ...`, no emulation).
+2. **Live Kernel9 registers instead.** `wdprobeIrqC` (ITCM) calls an always-inlined `wdLiveCapture` the first time the hook runs inside Kernel9 (IRQ context). It only executes `mrc p15` (c1; c6 regions 0-7; c2 data/instruction cacheable; c3 bufferable; c5 standard and extended access; c9 DTCM and ITCM) and plain loads (timer control words `0x10003002+4n`, `CFG9_EXTMEMCNT9` `0x10000200` byte, `PXI_SYNC` `0x10008000`, `PXI_CNT` `0x10008004`). It never reads `PXI_RECV` (a read pops the FIFO) and writes no register. It stores into 256 bytes at ITCM `0x01FFA700` (struct `WdLive`, magic written last). On every timer tick it also reads `PXI_SYNC` once to count value changes and takes one more sample after 100 ticks (1 s).
+3. **Where the log comes from.** The ARM9 cannot write the SD card from the IRQ. The next payload run reads `0x01FFA700`; if the magic is valid it logs the snapshot, then clears the magic. Whether ITCM keeps its content across the reboot is **UNVERIFIED**; no snapshot is a normal result (`A0 live: no hook snapshot ...`). A power-off boot clears it for certain.
+4. **Mailbox preparation (log only).** `wdMpuRepurpose` (host tested) classifies each live region: disabled (free), enclosed by a lower-numbered enabled region (dropping it keeps the range mapped: a candidate; expected for regions 6 and 7 inside region 2 if the live table matches the documented one), or not enclosed (not a candidate). The log prints this per region together with the access nibbles, and says whether AXI WRAM `0x1FF80000` is mapped by the live MPU. Nothing is repurposed.
+5. **`perf` moved to ITCM.** Slot `0x01FF9A00`, size `0x700` (perf needs `0x660`). `ctrdkSlotsValid` accepts a 32 byte aligned ITCM slot below `0x01FFA700`. The loader adds the free ITCM range (`__itcm_end__` to `0x01FFA700`) to the free-range check, logs the ITCM slot against the documented Kernel9 **region 1**, and in `on` mode refuses any slot that no documented Kernel9 region covers. `build.sh` fails if `__itcm_end__` is above the perf slot base or the slot ends above the snapshot. `on` mode is still refused in every build without `A0_VERIFIED` (the dry default is unchanged). The `debug` slot (`0x08140000`) stays refused in `on` mode (outside Luma's payload MPU).
+
+### 7.3 ITCM budget after
+
+| Range | Bytes | Use |
+|---|---|---|
+| `0x01FF8000`-`0x01FF993F` | 6464 | payload image (code, data, bss); `__itcm_end__` = `0x01FF9940` (was `0x01FF97E0`: +352 bytes for the live capture and PXI watch) |
+| `0x01FF9940`-`0x01FF99FF` | 192 | gap (payload growth room) |
+| `0x01FF9A00`-`0x01FFA05F` | 1632 | `perf` (code 1572 + bss 60, `0x660`) |
+| `0x01FFA060`-`0x01FFA0FF` | 160 | rest of the perf slot (`0x700`) |
+| `0x01FFA100`-`0x01FFA6FF` | 1536 | free |
+| `0x01FFA700`-`0x01FFA7FF` | 256 | live snapshot (`WdLive`) |
+| `0x01FFA800`-`0x01FFB7FF` | 4096 | payload ITCM stack (unchanged) |
+
+Free below the stack: 3776 bytes (was 4128). After `perf` and the snapshot, 1888 bytes remain unassigned (192 + 160 + 1536).
+
+### 7.4 `debug` module size plan (not in `0x08100000+` until verified)
+
+Measured (`debug.ctrdkmod`, ELF symbols): code **13080** bytes = `mod_idle` 6224, `mod_tick` 3356, `dbgMirror` 1608, `dbgOutPut` 952, `dbgAttach` 504, libgcc `__aeabi_uidiv` 276, `mod_init` 120, `memcpy` 36. RAM **149232** bytes = state `g` 136136 (history ring 131072 + bounce buffer `xfer` 4096 + fields), the rest is the image.
+It cannot fit the free ITCM (1888 bytes today; 3520 if `perf` were dropped), and its ring cannot fit any ARM9 internal RAM known to be free. Plan, in this order:
+
+1. **Keep dry, keep the slot unreachable.** `debug` is refused in `on` mode (outside the payload MPU) and no build sets `A0_VERIFIED`. Nothing about it changes until step 5.
+2. **Remove the 128 KB history ring from the ARM9 side.** The ring only records what the game already sends; the ARM11 side (the game's reader of the `A9lBlock`) can keep the history in FCRAM or in its own memory. RAM drops from 149 KB to about 5 KB (bounce buffer 4 KB plus fields). ESTIMATE from the symbol sizes. The code that ships the ring out (`dbgOutPut`, 952 bytes, and its share of `mod_idle`) goes with it.
+3. **Remove the divide.** `__aeabi_uidiv` (276 bytes) only serves conversion helpers; replace it with multiply-shift (the module already does that for ticks to microseconds). This also follows the owner rule of no divides on the ARM9.
+4. **Split by what must run on the ARM9.** Must stay: the hang detector (heartbeat compare in `mod_tick`), the hang dump trigger, the heap guard reads. Can move to the ARM11 side: statistics formatting, history, slot sampling, `A9lBlock` bookkeeping beyond the mirror write. ESTIMATE: the ARM9 part is under 4 KB of code, which fits the free ITCM only if `perf` is dropped. Not measured: it needs a rewrite and a build.
+5. **Placement of what remains.** First choice ITCM (no copy, documented region 1). If it stays larger than the free ITCM, the only other candidate is `0x08100000+`, which needs the run-time copy after Kernel9's crt0 (section 5.4), the region 2 coverage check from the live snapshot, and a canary boot (README "Liveness check of the slots"). Not implemented.
+
+### 7.5 What dry boot 3 must log (verification only)
+
+Boot 3 is a verification boot, not a discovery boot. Two steps:
+
+1. **Dry boot (as before).** Expected: `A0 payload region ...` unchanged (region 3 `0x08000027`); `A0 live: no hook snapshot in ITCM 0x01FFA700 ...` (no hook ran); `A0 K9 mcr ...` static scan lines (no `A0 emu`, `A0 K9 boot`, `A0 dump` lines); `A0 ext mem`, `A0 timers`, `A0 ITCM: ... end at 0x01FF9940`; the cpu-rate lines; the WFI lines. In `loader.log`:
+   ```
+   perf: slot 0x01FF9A00-0x01FFA05F: payload MPU mapped; documented Kernel9 region 1 (3dbrew, 32 KB at 0x01FF8000, >=8.0.0-18) covers it (data RW, exec)
+   debug: slot 0x08140000-...: payload MPU NO region (the staged copy would data-abort); documented Kernel9 region 2 (...) covers it
+   perf: dry run: parsed and checked, NOT loaded
+   ```
+   This confirms the perf slot against Luma's payload MPU (a CP15 read, PROVEN by the log).
+2. **Hook boot (owner decision, console only; flag file `arm`, no module flag).** The probe path (hook installed, LED probe) runs inside Kernel9, takes the snapshot at the first IRQ and counts `PXI_SYNC` changes for the session. A following boot (soft reboot first; a power cycle erases ITCM) logs from that snapshot:
+   ```
+   A0 live: snapshot found in ITCM, taken by the IRQ hook inside Kernel9 on a previous boot (c1 control 0x...)
+   A0 live K9 region <0..7>: reg 0x... base 0x... size 2^n (... KB) ENABLED | dcache .. icache .. dbuf .. | apD .. apI ..
+   A0 live K9 vs documented table (...): r0 match r1 match r2 match ... r7 match
+   A0 live: TCM c9,c1,0 (DTCM) 0x... c9,c1,1 (ITCM) 0x...; timer control 0x.... x4; CFG9_EXTMEMCNT9 0x..
+   A0 live: AXI WRAM 0x1FF80000 is NOT mapped by the live MPU
+   A0 live mailbox: region <n> lies inside a lower region (candidate ...) | maps addresses no other region covers (NOT a candidate) | is disabled
+   A0 live PXI: PXI_SYNC (0x10008000) at the first hook run 0x..., PXI_CNT 0x...; after 100 ticks 0x...; last 0x...; changes seen on N ticks: M
+   ```
+   Questions this answers (all INFERRED so far): is the live table the documented one (region 2, 2 MB, covers `0x08100000-0x0817FFFF`); are DTCM off and ITCM on after Kernel9 (c9 values, c1 bits 16 and 18); did `0x01FFA700` keep the snapshot (the `A0 live` line appearing at all proves ITCM survives the soft reboot); which region is a repurposing candidate for one uncached AXI WRAM line; do Process9 or `pxi` rewrite `PXI_SYNC` after boot (channel research T5).

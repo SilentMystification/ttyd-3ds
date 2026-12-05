@@ -122,14 +122,23 @@ static inline const CtrdkSlot *ctrdkSlotFor(uint32_t id)
     return 0;
 }
 
-/* The compile-time table must be sane: 4 KB aligned, non-empty, inside 0x08000000-0x08180000, non-overlapping. */
+/* The compile-time table must be sane, non-empty and non-overlapping. ARM9 RAM slots: 4 KB aligned, inside 0x08000000-0x08180000.
+   ITCM slots: 32 byte aligned, inside the free ITCM slice below WD_LIVE_ADDR. */
 static inline int ctrdkSlotsValid(void)
 {
     const CtrdkSlot *s = ctrdkSlots();
     for(uint32_t i = 0; i < CTRDK_NSLOTS; i++)
     {
-        if((s[i].base & 0xFFFu) || (s[i].size & 0xFFFu) || s[i].size == 0) return 0;
-        if(s[i].base < 0x08000000u || s[i].base + s[i].size > 0x08180000u || s[i].base + s[i].size < s[i].base) return 0;
+        if(s[i].size == 0 || s[i].base + s[i].size < s[i].base) return 0;
+        if(CTRDK_IS_ITCM(s[i].base))
+        {
+            if((s[i].base & 31u) || (s[i].size & 31u) || s[i].base + s[i].size > WD_LIVE_ADDR) return 0;
+        }
+        else
+        {
+            if((s[i].base & 0xFFFu) || (s[i].size & 0xFFFu)) return 0;
+            if(s[i].base < 0x08000000u || s[i].base + s[i].size > 0x08180000u) return 0;
+        }
         for(uint32_t j = i + 1; j < CTRDK_NSLOTS; j++)
             if(s[i].base < s[j].base + s[j].size && s[j].base < s[i].base + s[i].size) return 0;
     }

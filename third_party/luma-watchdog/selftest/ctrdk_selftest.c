@@ -194,6 +194,9 @@ static void testModuleFormat(void)
     CHECK(ctrdkSlotsValid(), "slot table valid");
     const CtrdkSlot *sl = ctrdkSlots();
     CHECK(sl[0].base + sl[0].size <= sl[1].base || sl[1].base + sl[1].size <= sl[0].base, "debug and perf slots do not overlap");
+    CHECK(CTRDK_IS_ITCM(sl[1].base) && !CTRDK_IS_ITCM(sl[0].base), "perf slot is in ITCM, debug slot is in ARM9 RAM");
+    CHECK(sl[1].base + sl[1].size <= WD_LIVE_ADDR && WD_LIVE_ADDR + WD_LIVE_BYTES <= 0x01FFA800u, "perf slot ends below the live snapshot, which ends below the ITCM stack");
+    CHECK(CTRDK_SLOT_PERF_BASE >= 0x01FF9000u && (CTRDK_SLOT_PERF_BASE & 31u) == 0, "perf slot base is 32 byte aligned, above the payload image");
     CHECK(ctrdkCrc32((const uint8_t *)"123456789", 9) == 0xCBF43926u, "CRC32 check value");
 
     uint32_t n = buildMod(modbuf, 1, sl[0].base, 0x4000, 0, 0x40, 0x80, 0, 0, 0, 0, 0x100);
@@ -249,25 +252,25 @@ static void testModuleFormat(void)
     CtrdkModInfo dbg, perf, dbg2;
     n = buildMod(modbuf, 1, sl[0].base, 0x4000, 0, 0x40, 0x80, 0, 0, 0, 0, 0x100);
     CHECK(ctrdkModParse(modbuf, n, &dbg) == 0, "debug");
-    uint32_t n2 = buildMod(modbuf2, 2, sl[1].base, 0x2000, 0, CTRDK_MOD_NONE, 0x80, 0, 0, 0, 0, 0x100);
+    uint32_t n2 = buildMod(modbuf2, 2, sl[1].base, 0x600, 0, CTRDK_MOD_NONE, 0x80, 0, 0, 0, 0, 0x100);
     CHECK(ctrdkModParse(modbuf2, n2, &perf) == 0, "perf");
     CtrdkAlloc al; al.n = 0;
-    CtrdkRange fr[2] = { { sl[0].base, sl[1].base + sl[1].size } , { 0, 0 } };
-    CHECK(ctrdkAllocGrant(&al, &dbg, fr, 1, 1) == CTRDK_E_OK, "grant debug");
-    CHECK(ctrdkAllocGrant(&al, &perf, fr, 1, 1) == CTRDK_E_OK, "grant perf, no overlap with debug");
+    CtrdkRange fr[2] = { { sl[0].base, sl[0].base + sl[0].size }, { sl[1].base, sl[1].base + sl[1].size } };   /* ARM9 RAM slot, ITCM slot */
+    CHECK(ctrdkAllocGrant(&al, &dbg, fr, 2, 1) == CTRDK_E_OK, "grant debug");
+    CHECK(ctrdkAllocGrant(&al, &perf, fr, 2, 1) == CTRDK_E_OK, "grant perf, no overlap with debug");
     CHECK(al.n == 2 && !(al.g[0].base < al.g[1].base + al.g[1].bytes && al.g[1].base < al.g[0].base + al.g[0].bytes), "grants do not overlap");
     dbg2 = dbg;
-    CHECK(ctrdkAllocGrant(&al, &dbg2, fr, 1, 1) == CTRDK_E_DUP, "second grant of the same id");
+    CHECK(ctrdkAllocGrant(&al, &dbg2, fr, 2, 1) == CTRDK_E_DUP, "second grant of the same id");
     al.n = 0;
     al.g[0].id = 9; al.g[0].base = sl[0].base + 0x100; al.g[0].bytes = 0x100; al.n = 1;
-    CHECK(ctrdkAllocGrant(&al, &dbg, fr, 1, 1) == CTRDK_E_OVERLAP, "overlap with an earlier grant refused");
+    CHECK(ctrdkAllocGrant(&al, &dbg, fr, 2, 1) == CTRDK_E_OVERLAP, "overlap with an earlier grant refused");
     al.n = 0;
     CtrdkRange fr2[1] = { { sl[0].base + 0x1000, sl[0].base + 0x2000 } };
     CHECK(ctrdkAllocGrant(&al, &dbg, fr2, 1, 1) == CTRDK_E_FREE, "slot outside the computed free ranges refused");
     CHECK(ctrdkAllocGrant(&al, &dbg, fr2, 1, 0) == CTRDK_E_OK, "no free check requested");
     al.n = CTRDK_MAX_MODS;
-    CHECK(ctrdkAllocGrant(&al, &perf, fr, 1, 1) == CTRDK_E_FULL, "table full");
-    CHECK(ctrdkInFree(0x08140000, 0x1000, fr, 1) && !ctrdkInFree(0x0813F000, 0x2000, fr, 1) && !ctrdkInFree(0xFFFFF000u, 0x2000, fr, 1), "ctrdkInFree");
+    CHECK(ctrdkAllocGrant(&al, &perf, fr, 2, 1) == CTRDK_E_FULL, "table full");
+    CHECK(ctrdkInFree(0x08140000, 0x1000, fr, 2) && !ctrdkInFree(0x0813F000, 0x2000, fr, 2) && !ctrdkInFree(0xFFFFF000u, 0x2000, fr, 2) && ctrdkInFree(sl[1].base, 0x660, fr, 2) && !ctrdkInFree(sl[1].base, sl[1].size + 0x20, fr, 2), "ctrdkInFree");
 
     /* Kernel9 pattern patches */
     uint8_t pool[64] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,   0xAA, 0xBB, 0xCC, 0xDD,   0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };

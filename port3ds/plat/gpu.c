@@ -10084,7 +10084,9 @@ static void apt_hook_first(APT_HookType type, void* param) {
     /* gxsubmit: a native frame runs on the port's own GX queue. citro3d's hook (next) waits only for citro3d's
      * queue, so without this wait APT took the GPU away with that frame in flight (3dbrew GPU/Pitfalls). Bounded
      * (2 s); nothing to wait for with gxsubmit=0. */
-    ns_shutdown_wait();
+    if (type != APTHOOK_ONEXIT) { /* the exit controller closed the GPU already (E3 to E5) */
+        ns_shutdown_wait();
+    }
     if (ok) {
         PLOG_I("gpu: %s: render idle, frame closed", what);
     } else {

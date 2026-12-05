@@ -1253,6 +1253,8 @@ static void null_thread(void* arg) {
  * The audio thread leaves first (at most 0.2 s; it is not joined from itself, when it is the thread that crashed):
  * a thread that still filled and queued buffers made NDSP and DSP calls after ndspExit closed the service. */
 static int s_ndsp_down;
+/* libctru dsp.c: runs DSPHOOK_ONCANCEL when the DSP sleeps (HOME Menu, power menu): ndsp's thread leaves its sleep wait */
+extern void aptDspCancel(void);
 static void ndsp_shutdown(void) {
     if (__atomic_exchange_n(&s_ndsp_down, 1, __ATOMIC_ACQ_REL)) {
         return; /* plat_audio_stop ran already (the atexit handler comes second) */
@@ -1265,6 +1267,10 @@ static void ndsp_shutdown(void) {
             s_thread = NULL;
         }
     }
+    /* The app is away (power menu: no wake parameter comes): the DSP sleeps and libctru's ndsp thread waits in
+     * LightEvent_Wait(sleepEvent) for a wake that never comes. ndspExit joins that thread with U64_MAX: it hangs for ever.
+     * aptDspCancel (no-op when the DSP is awake) signals the sleep event the way a cancelled app does. */
+    aptDspCancel();
     ndspSetCallback(NULL, NULL);
     for (int ch = 0; ch <= VOICE_CHANNELS; ch++) {
         ndspChnReset(ch);

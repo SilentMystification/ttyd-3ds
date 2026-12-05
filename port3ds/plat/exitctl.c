@@ -540,6 +540,14 @@ static void job_aptexit(void* p) {
     __atomic_store_n(&s_apt_done, 1, __ATOMIC_RELEASE);
 }
 
+extern void (*__system_retAddr)(void);
+static volatile int s_sys_close; /* aptShouldClose when the final step began: the system waits for APT_CloseApplication */
+static void job_closeapp(void* p) {
+    (void)p;
+    if (__system_retAddr != NULL) {
+        __system_retAddr(); /* libctru aptExitProcess = APT_CloseApplication(NULL, 0, 0); aptExit set it (apt.c) */
+    }
+}
 static void end_process(const char* why) __attribute__((noreturn));
 static void end_process(const char* why) {
     (void)why;
@@ -566,6 +574,9 @@ static void final_exit(int reboot) {
         rec_write();
     }
     s_apt_done = 0;
+    s_sys_close = aptShouldClose();
+    rec("E9 aptExit begin (system close %d)", (int)s_sys_close);
+    rec_write();
     demote_game_threads(); /* whatever the game threads still do, the APT work below gets the core first */
     run_bounded(job_aptexit, NULL, E9_APT_MS, 16 * 1024);
     if (!__atomic_load_n(&s_apt_done, __ATOMIC_ACQUIRE)) {
@@ -583,9 +594,19 @@ static void final_exit(int reboot) {
         }
         rec_write();
     }
+    if (s_sys_close && !reboot && !s_ns_reroute && __atomic_load_n(&s_apt_done, __ATOMIC_ACQUIRE)) {
+        /* libctru's normal exit calls __system_retAddr (APT_CloseApplication) after aptExit (ctru_exit.c); svcExitProcess
+         * skipped it. For a close the system ordered (power off, HOME close) NS waits for it. */
+        rec("E9 APT_CloseApplication (retAddr %s)", __system_retAddr != NULL ? "set" : "none");
+        rec_write();
+        int ok = run_bounded(job_closeapp, NULL, 800, 16 * 1024);
+        rec("E9 APT_CloseApplication %s", ok ? "returned" : "no answer in 800 ms");
+        rec_write();
+    }
     end_process("final");
 }
 
+static char s_pre[200]; /* the power-off watch's first sight of the close request */
 static void run_states(void) {
     s_t0 = tick();
     s_state_t0 = s_t0;
@@ -596,6 +617,9 @@ static void run_states(void) {
     s_rec[0] = '\0';
     rec("exit #%lu build %s reason %s flavour %s by %s uptime %lu ms own %s", (unsigned long)(++s_req.seq),
         PORT3DS_BUILD_STRING, k_reason[s_req.reason], k_flavour[s_flavour], s_req.by, (unsigned long)up_ms, gpuown_name(own0));
+    if (s_pre[0] != '\0') {
+        rec("%s", s_pre);
+    }
     rec("E0 apt: close %d active %d jump-to-home %d, game thread %s", (int)aptShouldClose(), (int)aptIsActive(),
         (int)aptShouldJumpToHome(), s_req.by_game ? "asked" : "did not ask");
     rec_write();
@@ -882,6 +906,12 @@ static void watch_apt_close(void) {
         s_seen = tick();
         PLOG_I("apt: the system asked the app to close (active %d, jump-to-home %d, gpu %s); the game thread has %u ms to answer",
                (int)aptIsActive(), (int)aptShouldJumpToHome(), gpuown_name(gpuown_state()), (unsigned)APT_CLOSE_GRACE_MS);
+        snprintf(s_pre, sizeof(s_pre), "A0 close request seen at uptime %lu ms (active %d, jump-to-home %d, gpu %s)",
+                 (unsigned long)plat_uptime_ms(), (int)aptIsActive(), (int)aptShouldJumpToHome(), gpuown_name(gpuown_state()));
+        s_rec_n = 0;
+        s_rec[0] = '\0';
+        rec("%s", s_pre);
+        rec_write(); /* flushes the live log first, then the card: the console may power off next */
         return;
     }
     if (ms_since(s_seen) >= APT_CLOSE_GRACE_MS) {

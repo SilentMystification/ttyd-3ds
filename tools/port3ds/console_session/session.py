@@ -54,7 +54,7 @@ _spec.loader.exec_module(du)
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 DONE_STATES = ("PASS", "FAIL", "SKIP")
 NOSV_SKIP = "SKIPPED(no supervisor)"
-INFRA = ("push failed", "launch failed", "no start")
+INFRA = ("push failed", "launch failed", "no start", "pc suspended")
 # A dead GPU (only a reboot revives it; the game process and its dev server may still answer).
 GPU_DEAD = (r"the GPU did not finish a frame", r"gxsplit: the decode thread is stuck", r"HANG no P3D completion",
             r"\[GPU\][^\n]*(?:hang|dead|did not finish)",
@@ -64,6 +64,15 @@ GPU_DEAD = (r"the GPU did not finish a frame", r"gxsplit: the decode thread is s
             r"\[CRASH\](?s:.*)render phase \d+ rec \d+ busy 1",
             # the game never printed its boot line, yet the dev server answers (the crash screen, or a dead GPU)
             r"no start: no new boot line")
+
+
+def slept_s():
+    """Seconds this PC spent suspended since boot (CLOCK_BOOTTIME counts a suspend, CLOCK_MONOTONIC does not). The
+    session's timeouts use the monotonic clock, so a sleeping PC stops them: the console and the game go on."""
+    try:
+        return max(0.0, time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic())
+    except (AttributeError, OSError):
+        return 0.0
 
 
 def load_manifest(path):
@@ -165,8 +174,11 @@ class Session(LiveMixin):
         self.hang_wait = getattr(args, "hang_wait", 60)
         self.stall_s = getattr(args, "stall_s", 90)
         self.restart_wait = getattr(args, "restart_wait", 120)
+        self.hung_s = getattr(args, "hung_s", 90)
+        self.nap_s = getattr(args, "nap_s", 30)
         self.now = time.monotonic
         self.sleep = time.sleep
+        self.slept = slept_s  # the PC's suspend time so far (tests replace it)
 
     # ---- plumbing ----
     def log(self, text):
@@ -437,6 +449,11 @@ class Session(LiveMixin):
         edir.mkdir(parents=True, exist_ok=True)
         tagged = bool(s.get("tag", self.defaults.get("tag", True)))
         logf = edir / "latest.log"
+        nap0 = self.slept()
+
+        def napped():
+            """The PC was suspended during this attempt: the console went on, so the log and the timers mean nothing."""
+            return self.slept() - nap0 >= self.nap_s
         self.log(f"[{s['id']}] attempt {attempt} (no supervisor): {e['switches']}" +
                  (f"  (push {Path(e['cia']).name})" if e["cia"] else ""))
         if e["frames"]:
@@ -488,9 +505,11 @@ class Session(LiveMixin):
         end = self.now() + e["start_timeout_s"] + (e["push_timeout_s"] if e["cia"] else 0)
         if not tagged:
             self.sleep(e["fallback_settle_s"])
-        started = False
+        started, text = False, None
         while self.now() < end:
             text = self.fetch_log(logf, fresh=True)
+            if napped():
+                return result("pc suspended", f"the PC slept {self.slept() - nap0:.0f} s while the game was starting")
             if text is not None and (not tagged or f"hwb={tag}" in text):
                 started = True
                 break
@@ -498,12 +517,17 @@ class Session(LiveMixin):
         if not started:
             if not self.reachable():
                 return result("unreachable", "no start and no answer", rc=2)
+            if text and re.match(r"\s*\[log: \d+ bytes lost\]", text):
+                # the game runs: its boot line already left the console's RAM log (the log was fetched too late).
+                # Not a dead GPU, so the text must not match GPU_DEAD.
+                return result("no start", "boot line lost from the RAM log (fetched too late)")
             return result("no start", "no new boot line")
         # 3. run until the pattern, a crash line, a stall (hang) or the timeout
         pat = re.compile(e["until"]) if e["until"] else None
         end = self.now() + e["timeout_s"]
         last_len, last_change, misses = len(text), self.now(), 0
         res, detail = "timeout", f"{e['timeout_s']} s"
+        down_since = None
         while True:
             scope = text[text.rfind(f"hwb={tag}"):] if tagged and f"hwb={tag}" in text else text
             if pat is not None and pat.search(text):
@@ -513,6 +537,8 @@ class Session(LiveMixin):
                 res, detail = "crash", "[CRASH] in latest.log"
                 break
             if self.now() >= end:
+                if pat is not None and "warp:" in e["until"] and "warp:" not in scope:
+                    detail += "; the log has no 'warp:' line (lines lost on the way: the end pattern needs it)"
                 break
             if misses >= 3:
                 res, detail = "hang", "the dev server stopped answering"
@@ -522,10 +548,17 @@ class Session(LiveMixin):
                 break
             self.sleep(e["log_poll_s"])
             new = self.fetch_log(logf)
+            if napped():
+                return result("pc suspended", f"the PC slept {self.slept() - nap0:.0f} s during the run")
             if new is None:
                 misses += 1
+                if misses >= 2:
+                    # no answer twice: bounded check, then stop at once (do not wait for the game's own recovery)
+                    down_since = down_since if down_since is not None else self.now()
+                    if self.now() - down_since >= self.hung_s and not self.reachable():
+                        return result("unreachable", f"no answer from the dev server or FTP for {self.hung_s} s", rc=2)
                 continue
-            misses, text = 0, new
+            misses, down_since, text = 0, None, new
             if len(text) != last_len:
                 last_len, last_change = len(text), self.now()
         # 4. a hang: give the game's own recovery (gpuhangrecover, watchdog, recovery mode) a bounded time
@@ -729,8 +762,21 @@ class Session(LiveMixin):
         rec = {"id": s["id"], "type": "run", "kind": s.get("kind", "run"), "phase": s.get("phase", ""),
                "title": s.get("title", ""), "meta": s.get("meta", {}), "attempts": [], "manual": s.get("manual", "")}
         back = False
-        for n in range(1, attempts + 1):
+        naps = 0
+        n = 0
+        while n < attempts:
+            n += 1
             r = self.run_loop(s, n)
+            if r["result"] == "pc suspended" and naps < 3:
+                # the PC slept: nothing is known about the game. The same attempt again (it restarts the game).
+                naps += 1
+                self.log(f"[{s['id']}] attempt {n}: {r['detail']}; the attempt is repeated ({naps}/3)")
+                n -= 1
+                if not self.wait_reach(self.unreach_s):
+                    self.abort = f"console unreachable for more than {self.unreach_s} s after the PC slept"
+                    rec["status"], rec["why"] = "FAIL", self.abort
+                    return rec
+                continue
             ok, why = self.verdict(s, r)
             rec["attempts"].append({"n": n, "result": r["result"], "detail": r["detail"], "ok": ok, "why": why,
                                     "tag": r["tag"], "dir": r["dir"]})
@@ -923,7 +969,8 @@ class Session(LiveMixin):
             self.save()
             if self.abort:
                 if self.nosv:
-                    self.log(f"STOP: {self.abort}. The console needs a power cycle (hold POWER, start TTYD from the HOME Menu).")
+                    self.log(f"STOP: console hung: owner power cycle needed ({self.abort}). Hold POWER, start TTYD from "
+                             "the HOME Menu.")
                 self.log(f"STOP: {self.abort}; state in {self.state}; continue with: session.py run --resume --out {self.out}"
                          + (" --no-supervisor" if self.nosv else ""))
                 # the steps that ran are worth a report even when the session stops
@@ -1061,6 +1108,10 @@ def main():
                     "supervisor are skipped (listed at the end)")
     ap.add_argument("--unreach-s", type=int, default=180, help="no-supervisor: stop the session when neither the dev "
                     "server nor FTP answers for this long (the console needs a power cycle; continue with --resume)")
+    ap.add_argument("--hung-s", type=int, default=90, help="no-supervisor: stop the session when the console gives no "
+                    "answer (dev server, FTP) for this long during a run, without waiting for the game's recovery")
+    ap.add_argument("--nap-s", type=int, default=30, help="a PC suspend longer than this inside an attempt repeats the attempt")
+    ap.add_argument("--no-inhibit", action="store_true", help="do not hold a systemd sleep and lid-switch inhibitor while running")
     ap.add_argument("--no-gpu-reboot", action="store_true", help="no `devupdate reboot` after a dead-GPU failure")
     ap.add_argument("--reboot-wait", type=int, default=150, help="seconds to wait for the game after a dead-GPU `devupdate reboot`")
     ap.add_argument("--max-gpu-reboots", type=int, default=5, help="most dead-GPU reboots in one session")
@@ -1075,6 +1126,17 @@ def main():
     if args.cmd == "run" and args.ip not in LOOPBACK and not args.owner_go:
         print("session: refusing to contact", args.ip, "without --owner-go (every console push needs the owner's go)")
         return 2
+    if args.cmd == "run" and args.ip not in LOOPBACK and not args.no_inhibit and not os.environ.get("TTYD_SESSION_INHIBITED"):
+        # A suspended PC stops the session while the console and the game go on (2026-12-05: 4.7 h asleep, the game was
+        # restarted and its boot line was gone from the RAM log). Run under a sleep + lid-switch inhibitor.
+        inh = shutil.which("systemd-inhibit")
+        if inh:
+            os.environ["TTYD_SESSION_INHIBITED"] = "1"
+            try:
+                os.execv(inh, [inh, "--what=sleep:handle-lid-switch", "--who=console session",
+                               "--why=unattended console session", "--mode=block", sys.executable, *sys.argv])
+            except OSError:
+                pass  # no inhibitor: the nap check still repeats an attempt
     args.out = args.out or str(ROOT / "build/console-session" / time.strftime("%Y%m%d-%H%M%S"))
     if args.dry:
         args.settle, args.windows = 61, 2

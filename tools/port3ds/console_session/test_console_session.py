@@ -511,6 +511,21 @@ class NoSupervisorTests(unittest.TestCase):
         self.assertEqual(sum(s.fetched), len(text.encode()))
         self.assertGreater(len(s.fetched), 3, "several polls happened")
 
+    def test_pc_suspend_repeats_the_attempt_and_is_no_gpu_failure(self):
+        s = self.sess(lambda tag: "ok")
+        calls = [0]
+
+        def slept():  # the PC sleeps during the first attempt (between its 2nd and 3rd look at the clock)
+            calls[0] += 1
+            return 0.0 if calls[0] <= 2 else 100.0
+
+        s.slept = slept
+        rec = s.do_run({**self.steps[3], "timeout_s": 60})
+        self.assertEqual(rec["status"], "PASS")
+        self.assertEqual(len(rec["attempts"]), 1, "the suspended attempt is not counted")
+        self.assertEqual([c[0] for c in s.cmds].count("restart"), 2)
+        self.assertNotIn("reboot", [c[0] for c in s.cmds])
+
     def test_hang_waits_for_recovery_pulls_logs_and_goes_on(self):
         s = self.sess(lambda tag: "hang" if tag == "R2-1" else "ok")
         self.assertEqual(s.run(), 1)
@@ -545,7 +560,7 @@ class NoSupervisorTests(unittest.TestCase):
         self.assertNotIn("R3", done)
         self.assertGreaterEqual(s.t, 100, "waited the bounded time before giving up")
         log = (Path(self.tmp.name) / "out/session.log").read_text()
-        self.assertIn("needs a power cycle", log)
+        self.assertIn("console hung: owner power cycle needed", log)
         self.assertIn("--resume", log)
         self.assertIn("--no-supervisor", log)
         # power cycle, resume: finished steps are not run again

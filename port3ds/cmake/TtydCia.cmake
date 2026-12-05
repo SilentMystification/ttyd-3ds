@@ -1,15 +1,17 @@
 # ttyd_add_cia(<target>
 #     TITLE <text> [NAME <text>] SUBTITLE <text> UNIQUE_ID <0x...> PRODUCT_CODE <KTR-N-XXXX>
 #     [VERSION_MAJOR <n> VERSION_MINOR <n> VERSION_MICRO <n> VERSION_TEXT <x.y.z>]
-#     [SHORT_DESC <text>] [AUTHOR <text>])
+#     [SHORT_DESC <text>] [AUTHOR <text>] [ICON <png 48x48>] [BANNER <png 256x128>] [DEV])
 #
 # TITLE is the short name the rsf takes (makerom limits it to 8 characters).
 # NAME is the HOME Menu title (SMDH short title), the banner/icon text and
-# the default long description; it defaults to TITLE.
+# the default long description; it defaults to TITLE. DEV appends " DEV" to
+# NAME and paints a DEV band on the generated icon and banner.
 #
 # Builds <target>.3dsx and <target>.cia next to the ELF of executable
 # <target>. The banner, icon and banner sound are generated placeholder art
-# (tools/port3ds/make_placeholder_art.py); no game data is involved.
+# (tools/port3ds/make_placeholder_art.py); no game data is involved. ICON and
+# BANNER replace the generated icon and banner (the banner sound stays).
 # The CIA uses port3ds/rsf/ttyd.rsf.
 
 option(TTYD_CIA "Build the CIA (makerom compresses the code: ~70-100 s); OFF builds the 3dsx only" ON)
@@ -28,7 +30,7 @@ get_filename_component(TTYD_PORT3DS_DIR "${TTYD_PORT3DS_DIR}" ABSOLUTE)
 get_filename_component(TTYD_REPO_DIR "${TTYD_PORT3DS_DIR}/.." ABSOLUTE)
 
 function(ttyd_add_cia target)
-    cmake_parse_arguments(ARG "" "TITLE;NAME;SUBTITLE;UNIQUE_ID;PRODUCT_CODE;SHORT_DESC;AUTHOR;VERSION_MAJOR;VERSION_MINOR;VERSION_MICRO;VERSION_TEXT" "" ${ARGN})
+    cmake_parse_arguments(ARG "DEV" "TITLE;NAME;SUBTITLE;UNIQUE_ID;PRODUCT_CODE;SHORT_DESC;AUTHOR;VERSION_MAJOR;VERSION_MINOR;VERSION_MICRO;VERSION_TEXT;ICON;BANNER" "" ${ARGN})
     foreach(req TITLE UNIQUE_ID PRODUCT_CODE)
         if(NOT ARG_${req})
             message(FATAL_ERROR "ttyd_add_cia(${target}): ${req} is required")
@@ -36,6 +38,11 @@ function(ttyd_add_cia target)
     endforeach()
     if(NOT ARG_NAME)
         set(ARG_NAME "${ARG_TITLE}")
+    endif()
+    set(dev_art)
+    if(ARG_DEV)
+        string(APPEND ARG_NAME " DEV")
+        set(dev_art --dev)
     endif()
     if(NOT ARG_SHORT_DESC)
         set(ARG_SHORT_DESC "${ARG_NAME}")
@@ -65,18 +72,26 @@ function(ttyd_add_cia target)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${TTYD_PORT3DS_DIR}/rsf/ttyd.rsf")
     endif()
     set(gen "${TTYD_REPO_DIR}/tools/port3ds/make_placeholder_art.py")
+    set(icon_png "${art}/icon.png")
+    if(ARG_ICON)
+        set(icon_png "${ARG_ICON}")
+    endif()
+    set(banner_png "${art}/banner.png")
+    if(ARG_BANNER)
+        set(banner_png "${ARG_BANNER}")
+    endif()
 
     add_custom_command(
         OUTPUT "${art}/banner.png" "${art}/icon.png" "${art}/banner.wav"
-        COMMAND "${Python3_EXECUTABLE}" -I "${gen}" --title "${ARG_NAME}" --subtitle "${ARG_SUBTITLE}" --out-dir "${art}"
+        COMMAND "${Python3_EXECUTABLE}" -I "${gen}" --title "${ARG_NAME}" --subtitle "${ARG_SUBTITLE}" --out-dir "${art}" ${dev_art}
         DEPENDS "${gen}"
         VERBATIM
         COMMENT "Generating placeholder art for ${target}")
 
     add_custom_command(
         OUTPUT "${art}/icon.smdh"
-        COMMAND "${SMDHTOOL}" --create "${ARG_NAME}" "${ARG_SHORT_DESC}" "${ARG_AUTHOR}" "${art}/icon.png" "${art}/icon.smdh"
-        DEPENDS "${art}/icon.png"
+        COMMAND "${SMDHTOOL}" --create "${ARG_NAME}" "${ARG_SHORT_DESC}" "${ARG_AUTHOR}" "${icon_png}" "${art}/icon.smdh"
+        DEPENDS "${icon_png}"
         VERBATIM
         COMMENT "Building SMDH for ${target}")
 
@@ -95,8 +110,8 @@ function(ttyd_add_cia target)
 
     add_custom_command(
         OUTPUT "${art}/banner.bnr"
-        COMMAND "${BANNERTOOL}" makebanner -i "${art}/banner.png" -a "${art}/banner.wav" -o "${art}/banner.bnr"
-        DEPENDS "${art}/banner.png" "${art}/banner.wav"
+        COMMAND "${BANNERTOOL}" makebanner -i "${banner_png}" -a "${art}/banner.wav" -o "${art}/banner.bnr"
+        DEPENDS "${banner_png}" "${art}/banner.wav"
         VERBATIM
         COMMENT "Building banner for ${target}")
 

@@ -450,6 +450,12 @@ else()
     set(_subtitle "PORT ${TTYD_REGION_NAME}")
     set(_desc "Paper Mario: The Thousand Year Door (3DS port, ${TTYD_REGION_NAME})")
 endif()
+# Every build that is not TTYD_RETAIL (the default, and the --dev and A/B builds) is a dev build: the title gets
+# " DEV" and the icon and banner a DEV band, so it cannot be mistaken for a retail install on the HOME Menu.
+set(_dev_args)
+if(NOT TTYD_RETAIL)
+    set(_dev_args DEV)
+endif()
 ttyd_add_cia(ttyd
     TITLE "TTYD 3DS"
     NAME "Paper Mario: The Thousand Year Door"
@@ -458,4 +464,5 @@ ttyd_add_cia(ttyd
     UNIQUE_ID ${TTYD_UNIQUE_ID}
     PRODUCT_CODE ${TTYD_PRODUCT_CODE}
     VERSION_MAJOR ${TTYD_VERSION_MAJOR} VERSION_MINOR ${TTYD_VERSION_MINOR} VERSION_MICRO ${TTYD_VERSION_MICRO}
-    VERSION_TEXT "${TTYD_VERSION_CORE}")
+    VERSION_TEXT "${TTYD_VERSION_CORE}"
+    ${_dev_args})

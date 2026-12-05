@@ -1,0 +1,80 @@
+{
+ "format": 1,
+ "note": "dispfast1 = core-0 draw dispatch A/B on the DEV CIA (build with tools/port3ds/build.sh --dev; CIA build/3ds/game-dev/ttyd.cia). OWNER-GATED: do not run without the owner's go. Two switches, both default 0, Debug mode only, TEMPORARY (lifecycle: remove after the test; the winner becomes plain code). (1) dispgroup=1 regroups the opaque camera-4 draw callbacks by type (map / pose); dispgroup=3 does the same and verifies every frame that class-0 entries did not move and that each class keeps its relative order (log '[DISPGROUP] verify: N frames checked, 0 violations'). (2) dispfast=1 skips the seven pixel-state setters at the top of every dispDraw entry when the GX state already holds the words (gx_disp_same, straight-line compare); dispfast=2 verifies: it runs the setters always and counts cases where 'skip' would have changed gx.version or a dirty class ('[DISPFAST] ... verify violations 0' is required). Order: DF_VERIFY first (must show 0 violations), then DF_FPS plain fps, then DF_GP gameprof rows with imiss,stall_ibuf. Read rows dispDraw, camDraw and cb@... (tools/port3ds/gameprof_names.py): us, Kcyc, imiss per Kcyc, stall_ibuf. Decision rule: a switch wins if dispDraw us and imiss/Kcyc fall against IG1 with the same or better plain fps. seed=1 is in every config. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "IV": "vsync=0 seed=1 dispgroup=3 dispfast=2",
+  "IP": "vsync=0 seed=1 gxthreadstats=60",
+  "IPG": "vsync=0 seed=1 gxthreadstats=60 dispgroup=1",
+  "IPF": "vsync=0 seed=1 gxthreadstats=60 dispfast=1",
+  "IPGF": "vsync=0 seed=1 gxthreadstats=60 dispgroup=1 dispfast=1",
+  "IG1": "vsync=0 seed=1 gxthreadstats=60 gameprof=120 pmu=0 gameprofev=imiss,stall_ibuf",
+  "IGF1": "vsync=0 seed=1 gxthreadstats=60 gameprof=120 pmu=0 gameprofev=imiss,stall_ibuf dispgroup=1 dispfast=1"
+ },
+ "steps": [
+  {
+   "id": "DF_VERIFY",
+   "phase": "N",
+   "title": "dispfast1 dev CIA: verify modes (dispgroup=3, dispfast=2), must log 0 violations",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": ["IV"],
+   "windows": 1,
+   "timeout_s": 240,
+   "est_s": 200,
+   "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq", "verify: [0-9]+ frames checked, [1-9][0-9]* violations", "verify violations [1-9]"],
+   "collect_dirs": ["gpuhang"],
+   "retries": 0
+  },
+  {
+   "id": "DF_FPS",
+   "phase": "N",
+   "title": "dispfast1 dev CIA: plain fps, base against dispgroup, dispfast and both",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": ["IP", "IPG", "IPF", "IPGF"],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 500,
+   "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq", "gxsplit: the decode thread is stuck"],
+   "collect_dirs": ["gpuhang"],
+   "retries": 0
+  },
+  {
+   "id": "DF_GP",
+   "phase": "N",
+   "title": "dispfast1 dev CIA: gameprof imiss,stall_ibuf, base against both switches",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": ["IG1", "IGF1"],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 400,
+   "fail_on": ["\\[CRASH\\]", "GPU hang|fence wait for seq", "gxsplit: the decode thread is stuck"],
+   "collect_dirs": ["gpuhang"],
+   "retries": 0
+  }
+ ]
+}

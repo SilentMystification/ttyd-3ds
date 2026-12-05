@@ -3,6 +3,7 @@
 #include "driver/npcdrv.h"
 #ifdef TARGET_PORT
 #include "port3ds/gamepar.h"
+#include "plat/plat.h"
 #endif
 #include "data/npc_data.h"
 #include "battle/battle_event_cmd.h"
@@ -864,6 +865,77 @@ static inline void npcMoveSide(NpcEntry* entry, f32 mx, f32 mz) {
     }
 }
 #endif
+#ifdef TARGET_PORT
+// npcdc (port3ds/include/port3ds/gamepar.h): npcMain's repeated work for the New 3DS caches. 0 off, 1 on, 2 on + each
+// result compared with the original path ([NPCDC] mismatches). On: the kpa_03 name compare and the camera lookup once per
+// call, the next NPC entry and its pose prefetched, the NPC's regular event found through a remembered pool slot
+// (checked against the event id, so the result is the walk's), and the unused event walk in npcCheckInterrupt dropped.
+const void* port_anim_pose_addr(s32 poseId); /* animdrv.c, prefetch only */
+static int s_npcdc = -1;
+static struct {
+    u32 calls, npcs, hintHits, hintWalks, compared, mismatches;
+} s_npcdcs;
+static s16 s_npcEvtHint[2][NPC_FIELD_MAX_COUNT];
+
+static int npcdcMode(void) {
+    if (s_npcdc < 0) {
+        s_npcdc = plat_switch_int("npcdc", 0);
+        if (s_npcdc < 0 || s_npcdc > 2) {
+            s_npcdc = 0;
+        }
+        if (s_npcdc != 0) {
+            PLOG_I("npcdc=%d: npcMain with hoisted lookups, prefetch and a remembered event slot%s", s_npcdc,
+                   s_npcdc == 2 ? ", compared with the original" : "");
+        }
+    }
+    return s_npcdc;
+}
+
+void portNpcDcFrame(u32 frame) {
+    static u32 s_last;
+    if (s_npcdc <= 0 || frame % 120 != 0 || s_npcdcs.npcs == s_last) {
+        return;
+    }
+    s_last = s_npcdcs.npcs;
+    PLOG_I("[NPCDC] frame %lu: %lu calls, %lu npcs, %lu event slot hits, %lu event walks; compared %lu, mismatches %lu",
+           (unsigned long)frame, (unsigned long)s_npcdcs.calls, (unsigned long)s_npcdcs.npcs,
+           (unsigned long)s_npcdcs.hintHits, (unsigned long)s_npcdcs.hintWalks, (unsigned long)s_npcdcs.compared,
+           (unsigned long)s_npcdcs.mismatches);
+}
+
+static inline void npcdcCheck(const void* a, const void* b) {
+    s_npcdcs.compared++;
+    if (a != b && s_npcdcs.mismatches++ < 8) {
+        PLOG_W("npcdc: cached %p differs from the original %p", a, b);
+    }
+}
+
+// evtGetPtrID(entry->regularEvtId) through the pool slot it was found in last time. Event ids are unique among the active
+// events, so an active slot holding this id is the entry the walk would return.
+static EventEntry* npcdcEvtLookup(int pool, int idx, s32 id) {
+    EventWork* ew = evtGetWork();
+    EventEntry* e;
+    int h = s_npcEvtHint[pool][idx];
+    EventEntry* r;
+    if (h > 0 && h < ew->count) {
+        e = &ew->entries[h];
+        if ((e->flags & EVENT_ACTIVE) && e->eventId == id) {
+            s_npcdcs.hintHits++;
+            r = e;
+            goto done;
+        }
+    }
+    s_npcdcs.hintWalks++;
+    r = evtGetPtrID(id);
+    s_npcEvtHint[pool][idx] = r ? (s16)(r - ew->entries) : 0;
+done:
+    if (s_npcdc == 2) {
+        npcdcCheck(r, evtGetPtrID(id));
+    }
+    return r;
+}
+#endif
+
 /**
  * Per-frame NPC update (from mariost.c).
  * For each live NPC: timers, wall-checked movement, gravity, pushing Mario aside,
@@ -894,9 +966,36 @@ void npcMain(void) {
 
     npcMainCount++;
 
+#ifdef TARGET_PORT
+    int dc = npcdcMode();
+    int dcPool = gp->inBattle ? 1 : 0;
+    int dcKpa = 0;
+    CameraEntry* dcCam = NULL;
+    if (dc) {
+        dcKpa = !strcmp(gp->currentMapName, "kpa_03");
+        dcCam = camGetPtr((CameraId)4);
+        s_npcdcs.calls++;
+    }
+#endif
     total = npcwork->total;
     for (i = 0, entry = npcwork->entries; i < total; i++, entry++) {
+#ifdef TARGET_PORT
+        if (dc && i + 1 < total) {
+            const char* nx = (const char*)(entry + 1);
+            __builtin_prefetch(nx);
+            __builtin_prefetch(nx + 32);
+            __builtin_prefetch(nx + 64);
+            __builtin_prefetch(nx + 96);
+            __builtin_prefetch(nx + 128);
+            if (entry[1].poseId >= 0) {
+                __builtin_prefetch(port_anim_pose_addr(entry[1].poseId));
+            }
+        }
+#endif
         if (entry->flags & NPC_FLAG_USED && entry->flags & NPC_FLAG_ACTIVE) {
+#ifdef TARGET_PORT
+            s_npcdcs.npcs += dc != 0;
+#endif
             if (entry->flags & NPC_FLAG_INSTANT_TURN) {
                 animPoseGetAnimPosePtr(entry->poseId)->flags |= ANIM_POSE_FLAG_INSTANT_TURN;
             } else {
@@ -944,7 +1043,14 @@ void npcMain(void) {
                 entry->jumpFlags &= ~NPC_STATUS_IN_LAVA;
                 {
                     f32 f30v;
+#ifdef TARGET_PORT
+                    if (dc == 2) {
+                        npcdcCheck((const void*)(intptr_t)dcKpa, (const void*)(intptr_t)!strcmp(gp->currentMapName, "kpa_03"));
+                    }
+                    if ((dc ? dcKpa : !strcmp(gp->currentMapName, "kpa_03")) && !(entry->position.y > 365.0f)) {
+#else
                     if (!strcmp(gp->currentMapName, "kpa_03") && !(entry->position.y > 365.0f)) {
+#endif
                         entry->jumpFlags |= NPC_STATUS_IN_LAVA;
                         if (!(entry->jumpFlags & NPC_STATUS_WAS_IN_LAVA) && (entry->jumpFlags & NPC_STATUS_IN_LAVA)) {
                             psndSFXOn_3D(kpaSfx, &entry->position);
@@ -1020,7 +1126,11 @@ void npcMain(void) {
                     }
                 }
                 if (entry->regularEvtId) {
+#ifdef TARGET_PORT
+                    EventEntry* evt = dc ? npcdcEvtLookup(dcPool, i, entry->regularEvtId) : evtGetPtrID(entry->regularEvtId);
+#else
                     EventEntry* evt = evtGetPtrID(entry->regularEvtId);
+#endif
                     if (evt && !(evt->flags & EVENT_STOPPED)) {
                         s32 st = evt->wNpcEventType;
                         if (entry->blowEvent && st != 5 && st != 8) {
@@ -1199,9 +1309,15 @@ void npcMain(void) {
                 if (!(entry->flags & NPC_FLAG_NO_DISPLAY)) {
                     CameraEntry* cam;
 
+#ifdef TARGET_PORT
+                    cam = dc ? dcCam : camGetPtr((CameraId)4);
+                    PSMTXMultVec(cam->view, &entry->position, &dv);
+                    cam = dc ? dcCam : camGetPtr((CameraId)4);
+#else
                     cam = camGetPtr((CameraId)4);
                     PSMTXMultVec(cam->view, &entry->position, &dv);
                     cam = camGetPtr((CameraId)4);
+#endif
                     PSMTX44MultVec(cam->projection, &dv, &dv);
                     if ((dv.z > -1.0f && dv.z < 0.0f && dv.x >= -2.0f && dv.x <= 2.0f && dv.y >= -2.0f && dv.y <= 2.0f) ||
                         (entry->flags & NPC_FLAG_ALWAYS_VISIBLE)) {
@@ -3228,7 +3344,10 @@ BOOL npcCheckInterrupt(NpcEntry* npc) {
     EventEntry* evt;
     u32 flags;
 
-    evtGetPtrID(npc->regularEvtId);
+#ifdef TARGET_PORT
+    if (!npcdcMode())
+#endif
+        evtGetPtrID(npc->regularEvtId); // the result is unused
     flags = npc->interruptFlags;
 #if VERSION <= VERSION_DEMO_JP
     // the demo has no 0x100..0x800 interrupt bits to keep

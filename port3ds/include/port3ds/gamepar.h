@@ -77,6 +77,7 @@ struct LightEntry* portLightNameToPtr(struct LightWork* wp, const char* name, vo
 void portNameIdxChanged(void);
 extern u32 port_mapdc_epoch; /* counts portNameIdxChanged calls (switch mapdc, src/driver/mapdrv.c) */
 void portMapDcFrame(u32 frame); /* [MAPDC] totals every 120 frames */
+void portNpcDcFrame(u32 frame); /* [NPCDC] totals every 120 frames (switch npcdc, src/driver/npcdrv.c) */
 void port_nameidx_frame(u32 frame);
 
 /* ---- Step 3: mapDisp in phases (src/driver/mapdrv.c) ---- */

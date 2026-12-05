@@ -1,0 +1,110 @@
+{
+ "format": 1,
+ "note": "npcdc: switch npcdc (Debug mode, temporary A/B; src/driver/npcdrv.c) for npcMain (core 0, 11.2 ms Azahar in gor_01, docs/PORT_3DS_ICACHE_CORE0.md section 5). Cause: per NPC and frame a strcmp of the map name against kpa_03, two camGetPtr, a full event pool walk for regularEvtId (plus a second, unused walk in npcCheckInterrupt), cold NpcEntry/pose lines. npcdc=1: kpa_03 compare and camera once per call, next entry and pose prefetched, event found through a remembered pool slot verified by id, unused walk dropped. Same results bit for bit. npcdc=2: as 1, each cached value compared with the original ([NPCDC] mismatches must be 0). OWNER-GATED: do not run without the owner's go. Not run. Build the dev CIA from the npcdc branch: tools/port3ds/build.sh --dev, cp build/3ds/game-dev/ttyd.cia build/3ds/npcdc/dev.cia. Scenes gor_01 and pik_00 (NPC-heavy), seed=1. NP = plain fps (vsync=0), NG = gameprof=120 drmiss,imiss: read the npc row (us, drmiss per frame) for npcdc 0 / 1. NV = npcdc=2 verify. Keep if the npc row falls clearly and plain fps is the same or better; then remove the switch (winner becomes plain code). pmu must be 0 in gameprof runs.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/npcdc/dev.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "NP0": "vsync=0 gxthreadstats=60 seed=1",
+  "NP1": "vsync=0 gxthreadstats=60 seed=1 npcdc=1",
+  "NG0": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1",
+  "NG1": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1 npcdc=1",
+  "NV2": "vsync=0 gxthreadstats=60 seed=1 npcdc=2"
+ },
+ "steps": [
+  {
+   "id": "NC_FPS",
+   "phase": "N",
+   "title": "npcdc: plain fps, npcdc 0 / 1 (cia dev, install once)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "NP0",
+    "NP1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 300,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "\\[NPCDC\\].*mismatches [1-9]",
+    "npcdc: cached"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "NC_GP",
+   "phase": "N",
+   "title": "npcdc: gameprof drmiss,imiss on the map row, npcdc 0 / 1",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "NG0",
+    "NG1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 380,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "\\[NPCDC\\].*mismatches [1-9]",
+    "npcdc: cached"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "NC_VERIFY",
+   "phase": "N",
+   "title": "npcdc: verify (npcdc=2), [NPCDC] mismatches must be 0",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "NV2"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 200,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "\\[NPCDC\\].*mismatches [1-9]",
+    "npcdc: cached"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

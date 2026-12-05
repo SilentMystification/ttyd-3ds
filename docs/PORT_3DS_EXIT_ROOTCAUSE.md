@@ -330,6 +330,19 @@ Notes:
   The owner rule "reset in recovery/restart/any other path, but not when not safe" is kept for every path where the
   GPU is not proven idle, and for all recovery flavours; "not safe" now also covers "not needed and not proven harmless".
   Reverting is the one condition in `exitctl.c` (E6, `idle && s_flavour != PLAT_EXIT_RECOVERY`).
+- **Policy change 2026-12-05 (console evidence):** the reset decision comes from E5 alone, for every flavour. Every exit
+  whose E6 called `GSPGPU_ResetGpuCore` (hang exits, crash recovery, a RECOVERY flavour made by an E2/E3/E4 timeout while
+  the GPU was proven idle) left the next process with a GPU that passed the start-up probe but never finished the first
+  frame (fence seq 1 never done), and the next process's own reset (rc 0) did not recover it; only a power cycle did
+  (also 3dbrew-level fact in CTR_DEVKIT_PLAN: a reset "returned 0 and changed nothing"). Why the call itself leaves the GPU
+  unusable is not known (no console access; GSP state after the call is not observable from the app). So: idle -> never
+  reset (every flavour); not idle -> E5 waits 700 ms (was 300) for the GPU to drain, and if the done sequence moved in
+  the last 250 ms the GPU is slow, not hung: no reset. Only a GPU that did not move is reset (it is hung anyway, and
+  then the reset can not make it worse). Hang exits use the RESTART flavour; timeouts still raise it. The last-resort
+  terminal path still resets (the controller itself is stuck).
+- Left threads: when the game thread is not parked at E3 (crash, hang, E2 timeout), E3 opens the GPU fences first
+  (as for a suspended exit) so gxback and the render thread leave their fence waits; gxback drops the rest of its ring
+  once the GPU is closed (stop flag value 2). E3/E4 lines name every left thread (gxback, render, gpprof, ...).
 - Was: **Never** on the happy exit (user closes to HOME, power off, APT exit) when E5 reached idle.
 - Was: **Always** (subject to 9.2) on: devupdate restart, relaunch, push, reboot; Reboot Game; Options relaunch;
   chainload to self or another title; supervisor terminate or relaunch; crash, fatal, watchdog; recovery-mode

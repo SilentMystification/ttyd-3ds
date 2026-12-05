@@ -222,6 +222,8 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h);
  * and plat_gpu_frame_finish does nothing. */
 void plat_gpu_frame_end_late(uint16_t efb_w, uint16_t efb_h);
 void plat_gpu_frame_finish(void);
+/* 1 once the exit closed or opened the GPU fences: no GPU wait lasts any more (plat/gpu.c). */
+int plat_gpu_is_closed(void);
 /* Waits until the render thread has executed everything recorded so far
  * (GXDrawDone, reads of copies). */
 void plat_gpu_sync(void);

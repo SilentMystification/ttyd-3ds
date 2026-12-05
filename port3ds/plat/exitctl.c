@@ -17,7 +17,10 @@
  * to lastexit.txt through a handle opened at boot (FSFILE_Write, not stdio), at E0, E8 start, after E7, on a timeout
  * and in E9; the next boot logs it ("lastexit: ...") and says "incomplete, last state Ex" when E9 is missing.
  *
- * The GPU reset (E6): never on the happy exit with an idle GPU; on every other flavour and after any timeout; only when
+ * The GPU reset (E6): the decision comes from E5 alone, never from the flavour. A GPU proven idle is never reset (every
+ * flavour: console 2026-12-05, every exit that reset an idle or merely slow GPU left the next process with a GPU that
+ * answered the start-up probe but never finished a frame, until a power cycle; its own reset did not help). A reset runs
+ * only when E5 timed out and the GPU did not move in the last 250 ms; only when
  * this process owns the GPU (gpuown_can_reset: state OWNED and the GSP right held) and on a helper thread bounded to
  * 300 ms. Never in HOME, an applet, the power menu or sleep (the exit then does no reset and no GPU wait at all).
  */
@@ -43,7 +46,8 @@
 #define E3_MS 1500u
 #define E4_MS 300u
 #define E5_HAPPY_MS 500u
-#define E5_OTHER_MS 300u
+#define E5_OTHER_MS 700u /* a recovery exit gives the GPU time to drain: a reset of a GPU that is only slow wedges the next boot */
+#define E5_PROGRESS_MS 250u
 #define E6_MS 300u
 #define E7_MS 800u
 #define E8_MS 700u
@@ -582,6 +586,13 @@ static void run_states(void) {
     /* E3 STOP_PRODUCERS: OS host threads, gx_split decode, the render thread, card, ARQ, alarm */
     state_begin(3, E3_MS);
     __atomic_store_n(&s_left_threads, 0, __ATOMIC_RELEASE);
+    if (own0 == GPUOWN_OWNED && !game_parked_now()) {
+        /* A hung or crashed game thread (E2 did not wait for it, or timed out): the decode thread and the render thread may
+         * wait for a GPU fence that the dead game thread will never feed. Open the fences now (same as for a suspended exit)
+         * so that every wait in them ends and the joins below succeed. */
+        exitgpu_open_fences();
+        rec("E3 game thread not parked: GPU fences opened so the producers can leave");
+    }
     for (int i = 0; i < s_nquit_hooks; i++) {
         s_quit_hooks[i]();
     }
@@ -591,8 +602,12 @@ static void run_states(void) {
         rec("E3 producers ok %lu ms (%d hooks, render ok)", (unsigned long)ms_since(s_state_t0), s_nquit_hooks);
         rec_write();
     } else {
-        char names[48];
+        char names[64];
         plat_exit_left_names(names, sizeof(names));
+        if (plat_gpu_left_render()) {
+            size_t nl = strlen(names);
+            snprintf(names + nl, sizeof(names) - nl, "%srender", nl ? " " : "");
+        }
         to_recovery();
         rec("E3 producers timeout %lu ms (%d threads left running: %s)", (unsigned long)ms_since(s_state_t0), left,
             names[0] != '\0' ? names : "render thread");
@@ -610,11 +625,11 @@ static void run_states(void) {
         /* A thread E3 left was waiting for something the close ends (a GPU fence): it must be gone before gsp is released and
          * the process ends. A thread on core 2 that still runs while the kernel tears the process down faulted the console
          * (2026-12-05). One bounded join for all of them. */
-        char names[48];
+        char names[64];
         names[0] = '\0';
         state_begin(4, 1300u);
         int still = plat_exit_rejoin_left(1000u, names, sizeof(names));
-        still += plat_gpu_rejoin_threads(300u);
+        still += plat_gpu_rejoin_threads(300u, names, sizeof(names));
         if (still == 0) {
             rec("E4 left threads ended after the close (%lu ms)", (unsigned long)ms_since(s_state_t0));
         } else {
@@ -628,13 +643,26 @@ static void run_states(void) {
     int owned = gpuown_can_reset();
     int idle = 0;
     u32 done = 0, sub = 0;
+    int gpu_moving = 0; /* E5 timed out but the done sequence moved in the last E5_PROGRESS_MS: slow, not hung */
     uint32_t e5_bound = s_flavour == PLAT_EXIT_HAPPY ? E5_HAPPY_MS : E5_OTHER_MS;
     state_begin(5, e5_bound);
     if (!owned) {
         rec("E5 gpu_idle skipped (not owned: %s)", gpuown_name(gpuown_state()));
     } else {
+        u32 last_done = 0;
+        u64 last_move = s_state_t0;
+        int first = 1;
         while (!(idle = exitgpu_idle(&done, &sub)) && ms_since(s_state_t0) < e5_bound) {
+            if (first || done != last_done) {
+                last_done = done;
+                last_move = tick();
+                first = 0;
+            }
         }
+        if (!idle && done != last_done) {
+            last_move = tick();
+        }
+        gpu_moving = !idle && (tick() - last_move) < (u64)E5_PROGRESS_MS * TICKS_PER_MS;
         if (idle) {
             rec("E5 gpu_idle ok %lu ms (done %lu = submitted %lu)", (unsigned long)ms_since(s_state_t0), (unsigned long)done,
                 (unsigned long)sub);
@@ -653,8 +681,12 @@ static void run_states(void) {
      * flavour is RECOVERY. A RESTART (devupdate, Reboot Game, Options relaunch) with a proven idle GPU skips it like a
      * happy exit: GSPGPU_ResetGpuCore on a healthy GPU is not a no-op, and it is the one new step against the old exit
      * path that worked (that path never reset a healthy GPU) when build #1269 stopped the console in the first gate. */
-    if (idle && s_flavour != PLAT_EXIT_RECOVERY) {
-        rec("E6 reset skipped (%s, GPU proven idle)", k_flavour[s_flavour]);
+    if (idle) {
+        rec("E6 reset skipped (%s, GPU proven idle: a reset of an idle GPU wedges the next process)", k_flavour[s_flavour]);
+        rec_write();
+    } else if (gpu_moving) {
+        rec("E6 reset skipped (%s, GPU not idle but still finishing work: done %lu submitted %lu)", k_flavour[s_flavour],
+            (unsigned long)done, (unsigned long)sub);
         rec_write();
     } else if (!gpuown_can_reset()) {
         rec("E6 reset skipped (not owned: %s)", gpuown_name(gpuown_state()));
@@ -857,7 +889,7 @@ static PlatExitReason hang_reason(int why) {
     }
 }
 
-/* A detected hang ends like this, always: the recovery flavour (GPU reset when owned) and, with the updater on, a
+/* A detected hang ends like this, always: a restart flavour (the GPU reset is decided by E5 alone; timeouts raise the flavour) and, with the updater on, a
  * relaunch of the title with plain arguments (the test switches of the run that hung are not replayed); else HOME. */
 static void hang_exit(PlatExitReason reason) {
     if (reason == PLAT_EXIT_HANG_LOG) {
@@ -865,9 +897,9 @@ static void hang_exit(PlatExitReason reason) {
     }
     if (plat_devupdate_enabled()) {
         devupdate_set_next_args("");
-        plat_exit_request(reason, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_DEVUPDATE, 0, NULL);
+        plat_exit_request(reason, PLAT_EXIT_RESTART, PLAT_EXIT_T_DEVUPDATE, 0, NULL);
     } else {
-        plat_exit_request(reason, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL);
+        plat_exit_request(reason, PLAT_EXIT_RESTART, PLAT_EXIT_T_NONE, 0, NULL);
     }
 }
 

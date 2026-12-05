@@ -11226,6 +11226,8 @@ volatile int plat_gpu_closed; /* E4: set once; every GPU entry point returns at 
 static int s_gfx_up; /* gfxInitDefault ran in plat_gpu_init and no gfxExit since */
 static volatile int s_gsp_inflight; /* GSP calls the exit makes right now: rule 3, the process does not end while > 0 */
 
+int plat_gpu_left_render(void) { return s_thread != NULL; }
+int plat_gpu_is_closed(void) { return __atomic_load_n(&plat_gpu_closed, __ATOMIC_ACQUIRE) != 0; }
 int plat_gpu_exit_inflight(void) { return __atomic_load_n(&s_gsp_inflight, __ATOMIC_ACQUIRE); }
 
 /* E1, an exit that begins while the app is suspended (the HOME Menu's Close, an applet, sleep). The GPU right is gone, so no
@@ -11242,14 +11244,18 @@ void exitgpu_open_fences(void) {
 }
 
 /* After E4: the render thread, if E3 left it, once more (it parks for good when s_dead is set, so this mostly reports). */
-int plat_gpu_rejoin_threads(uint32_t ms) {
+int plat_gpu_rejoin_threads(uint32_t ms, char* names, size_t cap) {
     int still = 0;
+    size_t k = names != NULL ? strlen(names) : 0;
     if (s_thread != NULL && threadGetCurrent() != s_thread) {
         if (threadJoin(s_thread, (u64)ms * 1000000ULL) == 0) {
             threadFree(s_thread);
             s_thread = NULL;
         } else {
             still++;
+            if (names != NULL && k + 8 < cap) {
+                k += (size_t)snprintf(names + k, cap - k, "%srender", k ? " " : "");
+            }
         }
     }
     if (s_gp_thread != NULL) {
@@ -11258,6 +11264,9 @@ int plat_gpu_rejoin_threads(uint32_t ms) {
             s_gp_thread = NULL;
         } else {
             still++;
+            if (names != NULL && k + 8 < cap) {
+                k += (size_t)snprintf(names + k, cap - k, "%sgpprof", k ? " " : "");
+            }
         }
     }
     return still;

@@ -1057,7 +1057,7 @@ static void ring_drain(void) {
 #define DEC_STACK (128u * 1024u)
 
 static PlatThread* s_dec_thread;
-static volatile int s_dec_quit; /* gx_split_stop: the decode thread returns once the ring is empty */
+static volatile int s_dec_quit; /* gx_split_stop: 1 = the decode thread returns once the ring is empty; 2 = at the next event (the GPU is closed: the rest is dropped) */
 
 static __attribute__((noinline, cold)) void dec_bp_begin(u64 t0) {
     s_bp_t = t0; /* the sleep is charged to nothing */
@@ -1088,6 +1088,9 @@ static void dec_main(void* arg) {
             for (;;) {
                 u32 pk = 0;
                 while (s_rd != w) {
+                    if (__builtin_expect(__atomic_load_n(&s_dec_quit, __ATOMIC_RELAXED) == 2, 0)) {
+                        return; /* exit with the GPU closed: no more work, nothing waits for the GPU any more */
+                    }
                     dec_next();
                     nev++;
                     /* per event: a relaxed read of the request (no barrier; ARMv6 turns a SEQ_CST load into a barrier before
@@ -1151,7 +1154,9 @@ void gx_split_stop(void) {
     if (s_dec_thread == NULL) {
         return;
     }
-    s_dec_quit = 1;
+    /* The GPU is closed (a hung or suspended exit opened the fences first): drop the rest of the ring so the thread ends
+     * within one event; else it drains the ring (the game thread parked, the ring is short). */
+    __atomic_store_n(&s_dec_quit, plat_gpu_is_closed() ? 2 : 1, __ATOMIC_RELEASE);
     plat_event_signal(s_ev_work);
     plat_thread_join(s_dec_thread);
     s_dec_thread = NULL;

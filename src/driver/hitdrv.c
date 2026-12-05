@@ -161,6 +161,122 @@ static inline BOOL hf_miss_xz(const HitBox* b, const HfRay* r) {
     }
     return hf_miss_gen(b, r);
 }
+
+/* Switch hitdc (default 0; 1 = on, 2 = verify: every ray on the list walk and on the flat array, answers compared, the list
+   walk's answer used). The ray checks walk the active list through nextActive and read each entry's sphere (centreWorld, radius at
+   0xC0 and 0xCC, nextActive at 0xE0: two cache lines an entry, one dependent miss after the other). hitPreCheck (hitMain, once a
+   frame, and hitDelete) records the list in order in s_dc.ptr; the sphere of each entry goes into s_dc.bnd (16 bytes, two entries
+   a cache line), refreshed from the pointer array (with prefetch) at the first ray after a matrix or radius change. A ray scans
+   bnd with the squared hf_sph_out test and visits, in the same order, only the entries it passes: the entries the walk would
+   hand to the filter and the exact sphere test (the filters are pure). mario_hit.c (mariodc) relinks nextActive for a burst;
+   the arrays keep the full list, which gives the same answers (mariodc's culled list loses no entry a ray can hit). */
+static s32 s_hitdc = -1;
+static struct {
+    HitEntry** ptr;
+    f32* bnd; /* cx, cy, cz, radius per entry */
+    s32 n, cap;
+    BOOL valid, dirty;
+    u32 rays, skipped, visited, rebuilds, compared, mismatches;
+} s_dc;
+
+static s32 hitdcMode(void) {
+    if (s_hitdc < 0) {
+        s32 m = plat_switch_int("hitdc", 0);
+        s_hitdc = (m < 0 || m > 2) ? 0 : m;
+        if (s_hitdc != 0) {
+            PLOG_I("hitdc=%d: ray checks scan a flat sphere array of the active hit list%s", (int)s_hitdc,
+                   s_hitdc == 2 ? " (verify: both paths run, answers compared)" : "");
+        }
+    }
+    return s_hitdc;
+}
+
+void portHitDcFrame(u32 frame);
+void portHitDcFrame(u32 frame) {
+    static u32 s_last;
+    if (s_hitdc <= 0 || frame % 120 != 0 || s_dc.rays == s_last) {
+        return;
+    }
+    s_last = s_dc.rays;
+    PLOG_I("[HITDC] frame %lu: %ld entries, %lu rays, %lu entries skipped, %lu visited, %lu refreshes; compared %lu, mismatches %lu",
+           (unsigned long)frame, (long)s_dc.n, (unsigned long)s_dc.rays, (unsigned long)s_dc.skipped,
+           (unsigned long)s_dc.visited, (unsigned long)s_dc.rebuilds, (unsigned long)s_dc.compared,
+           (unsigned long)s_dc.mismatches);
+}
+
+static inline void hdcDirty(void) {
+    s_dc.dirty = TRUE;
+}
+
+static inline void hdcBegin(void) {
+    s_dc.n = 0;
+    s_dc.valid = FALSE;
+    s_dc.dirty = TRUE;
+}
+
+static void hdcAdd(HitEntry* hit) {
+    if (s_dc.n >= s_dc.cap) {
+        s32 cap = s_dc.cap ? s_dc.cap * 2 : 512;
+        HitEntry** np = (HitEntry**)realloc(s_dc.ptr, (size_t)cap * sizeof(HitEntry*));
+        f32* nb;
+        if (np == NULL) {
+            return;
+        }
+        s_dc.ptr = np;
+        nb = (f32*)realloc(s_dc.bnd, (size_t)cap * 4 * sizeof(f32));
+        if (nb == NULL) {
+            return;
+        }
+        s_dc.bnd = nb;
+        s_dc.cap = cap;
+    }
+    s_dc.ptr[s_dc.n++] = hit;
+}
+
+static inline void hdcEnd(s32 total) {
+    s_dc.valid = hitdcMode() != 0 && s_dc.n == total && total > 0;
+}
+
+static void hdcRefresh(void) {
+    s32 i;
+    s32 n = s_dc.n;
+    for (i = 0; i < n; i++) {
+        const HitEntry* e = s_dc.ptr[i];
+        f32* b = &s_dc.bnd[4 * i];
+        if (i + 4 < n) {
+            __builtin_prefetch((const u8*)s_dc.ptr[i + 4] + 0xC0);
+        }
+        b[0] = e->centerWorld.x;
+        b[1] = e->centerWorld.y;
+        b[2] = e->centerWorld.z;
+        b[3] = e->radius;
+    }
+    s_dc.dirty = FALSE;
+    s_dc.rebuilds++;
+}
+
+/* The next entry after index *pi the sphere test (hf_sph_out) does not reject, or NULL. */
+static inline HitEntry* hdcNext(s32* pi, const Vec* e, f32 reach) {
+    s32 i = *pi + 1;
+    s32 n = s_dc.n;
+    const f32* b = s_dc.bnd + 4 * i;
+    for (; i < n; i++, b += 4) {
+        f32 r = reach + b[3];
+        f32 dx = e->x - b[0];
+        f32 dy = e->y - b[1];
+        f32 dz = e->z - b[2];
+        __builtin_prefetch(b + 16);
+        if (!(r >= 0.0f && dx * dx + dy * dy + dz * dz > r * r * 1.001f)) {
+            s_dc.skipped += (u32)(i - *pi - 1);
+            s_dc.visited++;
+            *pi = i;
+            return s_dc.ptr[i];
+        }
+    }
+    s_dc.skipped += (u32)(n - *pi - 1);
+    *pi = n;
+    return NULL;
+}
 #endif
 
 // prototypes for asm stopgap forward references
@@ -279,6 +395,8 @@ void hitReInit(void) {
         }
     }
 #ifdef TARGET_PORT
+    s_dc.valid = FALSE;
+    s_dc.n = 0;
     portNameIdxChanged();
 #endif
 }
@@ -343,6 +461,9 @@ static HitEntry* _hitEnt(MapFileJoint* joint, HitEntry* parent, Mtx parentMtx, s
 
     MTXMultVec(hit->worldMtx, &hit->joint->bboxMax, &vtmp);
     hit->radius = PSVECDistance(&vtmp, &hit->centerWorld);
+#ifdef TARGET_PORT
+    hdcDirty();
+#endif
 
     {
         s32 numVectors, j;
@@ -444,8 +565,14 @@ inline void hitPreCheck(void) {
     HitEntry* hit;
 #if VERSION >= VERSION_JP
     HitEntry* prev;
+#ifdef TARGET_PORT
+    s32 total = 0;
+#endif
 
     prev = hitActiveListTop = NULL;
+#ifdef TARGET_PORT
+    hdcBegin();
+#endif
 #endif
     i = 0;
     entry = wp->entries;
@@ -466,6 +593,10 @@ inline void hitPreCheck(void) {
                     prev->nextActive = hit;
                     prev = hit;
                 }
+#ifdef TARGET_PORT
+                hdcAdd(hit);
+                total++;
+#endif
             }
 #endif
         }
@@ -474,6 +605,9 @@ inline void hitPreCheck(void) {
     if (prev != NULL) {
         prev->nextActive = NULL;
     }
+#ifdef TARGET_PORT
+    hdcEnd(total);
+#endif
 #endif
 }
 /** hitNameToPtr without its NULL check: the first live collision object named name in any loaded map, or NULL. */
@@ -722,6 +856,9 @@ void hitReCalcMatrix(HitEntry* hit, Mtx mtx) {
     hitReCalcMatrix2(hit, mtx, FALSE);
     MTXMultVec(hit->worldMtx, &hit->joint->bboxMax, &world);
     hit->radius = PSVECDistance(&world, &hit->centerWorld);
+#ifdef TARGET_PORT
+    hdcDirty();
+#endif
 }
 
 /**
@@ -748,6 +885,9 @@ static void hitReCalcMatrix2(HitEntry* hit, Mtx mtx, BOOL recursion) {
             PSMTXConcat(hit->worldMtx, hit->mapObj->transformMtx, hit->worldMtx);
         }
         PSMTXMultVec(hit->worldMtx, &hit->centerLocal, &hit->centerWorld);
+#ifdef TARGET_PORT
+        hdcDirty();
+#endif
         hitCalcVtxPosition(hit);
         hit->flags &= ~HIT_FLAG_MTX_DIRTY;
         if (hit->child != NULL) {
@@ -1252,8 +1392,13 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) {
 #ifdef TARGET_PORT
 #endif
 #ifdef TARGET_PORT
+#define HIT_NEXT() (entry = dcOk ? hdcNext(&di, &endPos, reach) : entry->nextActive)
+#else
+#define HIT_NEXT() (entry = entry->nextActive)
+#endif
+#ifdef TARGET_PORT
 /* fast: switch hitfast (cheap squared sphere reject before the filter, per-triangle box reject before the exact test) */
-static HitEntry* hitCheckVecFilter_impl(HitCheckQuery* query, HitFilterCallback callback, int fast) {
+static HitEntry* hitCheckVecFilter_impl(HitCheckQuery* query, HitFilterCallback callback, int fast, int dc) {
 #else
 HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { // 1:1
 #endif
@@ -1274,6 +1419,8 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     HfRay hf;
     HitBox* bx;
     BOOL hfLim = FALSE;
+    BOOL dcOk = FALSE;
+    s32 di = -1;
 #endif
 
 #ifdef TARGET_PORT
@@ -1293,6 +1440,14 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     PSVECAdd(&query->targetPos, &endPos, &endPos);
     entry = hitActiveListTop;
 #ifdef TARGET_PORT
+    if (dc && s_dc.valid) {
+        dcOk = TRUE;
+        s_dc.rays++;
+        if (s_dc.dirty) {
+            hdcRefresh();
+        }
+        entry = hdcNext(&di, &endPos, reach);
+    }
     if (fast) {
         /* a segment of limited length (targetDistance >= 0); an unlimited ray gets the entry skip only */
         hfLim = query->targetDistance >= 0.0f && reach - reach == 0.0f;
@@ -1321,7 +1476,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
             PGT(vis);
 #ifdef TARGET_PORT
             if (fast && hf_sph_out(&endPos, entry, reach)) {
-                entry = entry->nextActive;
+                HIT_NEXT();
                 continue;
             }
             bx = fast ? entry->boxes : NULL;
@@ -1357,7 +1512,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                     }
                 }
             }
-            entry = entry->nextActive;
+            HIT_NEXT();
         }
     } else if (query->targetDir.x == 0.0f && query->targetDir.z == 0.0f) {
         if (query->targetDir.y == -1.0f) {
@@ -1365,7 +1520,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                 PGT(vis);
 #ifdef TARGET_PORT
                 if (fast && hf_sph_out(&endPos, entry, reach)) {
-                    entry = entry->nextActive;
+                    HIT_NEXT();
                     continue;
                 }
                 bx = fast ? entry->boxes : NULL;
@@ -1402,14 +1557,14 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                         }
                     }
                 }
-                entry = entry->nextActive;
+                HIT_NEXT();
             }
         } else if (query->targetDir.y == 1.0f) {
             while (entry != NULL) {
                 PGT(vis);
 #ifdef TARGET_PORT
                 if (fast && hf_sph_out(&endPos, entry, reach)) {
-                    entry = entry->nextActive;
+                    HIT_NEXT();
                     continue;
                 }
                 bx = fast ? entry->boxes : NULL;
@@ -1445,7 +1600,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                         }
                     }
                 }
-                entry = entry->nextActive;
+                HIT_NEXT();
             }
         } else {
             goto check_entries;
@@ -1456,7 +1611,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
             PGT(vis);
 #ifdef TARGET_PORT
             if (fast && hf_sph_out(&endPos, entry, reach)) {
-                entry = entry->nextActive;
+                HIT_NEXT();
                 continue;
             }
             bx = fast ? entry->boxes : NULL;
@@ -1491,7 +1646,7 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                     }
                 }
             }
-            entry = entry->nextActive;
+            HIT_NEXT();
         }
     }
     if (closest == NULL) {
@@ -1509,14 +1664,29 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
    distance, hit position, normal, the whole query) byte for byte; the original's answer is the one the game gets. */
 static HitEntry* hitCheckVecFilter_run(HitCheckQuery* query, HitFilterCallback callback) {
     s32 mode = hitfastMode();
+    s32 dm = hitdcMode();
     HitCheckQuery qa;
     HitEntry *ra, *rb;
+    if (dm == 2) {
+        /* hitdc=2: the list walk and the flat array on copies of the query, compared byte for byte (hitfast, if on, in both) */
+        qa = *query;
+        ra = hitCheckVecFilter_impl(query, callback, mode != 0, 0);
+        rb = hitCheckVecFilter_impl(&qa, callback, mode != 0, 1);
+        s_dc.compared++;
+        if (ra != rb || (ra != NULL && memcmp(query, &qa, sizeof(HitCheckQuery)) != 0)) {
+            if (s_dc.mismatches++ < 8) {
+                PLOG_W("hitdc verify: differ at call %lu (list %p flat %p)", (unsigned long)s_dc.compared, (void*)ra,
+                       (void*)rb);
+            }
+        }
+        return ra;
+    }
     if (mode != 2) {
-        return hitCheckVecFilter_impl(query, callback, mode);
+        return hitCheckVecFilter_impl(query, callback, mode, dm);
     }
     qa = *query;
-    ra = hitCheckVecFilter_impl(query, callback, 0);
-    rb = hitCheckVecFilter_impl(&qa, callback, 1);
+    ra = hitCheckVecFilter_impl(query, callback, 0, dm);
+    rb = hitCheckVecFilter_impl(&qa, callback, 1, dm);
     s_hf_calls++;
     if (ra != rb || (ra != NULL && memcmp(query, &qa, sizeof(HitCheckQuery)) != 0)) {
         s_hf_differ++;

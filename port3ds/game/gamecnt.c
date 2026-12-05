@@ -164,6 +164,7 @@ void port_gamepar_frame(u32 frame) {
     portMapMtxJobFrame(frame);
     portMapDcFrame(frame);
     portNpcDcFrame(frame);
+    portHitDcFrame(frame);
     portAnimPreFrame(frame);
     port_pc_frame(frame);
     if (!port_gamecnt_on()) {

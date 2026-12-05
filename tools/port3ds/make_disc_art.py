@@ -324,7 +324,10 @@ def compose(medal, logo, dev):
     nw, nh = max(1, round(len(logo[0]) * s)), max(1, round(len(logo) * s))
     over(banner, resize(logo, nw, nh), (256 - nw) // 2, top + (124 - top - nh) // 2)
     banner_rgb = flat(banner)
-    icon = [row[:] for row in medal]
+    # The SMDH icon is RGB565 (no alpha): put the medallion on the banner's deep blue, the complement of its gold,
+    # so the corners are not black (owner 2026-12-06).
+    icon = [[LOGO_BG + (255,)] * 48 for _ in range(48)]
+    over(icon, medal, 0, 0)
     if dev:
         art.dev_band(banner_rgb, 256, 128)
         rgb = flat(icon)

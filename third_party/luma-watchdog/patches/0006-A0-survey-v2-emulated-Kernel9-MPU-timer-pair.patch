@@ -1,0 +1,246 @@
+diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
+index 0ee93dd..773220f 100644
+--- a/arm9/source/wdprobe.c
++++ b/arm9/source/wdprobe.c
+@@ -168,7 +168,7 @@ u32 wdprobeIrqC(void)
+ static bool wantProbe, armMode, wantHook, probeArm;
+ bool ctrdkIrqInstalled;
+ static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
+-static char logBuf[15000];      //the log file stays below 16 KB
++static char logBuf[20000];      //the log file stays below 20 KB
+ static u32 logLen;
+ static char flagBuf[65];
+ 
+@@ -384,6 +384,7 @@ u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
+ #define A0_BUSY_CYCLES   ((u32)68)    /* 64 single-cycle adds + subs + taken bne (3), zero-wait ITCM code */
+ #define A0_MCR_LOG_MAX   ((u32)40)
+ #define A0_WFI_LOG_MAX   ((u32)8)
++#define A0_EMU_STEPS     ((u32)20000)
+ 
+ extern u32 wdprobeBusy(u32 iters);
+ 
+@@ -400,15 +401,12 @@ static char a0Nib(u32 have, u32 flag, u32 field, u32 i)
+ }
+ 
+ //The model as a table, then what it says about the interesting addresses
+-static void wdA0LogMpu(const char *tag, const WdMpu *m)
++static void wdA0LogMpu(const char *tag, const WdMpu *m, bool points)
+ {
++    u32 unseen = 0;
+     for(u32 i = 0; i < 8; i++)
+     {
+-        if(!(m->have & WD_HAVE_REG(i)))
+-        {
+-            WDLOG("A0 %s region %lu: not seen\n", tag, i);
+-            continue;
+-        }
++        if(!(m->have & WD_HAVE_REG(i))) { unseen |= 1u << i; continue; }
+         u32 base, lg, en;
+         wdMpuRegion(m->reg[i], &base, &lg, &en);
+         WDLOG("A0 %s region %lu: reg 0x%08lX base 0x%08lX size 2^%lu (%lu KB) %s writes %lu | dcache %c icache %c dbuf %c | apD %c apI %c\n",
+@@ -416,8 +414,9 @@ static void wdA0LogMpu(const char *tag, const WdMpu *m)
+               a0Bit(m->have, WD_HAVE_DC, m->dCache, i), a0Bit(m->have, WD_HAVE_IC, m->iCache, i), a0Bit(m->have, WD_HAVE_DB, m->dBuf, i),
+               a0Nib(m->have, WD_HAVE_APD, m->apD, i), a0Nib(m->have, WD_HAVE_API, m->apI, i));
+     }
+-    WDLOG("A0 %s: dcache bits 0x%lX icache bits 0x%lX dbuf bits 0x%lX apD 0x%08lX apI 0x%08lX apDstd 0x%lX apIstd 0x%lX ctrl 0x%08lX have 0x%lX\n",
+-          tag, m->dCache, m->iCache, m->dBuf, m->apD, m->apI, m->apDStd, m->apIStd, m->ctrl, m->have);
++    WDLOG("A0 %s: regions not written: mask 0x%lX | dcache bits 0x%lX icache bits 0x%lX dbuf bits 0x%lX apD 0x%08lX apI 0x%08lX apDstd 0x%lX apIstd 0x%lX ctrl 0x%08lX have 0x%lX\n",
++          tag, unseen, m->dCache, m->iCache, m->dBuf, m->apD, m->apI, m->apDStd, m->apIStd, m->ctrl, m->have);
++    if(!points) return;
+ 
+     static const struct { u32 addr; const char *name; } pts[] = {
+         { 0x20000000, "FCRAM start" }, { 0x27FFF000, "FCRAM end O3DS" }, { 0x2FFFF000, "FCRAM end N3DS" },
+@@ -434,32 +433,34 @@ static void wdA0LogMpu(const char *tag, const WdMpu *m)
+     }
+ }
+ 
+-static void wdA0Timing(void)
++//ARM9 clock from a pair of cascaded timers (lo = prescaler F/1, lo+1 = count-up), 32 bit. own: both are stopped, we start and stop
++//them. Not own: the pair already runs at F/1 with the cascade bit, we only read it (its reload value is unknown, so the result is checked).
++static void wdA0Measure(u32 lo, bool own)
+ {
+-    if((A0_TIMER_CNT(0) & 0x80) || (A0_TIMER_CNT(1) & 0x80))
+-    {
+-        WDLOG("A0 cpu rate: timer 0 or 1 is already running (cnt 0x%04lX 0x%04lX), not measured\n", (u32)A0_TIMER_CNT(0), (u32)A0_TIMER_CNT(1));
+-        return;
+-    }
+-
+     u32 best = 0xFFFFFFFFu, ticks[3];
+     wdprobeBusy(64);                       //warm up
+     for(u32 run = 0; run < 3; run++)
+     {
+-        A0_TIMER_CNT(0) = 0;
+-        A0_TIMER_CNT(1) = 0;
+-        A0_TIMER_VAL(0) = 0;
+-        A0_TIMER_VAL(1) = 0;
+-        A0_TIMER_CNT(1) = 0x84;           //enable, count-up (cascade from timer 0)
+-        A0_TIMER_CNT(0) = 0x80;           //enable, prescaler F/1 = 67.027964 MHz
++        if(own)
++        {
++            A0_TIMER_CNT(lo) = 0;
++            A0_TIMER_CNT(lo + 1) = 0;
++            A0_TIMER_VAL(lo) = 0;
++            A0_TIMER_VAL(lo + 1) = 0;
++            A0_TIMER_CNT(lo + 1) = 0x84;      //enable, count-up (cascade from the lower timer)
++            A0_TIMER_CNT(lo) = 0x80;          //enable, prescaler F/1 = 67.027964 MHz
++        }
+ 
+         u32 a1, a0, b1, b0;
+-        do { a1 = A0_TIMER_VAL(1); a0 = A0_TIMER_VAL(0); } while(a1 != A0_TIMER_VAL(1));
++        do { a1 = A0_TIMER_VAL(lo + 1); a0 = A0_TIMER_VAL(lo); } while(a1 != A0_TIMER_VAL(lo + 1));
+         wdprobeBusy(A0_BUSY_ITERS);
+-        do { b1 = A0_TIMER_VAL(1); b0 = A0_TIMER_VAL(0); } while(b1 != A0_TIMER_VAL(1));
++        do { b1 = A0_TIMER_VAL(lo + 1); b0 = A0_TIMER_VAL(lo); } while(b1 != A0_TIMER_VAL(lo + 1));
+ 
+-        A0_TIMER_CNT(0) = 0;
+-        A0_TIMER_CNT(1) = 0;
++        if(own)
++        {
++            A0_TIMER_CNT(lo) = 0;
++            A0_TIMER_CNT(lo + 1) = 0;
++        }
+         ticks[run] = ((b1 << 16) | b0) - ((a1 << 16) | a0);
+         if(ticks[run] < best) best = ticks[run];
+     }
+@@ -467,8 +468,21 @@ static void wdA0Timing(void)
+     u32 mhz = wdCpuMhzX100(A0_BUSY_ITERS * A0_BUSY_CYCLES, best);
+     WDLOG("A0 cpu rate: %lu iterations of a %lu-cycle ITCM loop took %lu %lu %lu timer ticks (F/1, %lu kHz); best %lu\n",
+           A0_BUSY_ITERS, A0_BUSY_CYCLES, ticks[0], ticks[1], ticks[2], (u32)WD_TIMER_KHZ, best);
+-    WDLOG("A0 cpu rate: %lu loops/ms, derived ARM9 clock %lu.%02lu MHz (expect about 134, or 67 if the clock is halved; +-6%% from the cycle model); timers 0 and 1 stopped again\n",
+-          wdLoopsPerMs(A0_BUSY_ITERS, best), mhz / 100, mhz % 100);
++    WDLOG("A0 cpu rate: %lu loops/ms, derived ARM9 clock %lu.%02lu MHz (expect about 134, or 67 if the clock is halved; +-6%% from the cycle model)%s\n",
++          wdLoopsPerMs(A0_BUSY_ITERS, best), mhz / 100, mhz % 100,
++          own ? "; our timers stopped again" : (mhz >= 5000 && mhz <= 30000 ? "; read-only, value plausible" : "; read-only, value IMPLAUSIBLE (reload value of the running timer unknown), ignore"));
++}
++
++static void wdA0Timing(void)
++{
++    u32 c[4];
++    for(u32 i = 0; i < 4; i++) c[i] = A0_TIMER_CNT(i);
++    WDLOG("A0 cpu rate: timer control 0x%04lX 0x%04lX 0x%04lX 0x%04lX (bit 7 = running)\n", c[0], c[1], c[2], c[3]);
++    if(!(c[2] & 0x80) && !(c[3] & 0x80))      { WDLOG("A0 cpu rate: timers 2 and 3 are stopped, using them\n"); wdA0Measure(2, true); }
++    else if(!(c[0] & 0x80) && !(c[1] & 0x80)) { WDLOG("A0 cpu rate: timers 0 and 1 are stopped, using them\n"); wdA0Measure(0, true); }
++    else if((c[0] & 0x87) == 0x80 && (c[1] & 0x87) == 0x84) { WDLOG("A0 cpu rate: no free pair; reading the running timers 0/1 (F/1 + cascade) without touching them\n"); wdA0Measure(0, false); }
++    else if((c[2] & 0x87) == 0x80 && (c[3] & 0x87) == 0x84) { WDLOG("A0 cpu rate: no free pair; reading the running timers 2/3 (F/1 + cascade) without touching them\n"); wdA0Measure(2, false); }
++    else WDLOG("A0 cpu rate: no free timer pair and no running F/1 cascade pair, not measured\n");
+ }
+ 
+ /* ARM9 RAM: what NATIVE_FIRM puts there; returns the number of "candidate free" ranges (also used by the ctrdk loader).
+@@ -572,40 +586,95 @@ u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u
+         CP15_READ(v, c1, c0, 0); pm.ctrl = v;
+         pm.have = 0xFFFFu;
+         WDLOG("A0 payload-time CP15 (Luma's own MPU, NOT Kernel9's; control bit0 MPU, bit2 dcache, bit12 icache):\n");
+-        wdA0LogMpu("payload", &pm);
++        wdA0LogMpu("payload", &pm, true);
+     }
+ 
+-    /* 1b. Kernel9's MPU setup, from the MCR instructions in its binary */
++    /* 1b. Kernel9's MPU setup. The regions are written in a loop from a table, so a backward walk cannot see the values:
++       run the boot code on paper (wdprobe_emu.h, read-only), then list the MCRs in the image that the run did not reach */
+     const u32 *img = (const u32 *)arm9Section;
+     u32 nWords = kernel9Size / 4;
++    static WdEmu emu, emu2;
++    static WdMpu bootMpu, bootMpu2, lateMpu;
++    WdEmu *be = &emu;
++    WdMpu *bm = &bootMpu;
+     {
+-        WdMpu km;
+-        memset(&km, 0, sizeof(km));
+-        u32 seen = 0, resolved = 0, logged = 0, ctx = 0;
++        memset(&bootMpu, 0, sizeof(bootMpu));
++        wdEmuInit(&emu, img, kernel9Address, nWords, &bootMpu);
++        wdEmuRun(&emu, (u32)fw->arm9Entry, A0_EMU_STEPS);
++        WDLOG("A0 emu: Kernel9 code run on paper from the FIRM arm9 entry 0x%08lX: %lu steps, %lu bl skipped, %lu stores kept (%lu lost), stopped: %s at 0x%08lX\n",
++              (u32)fw->arm9Entry, emu.steps, emu.nBl, emu.ovN, emu.ovLost, wdEmuStopName(emu.stop), emu.stopPc);
++
++        if(emu.nMcrMpu < 8)
++        {
++            //second try: the function that holds the first c6 write (nearest push with lr before it)
++            u32 first = 0xFFFFFFFFu;
++            for(u32 i = 0; i < nWords && first == 0xFFFFFFFFu; i++)
++            {
++                WdMcr c;
++                if(wdDecodeMcrP15(img[i], &c) && c.opc1 == 0 && c.crn == 6 && c.crm == 0 && c.opc2 == 0) first = i;
++            }
++            u32 start = 0xFFFFFFFFu;
++            for(u32 k = 1; first != 0xFFFFFFFFu && k <= 256 && k <= first && start == 0xFFFFFFFFu; k++)
++                if((img[first - k] & 0xFFFF4000u) == 0xE92D4000u) start = first - k;
++            if(start != 0xFFFFFFFFu)
++            {
++                memset(&bootMpu2, 0, sizeof(bootMpu2));
++                wdEmuInit(&emu2, img, kernel9Address, nWords, &bootMpu2);
++                wdEmuRun(&emu2, kernel9Address + 4 * start, A0_EMU_STEPS);
++                WDLOG("A0 emu: second run from the push at 0x%08lX: %lu steps, %lu bl skipped, stopped: %s at 0x%08lX, %lu MPU values (first run %lu)\n",
++                      kernel9Address + 4 * start, emu2.steps, emu2.nBl, wdEmuStopName(emu2.stop), emu2.stopPc, emu2.nMcrMpu, emu.nMcrMpu);
++                if(emu2.nMcrMpu > emu.nMcrMpu) { be = &emu2; bm = &bootMpu2; }
++            }
++        }
++
++        u32 shown = be->nMcr < WD_EMU_MCRLOG ? be->nMcr : WD_EMU_MCRLOG;
++        WDLOG("A0 emu: %lu mcr p15 executed (log holds %lu), %lu gave an MPU value\n", be->nMcr, shown, be->nMcrMpu);
++        for(u32 k = 0; k < shown; k++)
++        {
++            const WdEmuMcr *m = &be->mcr[k];
++            if(m->crn != 1 && m->crn != 2 && m->crn != 3 && m->crn != 5 && m->crn != 6 && m->crn != 9) continue;
++            if(m->known) WDLOG("A0 emu mcr 0x%08lX: c%lu,c%lu,%lu <- 0x%08lX\n", m->pc, m->crn, m->crm, m->opc2, m->val);
++            else WDLOG("A0 emu mcr 0x%08lX: c%lu,c%lu,%lu <- unknown (r%lu)\n", m->pc, m->crn, m->crm, m->opc2, m->rt);
++        }
++        WDLOG("A0 K9 boot MPU model from the emulated run (last write wins; '?' = not known):\n");
++        wdA0LogMpu("K9 boot", bm, true);
++    }
++
++    {
++        memset(&lateMpu, 0, sizeof(lateMpu));
++        u32 seen = 0, reached = 0, resolved = 0, logged = 0, ctx = 0;
++        u32 shown = be->nMcr < WD_EMU_MCRLOG ? be->nMcr : WD_EMU_MCRLOG;
+         for(u32 i = 0; i < nWords; i++)
+         {
+             WdMcr c;
+             if(!wdDecodeMcrP15(img[i], &c) || c.opc1 != 0) continue;
+             if(c.crn != 1 && c.crn != 2 && c.crn != 3 && c.crn != 5 && c.crn != 6 && c.crn != 9) continue;
+             seen++;
++            bool hit = false;
++            for(u32 k = 0; k < shown && !hit; k++) hit = be->mcr[k].pc == kernel9Address + 4 * i;
++            if(hit) { reached++; continue; }
+             u32 val = 0;
+             int ok = wdResolveReg(img, kernel9Address, nWords, i, c.rt, 24, &val);
+-            if(ok) { resolved++; wdMpuAbsorb(&km, &c, val); }
++            if(ok) { resolved++; wdMpuAbsorb(&lateMpu, &c, val); }
+             if(logged < A0_MCR_LOG_MAX)
+             {
+                 logged++;
+-                if(ok) WDLOG("A0 K9 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- 0x%08lX\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2, val);
+-                else   WDLOG("A0 K9 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- unresolved\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2);
+-                if(!ok && ctx < 6 && i >= 4)
++                if(ok) WDLOG("A0 K9 other 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- 0x%08lX\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2, val);
++                else   WDLOG("A0 K9 other 0x%08lX (+0x%lX): mcr p15,0,r%lu,c%lu,c%lu,%lu <- unresolved\n", kernel9Address + 4 * i, 4 * i, c.rt, c.crn, c.crm, c.opc2);
++                if(!ok && ctx < 4 && i >= 4)
+                 {
+                     ctx++;
+                     WDLOG("A0 K9   words before: %08lX %08lX %08lX %08lX\n", img[i - 4], img[i - 3], img[i - 2], img[i - 1]);
+                 }
+             }
+         }
+-        WDLOG("A0 K9 CP15 MCR (opc1 0, c1/c2/c3/c5/c6/c9) found: %lu, source value resolved: %lu, logged: %lu (cap %lu)\n", seen, resolved, logged, A0_MCR_LOG_MAX);
+-        WDLOG("A0 K9 MPU model from the resolved values (last write wins; '?' = not resolved):\n");
+-        wdA0LogMpu("K9", &km);
++        WDLOG("A0 K9 CP15 MCR (opc1 0, c1/c2/c3/c5/c6/c9) in the image: %lu, reached by the emulated run: %lu, others: %lu (source value resolved: %lu, logged: %lu, cap %lu)\n",
++              seen, reached, seen - reached, resolved, logged, A0_MCR_LOG_MAX);
++        if(lateMpu.have != 0)
++        {
++            WDLOG("A0 K9 MPU writes outside the boot run (resolved ones only, e.g. a sleep or reconfigure path; NOT part of the boot model):\n");
++            wdA0LogMpu("K9 other", &lateMpu, false);
++        }
+     }
+ 
+     /* 3. idle loop candidates: WFI = mcr p15,0,rX,c7,c0,4 */
+@@ -617,7 +686,8 @@ u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u
+         {
+             u32 i = hits[k], lo = i >= 4 ? i - 4 : 0;
+             u32 loop = wdLoopAround(img, kernel9Address, nWords, i, 8);
+-            WDLOG("A0 K9 WFI %lu at 0x%08lX (+0x%lX), Rt r%lu, backward branch within 8 words: %s\n", k, kernel9Address + 4 * i, 4 * i, (img[i] >> 12) & 15, loop ? "YES (idle loop candidate)" : "no");
++            WDLOG("A0 K9 WFI %lu at 0x%08lX (+0x%lX), Rt r%lu, backward branch within 8 words: %s, tight self-loop (wfi; b wfi): %s\n", k, kernel9Address + 4 * i, 4 * i, (img[i] >> 12) & 15,
++                  loop ? "YES (idle loop candidate)" : "no", wdTightIdle(img, kernel9Address, nWords, i) ? "YES (the idle thread)" : "no");
+             WDLOG("A0 K9   context 0x%08lX: %08lX %08lX %08lX %08lX\n", kernel9Address + 4 * lo, img[lo], img[lo + 1 < nWords ? lo + 1 : lo], img[lo + 2 < nWords ? lo + 2 : lo], img[lo + 3 < nWords ? lo + 3 : lo]);
+             WDLOG("A0 K9   context 0x%08lX: %08lX %08lX %08lX %08lX\n", kernel9Address + 4 * (lo + 4), img[lo + 4 < nWords ? lo + 4 : lo], img[lo + 5 < nWords ? lo + 5 : lo], img[lo + 6 < nWords ? lo + 6 : lo], img[lo + 7 < nWords ? lo + 7 : lo]);
+         }

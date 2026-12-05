@@ -13,7 +13,10 @@
      0  (WFI, next)    next is PC independent. Entry = WFI address. Return = WFI + 8.
      1  (WFI, B next)  next is an unconditional B: the trampoline jumps to its target (no return jump).
      2  (prev, WFI)    prev is PC independent. Entry = WFI - 4. Return = WFI + 4.
-   Exactly one WFI with a loop around it is required; nothing else in the image may jump to the second displaced word.
+   Site choice: exactly one WFI with a loop around it, or, when several have one, exactly one that is a tight self-loop
+   ("wfi; b wfi": an unconditional B right after the WFI that jumps back to it or up to 2 words before it; first real A0
+   dry boot: Kernel9 idle thread at 0x08006B40, while the second WFI at 0x0800A100 sits in a sleep path). Nothing else in
+   the image may jump to the second displaced word.
    Everything is computed on the Kernel9 image and checked; nothing is written by the planner. */
 #pragma once
 
@@ -29,27 +32,37 @@ typedef struct {
     u32 e0, e1;         /* the two words written at 'entry' */
     u32 returnTarget;   /* where the trampoline ends */
     u32 nWfi, nLoop;    /* WFI words found, and how many have a loop around them */
+    u32 nTight;         /* WFI words that are a tight self-loop (wfi; b wfi) */
+    u32 chosenTight;    /* 1 = the chosen WFI is a tight self-loop */
     u32 wfiWord;
 } CtrdkIdlePlan;
 
 static inline bool ctrdkIsWfi(u32 w) { return (w & CTRDK_WFI_MASK) == CTRDK_WFI_VAL && ((w >> 12) & 15) != 15; }
 
-/* 0 = plan filled. -1 no WFI with a loop, -2 more than one, -3 no usable window, -4 the second displaced word is a
+/* 0 = plan filled. -1 no WFI with a loop, -2 several with a loop and not exactly one tight self-loop, -3 no usable window, -4 the second displaced word is a
    jump target, -5 decode-back mismatch. 'reject' (may be NULL) gets a bit mask of the windows that were refused. */
 static inline int ctrdkPlanIdle(const u32 *img, u32 base, u32 sizeBytes, u32 tAddr, u32 stubAddr, CtrdkIdlePlan *p, u32 *reject)
 {
-    u32 n = sizeBytes / 4, rej = 0, idx = 0, loops = 0, total = 0;
+    u32 n = sizeBytes / 4, rej = 0, idx = 0, loops = 0, total = 0, tights = 0, tightIdx = 0;
     for(u32 i = 0; i < n; i++)
     {
         if(!ctrdkIsWfi(img[i])) continue;
         total++;
         if(wdLoopAround(img, base, n, i, 8)) { loops++; idx = i; }
+        if(wdTightIdle(img, base, n, i)) { tights++; tightIdx = i; }
     }
     p->nWfi = total;
     p->nLoop = loops;
+    p->nTight = tights;
+    p->chosenTight = 0;
     if(reject) *reject = 0;
     if(loops == 0) return -1;
-    if(loops > 1) return -2;
+    if(loops > 1)
+    {
+        if(tights != 1) return -2;
+        idx = tightIdx;
+    }
+    p->chosenTight = wdTightIdle(img, base, n, idx) ? 1 : 0;
 
     p->site = base + 4 * idx;
     p->wfiWord = img[idx];

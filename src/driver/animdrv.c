@@ -4534,7 +4534,7 @@ static void portAnimIncReport(u32 frame);
  * only between keyframes) and overwrites its output arrays (grpA/grpB/pose->nodes, written whole every frame). On the
  * ARM11 (L1 D 16 KB 4-way 32 B lines, L2 2 MB about 27 cycles, FCRAM about 168) each 32 B line of those streams is an
  * L1 miss, and the delta lists, the keyframe scans and the target vertices of the deltas are more.
- * 0: off (the original code). 1: PLD 64 B ahead; 2: PLD 192 B ahead; 3: as 1 plus incremental output (animinc below); 4: as 3 plus a check. With 1 or 2 the blend step (frame < next frame)
+ * 0: off (the original code). 1: PLD 64 B ahead; 2: PLD 192 B ahead; 3: as 1 plus incremental output (animinc below); 4: as 3 plus a check; 5: as 3 plus incremental keyframe advance (animadv below); 6: as 5 plus the check. With 1 or 2 the blend step (frame < next frame)
  * is fused: the base array is copied in runs up to each delta's target vertex and the delta is added at once, so the
  * target line is still in L1 from the copy (the original copies the whole array, then walks the deltas); the copies
  * and the delta walks prefetch the source, the destination, the delta stream and the next delta's target line.
@@ -4547,7 +4547,7 @@ static u32 s_adc_dist = 64;
 static int animdcMode(void) {
     if (s_animdc < 0) {
         int m = plat_debug() ? plat_switch_int("animdc", 0) : 0;
-        if (m < 0 || m > 4) {
+        if (m < 0 || m > 6) {
             m = 0;
         }
         s_adc_dist = m == 2 ? 192u : 64u;
@@ -4763,14 +4763,14 @@ void portAnimDcReport(u32 frame) {
 typedef struct {
     const void* anim;
     u8 *grpA, *grpB, *nodes, *bp, *bn, *bd;
-    s32 nA, nB, nD, prevNext;
-    u8 valid, kind, why;
+    s32 nA, nB, nD, prevNext, advLo, advHi;
+    u8 valid, kind, why, pend;
 } AincState;
 enum { AINC_W_FIRST, AINC_W_ADV, AINC_W_JOB, AINC_W_SCRATCH, AINC_W_KEY, AINC_W_REPAIR, AINC_W_N };
 static AincState* s_ainc;
 static s32 s_ainc_n;
 static struct {
-    u64 calls, skip, restoreCalls, rVec, rNrm, rNode, aVec, aNrm, aNode, inc, full[AINC_W_N], cmp, mism;
+    u64 calls, skip, restoreCalls, rVec, rNrm, rNode, aVec, aNrm, aNode, inc, full[AINC_W_N], cmp, mism, advInc, advBig, advRest;
 } s_ainc_c;
 
 static AincState* aincGet(s32 poseId) {
@@ -4783,6 +4783,7 @@ static AincState* aincGet(s32 poseId) {
 
 static inline void aincInval(AincState* st, u8 why) {
     st->valid = 0;
+    st->pend = 0;
     st->why = why;
 }
 
@@ -4820,6 +4821,7 @@ static void aincSetFull(AincState* st, const void* anim, u8* grpA, u8* grpB, u8*
     st->nB = nB;
     st->nD = nD;
     st->valid = 1;
+    st->pend = 0;
     st->kind = frame == nextFrame ? 1 : 2;
     st->prevNext = nextFrame;
 }
@@ -4897,11 +4899,55 @@ static u32 aincApplyNode(u8* dst, const u8* d, const u8* e, f32 t, f32 dt) {
 #define AINC_NRM(k) (anim->vtxNrmDeltas + (k)->vtxNrmStart * 4), (anim->vtxNrmDeltas + (k)->vtxNrmStart * 4 + (k)->vtxNrmCount * 4)
 #define AINC_NOD(k) (anim->nodeDeltas + (k)->nodeStart * 4), (anim->nodeDeltas + (k)->nodeStart * 4 + (k)->nodeCount * 4)
 
+/* ---- animdc=5 / 6 (animadv): keyframe advance without a full copy ----
+ * An advance (keyframe lastFrameZero -> frame, forward) adds the deltas of keyframes advLo..advHi to the base arrays,
+ * so base changes only at the vertices of those lists. The output arrays hold base_old (kind 1) or base_old + deltas
+ * (prevNext) (kind 2), so they differ from the new base only at the vertices of the advance lists and of the previous
+ * delta list. The advance is recorded here (pend); the next incremental call copies exactly those vertices from the
+ * new base, then applies its own deltas: the same values as the full copy, bit identical. A reset or a big range
+ * (more list entries than half of the array entries) still does the full copy. animdc=6 compares every call. */
+static void aincAdvance(AincState* st, AnimData* anim, s32 lastFrame, s32 frame, s32 nA, s32 nB, s32 nD) {
+    s32 lo, k;
+    u32 sum = 0;
+    if (!st->valid) {
+        return;
+    }
+    if (lastFrame < 0 || lastFrame >= frame) {
+        aincInval(st, AINC_W_ADV); // reset: the base is rebuilt from the file
+        return;
+    }
+    lo = st->pend ? st->advLo : lastFrame + 1;
+    for (k = lo; k <= frame; k++) {
+        const AnimKeyframe* kf = &anim->keyframes[k];
+        sum += (u32)kf->vtxPosCount + (u32)kf->vtxNrmCount + (u32)kf->nodeCount;
+    }
+    if (sum * 2u > (u32)(nA + nB + nD)) {
+        s_ainc_c.advBig++;
+        aincInval(st, AINC_W_ADV);
+        return;
+    }
+    st->advLo = lo;
+    st->advHi = frame;
+    st->pend = 1;
+    s_ainc_c.advInc++;
+}
+
 /* the incremental call: the arrays hold base (kind 1) or base + deltas(prevNext) (kind 2) */
 static void aincRun(AincState* st, AnimData* anim, s32 frame, s32 nextFrame, f32 t, u8* grpA, u8* grpB, u8* nodes,
                     const u8* bp, const u8* bn, const u8* bd, s32 nA, s32 nB, s32 nD) {
     int restored = 0;
     s_ainc_c.inc++;
+    if (st->pend) {
+        s32 k;
+        for (k = st->advLo; k <= st->advHi; k++) {
+            const AnimKeyframe* ak = &anim->keyframes[k];
+            s_ainc_c.advRest += aincRestoreVec(grpA, bp, (u32)nA, AINC_POS(ak));
+            s_ainc_c.advRest += aincRestoreVec(grpB, bn, (u32)nB, AINC_NRM(ak));
+            s_ainc_c.advRest += aincRestoreNode(nodes, bd, (u32)nD, AINC_NOD(ak));
+        }
+        st->pend = 0;
+        restored = 1;
+    }
     if (st->kind == 2) {
         const AnimKeyframe* pk = &anim->keyframes[st->prevNext];
         s_ainc_c.rVec += aincRestoreVec(grpA, bp, (u32)nA, AINC_POS(pk));
@@ -5015,9 +5061,10 @@ static void portAnimIncReport(u32 frame) {
                (unsigned long)s_ainc_c.rVec, (unsigned long)s_ainc_c.rNrm, (unsigned long)s_ainc_c.rNode,
                (unsigned long)s_ainc_c.aVec, (unsigned long)s_ainc_c.aNrm, (unsigned long)s_ainc_c.aNode);
         PLOG_I("[ANIMINC] full copies by reason: first %lu, keyframe advance %lu, job %lu, float scratch %lu, key/pointer %lu, "
-               "verify repair %lu; per mille: skip %lu, restore+apply %lu, full %lu; verify compared %lu mismatches %lu",
+               "verify repair %lu (advance done incrementally %lu, too big %lu, restored entries %lu); per mille: skip %lu, restore+apply %lu, full %lu; verify compared %lu mismatches %lu",
                (unsigned long)s_ainc_c.full[0], (unsigned long)s_ainc_c.full[1], (unsigned long)s_ainc_c.full[2],
                (unsigned long)s_ainc_c.full[3], (unsigned long)s_ainc_c.full[4], (unsigned long)s_ainc_c.full[5],
+               (unsigned long)s_ainc_c.advInc, (unsigned long)s_ainc_c.advBig, (unsigned long)s_ainc_c.advRest,
                (unsigned long)(s_ainc_c.skip * 1000 / c), (unsigned long)(s_ainc_c.restoreCalls * 1000 / c),
                (unsigned long)(full * 1000 / c), (unsigned long)s_ainc_c.cmp, (unsigned long)s_ainc_c.mism);
     }
@@ -5742,7 +5789,11 @@ void animPoseMain(s32 poseId) {
         }
         gp_a = ADC_GP_BEGIN(GT2_ANIM_ADV);
         if (ast != NULL) {
-            aincInval(ast, AINC_W_ADV); // the base arrays change
+            if (dc >= 5) {
+                aincAdvance(ast, anim, pose->lastFrameZero, frame, nA, nB, nD);
+            } else {
+                aincInval(ast, AINC_W_ADV); // the base arrays change
+            }
         }
         if (s_animdc_stat > 0 && port_slot == NULL) {
             s_adc_c.adv++;
@@ -6059,7 +6110,7 @@ void animPoseMain(s32 poseId) {
             aincSetFull(ast, anim, grpA, grpB, (u8*)pose->nodes, (u8*)pose->bufferVtxPos, (u8*)pose->bufferVtxNrm,
                         (u8*)pose->bufferNode, nA, nB, nD, frame, nextFrame);
         }
-        if (dc == 4) {
+        if (dc == 4 || dc == 6) {
             aincVerify(ast, poseId, anim, frame, nextFrame, t, grpA, grpB, (u8*)pose->nodes, (u8*)pose->bufferVtxPos,
                        (u8*)pose->bufferVtxNrm, (u8*)pose->bufferNode, nA, nB, nD);
         }

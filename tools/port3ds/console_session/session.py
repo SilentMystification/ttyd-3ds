@@ -167,7 +167,8 @@ class Session(LiveMixin):
             k, _, v = kv.partition("=")
             cias[k] = str(Path(v).resolve())
         self.vars = {**self.doc["vars"], "OUT": str(self.out / "fetched"), **cias}
-        self.vars["release"] = cias["release"]
+        if "release" in cias:  # manifests with only a "dev" CIA have no release entry
+            self.vars["release"] = cias["release"]
         self.live_port = int(getattr(args, "live_port", 0) or 0)  # the game's live log socket (0: range reads only)
         self.net = ["--ip", args.ip, "--port", str(args.port), "--timeout", "30"] + (
             ["--live-port", str(self.live_port)] if self.live_port else [])

@@ -1672,6 +1672,15 @@ s32 shadowEntry(f32 x, f32 y, f32 z, f32 size) {
     return id;
 }
 
+#ifdef TARGET_PORT
+/* npcposedc: the entry shadowEntry fills next, fetched for write ahead of the call (prefetch only) */
+void portShadowPrefetchNext(void) {
+    const char* e = (const char*)&cswp->entries[cswp->numEntries];
+    __builtin_prefetch(e, 1);
+    __builtin_prefetch(e + 32, 1);
+}
+#endif
+
 /** Zero vector among the shadow driver's constants; nothing reads it. */
 const Vec shadow_unused_zero_vec1 = {0.0f, 0.0f, 0.0f};
 

@@ -336,3 +336,63 @@ Build #1334 family, vsync=0, seed=1, median fps over the run windows (icache2.js
 Decision: keep `-O3`. A smaller draw path does not pay (O2 -13% on gor_01, Os -31%). Function ordering is neutral. The options
 `TTYD_DRAW_OPT` and `TTYD_HOT_ORDER`, `tools/port3ds/hot_order.py` and `hot_order.txt` are removed. The hot/cold split (option A)
 and the other levers stay. The manifests icache1.json and icache2.json still name the removed CIAs (history; do not rebuild them).
+
+## 12. Decision 2026-12-06: where the draw time goes, and the first step (switch `drawnext`)
+
+Data: console build 6803a4da + gpsub, gor_01 and pik_00, gameprof sub-scopes (`gameprofsub=6`, rows scaled by 6, rows EXCLUSIVE),
+last 120-frame window, `q1205b_2302_gpsub`. Frame 29.7 ms in the sub run (about 1.2 ms of that is the marks). The gor_01 D run
+(`GPSUB_D.gor_01.GB`) did not start ("no new boot line"), so the data-side numbers below are pik_00 (frame 35.2 ms).
+
+**Where the time goes (gor_01, ms per frame, I-stall = `stall_ibuf` per Kcyc):**
+
+| Group (callback) | Rows | Sum | I-stall |
+|---|---|---|---|
+| Pose draw (`cb@001a8200`, 227 poses) | a.draw 2.79, a.tex 1.67, a.light 1.00, a.setup 0.67, a.layout 0.64, a.mtxload 0.62, a.tev 0.55, a.mtx 0.53, a.blend 0.52, animOut 0.67, a.paper 0.16 | 9.8 (44 us per pose) | 255 to 497 per Kcyc |
+| Pose node (`cb@002a5784`, 340 nodes) | a.node 1.28, a.dispcb 0.33 | 1.6 | 381 / 485 |
+| Map (`cb@0018a480`, 240 parts) | m.n_apply 0.64, b_prev 0.60, groupset 0.57, cull 0.55, mtx 0.46, lookup 0.43, cullfog 0.42, tail 0.33, b_chk 0.32, b_rest 0.31, ctx 0.29, b_begin 0.29, texmtx 0.21, n_mesh 0.20, psetup 0.17, glue 0.15, n_after 0.13, n_class 0.12 | 6.2 | 113 to 534 |
+| `x.stateev` (`state_event_i`, 483 calls) | one row | 1.7 (3.5 us, 2 700 cycles per call) | 351 |
+| `dispDraw` itself, `dispSort`, `camDraw`, `sysDummyDraw` | | 1.2 | 383 to 533 |
+
+Draw rows total about 20 ms of the 29.7. A weighted I-stall of about 330 cycles per Kcyc is **about 6.5 ms per frame** (estimate). At
+about 19.5 cycles per I-miss (stall_ibuf / imiss) this is about 18 I-misses per Kcyc, about 340 000 per frame. A row such as
+`a.tex` (7 us, about 5 400 cycles per call) takes about 100 misses per call; its code is a few KB, so the lines are not its own
+footprint: the previous steps of the same pose have evicted it. **The whole per-pose path (about 14 to 28 KB executed, section 4.3)
+runs as a cycle larger than the 16 KB L1, so every step meets a cold cache.** This matches the neutral results of type batching
+(each callback is the cycle, not the order of callbacks).
+
+A caution from section "Console results 2026-12-05": `-Os` (smaller code) loses 31 % on gor_01 and `-O2` 13 %. So the instruction
+count of the draw path matters more than its bytes. Removing I-misses by making code smaller is not a lever; removing
+instructions or whole steps is.
+
+**x.stateev:** `state_event_i` copies on average 9 words in runs (per frame: 529 state events, 10 628 state words, 68 KB of ring).
+The copy is cheap. The row costs 2 700 cycles per call (gor_01) because of 24 I-misses (about 470 cycles) and, from the pik_00 data
+run, about 14 data misses per call (drmiss 6.4 and dwmiss 3.1 per Kcyc; the ring lines were last read by the gxback thread on core 2,
+so the first write of each 32-byte line goes through the L2 and the SCU). Plus the `publish()` after each commit: two sequentially
+consistent atomic operations, each a full barrier on ARMv6 (cp15 DMB), 1 102 per frame, of which 529 are state events whose
+following event publishes them anyway.
+
+### Options (estimates, not measured)
+
+| Option | Core-0 gain | Risk | Verdict |
+|---|---|---|---|
+| (a) all draw callbacks on another core beside logic N (own warm I-cache) | removes up to 22 ms of core 0, adds 22 to 24 ms to the other core (over 16.7: gor_01 20 to 24, pik_00 20 to 22) | very high: the callbacks write game state (pose time, loop counts, shadow placement, camera near/far, offscreen boxes) and read an open set (CORESPLIT section 2 and 3a) | rejected again: it fails two ways, the identity risk and the load of the other core. What CORESPLIT built instead: gxsplit (state words on core 0, GX words decode on the gxback thread, core 2), `c2par` (core 1). Core 0 keeps all callback game code because of the writes above. |
+| (a2) map callbacks only on another core (they write no game state) | 6.2 + 1.7 of 29.7 | high: needs a second GX state machine and stitching in sort order (CORESPLIT 3b) | rejected before; no new evidence |
+| (b) fewer / cheaper state events | `x.stateev` 1.7 ms + part of the publish and ring cost: estimate 0.1 to 0.4 ms for a cheaper hand-off, up to about 1 ms if the 483 state events per frame become about 250 (merge into the call event; needs the decoder to read the state words in the call event) | low for the hand-off, medium for the merge (decoder change) | **first step built: switch `drawnext`**, merge left as the next step |
+| (c) pose step fission (compute a.layout, a.mtx, a.setup for all poses of a type into a table, then draw loop with only the GX steps) | the compute steps are 1.7 ms of rows; the I-stall share of each could fall from 330 to 100 per Kcyc: estimate 0.8 to 1.2 ms | medium: `animprejob` and `nanim` already hold part of it; the matrix results must be identical bit for bit | not started; next candidate after the `drawnext` console numbers |
+| (d) remove instructions in a.tex / a.light / a.blend / a.tev (1.0 to 1.7 ms each): skip the setter when the material did not change (the `npcmemo` family) | estimate 0.5 to 1.0 ms | low to medium (GX state is identical by the memo rule) | next to (c) |
+
+### 12.1 Implementation: `drawnext` (TEMPORARY switch, `gx_split.c`)
+
+- `drawnext=0` (default): unchanged.
+- `drawnext=1`: (1) `ring_commit` does not call `publish()` for an `EV_STATE` event; the draw, imm, call or verts event that follows
+  publishes both (the read index the decode thread sees moves in one step). (2) `wait_pos` publishes first when the write index
+  is ahead of the published one, so a fence, a sync or a frame-end wait never waits for an event the decode thread cannot see.
+  (3) `ring_reserve` requests the next four ring lines with PLD (ARM11 has no stream prefetcher).
+- `drawnext=2`: as 1, and logs the first three waits that found an unpublished event (information, the code publishes).
+- Game state, GX words and picture are unchanged by construction (same events, same order; only the time at which the decode thread
+  may start on a state event moves later by the time of the next event).
+- Estimate: 529 publishes less per frame (each about 2 full barriers, about 60 to 100 cycles each on ARM11 when the write buffer
+  holds ring lines) plus about 2 000 data misses per frame hidden: **0.1 to 0.4 ms of core 0** (estimate; Azahar cannot model it).
+  Console manifest: `tools/port3ds/console_session/drawnext.json` (fps 0/1, gameprof drmiss,dwmiss, verify). Remove the switch after
+  the A/B (switch lifecycle).
+- Verify (Azahar, dev build #1370, `determ_ab.py`, seed=1, shots 185..190 after the warp): `drawnext=0` against `drawnext=1`: gor_01 6/6 identical, pik_00 6/6 identical. `drawnext=2` not run in Azahar (the console manifest has it).

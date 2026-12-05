@@ -910,6 +910,85 @@ static inline void npcdcCheck(const void* a, const void* b) {
     }
 }
 
+// npcposedc (port3ds/include/port3ds/gamepar.h): the visible-NPC part of npcMain after npcdc. 0 off, 1 on, 2 on + each
+// result compared with the original ([NPCPOSEDC] mismatches). On: the shadow offset's facing test skips reviseAngle's
+// double fmod when the direction is already in [0, 360) (fmod returns it unchanged), the shadow offset's sin(90 deg) /
+// sin(270 deg) are computed once (they are constants of a double sin), and the next shadow entry and the NPC's pose
+// material words are prefetched.
+void portShadowPrefetchNext(void); /* shadowdrv.c, prefetch only */
+static int s_npcpose = -1;
+static struct {
+    u32 calls, angles, fast, sins, compared, mismatches;
+} s_npcposes;
+static f32 s_npcposeSin[2];
+static u8 s_npcposeSinOk;
+
+static int npcposeMode(void) {
+    if (s_npcpose < 0) {
+        s_npcpose = plat_switch_int("npcposedc", 0);
+        if (s_npcpose < 0 || s_npcpose > 2) {
+            s_npcpose = 0;
+        }
+        if (s_npcpose != 0) {
+            PLOG_I("npcposedc=%d: NPC shadow offset without fmod/sin, shadow entry and pose prefetch%s", s_npcpose,
+                   s_npcpose == 2 ? ", compared with the original" : "");
+        }
+    }
+    return s_npcpose;
+}
+
+void portNpcPoseDcFrame(u32 frame) {
+    static u32 s_last;
+    if (s_npcpose <= 0 || frame % 120 != 0 || s_npcposes.calls == s_last) {
+        return;
+    }
+    s_last = s_npcposes.calls;
+    PLOG_I("[NPCPOSEDC] frame %lu: %lu shadow offsets, %lu angle tests, %lu fast; compared %lu, mismatches %lu",
+           (unsigned long)frame, (unsigned long)s_npcposes.calls, (unsigned long)s_npcposes.angles,
+           (unsigned long)s_npcposes.fast, (unsigned long)s_npcposes.compared, (unsigned long)s_npcposes.mismatches);
+}
+
+static inline void npcposeCheck(f32 a, f32 b) {
+    s_npcposes.compared++;
+    if (memcmp(&a, &b, sizeof(f32)) != 0 && s_npcposes.mismatches++ < 8) {
+        PLOG_W("npcposedc: fast %f differs from the original %f", (double)a, (double)b);
+    }
+}
+
+// reviseAngle(dir) < 180.0f. fmod(x, 360) is x for 0 <= x < 360 (and -0.0 stays -0.0, which is < 180 as well).
+static inline int npcposeLt180(f32 dir) {
+    int r;
+    if (dir >= 0.0f && dir < 360.0f) {
+        s_npcposes.fast++;
+        r = dir < 180.0f;
+    } else {
+        r = reviseAngle(dir) < 180.0f;
+    }
+    if (s_npcpose == 2) {
+        npcposeCheck((f32)r, (f32)(reviseAngle(dir) < 180.0f));
+    }
+    return r;
+}
+
+// sinfd(90 or 270 chosen by the facing test); the value is a constant, computed by sinfd itself on first use.
+static inline f32 npcposeShadowSin(f32 dir) {
+    int right;
+    f32 r;
+    if (!s_npcposeSinOk) {
+        s_npcposeSin[0] = sinfd(270.0f);
+        s_npcposeSin[1] = sinfd(90.0f);
+        s_npcposeSinOk = 1;
+    }
+    s_npcposes.angles++;
+    right = npcposeLt180(dir);
+    r = s_npcposeSin[right];
+    if (s_npcpose == 2) {
+        npcposeCheck(r, sinfd(reviseAngle(dir) < 180.0f ? 90.0f : 270.0f));
+    }
+    s_npcposes.calls++;
+    return r;
+}
+
 // evtGetPtrID(entry->regularEvtId) through the pool slot it was found in last time. Event ids are unique among the active
 // events, so an active slot holding this id is the entry the walk would return.
 static EventEntry* npcdcEvtLookup(int pool, int idx, s32 id) {
@@ -969,6 +1048,7 @@ void npcMain(void) {
 #ifdef TARGET_PORT
     int dc = npcdcMode();
     int dcPool = gp->inBattle ? 1 : 0;
+    int pose_dc = npcposeMode();
     int dcKpa = 0;
     CameraEntry* dcCam = NULL;
     if (dc) {
@@ -989,6 +1069,9 @@ void npcMain(void) {
             __builtin_prefetch(nx + 128);
             if (entry[1].poseId >= 0) {
                 __builtin_prefetch(port_anim_pose_addr(entry[1].poseId));
+                if (pose_dc) {
+                    __builtin_prefetch((const char*)port_anim_pose_addr(entry[1].poseId) + 0xE0);
+                }
             }
         }
 #endif
@@ -1236,7 +1319,11 @@ void npcMain(void) {
                                 }
                             }
                             PSVECSubtract(&entry->prevPosition, &entry->position, &step);
+                            #ifdef TARGET_PORT
+                            dir = (pose_dc ? npcposeLt180(entry->direction) : reviseAngle(entry->direction) < 180.0f) ? 90.0f : 270.0f;
+#else
                             dir = reviseAngle(entry->direction) < 180.0f ? 90.0f : 270.0f;
+#endif
                             trig = 1;
                             {
                                 s32 ok_;
@@ -1251,7 +1338,11 @@ void npcMain(void) {
                             dist = dx * dx + dz * dz;
                             sqrtf(dist);
                             PSVECSubtract(&entry->prevPosition, &entry->position, &step);
+                            #ifdef TARGET_PORT
+                            dir = (pose_dc ? npcposeLt180(entry->direction) : reviseAngle(entry->direction) < 180.0f) ? 90.0f : 270.0f;
+#else
                             dir = reviseAngle(entry->direction) < 180.0f ? 90.0f : 270.0f;
+#endif
                             trig = 1;
                             {
                                 s32 ok_;
@@ -1337,6 +1428,11 @@ void npcMain(void) {
                         prio *= -1.0f;
                         if (!(entry->flags & NPC_FLAG_HIDDEN) &&
                             (!(entry->fbatHitCooldown & 2) || (entry->jumpFlags & NPC_STATUS_FROZEN))) {
+#ifdef TARGET_PORT
+                            if (pose_dc) {
+                                portShadowPrefetchNext();
+                            }
+#endif
                             if (entry->color.a != 0xFF) {
                                 dispEntry((CameraId)entry->cameraId, prio, 2, npcDisp_xlu, entry);
                             } else {
@@ -1348,7 +1444,12 @@ void npcMain(void) {
                                 if (!(entry->flags & NPC_FLAG_NO_SHADOW)) {
                                     Vec sp = entry->position;
                                     if (entry->tribe) {
+                                        #ifdef TARGET_PORT
+                                        sp.x += entry->tribe->shadowOffsetX * entry->scale.x *
+                                                (pose_dc ? npcposeShadowSin(entry->direction) : sinfd(reviseAngle(entry->direction) < 180.0f ? 90.0f : 270.0f));
+#else
                                         sp.x += entry->tribe->shadowOffsetX * entry->scale.x * sinfd(reviseAngle(entry->direction) < 180.0f ? 90.0f : 270.0f);
+#endif
                                         sp.y += entry->tribe->shadowOffsetY * entry->scale.y;
                                         sp.z += entry->tribe->shadowOffsetZ * entry->scale.z;
                                     }

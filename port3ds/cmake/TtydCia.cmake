@@ -1,7 +1,10 @@
 # ttyd_add_cia(<target>
 #     TITLE <text> [NAME <text>] SUBTITLE <text> UNIQUE_ID <0x...> PRODUCT_CODE <KTR-N-XXXX>
 #     [VERSION_MAJOR <n> VERSION_MINOR <n> VERSION_MICRO <n> VERSION_TEXT <x.y.z>]
-#     [SHORT_DESC <text>] [AUTHOR <text>] [ICON <png 48x48>] [BANNER <png 256x128>] [DEV])
+#     [BUILD_HEADER <port3ds_build.h>] [SHORT_DESC <text>] [AUTHOR <text>] [ICON <png 48x48>] [BANNER <png 256x128>] [DEV])
+#
+# DEV with BUILD_HEADER: the CIA title version is VERSION_MAJOR.(n>>4 & 63).(n & 15) for the build number n in
+# BUILD_HEADER (PORT3DS_BUILD_STRING "#n ..."), read at build time (cmake/MakeromDev.cmake); it wraps at n % 1024.
 #
 # TITLE is the short name the rsf takes (makerom limits it to 8 characters).
 # NAME is the HOME Menu title (SMDH short title), the banner/icon text and
@@ -36,7 +39,7 @@ get_filename_component(TTYD_PORT3DS_DIR "${TTYD_PORT3DS_DIR}" ABSOLUTE)
 get_filename_component(TTYD_REPO_DIR "${TTYD_PORT3DS_DIR}/.." ABSOLUTE)
 
 function(ttyd_add_cia target)
-    cmake_parse_arguments(ARG "DEV" "TITLE;NAME;SUBTITLE;UNIQUE_ID;PRODUCT_CODE;SHORT_DESC;AUTHOR;VERSION_MAJOR;VERSION_MINOR;VERSION_MICRO;VERSION_TEXT;ICON;BANNER" "" ${ARGN})
+    cmake_parse_arguments(ARG "DEV" "TITLE;NAME;SUBTITLE;UNIQUE_ID;PRODUCT_CODE;SHORT_DESC;AUTHOR;VERSION_MAJOR;VERSION_MINOR;VERSION_MICRO;VERSION_TEXT;ICON;BANNER;BUILD_HEADER" "" ${ARGN})
     foreach(req TITLE UNIQUE_ID PRODUCT_CODE)
         if(NOT ARG_${req})
             message(FATAL_ERROR "ttyd_add_cia(${target}): ${req} is required")
@@ -165,9 +168,19 @@ function(ttyd_add_cia target)
         set(determinize COMMAND "${Python3_EXECUTABLE}" -I "${TTYD_REPO_DIR}/tools/port3ds/cia_deterministic.py" "${out_dir}/${target}.cia")
     endif()
 
+    # DEV CIAs: the title version comes from the build number at build time (cmake/MakeromDev.cmake), so the HOME Menu
+    # refreshes its cached icon and banner after an install. Release CIAs keep the fixed version.
+    if(ARG_DEV AND ARG_BUILD_HEADER AND DEFINED ARG_VERSION_MAJOR)
+        set(makerom_cmd "${CMAKE_COMMAND}" "-DMAKEROM=${MAKEROM}" "-DBUILD_HEADER=${ARG_BUILD_HEADER}"
+            "-DVERSION_MAJOR=${ARG_VERSION_MAJOR}" -P "${TTYD_PORT3DS_DIR}/cmake/MakeromDev.cmake" --)
+        set(version_args)
+    else()
+        set(makerom_cmd "${MAKEROM}")
+    endif()
+
     add_custom_command(
         OUTPUT "${out_dir}/${target}.cia"
-        COMMAND "${MAKEROM}" -f cia -o "${out_dir}/${target}.cia" -target t -exefslogo
+        COMMAND ${makerom_cmd} -f cia -o "${out_dir}/${target}.cia" -target t -exefslogo
                 -elf "$<TARGET_FILE:${target}>" -rsf "${rsf}"
                 ${version_args}
                 -icon "${art}/icon.smdh" -banner "${art}/banner.bnr"
@@ -175,7 +188,7 @@ function(ttyd_add_cia target)
                 "-DAPP_UNIQUE_ID=${ARG_UNIQUE_ID}"
         ${determinize}
         DEPENDS ${target} "${rsf}" "${art}/icon.smdh" "${art}/banner.bnr"
-                "${TTYD_REPO_DIR}/tools/port3ds/cia_deterministic.py"
+                "${TTYD_REPO_DIR}/tools/port3ds/cia_deterministic.py" "${TTYD_PORT3DS_DIR}/cmake/MakeromDev.cmake"
         VERBATIM
         COMMENT "Building ${target}.cia")
 

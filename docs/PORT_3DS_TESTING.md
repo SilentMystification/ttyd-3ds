@@ -62,6 +62,8 @@ Compiler options for the game (both on by default since the declaration mismatch
 
 On Windows the sources are copied into the Docker volume `ttyd3ds-work` with rsync and built there, because bind mounts are slow. `iso/`, `orig/`, `build/` and `.git/` are not copied.
 
+Dev CIA title version: the HOME Menu caches a title's SMDH (icon, name) and, inferred from the observed behaviour (3dbrew does not document it; not proven), refreshes it only when the title version changes. A dev CIA (every non-`TTYD_RETAIL` build) therefore takes its version from the build number n of the "build #n" string, read from `generated/port3ds_build.h` at build time (`port3ds/cmake/MakeromDev.cmake`): major = `(n >> 4) & 63`, minor 0, micro = `n & 15` (makerom 0.19 keeps only major and micro and zeroes the minor, checked with ctrtool), passed as `-ver`; the version follows `n % 1024` and wraps every 1024 builds (the title version then falls from 63.0.15 to 0.0.0; whether AM accepts that downgrade is untested, and if it refuses, the HOME icon stays from before until the next install that AM accepts). The same build number gives the same version: AM refuses a repeat install of one build ("already installed", handled by devupdate). Release CIAs keep the `-major/-minor/-micro` arguments from `port3ds/VERSION` (makerom drops the minor, so 0.1.0 comes out as 0.0.0).
+
 Check a CIA's ExHeader (memory mode, clock, L2, core 2, QTM mapping):
 
 ```sh

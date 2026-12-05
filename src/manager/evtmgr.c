@@ -38,6 +38,207 @@ EventWork* evtGetWork(void) {
     return gp->inBattle ? &work[1] : &work[0];
 }
 
+#ifdef TARGET_PORT
+/* Switch evtdc (Debug mode, TEMPORARY A/B; docs/PORT_3DS_SWITCHES.md). An event entry is 432 bytes and a pool has 256
+ * of them (110 KB), so every pass over a pool (make_pri_table each frame, evtCheckID / evtGetPtrID / evtDeleteID, the
+ * brother searches, the free slot search) read the flags of all 256 slots, one cache line each, and the priority sort
+ * read two entry lines per compare. s_act keeps one bit per slot that is in use (set where EVENT_ACTIVE is set, cleared
+ * where it is cleared and when a pool is wiped), so the passes visit only the active slots.
+ * 0: off (every pass reads the flags of all slots, as before).
+ * 1: passes use the mask, and the priority sort works on a compact local copy of the priorities.
+ * 2: 1, and evtmgrMain prefetches (PLD) the lines of the entries two places ahead and the script of the next one.
+ * 3: 2, and every mask answer and every run order is checked against the original scans (a mismatch logs
+ *    [EVTDC] MISMATCH and the original answer is used).
+ * Same slots in the same order with the same float operations: game state stays identical. */
+static u32 s_act[2][8];
+static int s_dc = -1;
+static u32 s_dcBad;
+
+static int evtdcMode(void) {
+    if (s_dc < 0) {
+        s_dc = plat_debug() ? plat_switch_int("evtdc", 0) : 0;
+        if (s_dc < 0 || s_dc > 3) {
+            s_dc = 0;
+        }
+        if (s_dc) {
+            PLOG_I("[EVTDC] on: mode %d (1 mask + compact sort, 2 + prefetch, 3 + verify)", s_dc);
+        }
+    }
+    return s_dc;
+}
+
+/* the pool an entry lives in */
+static inline int evtPoolOfEntry(const EventEntry* e) {
+    return (e >= work[1].entries && e < work[1].entries + work[1].count) ? 1 : 0;
+}
+
+static inline void evtActSet(const EventEntry* e) {
+    int p = evtPoolOfEntry(e);
+    u32 i = (u32)(e - work[p].entries);
+    if (i < 256) {
+        s_act[p][i >> 5] |= 1u << (i & 31);
+    }
+}
+
+static inline void evtActClear(const EventEntry* e) {
+    int p = evtPoolOfEntry(e);
+    u32 i = (u32)(e - work[p].entries);
+    if (i < 256) {
+        s_act[p][i >> 5] &= ~(1u << (i & 31));
+    }
+}
+
+static void evtActReset(const EventWork* wp) {
+    memset(s_act[wp == &work[1]], 0, sizeof(s_act[0]));
+}
+
+/* the original scan: the first slot at or after from whose flags say active (count when none) */
+static int evtNextActiveScan(const EventWork* wp, int from) {
+    for (; from < wp->count; from++) {
+        if (wp->entries[from].flags & EVENT_ACTIVE) {
+            return from;
+        }
+    }
+    return wp->count;
+}
+
+static int evtNextActive(const EventWork* wp, int from) {
+    int mode = evtdcMode();
+    int p, w, r;
+
+    if (mode == 0) {
+        return evtNextActiveScan(wp, from);
+    }
+    p = wp == &work[1];
+    r = wp->count;
+    for (w = from >> 5; w < 8; w++) {
+        u32 m = s_act[p][w];
+        if (w == (from >> 5)) {
+            m &= ~0u << (from & 31);
+        }
+        if (m) {
+            r = (w << 5) + (31 - __builtin_clz(m & (0u - m)));
+            break;
+        }
+    }
+    if (mode == 3) {
+        int ref = evtNextActiveScan(wp, from);
+        if (ref != r) {
+            if (s_dcBad++ < 8) {
+                PLOG_E("[EVTDC] MISMATCH next active from %d: mask %d scan %d", from, r, ref);
+            }
+            return ref;
+        }
+    }
+    return r;
+}
+
+/* the first free slot (count when the pool is full) */
+static int evtFindFree(const EventWork* wp) {
+    int mode = evtdcMode();
+    int p = wp == &work[1];
+    int w, i, r = wp->count;
+
+    if (mode != 0) {
+        for (w = 0; w < 8; w++) {
+            u32 m = ~s_act[p][w];
+            if (m) {
+                r = (w << 5) + (31 - __builtin_clz(m & (0u - m)));
+                break;
+            }
+        }
+    }
+    if (mode == 0 || mode == 3) {
+        for (i = 0; i < wp->count; i++) {
+            if (!(wp->entries[i].flags & EVENT_ACTIVE)) {
+                break;
+            }
+        }
+        if (mode == 3 && i != r) {
+            if (s_dcBad++ < 8) {
+                PLOG_E("[EVTDC] MISMATCH free slot: mask %d scan %d", r, i);
+            }
+        }
+        r = i;
+    }
+    return r;
+}
+#else
+static inline void evtActSet(const EventEntry* e) { (void)e; }
+static inline void evtActClear(const EventEntry* e) { (void)e; }
+static inline void evtActReset(const EventWork* wp) { (void)wp; }
+
+static int evtNextActive(const EventWork* wp, int from) {
+    for (; from < wp->count; from++) {
+        if (wp->entries[from].flags & EVENT_ACTIVE) {
+            return from;
+        }
+    }
+    return wp->count;
+}
+
+static int evtFindFree(const EventWork* wp) {
+    int i;
+    for (i = 0; i < wp->count; i++) {
+        if (!(wp->entries[i].flags & EVENT_ACTIVE)) {
+            break;
+        }
+    }
+    return i;
+}
+#endif
+
+#ifdef TARGET_PORT
+/* the lines evtmgrMain and the first commands of a script read: flags, eventId and timescale, nextCommand, LW 0 to 15 */
+static inline void evtPrefetchEntry(const EventEntry* e) {
+    const char* b = (const char*)e;
+    __builtin_prefetch(b);
+    __builtin_prefetch(b + 0x15C);
+    __builtin_prefetch(b + 0x168);
+    __builtin_prefetch(b + 0x9C);
+    __builtin_prefetch(b + 0xBC);
+}
+
+/* evtdc 1 and up: the run order from the mask, with the priorities copied into a local array during the scan, so the
+ * sort touches no entry. The exchange sort is the original one (same compares, same swaps): the same order results. */
+static void make_pri_table_fast(void) {
+    EventWork* wp = evtGetWork();
+    u8 pri[256];
+    s32 n = 0, i, j, k, nxt;
+
+    k = evtNextActive(wp, 0);
+    while (k < wp->count) {
+        EventEntry* entry = &wp->entries[k];
+        nxt = evtNextActive(wp, k + 1);
+        if (nxt < wp->count) {
+            __builtin_prefetch((const char*)&wp->entries[nxt]);
+            __builtin_prefetch((const char*)&wp->entries[nxt] + 0x15C);
+        }
+        pri[n] = entry->priority;
+        priTbl[n] = k;
+        priIDTbl[n] = entry->eventId;
+        n++;
+        k = nxt;
+    }
+    priTblNum = n;
+
+    for (i = 0; i < n - 1; i++) {
+        for (j = i + 1; j < n; j++) {
+            if (pri[i] < pri[j]) {
+                u8 p = pri[i];
+                s32 sl = priTbl[i], id = priIDTbl[i];
+                pri[i] = pri[j];
+                priTbl[i] = priTbl[j];
+                priIDTbl[i] = priIDTbl[j];
+                pri[j] = p;
+                priTbl[j] = sl;
+                priIDTbl[j] = id;
+            }
+        }
+    }
+}
+#endif
+
 // FAKE: keeps the following function(s) out of line as in the target; removing it changes the code
 #pragma dont_inline on
 /**
@@ -51,6 +252,20 @@ static void make_pri_table(void) {
     s32 slotI, slotJ;
     s32 priEntryCount;
     s32 n, i, j;
+#ifdef TARGET_PORT
+    s32 refTbl[256], refId[256], refNum = 0;
+    int dc = evtdcMode();
+
+    if (dc >= 1) {
+        make_pri_table_fast();
+        if (dc < 3) {
+            return;
+        }
+        refNum = priTblNum;
+        memcpy(refTbl, priTbl, refNum * sizeof(s32));
+        memcpy(refId, priIDTbl, refNum * sizeof(s32));
+    }
+#endif
 
     priEntryCount = 0;
     for (n = 0; n < wp->count; n++, entry++) {
@@ -77,6 +292,14 @@ static void make_pri_table(void) {
             }
         }
     }
+#ifdef TARGET_PORT
+    if (dc == 3 && (refNum != priTblNum || memcmp(refTbl, priTbl, refNum * sizeof(s32)) != 0 ||
+                    memcmp(refId, priIDTbl, refNum * sizeof(s32)) != 0)) {
+        if (s_dcBad++ < 8) {
+            PLOG_E("[EVTDC] MISMATCH run order: fast %d entries, scan %d", refNum, priTblNum);
+        }
+    }
+#endif
 }
 #pragma dont_inline reset
 
@@ -129,6 +352,7 @@ void evtmgrInit(void) {
     wp->entries = __memAlloc(HEAP_DEFAULT, wp->count * sizeof(EventEntry));
     wp->lastUpdate = gp->renderTime;
     memset(wp->entries, 0, wp->count * sizeof(EventEntry));
+    evtActReset(wp);
     memset(wp->gwData, 0, sizeof(wp->gwData));
     memset(wp->gfData, 0, sizeof(wp->gfData));
 
@@ -137,6 +361,7 @@ void evtmgrInit(void) {
     wp->entries = __memAlloc(HEAP_DEFAULT, wp->count * sizeof(EventEntry));
     wp->lastUpdate = gp->renderTime;
     memset(wp->entries, 0, wp->count * sizeof(EventEntry));
+    evtActReset(wp);
     memset(wp->gwData, 0, sizeof(wp->gwData));
     memset(wp->gfData, 0, sizeof(wp->gfData));
     evtMax = 0;
@@ -154,6 +379,7 @@ void evtmgrReInit(void) {
 
     wp->lastUpdate = gp->renderTime;
     memset(wp->entries, 0, wp->count * sizeof(EventEntry));
+    evtActReset(wp);
     evtMax = 0;
     runMainF = FALSE;
     evt_msg_init();
@@ -192,16 +418,13 @@ EventEntry* evtEntry(void* evtCode, s32 priority, u8 flags) {
     int i, id;
 
     // search until we find one not-in-use
-    entry = wp->entries;
-    for (i = 0, id = 0; i < wp->count; i++, id++, entry++) {
-        if (!(entry->flags & EVENT_ACTIVE)) {
-            break;
-        }
-    }
+    id = evtFindFree(wp);
+    entry = &wp->entries[id];
 
     evtMax++;
     memset(entry, 0, sizeof(EventEntry));
     entry->flags = (u8)(flags | EVENT_ACTIVE);
+    evtActSet(entry);
     entry->nextCommand = evtCode;
     entry->restartFrom = evtCode;
     entry->currCommand = evtCode;
@@ -255,16 +478,13 @@ EventEntry* evtEntryType(void* evtCode, u8 priority, u8 flags, u8 type) {
     int i, id;
 
     // search until we find one not-in-use
-    entry = wp->entries;
-    for (i = 0, id = 0; i < wp->count; i++, id++, entry++) {
-        if (!(entry->flags & EVENT_ACTIVE)) {
-            break;
-        }
-    }
+    id = evtFindFree(wp);
+    entry = &wp->entries[id];
 
     evtMax++;
     memset(entry, 0, sizeof(EventEntry));
     entry->flags = (u8)(flags | EVENT_ACTIVE);
+    evtActSet(entry);
     entry->nextCommand = evtCode;
     entry->restartFrom = evtCode;
     entry->currCommand = evtCode;
@@ -316,18 +536,15 @@ EventEntry* evtChildEntry(EventEntry* parent, void* evtCode, u8 flags) {
     int i, id;
 
     // search until we find one not-in-use
-    entry = wp->entries;
-    for (i = 0, id = 0; i < wp->count; i++, id++, entry++) {
-        if (!(entry->flags & EVENT_ACTIVE)) {
-            break;
-        }
-    }
+    id = evtFindFree(wp);
+    entry = &wp->entries[id];
 
     evtMax++;
     parent->waitingOnEvent = entry;
     parent->flags |= EVENT_WAITING_ON_CHILD;
     memset(entry, 0, sizeof(EventEntry));
     entry->flags = (u8)(flags | EVENT_ACTIVE);
+    evtActSet(entry);
     entry->nextCommand = evtCode;
     entry->restartFrom = evtCode;
     entry->currCommand = evtCode;
@@ -391,16 +608,13 @@ EventEntry* evtBrotherEntry(EventEntry* brother, void* evtCode, u8 flags) {
     int i, id;
 
     // search until we find one not-in-use
-    entry = wp->entries;
-    for (i = 0, id = 0; i < wp->count; i++, id++, entry++) {
-        if (!(entry->flags & EVENT_ACTIVE)) {
-            break;
-        }
-    }
+    id = evtFindFree(wp);
+    entry = &wp->entries[id];
 
     evtMax++;
     memset(entry, 0, sizeof(EventEntry));
     entry->flags = (u8)(flags | EVENT_ACTIVE);
+    evtActSet(entry);
     entry->nextCommand = evtCode;
     entry->restartFrom = evtCode;
     entry->currCommand = evtCode;
@@ -478,6 +692,9 @@ void evtmgrMain(void) {
     int i, ret;
     s32* entryNum;
     s32* eventId;
+#ifdef TARGET_PORT
+    int dcPf;
+#endif
 
     runMainF = TRUE; // we're in evtmgrMain
 
@@ -490,11 +707,35 @@ void evtmgrMain(void) {
         delta = OSMillisecondsToTicks(1000 / gp->framerate);
     }
     wp->lastUpdate = gp->renderTime;
+#ifdef TARGET_PORT
+    GT2(GT2_EVT_PRI, make_pri_table());
+#else
     make_pri_table();
+#endif
 
     entryNum = priTbl;
     eventId = priIDTbl;
+#ifdef TARGET_PORT
+    dcPf = evtdcMode() >= 2;
+    if (dcPf) {
+        // prime: the lines each run reads first, of the first two entries
+        for (i = 0; i < 2 && i < priTblNum; i++) {
+            evtPrefetchEntry(&wp->entries[priTbl[i]]);
+        }
+    }
+#endif
     for (i = 0; i < priTblNum; i++) {
+#ifdef TARGET_PORT
+        if (dcPf) {
+            // two entries ahead: its lines; one ahead: the script words it will read
+            if (i + 2 < priTblNum) {
+                evtPrefetchEntry(&wp->entries[priTbl[i + 2]]);
+            }
+            if (i + 1 < priTblNum) {
+                __builtin_prefetch(wp->entries[priTbl[i + 1]].nextCommand);
+            }
+        }
+#endif
         entry = &wp->entries[*entryNum];
         if ((entry->flags & EVENT_ACTIVE) && (entry->eventId == *eventId)) {
             if (!(entry->flags & (0x80 | EVENT_WAITING_ON_CHILD | EVENT_STOPPED))) {
@@ -550,7 +791,8 @@ void evtDelete(EventEntry* entry) {
         }
 
         waiting = wp->entries;
-        for (i = 0; i < wp->count; i++, waiting++) {
+        for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+            waiting = &wp->entries[i];
             if ((waiting->flags & EVENT_ACTIVE) && (waiting->brotherEvent == entry)) {
                 evtDelete(waiting);
             }
@@ -574,6 +816,7 @@ void evtDelete(EventEntry* entry) {
             waiting->msgPriority = entry->msgPriority;
         }
         entry->flags &= ~EVENT_ACTIVE;
+        evtActClear(entry);
         memset(entry, 0, sizeof(EventEntry));
         evtMax--;
     }
@@ -585,7 +828,8 @@ void evtDeleteID(s32 eventId) {
     EventEntry* entry = wp->entries;
     int i;
 
-    for (i = 0; i < wp->count; i++, entry++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        entry = &wp->entries[i];
         if ((entry->flags & EVENT_ACTIVE) && (entry->eventId == eventId)) {
             evtDelete(entry);
         }
@@ -598,7 +842,8 @@ BOOL evtCheckID(s32 eventId) {
 
     EventWork* wp = evtGetWork();
     EventEntry* entry = wp->entries;
-    for (i = 0; i < wp->count; i++, entry++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        entry = &wp->entries[i];
         if ((entry->flags & EVENT_ACTIVE) && (entry->eventId == eventId)) {
             return TRUE;
         }
@@ -632,7 +877,8 @@ void evtStop(EventEntry* entry, u32 type) {
     }
 
     brother = wp->entries;
-    for (i = 0; i < wp->count; i++, brother++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        brother = &wp->entries[i];
         if ((brother->flags & EVENT_ACTIVE) && (brother->brotherEvent == entry)) {
             evtStop(brother, type);
         }
@@ -654,7 +900,8 @@ void evtStart(EventEntry* entry, u32 type) {
     }
 
     brother = wp->entries;
-    for (i = 0; i < wp->count; i++, brother++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        brother = &wp->entries[i];
         if ((brother->flags & EVENT_ACTIVE) && (brother->brotherEvent == entry)) {
             evtStart(brother, type);
         }
@@ -671,7 +918,8 @@ void evtStopID(s32 eventId) {
     EventEntry* entry = wp->entries;
     int i;
 
-    for (i = 0; i < wp->count; i++, entry++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        entry = &wp->entries[i];
         if ((entry->flags & EVENT_ACTIVE) && (entry->eventId == eventId)) {
             evtStop(entry, 0xEF);
         }
@@ -684,7 +932,8 @@ void evtStartID(s32 eventId) {
     EventEntry* entry = wp->entries;
     int i;
 
-    for (i = 0; i < wp->count; i++, entry++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        entry = &wp->entries[i];
         if ((entry->flags & EVENT_ACTIVE) && (entry->eventId == eventId)) {
             evtStart(entry, 0xEF);
         }
@@ -697,7 +946,8 @@ void evtStopAll(u32 type) {
     EventEntry* entry = wp->entries;
     int i;
 
-    for (i = 0; i < wp->count; i++, entry++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        entry = &wp->entries[i];
         if (entry->flags & EVENT_ACTIVE) {
             evtStop(entry, type);
         }
@@ -710,7 +960,8 @@ void evtStartAll(u32 type) {
     EventEntry* entry = wp->entries;
     int i;
 
-    for (i = 0; i < wp->count; i++, entry++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        entry = &wp->entries[i];
         if (entry->flags & EVENT_ACTIVE) {
             evtStart(entry, type);
         }
@@ -723,7 +974,8 @@ void evtStopOther(EventEntry* entry, u32 type) {
     EventEntry* search = wp->entries;
     int i;
 
-    for (i = 0; i < wp->count; i++, search++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        search = &wp->entries[i];
         if ((search->flags & EVENT_ACTIVE) && (search != entry)) {
             evtStop(search, type);
         }
@@ -736,7 +988,8 @@ void evtStartOther(EventEntry* entry, u32 type) {
     EventEntry* search = wp->entries;
     int i;
 
-    for (i = 0; i < wp->count; i++, search++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        search = &wp->entries[i];
         if ((search->flags & EVENT_ACTIVE) && (search != entry)) {
             evtStart(search, type);
         }
@@ -759,7 +1012,8 @@ EventEntry* evtGetPtrID(s32 eventId) {
     EventEntry* entry = wp->entries;
     int i;
 
-    for (i = 0; i < wp->count; i++, entry++) {
+    for (i = evtNextActive(wp, 0); i < wp->count; i = evtNextActive(wp, i + 1)) {
+        entry = &wp->entries[i];
         if ((entry->flags & EVENT_ACTIVE) && (entry->eventId == eventId)) {
             return entry;
         }

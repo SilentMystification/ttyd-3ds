@@ -69,8 +69,9 @@ def text_width(text, scale):
     return len(text) * 6 * scale - scale
 
 
-def draw_text(pixels, width, height, text, scale, y, color):
-    x0 = (width - text_width(text, scale)) // 2
+def draw_text(pixels, width, height, text, scale, y, color, x0=None):
+    if x0 is None:
+        x0 = (width - text_width(text, scale)) // 2
     for i, ch in enumerate(text.upper()):
         glyph = FONT.get(ch)
         if glyph is None:
@@ -106,7 +107,21 @@ def wrap(text, scale, width):
     return lines + [cur]
 
 
-def make_image(width, height, title, subtitle):
+DEV_BAND = (0xD0, 0x2A, 0x2A)
+
+
+def dev_band(pixels, width, height):
+    """A DEV label in the top-right corner (dev builds only, so a dev CIA is easy to tell apart)."""
+    band_w, band_h, scale = (26, 12, 1) if width < 128 else (80, 28, 2)
+    for y in range(band_h):
+        for x in range(width - band_w, width):
+            pixels[y][x] = DEV_BAND
+    x0 = width - band_w + (band_w - text_width("DEV", scale)) // 2
+    y0 = (band_h - 7 * scale) // 2
+    draw_text(pixels, width, height, "DEV", scale, y0, (0xFF, 0xFF, 0xFF), x0=x0)
+
+
+def make_image(width, height, title, subtitle, dev=False):
     pixels = [[BACKGROUND] * width for _ in range(height)]
     t_scale = fit_scale(title, width, max(1, height // 16))
     lines = [title]
@@ -126,6 +141,8 @@ def make_image(width, height, title, subtitle):
         y += 9 * t_scale
     if subtitle:
         draw_text(pixels, width, height, subtitle, s_scale, y - 2 * t_scale + 3 * s_scale, SUBTITLE)
+    if dev:
+        dev_band(pixels, width, height)
     return pixels
 
 
@@ -166,10 +183,11 @@ def main():
     ap.add_argument("--title", required=True)
     ap.add_argument("--subtitle", default="")
     ap.add_argument("--out-dir", required=True, type=Path)
+    ap.add_argument("--dev", action="store_true", help="paint a DEV band on the icon and banner")
     args = ap.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    write_png(args.out_dir / "banner.png", make_image(256, 128, args.title, args.subtitle))
-    write_png(args.out_dir / "icon.png", make_image(48, 48, args.title.split()[0], ""))
+    write_png(args.out_dir / "banner.png", make_image(256, 128, args.title, args.subtitle, args.dev))
+    write_png(args.out_dir / "icon.png", make_image(48, 48, args.title.split()[0], "", args.dev))
     write_chime(args.out_dir / "banner.wav")
 
 

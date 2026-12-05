@@ -9,6 +9,7 @@
 static volatile int s_state = GPUOWN_OWNED;
 static aptHookCookie s_cookie;
 static int s_inited;
+static volatile int s_test_away; /* hangtest=home: pretend the HOME Menu has the screen (Debug mode) */
 
 /* Supervisor: the game tells it that the app is suspended (HOME, applet, power menu) or asleep, so its watchdog does
  * not read the missing heartbeat as a hang and reboot (owner rule: HOME and sleep never cause a reset). */
@@ -59,10 +60,18 @@ const char* gpuown_name(GpuOwnState s) {
 
 GpuOwnState gpuown_state(void) {
     GpuOwnState s = (GpuOwnState)__atomic_load_n(&s_state, __ATOMIC_ACQUIRE);
-    if (s == GPUOWN_OWNED && !aptIsActive()) {
+    if (s == GPUOWN_OWNED && (!aptIsActive() || __atomic_load_n(&s_test_away, __ATOMIC_ACQUIRE))) {
         return GPUOWN_RELEASED; /* the APT event thread has seen the suspend; the game thread's hook has not run yet */
     }
     return s;
+}
+
+/* Test only: the same effects as APTHOOK_ONSUSPEND (state RELEASED for every reader, the supervisor and ARM9 pause). */
+void gpuown_test_away(int on) {
+    (void)gpuown_owned_ms(); /* fold the time up to now with the old state */
+    __atomic_store_n(&s_test_away, on != 0, __ATOMIC_RELEASE);
+    supervisor_suspended(on);
+    (void)gpuown_owned_ms();
 }
 
 int gpuown_can_reset(void) { return gpuown_state() == GPUOWN_OWNED && gspHasGpuRight(); }
@@ -83,7 +92,11 @@ uint32_t gpuown_owned_ms(void) {
         return s_ret;
     }
     uint64_t now = svcGetSystemTick();
-    if (s_last_tick != 0 && s_last_owned) {
+    /* The vblank thread folds the clock at 60 Hz (plat_vblank, gpuown_poll), so two folds are far apart only when this
+     * process did not run (HOME Menu, sleep) or the last fold saw "owned" just before it stopped: that gap was not owned
+     * time. A gap over 5 s counts as nothing instead of as owned time (a HOME stay of an hour must not look like an hour
+     * of a fence wait or a stuck decode thread). */
+    if (s_last_tick != 0 && s_last_owned && now - s_last_tick <= 5ull * SYSCLOCK_ARM11) {
         s_acc_ticks += now - s_last_tick;
     }
     s_last_tick = now;

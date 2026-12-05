@@ -1,6 +1,7 @@
 /* Vertical blank thread: the GameCube retrace interrupt on the 3DS. */
 #include "plat_internal.h"
 #include "ctrdk/crash.h"
+#include "gpuown.h"
 #include <string.h>
 
 static void (*s_handler)(void);
@@ -103,6 +104,7 @@ static void vblank_thread(void* arg) {
             plat_gpu_pace_vblank(nowt); /* gspIsPresentPending: GSP shared memory must be mapped */
         }
         crash_wd_alive();
+        (void)gpuown_owned_ms(); /* the owned clock folds at 60 Hz, so a HOME stay is never counted as owned time */
         /* HOME is seen here up to a game frame before the game thread's aptMainLoop reacts. */
         if (aptShouldJumpToHome()) {
             plat_cpu_limit_home_pressed();

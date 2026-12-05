@@ -197,6 +197,9 @@ int plat_exit_stop_game_requested(void);
 void plat_exit_test_frame(uint32_t frame); /* exitctl.c: the exittest switch fires at its frame */
 uint32_t plat_exit_clamp_ms(uint32_t ms); /* a join or flush on the exit path: no longer than the state's budget */
 void plat_exit_note_left_thread(void);    /* a join on the exit path timed out and left a thread running */
+int plat_exit_left_names(char* out, size_t cap);                    /* thread.c: names of the threads a join left; their count */
+int plat_exit_rejoin_left(uint32_t ms, char* out, size_t cap);      /* thread.c: join them again after the GPU close; how many still run */
+int plat_gpu_rejoin_threads(uint32_t ms);                           /* gpu.c: the render thread, the same; how many still run */
 int plat_gpu_hung(void);                  /* gpu.c: a fence wait is overdue (a dead or hung GPU), else 0 */
 void plat_exit_hang(PlatExitReason reason); /* a detected hang (no report): recovery flavour, then HOME or a devupdate relaunch */
 void plat_exit_sd_suspect(void);          /* the card may hang: the exit record goes through a bounded helper */

@@ -11228,6 +11228,41 @@ static volatile int s_gsp_inflight; /* GSP calls the exit makes right now: rule 
 
 int plat_gpu_exit_inflight(void) { return __atomic_load_n(&s_gsp_inflight, __ATOMIC_ACQUIRE); }
 
+/* E1, an exit that begins while the app is suspended (the HOME Menu's Close, an applet, sleep). The GPU right is gone, so no
+ * fence will ever be reached: the records the render thread drops (render_gate, ONEXIT) never raise the done sequence, and
+ * every thread inside gpu_fence_wait or wait_idle (the game thread in plat_gpu_sync, the decode thread at a frame end)
+ * waited for plat_gpu_closed, which E4 sets after E3 joined them: E2 and E3 each ran out their 1500 ms and the decode thread
+ * (core 2) was still alive when the process ended (console 2026-12-05: kernel prefetch abort on core 2 after HOME, Close).
+ * Opening the fences first lets those threads leave their waits at once; the render thread (not s_dead: it must still
+ * return from its loop) drops what is left. The full close stays at E4. */
+void exitgpu_open_fences(void) {
+    __atomic_store_n(&s_apt_discard, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&plat_gpu_closed, 1, __ATOMIC_RELEASE);
+    LightEvent_Signal(&s_fence_ev);
+}
+
+/* After E4: the render thread, if E3 left it, once more (it parks for good when s_dead is set, so this mostly reports). */
+int plat_gpu_rejoin_threads(uint32_t ms) {
+    int still = 0;
+    if (s_thread != NULL && threadGetCurrent() != s_thread) {
+        if (threadJoin(s_thread, (u64)ms * 1000000ULL) == 0) {
+            threadFree(s_thread);
+            s_thread = NULL;
+        } else {
+            still++;
+        }
+    }
+    if (s_gp_thread != NULL) {
+        if (threadJoin(s_gp_thread, 0) == 0) {
+            threadFree(s_gp_thread);
+            s_gp_thread = NULL;
+        } else {
+            still++;
+        }
+    }
+    return still;
+}
+
 /* E4. The render thread is parked or gone (E3). Nothing after this starts a GPU or GSP call from the app's side. */
 void exitgpu_close(void) {
     __atomic_store_n(&s_apt_off, 1, __ATOMIC_RELEASE);

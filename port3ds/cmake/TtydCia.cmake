@@ -16,6 +16,12 @@
 
 option(TTYD_CIA "Build the CIA (makerom compresses the code: ~70-100 s); OFF builds the 3dsx only" ON)
 option(TTYD_CIA_DETERMINISTIC "Rewrite the CIA's random ticket/TMD fields for byte-identical builds (console install untested)" OFF)
+# LOCAL-ONLY art from the owner's own disc (tools/port3ds/make_disc_art.py): the icon is the Mario medallion of the
+# chapter card, the banner the title logo. The output stays under the build directory and must not be shared:
+# release and shared builds keep this OFF (the CIA/3dsx hold no game assets).
+option(TTYD_DISC_ART "LOCAL ONLY: make the icon and banner from the US disc (never for release or shared builds)" OFF)
+set(TTYD_DISC_ART_SRC "" CACHE PATH "Disc image (or its directory) for TTYD_DISC_ART; default: iso/ of the repo")
+set(TTYD_DISC_ART_DIR "" CACHE PATH "Directory with icon[_dev].png and banner[_dev].png already made by make_disc_art.py --both (tools/port3ds/build.sh makes it on the host, because the Docker build cannot see the disc)")
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_program(MAKEROM makerom)
 find_program(BANNERTOOL bannertool)
@@ -79,6 +85,44 @@ function(ttyd_add_cia target)
     set(banner_png "${art}/banner.png")
     if(ARG_BANNER)
         set(banner_png "${ARG_BANNER}")
+    endif()
+
+    set(disc_art_deps)
+    if(TTYD_DISC_ART AND NOT ARG_ICON AND NOT ARG_BANNER)
+        set(disc_sfx "")
+        if(ARG_DEV)
+            set(disc_sfx "_dev")
+        endif()
+        if(TTYD_DISC_ART_DIR)
+            foreach(f icon banner)
+                if(NOT EXISTS "${TTYD_DISC_ART_DIR}/${f}${disc_sfx}.png")
+                    message(FATAL_ERROR "TTYD_DISC_ART: ${TTYD_DISC_ART_DIR}/${f}${disc_sfx}.png is missing (run tools/port3ds/make_disc_art.py --both --out-dir DIR)")
+                endif()
+            endforeach()
+            set(icon_png "${TTYD_DISC_ART_DIR}/icon${disc_sfx}.png")
+            set(banner_png "${TTYD_DISC_ART_DIR}/banner${disc_sfx}.png")
+        else()
+            set(disc_src_args)
+            if(TTYD_DISC_ART_SRC)
+                set(disc_src_args --src "${TTYD_DISC_ART_SRC}")
+            endif()
+            set(disc_gen "${TTYD_REPO_DIR}/tools/port3ds/make_disc_art.py")
+            execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${disc_gen}" --check ${disc_src_args}
+                RESULT_VARIABLE disc_rc OUTPUT_VARIABLE disc_out ERROR_VARIABLE disc_err)
+            if(NOT disc_rc EQUAL 0)
+                message(FATAL_ERROR "TTYD_DISC_ART=ON needs the owner's US disc: ${disc_err}Set -DTTYD_DISC_ART_SRC=<disc .iso or its directory>, or turn TTYD_DISC_ART off.")
+            endif()
+            set(disc_dir "${art}/disc")
+            add_custom_command(
+                OUTPUT "${disc_dir}/icon${disc_sfx}.png" "${disc_dir}/banner${disc_sfx}.png"
+                COMMAND "${Python3_EXECUTABLE}" -I "${disc_gen}" --both ${disc_src_args} --out-dir "${disc_dir}"
+                DEPENDS "${disc_gen}"
+                VERBATIM
+                COMMENT "Making the local icon and banner from the disc for ${target}")
+            set(icon_png "${disc_dir}/icon${disc_sfx}.png")
+            set(banner_png "${disc_dir}/banner${disc_sfx}.png")
+        endif()
+        message(STATUS "TTYD_DISC_ART: ${target} icon and banner come from the disc (LOCAL ONLY, do not share this build)")
     endif()
 
     add_custom_command(

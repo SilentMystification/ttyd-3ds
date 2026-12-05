@@ -181,6 +181,25 @@ else
 fi
 
 mkdir -p "$repo/$out"
+# -DTTYD_DISC_ART=ON (LOCAL ONLY, never for release): the container cannot see the disc, so the icon and banner
+# are made here on the host from the owner's disc (-DTTYD_DISC_ART_SRC=<iso or dir>, default iso/) into the
+# build directory, and the container reads them from there.
+disc_art=0
+disc_src=
+for a in "$@"; do
+    case "$a" in
+        -DTTYD_DISC_ART=ON | -DTTYD_DISC_ART=1) disc_art=1 ;;
+        -DTTYD_DISC_ART=*) disc_art=0 ;;
+        -DTTYD_DISC_ART_SRC=*) disc_src=${a#-DTTYD_DISC_ART_SRC=} ;;
+    esac
+done
+if [ "$disc_art" = 1 ]; then
+    python3 -I "$repo/tools/port3ds/make_disc_art.py" --both --out-dir "$repo/$out/disc_art" ${disc_src:+--src "$disc_src"} || exit $?
+    set -- "$@" "-DTTYD_DISC_ART_DIR=/work/$out/disc_art"
+else
+    # The option is a cached CMake variable: a plain build after a disc-art build must not keep it.
+    set -- -DTTYD_DISC_ART=OFF "$@"
+fi
 ninja_log="$repo/$out/.ninja_log"
 t_docker=$(now_ms)
 # shellcheck disable=SC2086

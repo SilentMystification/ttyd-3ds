@@ -3116,7 +3116,9 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
     if (nmCullStat > 0 && why == GX_RET_R_NONE) {
         nmapCullCount(obj, mtx, no);
     }
-    if (why == GX_RET_R_NONE && (nmapObjOutside(obj, mtx) & 0x0Fu) != 0) {
+    const BOOL outside = why == GX_RET_R_NONE && (nmapObjOutside(obj, mtx) & 0x0Fu) != 0;
+    GPL(GPS_M_CULL); // gameprof sub-scope: nmapCullCount + nmapObjOutside
+    if (outside) {
         // fully outside the left/right/bottom/top planes of the (widened) view volume: no pixel; a part that would run
         // native is skipped whole (its state calls, class step and mesh), the others take their GX path as before
         for (i = 0; i < obj->joints->partCount; i++) {
@@ -3147,8 +3149,9 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
             MC_LAP(MC_CTX);
         }
         mapSetTextureMatrix(mat);
+        GPL(GPS_M_TEXMTX);
         mapSetMaterialLastStageBlend(obj->flags, obj->color, mat->blendColor);
-        MC_LAP(MC_PSETUP);
+        MC_LAP(MC_PSETUP); // (gameprof: the blend setter only)
         if (r == GX_RET_R_NONE && (obj->flags & NM_DYN_FLAGS) &&
             !(p->cbcand && !dl && (obj->flags & NM_DYN_FLAGS) == (obj->flags & MAPOBJ_FLAG_TEV_CALLBACK_MASK) &&
               nmapCurCallback(obj->flags) == p->cbfn)) {
@@ -3233,6 +3236,7 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
     int j;
     void* material;
 #ifdef TARGET_PORT
+    const int gps_o = port_gp_on > 0 ? port_gp_sub_begin(2) : 0; // gameprof sub-scopes: the MC_LAP points end the segments
     MC_LAP(MC_GLUE);
     mc_x[MCX_OBJ] += mc_act;
 #endif
@@ -3379,6 +3383,9 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
     }
 #ifdef TARGET_PORT
     MC_LAP(MC_TAIL);
+    if (gps_o) {
+        port_gp_sub_end();
+    }
 #endif
 }
 

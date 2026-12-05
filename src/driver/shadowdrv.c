@@ -20,6 +20,8 @@
 #ifdef TARGET_PORT
 #include "port3ds/gamepar.h"
 #include "port3ds/gx_macro.h"
+#else
+#define GPL(id) ((void)0) // gameprof sub-scope marks (port3ds/gpsub.h): none in the decomp build
 #endif
 
 static void shadowCharShadowDisp_Collision(CameraId cameraId, void* param);
@@ -967,11 +969,15 @@ static void shadowDisp(CameraId cameraId, void* param) {
 #endif
     DispEntry* disp;
     CameraEntry* cam;
+#ifdef TARGET_PORT
+    const int gps_o = port_gp_on > 0 ? port_gp_sub_begin(3) : 0; // gameprof sub-scopes (s.* rows); every call is a region
+#endif
 
     disp = dispGetCurWork();
 
     if (((cameraId == CAMERA_OFFSCREEN2) || (((u32)(cameraId - CAMERA_3D)) <= 1)) || (cameraId == CAMERA_3D_EFFECTB)) {
         shadowCharShadowDisp_Polygon(cameraId, param);
+        GPL(GPS_S_POLY);
         {
             f32 t;
             cam = camGetCurPtr();
@@ -989,13 +995,17 @@ static void shadowDisp(CameraId cameraId, void* param) {
         GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
         GXSetArray(GX_VA_POS, vertex_tbl, 12);
         GXSetArray(GX_VA_CLR0, color_tbl, 4);
+        GPL(GPS_S_SETUP);
         cylinderShadowDraw(cameraId, param);
+        GPL(GPS_S_CYL);
         shadowCharShadowDisp_Texture(cameraId, param);
+        GPL(GPS_S_TEX);
     } else if (cameraId == CAMERA_SHADOW) {
         switch (disp->renderMode) {
             case 5: {
                 ShadowConfig* cfg;
                 shadowCharShadowDisp_Collision(cameraId, param);
+                GPL(GPS_S_COLL);
                 if ((cfg = &shadowConfig[cswp->configIdx])->follow == 1) {
                     // FAKE: a read of cam in a never-taken branch keeps a cam web live from entry into this case, which
                     // gives cfg the target register (r27); it never executes, so nothing reads the unset pointer
@@ -1017,22 +1027,34 @@ static void shadowDisp(CameraId cameraId, void* param) {
                     cfg->target.z = cam->cameraAt.z;
                 }
                 shadowBegin((ProjShadowWork*)cswp, FALSE);
+                GPL(GPS_S_BEGIN);
                 shadowCharShadowDisp_Projection(cameraId, param);
+                GPL(GPS_S_PROJ);
                 projShadowEnd(cameraId, cswp);
+                GPL(GPS_S_END);
                 break;
             }
             case 0:
                 shadowBegin(pswp, FALSE);
+                GPL(GPS_S_BEGIN);
                 break;
             case 2:
                 projShadowEnd(cameraId, pswp);
+                GPL(GPS_S_END);
                 shadowBegin((ProjShadowWork*)dswp, TRUE);
+                GPL(GPS_S_BEGIN);
                 break;
             case 7:
                 depthShadowEnd(cameraId, dswp);
+                GPL(GPS_S_END);
                 break;
         }
     }
+#ifdef TARGET_PORT
+    if (gps_o) {
+        port_gp_sub_end();
+    }
+#endif
 }
 
 #pragma push

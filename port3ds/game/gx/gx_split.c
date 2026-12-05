@@ -54,6 +54,7 @@
 #include <string.h>
 
 #include "gx_internal.h"
+#include "port3ds/gpsub.h"
 #include "plat/pmu.h"
 #include "gx_ret_delta.h"
 #include "plat/owner.h"
@@ -1452,6 +1453,14 @@ static void state_event_i(int copy) {
 static u64 s_tm_state, s_tm_imm;
 static u32 s_tn_state, s_tn_imm;
 static void state_event(int copy) {
+    if (__builtin_expect(port_gp_sub, 0)) { /* gameprof sub-scope x.stateev (inside a sampled anim node or map object only) */
+        const int gp = port_gp_sub_open(GPS_X_STATEEV);
+        state_event_i(copy);
+        if (gp) {
+            port_gp_end();
+        }
+        return;
+    }
     if (__builtin_expect(s_stat, 0)) {
         const u64 t0 = plat_ticks();
         state_event_i(copy);

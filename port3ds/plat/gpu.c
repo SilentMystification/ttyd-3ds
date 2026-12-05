@@ -293,6 +293,7 @@ static GpuResetLimiter s_reset_lim;
 static volatile u32 s_reset_req, s_reset_seen; /* requested, applied by the render thread */
 static u32 s_reset_count;                       /* resets so far (the counter in the log) */
 static int s_hang_recover, s_hang_times = 1, s_hang_fired; /* switches gpuhangrecover, gpuhangtimes (test aid) */
+static volatile int s_hang_test_stop; /* gpuhangtest: the render thread sits before C3D_FrameBegin; the PICA is idle */
 
 /* Threads inside gpu_fence_wait (gxsplit's stuck detector reads it: a decode thread in a fence wait is waiting for the GPU,
  * whose hang recovery below has its own bounds; docs/PORT_3DS_GXSPLIT_STALL.md). One add on entry and one on exit. */
@@ -9380,12 +9381,17 @@ static void render_record(Record* r) {
         PLOG_W("gpuhangtest: the render thread stops before C3D_FrameBegin of record %lu (game frame %lu)%s",
                (unsigned long)r->seq, (unsigned long)r->frame, s_hang_recover ? ", until a GPU reset is requested" : "");
         u32 want = __atomic_load_n(&s_reset_seen, __ATOMIC_ACQUIRE);
+        /* The pretend hang: the render thread is busy by flag, but the PICA has nothing in flight (the record never started).
+         * An exit now must not read this as a busy GPU: exitgpu_idle ignores the flag, so E6 does not reset an idle GPU
+         * (console 2026-12-05, hangpaths T5 -> C5: the reset wedged the next process at its first frame). */
+        __atomic_store_n(&s_hang_test_stop, 1, __ATOMIC_RELEASE);
         for (;;) {
             if (s_hang_recover && __atomic_load_n(&s_reset_req, __ATOMIC_ACQUIRE) != want) {
                 break; /* the hang the test pretends to be is over: the real path continues here */
             }
             svcSleepThread(s_hang_recover ? 10000000LL : 1000000000LL);
         }
+        __atomic_store_n(&s_hang_test_stop, 0, __ATOMIC_RELEASE);
         gpu_reset_apply();
     }
     u32 n_draw = 0, n_clear = 0, n_copy = 0, n_skip = 0, after_last_draw = 0; /* for the screenshot log */
@@ -10771,7 +10777,7 @@ int exitgpu_idle(u32* done, u32* sub) {
     /* The fence numbers say record S-1 is done when the render thread is past S, so a synced exit shows done = submitted - 1:
      * they are for the record only. The render thread idle (nothing it started is unfinished) and the queues idle are
      * the test. */
-    if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) && s_thread != NULL) {
+    if (__atomic_load_n(&s_busy, __ATOMIC_ACQUIRE) && s_thread != NULL && !__atomic_load_n(&s_hang_test_stop, __ATOMIC_ACQUIRE)) {
         idle = 0;
     }
     return idle;
@@ -10804,7 +10810,7 @@ static void exitgpu_fini_main(void* arg) {
 void exitgpu_release(int c3d_fini) {
     plat_vblank_stop(); /* no GSP user thread may run past gspExit (a no-op after E4) */
     __atomic_fetch_add(&s_gsp_inflight, 1, __ATOMIC_ACQ_REL);
-    if (c3d_fini) {
+    if (c3d_fini && !__atomic_load_n(&s_hang_test_stop, __ATOMIC_ACQUIRE)) { /* the pretend-hang render thread still stands */
         C3D_Fini();
     } else {
         GX_BindQueue(NULL);

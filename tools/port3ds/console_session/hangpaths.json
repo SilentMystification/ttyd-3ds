@@ -52,7 +52,7 @@
    "phase": "C",
    "title": "check: the exit record of the main hang",
    "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
-   "until": "gxthread \\d frame 61:|frame 61",
+   "until": "linstat f120",
    "timeout_s": 150,
    "expect": [
     "hwb=C1",
@@ -83,7 +83,7 @@
    "phase": "C",
    "title": "check: the exit record of the slow hang",
    "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
-   "until": "gxthread \\d frame 61:|frame 61",
+   "until": "linstat f120",
    "timeout_s": 150,
    "expect": [
     "hwb=C3",
@@ -114,7 +114,7 @@
    "phase": "C",
    "title": "check: the exit record of the log hang",
    "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
-   "until": "gxthread \\d frame 61:|frame 61",
+   "until": "linstat f120",
    "timeout_s": 150,
    "expect": [
     "hwb=C4",
@@ -145,7 +145,7 @@
    "phase": "C",
    "title": "check: the exit record of the gpu hang",
    "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
-   "until": "gxthread \\d frame 61:|frame 61",
+   "until": "linstat f120",
    "timeout_s": 150,
    "expect": [
     "hwb=C5",
@@ -176,7 +176,7 @@
    "phase": "C",
    "title": "check: the exit record of the crash hang",
    "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
-   "until": "gxthread \\d frame 61:|frame 61",
+   "until": "linstat f120",
    "timeout_s": 150,
    "expect": [
     "hwb=C6",
@@ -208,7 +208,7 @@
    "phase": "C",
    "title": "check: the exit record of the spin hang (optional, runs last: the console hung whole after this class on 2026-12-05; confirm the exit fix first)",
    "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
-   "until": "gxthread \\d frame 61:|frame 61",
+   "until": "linstat f120",
    "timeout_s": 150,
    "expect": [
     "hwb=C2",

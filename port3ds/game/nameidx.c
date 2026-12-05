@@ -66,7 +66,10 @@ int port_nameidx_probe(void) {
     return port_nameidx_route;
 }
 
+u32 port_mapdc_epoch = 1; /* mapdc: the cached name resolutions of mapMain are stale when this changes */
+
 void portNameIdxChanged(void) {
+    port_mapdc_epoch++;
     for (int k = 0; k < 3; k++) {
         for (int g = 0; g < 2; g++) {
             if (s_idx[k][g].valid > 0) {

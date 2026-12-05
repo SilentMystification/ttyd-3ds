@@ -75,6 +75,8 @@ struct LightEntry* portLightNameToPtr(struct LightWork* wp, const char* name, vo
 /* The map objects, hit entries or lights may have changed (loads, unloads, mobj hit entries, light entries):
  * the indexes are rebuilt at their next lookup. */
 void portNameIdxChanged(void);
+extern u32 port_mapdc_epoch; /* counts portNameIdxChanged calls (switch mapdc, src/driver/mapdrv.c) */
+void portMapDcFrame(u32 frame); /* [MAPDC] totals every 120 frames */
 void port_nameidx_frame(u32 frame);
 
 /* ---- Step 3: mapDisp in phases (src/driver/mapdrv.c) ---- */

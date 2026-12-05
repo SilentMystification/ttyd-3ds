@@ -257,3 +257,146 @@ idle hook: NOT installed (build is not A0_VERIFIED)
 If the emulator stops early (for example `conditional on unknown flags`), the MPU lines show `?` for what it could not know
 and the `stopped:` line gives the address. Send that log back; the emulator can then be extended for the missing
 instruction.
+
+## 5. Boot 2 (2026-12-06): results, documented facts, decisions
+
+Build under test: payload sha256 `a4f622da...` from `port3ds` HEAD `025e6313` (patches 0001-0006). Raw logs: `watchdog_probe.log` and `loader.log`
+of that boot (kept outside the repo). Labels below: **PROVEN** = read from the boot log, or from a cited document or source line. **INFERRED** =
+our reasoning from proven facts; not confirmed on the console.
+
+### 5.1 What boot 2 showed (PROVEN, from the log)
+
+- Idle hook planning works: `chosen WFI at K9 0x08006B40 ... tight self-loop`, `NOT installed (build is not A0_VERIFIED)`.
+- Luma's payload MPU (CP15, at survey time): region 3 `0x08000027` = `0x08000000` size 1 MB. `0x08100000` has no region (a store there data-aborts).
+- Emulator run 1 (entry `0x0801B01C`): 55 steps, stopped at a `bx` at `0x0801B0F4`. Run 2 (push at `0x0801B144`): 11 steps, stopped at a conditional
+  with unknown flags at `0x0801B16C`. 0 MCRs reached, so the Kernel9 boot MPU model was empty (every verdict `no region` was a missing model, not a result).
+- MPU writes outside the boot run: region 2 `0x08000025` (`0x08000000`, 512 KB), region 7 `0x08080021` (`0x08080000`, 128 KB), region 5 `0x20000034` (disabled).
+- Timer control words: `0x00C1 0x00C1 0x0000 0x00C3`: timers 0, 1 and 3 run (bit 6 = IRQ enable; timers 0 and 1 prescaler F/64, timer 3 F/1024), timer 2 is stopped.
+  No free pair, so the CPU rate was not measured.
+- Process9 sections from the NCCH header: ro `0x0808E390`, data `0x08094D0C`, bss end `0x08124D0C`. So Process9 data and bss reach into `0x08100000+`.
+
+### 5.2 Documented facts (PROVEN by source; researched before any code change)
+
+All 3dbrew text was fetched on 2026-12-06 (raw wikitext of the pages named).
+
+1. **Kernel9 MPU table.** 3dbrew, <https://www.3dbrew.org/wiki/Memory_layout>, section "ARM9 MPU Regions" / "NATIVE_FIRM/SAFE_MODE_FIRM ARM9 kernel":
+   "The above is the MPU region settings setup by the ARM9-kernel in the crt0." Regions: 0 `0xFFFF0000` 32 KB; 1 `0x01FF8000` 32 KB; **2 `0x08000000`
+   1 MB, `>=8.0.0-18`: 2 MB**, data RW/RW, instruction RO/RO (RO = executable); 3 `0x10000000` 128 KB; 4 `0x10100000` 512 KB; 5 `0x20000000`
+   128 MB, `>=8.0.0-18`: 256 MB; 6 `0x08000000` 128 KB (privileged only); 7 `0x08020000` 32 KB (privileged only). "The New3DS ARM9-kernel MPU region settings are the
+   same as the Old3DS MPU region settings for >=8.0.0-18." The cache bits are NOT documented for Kernel9 (only for Boot9).
+   Also: "At the start of the Process9 function executed in kernel-mode via svc7b during firm-launching, it changes some MPU region settings. At the end of
+   that function, before it uses the ARM9/ARM11 entrypoint fields, it disables MPU."
+   No Kernel9 region covers AXI WRAM `0x1FF80000` (the TWL/AGB kernel table has a region 4 at `0x1FF00000`, the NATIVE_FIRM one has none).
+2. **N3DS extra ARM9 RAM.** Same page, memory map: `0x08100000` size `0x80000`, "New3DS ARM9-only extension, only enabled when a certain CONFIG register is
+   set." <https://www.3dbrew.org/wiki/CONFIG9_Registers>: `CFG9_EXTMEMCNT9` at `0x10000200`, New3DS only, used by Kernel9 (New3DS), bit 0 = extended ARM9
+   memory shown (1) or hidden (0). <https://www.3dbrew.org/wiki/FIRM>, section "New3DS ARM9 kernel": "the New3DS ARM9-kernel writes 0x1 to REG_EXTMEMCNT9 in the crt0."
+   Consequence: the extra RAM is hidden before Kernel9 starts and shown after its crt0. Corroboration from our own log: Process9's bss ends at `0x08124D0C`.
+3. **Timers.** <https://www.3dbrew.org/wiki/TIMER_Registers>: 4 timers "run at a frequency of 67,027,964.0 Hz (i.e. exactly half the ARM9 clock frequency)"; both
+   register rows say "Used by: Boot9, Kernel9". Which timers Kernel9 uses is not documented. So the ARM9 clock is 134.055928 MHz by documentation; a measurement
+   only validates the loop model. Bits: 1-0 prescaler (F/1, F/64, F/256, F/1024), 2 count-up, 6 IRQ, 7 start.
+4. **DTCM and ITCM.** Memory layout page: Data TCM at `0xFFF00000` "Enabled at the time Boot9 jumps to FIRM, however Kernel9+arm9loader disables it." ITCM
+   `0x01FF8000` 32 KB; the bytes from `0x01FFB700` up hold boot ROM leftovers (RSA moduli, OTP, FIRM header, DSi keys). What Kernel9 itself keeps in ITCM is not documented.
+5. **Luma3DS v13.5 source** (pinned commit `a50bf165`, checkout under `build/luma-watchdog/Luma3DS`):
+   - `arm9/source/chainloader.c:48-50`: Luma copies all four FIRM sections with its own loop (`xmemcpy`); line 52 calls `disableMpuAndJumpToEntrypoints`.
+     So section 3 is copied at payload time under Luma's MPU, and the MPU is switched off when Kernel9 is entered.
+   - `arm9/source/start.s:79`: `ldr r3, =0x08000027 @ 08000000 1M | arm9 mem` (the same value our log read back from CP15). Luma maps ONLY 1 MB of ARM9 RAM.
+   - `arm9/linker.ld`: payload main region `0x08006000-0x080F0000`, stack top `0x08100000`; ITCM slice `0x01FF8000-0x01FFB800`.
+   - `arm9/source/arm9_exception_handlers.c:38-42`: Luma reads CFG9_EXTMEMCNT9 (`0x10000200`) and dumps `0x180000` bytes from `0x08000000` when bit 0 is set (else `0x100000`).
+     Luma therefore treats `0x08100000-0x0817FFFF` as readable ARM9 memory once Kernel9 enabled it. (Luma does not use it for code.)
+   - `arm9/source/utils.c:47-53`: Luma's chrono starts timer 0 (F/1) and timers 1-3 (count-up, `0x84`) when `startChrono` runs. The boot 1 values `0x80 0x84` were
+     that chrono; the boot 2 values `0xC1 0xC1 0 0xC3` are not (they have IRQ bits).
+6. **Prior art.** A web search (3dbrew, GBATEK memory map, the nesdev "3DS reverse engineering" thread) gave the same register and the same 512 KB window, and no
+   example of resident ARM9 code in it. No GodMode9, boot9strap or arm9loaderhax source was read for this section, so absence of prior art is not proven.
+
+### 5.3 Consequences
+
+- **PROVEN: the planned delivery of the slots cannot work.** The slots `0x08140000` / `0x08170000` are above Luma's 1 MB MPU region, and the extra RAM is still hidden
+  at payload time. The loader stages the images as FIRM section 3, which Luma copies at payload time (5.2, item 5). That copy would data-abort. The `on` mode
+  was already refused (UNVERIFIED); an `A0_VERIFIED` build would have crashed at the chainloader copy. The loader now refuses such a slot (section 6).
+- **PROVEN (documents): after Kernel9's crt0, `0x08100000-0x0817FFFF` is shown (N3DS) and covered by Kernel9 region 2** (2 MB, `>=8.0.0-18`; data RW, executable).
+  **INFERRED:** the firmware on the console is `>=8.0.0-18` (Luma 13.5 supports only newer firmware); the emulated model of boot 3 checks it directly.
+- **INFERRED: the late block at `0x0800A138-0x0800A154`** (region 2 = 512 KB, region 7 = 128 KB at `0x08080000`, region 5 disabled) is the firm-launch reconfigure that 3dbrew
+  describes ("changes some MPU region settings ... disables MPU"). It is not the boot setup.
+- **INFERRED: AXI WRAM is not mapped for Kernel9** (the table has no region). An AXI WRAM slot needs a region written by our own code, and all 8 regions are in use,
+  so one would have to be replaced. That is the largest risk of all options.
+
+### 5.4 Slot placement decision
+
+| Option | Verdict | Why |
+|---|---|---|
+| `0x08140000` / `0x08170000` as FIRM section 3 | refused | outside Luma's MPU at copy time, RAM hidden then (PROVEN) |
+| Free gap in `0x08000000-0x080FFFFF` | none | the used list covers `0x08006000-0x08125D0C` without a gap (FIRM section 2, Process9 ro/data/bss); `0x08000000-0x08006000` is vectors and Luma |
+| AXI WRAM free range | rejected | no Kernel9 region (documented); the ARM11 kernel owns the range; needs a replaced MPU region |
+| ITCM | only tiny code | `0x01FF97E0-0x01FFA800` = 4128 bytes free; `perf` (1572 bytes code, 0x660 RAM) would fit, `debug` (13 KB code, 150 KB RAM) cannot |
+| DTCM | rejected | disabled by Kernel9 (documented) |
+| **Extra RAM `0x08100000+`, copied at run time** | **chosen, UNVERIFIED** | mapped (region 2) and shown after the Kernel9 crt0 (documented); the image must be copied after that point |
+
+Chosen design (NOT implemented as code in this commit; the loader refuses until it exists): keep the slot addresses, stage the module images in FCRAM
+(Luma already reads the module files to `0x22000000+` and stages at `0x23000000`; Luma's region 5 covers `0x20000000-0x27FFFFFF`), and let the ITCM
+dispatcher copy them on its FIRST tick, after it checked (a) `CFG9_EXTMEMCNT9 & 1` (N3DS), (b) with `mrc p15,0,rX,c6,cN,0` that one enabled region covers the whole
+slot (the `wdMpuSpanRegion` rule that the loader log already uses), and before it cleans the D-cache and invalidates the I-cache for the slot. Risks, stated:
+(1) the FCRAM staging area must survive until the first IRQ tick (the ARM11 kernel sets FCRAM up at the same time; `0x23000000` is only a guess, UNVERIFIED);
+(2) the Kernel9 and Process9 heap use of `0x08125D0C-0x0817FFFF` is still unknown (the A1 canary plan in the README stands); (3) the copy runs in IRQ context (about 160 KB
+for `debug`; a copy split over several ticks, or a smaller slot, is safer); (4) the cache bits of region 2 are known only from the emulated run.
+
+### 5.5 Timer decision
+
+- Documented (PROVEN): the timer clock is exactly half the ARM9 clock, so the ARM9 runs at 134.055928 MHz. The measurement only checks the 68-cycle loop model.
+- Boot 2 (PROVEN): timer 2 is stopped; timers 0, 1, 3 run with IRQ enabled and no cascade bit. **The README assumption "timer 3 is free under Kernel9 and Process9" is
+  contradicted at the time the survey ran**: timer 3 held `0xC3` (F/1024, IRQ). It is **INFERRED** that this is a leftover of a previous armed probe
+  (`wdprobe` programs exactly `0x80|0x40|0x3 = 0xC3` on timer 3) or a Kernel9 setting; the log alone cannot tell. The new survey lines count literal words that point
+  at each timer register in Kernel9 and in Process9 (`A0 timers:` lines); this separates "code uses it" from "left over". Owner: before boot 3 power the console off completely
+  (not a soft reset), so no state of an earlier armed probe survives.
+- Measurement now: if no pair is free, the first stopped timer (order 2, 3, 0, 1) is used ALONE at F/1. 800 iterations of the 68-cycle loop are 27200 ticks at
+  134 MHz (54400 at 67 MHz), below the 65536 wrap of the 16 bit counter. Only that timer is written; its control word is restored; a running timer is never written.
+  Reading running timer 0 (F/64) as a reference was rejected: one short loop is under half a tick of it.
+
+### 5.6 Emulator: status and role
+
+3dbrew documents the Kernel9 regions (5.2, item 1) but not the cache and access registers (c2, c3, c5), and not the exact firmware version on this console. The emulator is
+therefore kept and now serves as a cross-check: each region the emulated run writes is compared with the documented table (line `A0 K9 boot vs documented table`: match,
+old size, DIFFERS). New in the emulator (host-tested in `selftest/wdprobe_selftest.c`): `bx rN`, `mov pc,rN` and `ldr pc,[...]` are followed when the target is known;
+a conditional instruction on unknown flags forks into two paths (a copy of the whole state, at most 8 paths; a repeat of the same pc on one path is forced to "false", so
+polling loops end); each path has its own MPU model; the best path is reported, and the regions where all paths agree or conflict are listed. Loads from the FIRM
+image and the `str r1,[lr,r0,lsl#2]` table loop were already supported; they are now tested together with `bx`. When a path stops, the log dumps the 16 words before the stop
+address, and the 96 words around the first region write, as raw hex, so the code can be decoded by hand without another emulator change.
+Host self-test: all checks pass (new: bx, ldr pc, mov pc follow; Thumb target stop; table read from the image; fork with two models and a conflict mask; polling loop;
+path array full; documented-table match; span lookup; literal scan; 16 bit ticks). Not testable on the host: the real Kernel9 image (no firmware file in the repo); the effect on the real
+code is the boot 3 log.
+
+## 6. Changes after boot 2
+
+1. `wdprobe_emu.h`: follow `bx` / `mov pc` / `ldr pc` with known targets; `wdEmuExplore` fork tree (5.6). `wdprobe_a0.h`: `wdDocK9Region`, `wdMpuDocMatch`,
+   `wdMpuSpanRegion`, `wdFindWordRange`, `wdTicks16`.
+2. Patch `0007` (`wdprobe.c`): the survey uses the fork tree and logs every path, the documented-table comparison and hex dumps; counts timer and `EXTMEMCNT9` literals;
+   reads `CFG9_EXTMEMCNT9` (N3DS) and the ITCM headroom; measures the CPU rate with one stopped timer; log buffer 28000 bytes.
+3. `ctrdk_loader.c`: logs per module the slot against Luma's payload MPU and the documented Kernel9 region 2; in `on` mode a slot outside the payload MPU is refused (`CTRDK_E_SLOT`).
+   Dry mode (the default) is unchanged.
+
+## 7. What boot 3 logs (new or changed lines)
+
+```
+A0 emu tree (from the FIRM arm9 entry 0x0801B01C): <n> path(s), <n> fork(s), <n> repeat(s) forced ..., best path <i> with <n> MPU values; regions all paths agree on: mask 0x.., conflicting: mask 0x..
+A0 emu path <i>: <steps> steps, <n> bl skipped, <n> forks, <n> mcr p15, <n> MPU values, stopped: <reason> at 0x<pc> (word 0x<w>), last fork pc 0x<pc>
+A0 dump stop 0x<addr>: w w w w                      (raw words before every path stop that is not the step limit)
+A0 emu mcr / A0 K9 boot region <0..7> / A0 K9 boot: <point> -> ...    (as in section 4)
+A0 K9 boot vs documented table (3dbrew ...): r0 match r1 match r2 match ... r7 match      (or: match(old size), DIFFERS, -)
+A0 dump mpu block 0x<addr>: w w w w                 (96 words around the first c6 write: decode by hand if the emulator still falls short)
+A0 timers: words 0x10003000-0x1000300F ...: <n> in Kernel9, <n> in Process9      (and per timer 2 and 3)
+A0 ext mem: words 0x10000200 (CFG9_EXTMEMCNT9) in Kernel9: <n>; ... CFG9_EXTMEMCNT9 now ... = 0x<v>: extra ARM9 RAM is SHOWN|hidden
+A0 ITCM: payload code/data/bss end at 0x01FF97E0, ... <n> bytes between
+A0 cpu rate: no free pair; timer 2 is stopped: measuring with it alone (16 bit, F/1) ...
+A0 cpu rate: timer 2 alone, 800 iterations of a 68-cycle ITCM loop took <t> <t> <t> ticks ...; best <t> (expect 27200 at 134 MHz, 54400 at 67 MHz)
+A0 cpu rate: derived ARM9 clock <mhz> MHz ...
+```
+
+`loader.log` (dry mode):
+
+```
+slot reach: payload MPU (Luma) region 3 reg 0x08000027; CFG9_EXTMEMCNT9 now 0x<v> (...)
+<module>: slot 0x08140000-0x...: payload MPU NO region (the staged copy would data-abort); documented Kernel9 region 2 ... covers it (data RW, exec)
+```
+
+What the owner must do for boot 3: (1) power the console OFF fully, then boot with the held button, so no timer state of an earlier armed probe is left; (2) run the dry
+payload as before (flag files in dry mode, no `arm`); (3) copy `watchdog_probe.log` and `loader.log` back (the log can reach about 20 KB now). Nothing is installed and
+`boot.firm` stays stock.

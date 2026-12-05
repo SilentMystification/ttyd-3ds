@@ -120,6 +120,26 @@ bool ctrdkLoaderWantsArm(void)
     return false;
 }
 
+#define CK_CP15_READ(var, crn, crm, op2) __asm__ volatile("mrc p15, 0, %0, " #crn ", " #crm ", " #op2 : "=r"(var))
+
+/* Luma's own MPU, now (payload time). The FIRM sections, the staged section 3 too, are copied by Luma's chainloader (chainloader.c xmemcpy loop)
+   under THIS MPU and before Kernel9 runs; region 3 maps only 0x08000000-0x080FFFFF. A load address above it data-aborts (A0 boot 2 log:
+   "ARM9 RAM 1 MB+ 0x08100000 -> no region"); the N3DS extra RAM is also still hidden then (3dbrew: Kernel9 crt0 writes CFG9_EXTMEMCNT9). */
+static void ckPayloadMpu(WdMpu *m)
+{
+    u32 v;
+    memset(m, 0, sizeof(*m));
+    CK_CP15_READ(v, c6, c0, 0); m->reg[0] = v;
+    CK_CP15_READ(v, c6, c1, 0); m->reg[1] = v;
+    CK_CP15_READ(v, c6, c2, 0); m->reg[2] = v;
+    CK_CP15_READ(v, c6, c3, 0); m->reg[3] = v;
+    CK_CP15_READ(v, c6, c4, 0); m->reg[4] = v;
+    CK_CP15_READ(v, c6, c5, 0); m->reg[5] = v;
+    CK_CP15_READ(v, c6, c6, 0); m->reg[6] = v;
+    CK_CP15_READ(v, c6, c7, 0); m->reg[7] = v;
+    m->have = 0xFFu;
+}
+
 static u32 ticksOfUs(u32 us) { u32 t = (us * 1072u) >> 10; return t > 0xFFFFu ? 0xFFFFu : t; }
 
 u32 patchCtrdkLoader(Firm *firm, u8 *arm9Section, u32 section2Size, u32 kernel9Size, u32 kernel9Address, bool irqHookInstalled)
@@ -140,6 +160,11 @@ u32 patchCtrdkLoader(Firm *firm, u8 *arm9Section, u32 section2Size, u32 kernel9S
         if(firm->section[3].size != 0 || firm->section[3].offset != 0) { CKLOG("FIRM section 3 is in use: nothing is staged\n"); wantOn = false; }
     }
 
+    WdMpu pmpu;
+    ckPayloadMpu(&pmpu);
+    u32 extmem = ISN3DS ? *(volatile u8 *)0x10000200 : 0;
+    CKLOG("slot reach: payload MPU (Luma) region 3 reg 0x%08lX; CFG9_EXTMEMCNT9 now 0x%02lX (%s)\n", pmpu.reg[3], extmem, !ISN3DS ? "O3DS, no extra RAM" : (extmem & 1) ? "extra ARM9 RAM shown" : "extra ARM9 RAM hidden until Kernel9 starts");
+
     //Per module: final checks and the Kernel9 patches
     u32 nTake = 0, wantIdle = 0;
     CtrdkAlloc a2;          //grants of the modules really loaded, with the free range check
@@ -152,6 +177,18 @@ u32 patchCtrdkLoader(Firm *firm, u8 *arm9Section, u32 section2Size, u32 kernel9S
         int e = ctrdkPatchCheck(&m->info, arm9Section, kernel9Size, pos, &bad);
         if(e != CTRDK_E_OK) { CKLOG("%s: REFUSED: %s (patch %lu)\n", m->name, ctrdkErrName(e), bad); m->err = e; continue; }
         for(u32 p = 0; p < m->info.h.patch_count; p++) CKLOG("%s: patch %lu matches once at K9 +0x%lX\n", m->name, p, pos[p]);
+
+        u32 slo = m->info.h.load_addr, shi = slo + m->info.h.ram_bytes;
+        int pr = wdMpuSpanRegion(&pmpu, slo, shi);
+        bool k9doc = slo >= wdDocK9Region[2].base && shi - 1 <= wdDocK9Region[2].base + ((1u << wdDocK9Region[2].lg) - 1);
+        CKLOG("%s: slot 0x%08lX-0x%08lX: payload MPU %s; documented Kernel9 region 2 (3dbrew, 2 MB at 0x08000000, >=8.0.0-18) %s\n", m->name, slo, shi - 1,
+              pr < 0 ? "NO region (the staged copy would data-abort)" : "mapped", k9doc ? "covers it (data RW, exec)" : "does not cover it");
+        if(pr < 0 && m->mode == CTRDK_MODE_ON)
+        {
+            CKLOG("%s: REFUSED: slot outside Luma's payload MPU; staging as FIRM section 3 is impossible. Needs a copy at run time after Kernel9 shows the extra RAM (not implemented)\n", m->name);
+            m->err = CTRDK_E_SLOT;
+            continue;
+        }
 
         if(m->mode != CTRDK_MODE_ON) { CKLOG("%s: dry run: parsed and checked, NOT loaded\n", m->name); continue; }
         if(!wantOn || !irqHookInstalled) { CKLOG("%s: on mode but no IRQ hook or no staging: NOT loaded\n", m->name); continue; }

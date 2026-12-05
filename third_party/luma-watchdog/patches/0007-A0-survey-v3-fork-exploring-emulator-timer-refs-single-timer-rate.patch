@@ -1,0 +1,223 @@
+diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
+--- a/arm9/source/wdprobe.c
++++ b/arm9/source/wdprobe.c
+@@ -168,7 +168,7 @@
+ static bool wantProbe, armMode, wantHook, probeArm;
+ bool ctrdkIrqInstalled;
+ static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
+-static char logBuf[20000];      //the log file stays below 20 KB
++static char logBuf[28000];      //the log file stays below 28 KB
+ static u32 logLen;
+ static char flagBuf[65];
+ 
+@@ -385,6 +385,7 @@
+ #define A0_MCR_LOG_MAX   ((u32)40)
+ #define A0_WFI_LOG_MAX   ((u32)8)
+ #define A0_EMU_STEPS     ((u32)20000)
++#define A0_BUSY_ITERS16  ((u32)800)    /* one 16 bit timer at F/1: 800 * 68 cycles = 54400 cycles = 27200 ticks at 134 MHz (54400 at 67 MHz), below the 65536 wrap */
+ 
+ extern u32 wdprobeBusy(u32 iters);
+ 
+@@ -473,16 +474,85 @@
+           own ? "; our timers stopped again" : (mhz >= 5000 && mhz <= 30000 ? "; read-only, value plausible" : "; read-only, value IMPLAUSIBLE (reload value of the running timer unknown), ignore"));
+ }
+ 
++//ARM9 clock from ONE stopped timer t at F/1 (16 bit, no cascade): a short loop (A0_BUSY_ITERS16) is timed, the elapsed ticks stay below
++//one wrap (65536). Only timer t is written; its control word is restored (stopped) afterwards. 3dbrew (TIMER_Registers): the timers run at
++//exactly half the ARM9 clock, so a 134 MHz ARM9 gives 27200 ticks, a 67 MHz one 54400.
++static void wdA0Measure16(u32 t)
++{
++    u32 orig = A0_TIMER_CNT(t), best = 0xFFFFFFFFu, ticks[3];
++    wdprobeBusy(64);                       //warm up
++    for(u32 run = 0; run < 3; run++)
++    {
++        A0_TIMER_CNT(t) = 0;
++        A0_TIMER_VAL(t) = 0;
++        A0_TIMER_CNT(t) = 0x80;            //enable, prescaler F/1, no IRQ, no count-up
++        u32 a = A0_TIMER_VAL(t);
++        wdprobeBusy(A0_BUSY_ITERS16);
++        u32 b = A0_TIMER_VAL(t);
++        A0_TIMER_CNT(t) = 0;
++        ticks[run] = wdTicks16(a, b);
++        if(ticks[run] < best) best = ticks[run];
++    }
++    A0_TIMER_CNT(t) = (u16)(orig & ~0x80u);
++
++    u32 mhz = wdCpuMhzX100(A0_BUSY_ITERS16 * A0_BUSY_CYCLES, best);
++    WDLOG("A0 cpu rate: timer %lu alone, %lu iterations of a %lu-cycle ITCM loop took %lu %lu %lu ticks (F/1, %lu kHz); best %lu (expect 27200 at 134 MHz, 54400 at 67 MHz)\n",
++          t, A0_BUSY_ITERS16, A0_BUSY_CYCLES, ticks[0], ticks[1], ticks[2], (u32)WD_TIMER_KHZ, best);
++    WDLOG("A0 cpu rate: derived ARM9 clock %lu.%02lu MHz (+-6%% from the cycle model; best of 3, an interrupt can only make a run longer); timer %lu stopped again, control 0x%04lX\n",
++          mhz / 100, mhz % 100, t, (u32)A0_TIMER_CNT(t));
++}
++
+ static void wdA0Timing(void)
+ {
+     u32 c[4];
+     for(u32 i = 0; i < 4; i++) c[i] = A0_TIMER_CNT(i);
+     WDLOG("A0 cpu rate: timer control 0x%04lX 0x%04lX 0x%04lX 0x%04lX (bit 7 = running)\n", c[0], c[1], c[2], c[3]);
+-    if(!(c[2] & 0x80) && !(c[3] & 0x80))      { WDLOG("A0 cpu rate: timers 2 and 3 are stopped, using them\n"); wdA0Measure(2, true); }
+-    else if(!(c[0] & 0x80) && !(c[1] & 0x80)) { WDLOG("A0 cpu rate: timers 0 and 1 are stopped, using them\n"); wdA0Measure(0, true); }
+-    else if((c[0] & 0x87) == 0x80 && (c[1] & 0x87) == 0x84) { WDLOG("A0 cpu rate: no free pair; reading the running timers 0/1 (F/1 + cascade) without touching them\n"); wdA0Measure(0, false); }
+-    else if((c[2] & 0x87) == 0x80 && (c[3] & 0x87) == 0x84) { WDLOG("A0 cpu rate: no free pair; reading the running timers 2/3 (F/1 + cascade) without touching them\n"); wdA0Measure(2, false); }
+-    else WDLOG("A0 cpu rate: no free timer pair and no running F/1 cascade pair, not measured\n");
++    if(!(c[2] & 0x80) && !(c[3] & 0x80))      { WDLOG("A0 cpu rate: timers 2 and 3 are stopped, using them\n"); wdA0Measure(2, true); return; }
++    if(!(c[0] & 0x80) && !(c[1] & 0x80))      { WDLOG("A0 cpu rate: timers 0 and 1 are stopped, using them\n"); wdA0Measure(0, true); return; }
++    static const u32 pref[4] = { 2, 3, 0, 1 };
++    for(u32 k = 0; k < 4; k++)
++        if(!(c[pref[k]] & 0x80))
++        {
++            WDLOG("A0 cpu rate: no free pair; timer %lu is stopped: measuring with it alone (16 bit, F/1); running timers are not written\n", pref[k]);
++            wdA0Measure16(pref[k]);
++            return;
++        }
++    if((c[0] & 0x87) == 0x80 && (c[1] & 0x87) == 0x84) { WDLOG("A0 cpu rate: all timers run; reading the running timers 0/1 (F/1 + cascade) without touching them\n"); wdA0Measure(0, false); }
++    else if((c[2] & 0x87) == 0x80 && (c[3] & 0x87) == 0x84) { WDLOG("A0 cpu rate: all timers run; reading the running timers 2/3 (F/1 + cascade) without touching them\n"); wdA0Measure(2, false); }
++    else WDLOG("A0 cpu rate: all four timers run and none is an F/1 cascade pair, not measured\n");
++}
++
++//Words of the Kernel9 image as hex lines (so a missed instruction can be decoded from the log), 4 words per line
++static void wdA0Dump(const char *tag, const u32 *img, u32 base, u32 n, u32 addr, u32 count)
++{
++    if(addr < base || (addr & 3)) return;
++    u32 i = (addr - base) / 4;
++    for(u32 k = 0; k < count && i + k < n; k += 4)
++    {
++        char line[64];
++        u32 len = 0;
++        for(u32 j = 0; j < 4 && k + j < count && i + k + j < n; j++) len += sprintf(line + len, " %08lX", img[i + k + j]);
++        WDLOG("A0 dump %s 0x%08lX:%s\n", tag, base + 4 * (i + k), line);
++    }
++}
++
++static void wdA0LogTree(const char *what, const WdEmuTree *t, const u32 *img, u32 base, u32 n)
++{
++    WDLOG("A0 emu tree (%s): %lu path(s), %lu fork(s), %lu repeat(s) forced to 'condition false', best path %lu with %lu MPU values; regions all paths agree on: mask 0x%lX, conflicting: mask 0x%lX\n",
++          what, t->n, t->forks, t->forced, t->best, t->p[t->best].e.nMcrMpu, t->agreeMask, t->conflictMask);
++    u32 dumped = 0, lastPc[4] = { 0, 0, 0, 0 };
++    for(u32 i = 0; i < t->n; i++)
++    {
++        const WdEmu *e = &t->p[i].e;
++        WDLOG("A0 emu path %lu: %lu steps, %lu bl skipped, %lu forks, %lu mcr p15, %lu MPU values, stopped: %s at 0x%08lX (word 0x%08lX), last fork pc 0x%08lX\n",
++              i, e->steps, e->nBl, e->nFork, e->nMcr, e->nMcrMpu, wdEmuStopName(e->stop), e->stopPc, e->stopWord, e->nFork ? e->forkPc[e->nFork - 1] : 0);
++        if(e->stop == WD_EMU_STEPS || dumped >= 4) continue;
++        bool dup = false;
++        for(u32 k = 0; k < dumped; k++) if(lastPc[k] == e->stopPc) dup = true;
++        if(dup) continue;
++        lastPc[dumped++] = e->stopPc;
++        wdA0Dump("stop", img, base, n, e->stopPc >= base + 40 ? e->stopPc - 40 : base, 16);
++    }
+ }
+ 
+ /* ARM9 RAM: what NATIVE_FIRM puts there; returns the number of "candidate free" ranges (also used by the ctrdk loader).
+@@ -593,42 +663,41 @@
+        run the boot code on paper (wdprobe_emu.h, read-only), then list the MCRs in the image that the run did not reach */
+     const u32 *img = (const u32 *)arm9Section;
+     u32 nWords = kernel9Size / 4;
+-    static WdEmu emu, emu2;
+-    static WdMpu bootMpu, bootMpu2, lateMpu;
+-    WdEmu *be = &emu;
+-    WdMpu *bm = &bootMpu;
+-    {
+-        memset(&bootMpu, 0, sizeof(bootMpu));
+-        wdEmuInit(&emu, img, kernel9Address, nWords, &bootMpu);
+-        wdEmuRun(&emu, (u32)fw->arm9Entry, A0_EMU_STEPS);
+-        WDLOG("A0 emu: Kernel9 code run on paper from the FIRM arm9 entry 0x%08lX: %lu steps, %lu bl skipped, %lu stores kept (%lu lost), stopped: %s at 0x%08lX\n",
+-              (u32)fw->arm9Entry, emu.steps, emu.nBl, emu.ovN, emu.ovLost, wdEmuStopName(emu.stop), emu.stopPc);
++    static WdEmuTree tree1, tree2;
++    static WdMpu lateMpu;
++    const WdEmuTree *bt = &tree1;
++    u32 firstC6 = 0xFFFFFFFFu;
++    for(u32 i = 0; i < nWords && firstC6 == 0xFFFFFFFFu; i++)
++    {
++        WdMcr c;
++        if(wdDecodeMcrP15(img[i], &c) && c.opc1 == 0 && c.crn == 6 && c.crm == 0 && c.opc2 == 0) firstC6 = i;
++    }
++    {
++        wdEmuExplore(&tree1, img, kernel9Address, nWords, (u32)fw->arm9Entry, A0_EMU_STEPS);
++        char what[56];
++        sprintf(what, "from the FIRM arm9 entry 0x%08lX", (u32)fw->arm9Entry);
++        wdA0LogTree(what, &tree1, img, kernel9Address, nWords);
+ 
+-        if(emu.nMcrMpu < 8)
++        if(tree1.p[tree1.best].e.nMcrMpu < 8)
+         {
+             //second try: the function that holds the first c6 write (nearest push with lr before it)
+-            u32 first = 0xFFFFFFFFu;
+-            for(u32 i = 0; i < nWords && first == 0xFFFFFFFFu; i++)
+-            {
+-                WdMcr c;
+-                if(wdDecodeMcrP15(img[i], &c) && c.opc1 == 0 && c.crn == 6 && c.crm == 0 && c.opc2 == 0) first = i;
+-            }
+             u32 start = 0xFFFFFFFFu;
+-            for(u32 k = 1; first != 0xFFFFFFFFu && k <= 256 && k <= first && start == 0xFFFFFFFFu; k++)
+-                if((img[first - k] & 0xFFFF4000u) == 0xE92D4000u) start = first - k;
++            for(u32 k = 1; firstC6 != 0xFFFFFFFFu && k <= 256 && k <= firstC6 && start == 0xFFFFFFFFu; k++)
++                if((img[firstC6 - k] & 0xFFFF4000u) == 0xE92D4000u) start = firstC6 - k;
+             if(start != 0xFFFFFFFFu)
+             {
+-                memset(&bootMpu2, 0, sizeof(bootMpu2));
+-                wdEmuInit(&emu2, img, kernel9Address, nWords, &bootMpu2);
+-                wdEmuRun(&emu2, kernel9Address + 4 * start, A0_EMU_STEPS);
+-                WDLOG("A0 emu: second run from the push at 0x%08lX: %lu steps, %lu bl skipped, stopped: %s at 0x%08lX, %lu MPU values (first run %lu)\n",
+-                      kernel9Address + 4 * start, emu2.steps, emu2.nBl, wdEmuStopName(emu2.stop), emu2.stopPc, emu2.nMcrMpu, emu.nMcrMpu);
+-                if(emu2.nMcrMpu > emu.nMcrMpu) { be = &emu2; bm = &bootMpu2; }
++                wdEmuExplore(&tree2, img, kernel9Address, nWords, kernel9Address + 4 * start, A0_EMU_STEPS);
++                sprintf(what, "second run from the push at 0x%08lX", kernel9Address + 4 * start);
++                wdA0LogTree(what, &tree2, img, kernel9Address, nWords);
++                if(tree2.p[tree2.best].e.nMcrMpu > tree1.p[tree1.best].e.nMcrMpu) bt = &tree2;
+             }
+         }
+-
++    }
++    const WdEmu *be = &bt->p[bt->best].e;
++    const WdMpu *bm = &bt->p[bt->best].m;
++    {
+         u32 shown = be->nMcr < WD_EMU_MCRLOG ? be->nMcr : WD_EMU_MCRLOG;
+-        WDLOG("A0 emu: %lu mcr p15 executed (log holds %lu), %lu gave an MPU value\n", be->nMcr, shown, be->nMcrMpu);
++        WDLOG("A0 emu: best path: %lu mcr p15 executed (log holds %lu), %lu gave an MPU value\n", be->nMcr, shown, be->nMcrMpu);
+         for(u32 k = 0; k < shown; k++)
+         {
+             const WdEmuMcr *m = &be->mcr[k];
+@@ -638,6 +707,12 @@
+         }
+         WDLOG("A0 K9 boot MPU model from the emulated run (last write wins; '?' = not known):\n");
+         wdA0LogMpu("K9 boot", bm, true);
++        static const char *const docName[4] = { "-", "match", "match(old size)", "DIFFERS" };
++        WDLOG("A0 K9 boot vs documented table (3dbrew Memory layout, NATIVE_FIRM ARM9 kernel, >=8.0.0-18: r0 0xFFFF0000/32K r1 0x01FF8000/32K r2 0x08000000/2M r3 0x10000000/128K r4 0x10100000/512K r5 0x20000000/256M r6 0x08000000/128K r7 0x08020000/32K): r0 %s r1 %s r2 %s r3 %s r4 %s r5 %s r6 %s r7 %s\n",
++              docName[wdMpuDocMatch(bm, 0)], docName[wdMpuDocMatch(bm, 1)], docName[wdMpuDocMatch(bm, 2)], docName[wdMpuDocMatch(bm, 3)],
++              docName[wdMpuDocMatch(bm, 4)], docName[wdMpuDocMatch(bm, 5)], docName[wdMpuDocMatch(bm, 6)], docName[wdMpuDocMatch(bm, 7)]);
++        //The words around the first region write, as raw hex, so the table and the loop can be decoded by hand if the emulator fell short
++        if(firstC6 != 0xFFFFFFFFu) wdA0Dump("mpu block", img, kernel9Address, nWords, kernel9Address + 4 * (firstC6 >= 56 ? firstC6 - 56 : 0), 96);
+     }
+ 
+     {
+@@ -677,6 +752,29 @@
+         }
+     }
+ 
++    /* 2b. Who touches the timers, and the N3DS extra ARM9 RAM switch: literal pool words in the FIRM ARM9 section (kernel9Size = Kernel9, the rest
++       is Process9). A "free" timer is only an assumption until no code refers to it. */
++    {
++        u32 all = section2Size / 4, hit[8];
++        u32 nK = wdFindWordRange(img, nWords, 0x10003000u, 0x10003010u, hit, 8), nA = wdFindWordRange(img, all, 0x10003000u, 0x10003010u, NULL, 0);
++        WDLOG("A0 timers: words 0x10003000-0x1000300F (timer register block) in the ARM9 section: %lu in Kernel9, %lu in Process9\n", nK, nA - nK);
++        for(u32 k = 0; k < nK && k < 8; k++) WDLOG("A0 timers:   Kernel9 +0x%lX = 0x%08lX\n", 4 * hit[k], img[hit[k]]);
++        u32 k3 = wdFindWordRange(img, nWords, 0x1000300Cu, 0x10003010u, NULL, 0), a3 = wdFindWordRange(img, all, 0x1000300Cu, 0x10003010u, NULL, 0);
++        u32 k2 = wdFindWordRange(img, nWords, 0x10003008u, 0x1000300Cu, NULL, 0), a2 = wdFindWordRange(img, all, 0x10003008u, 0x1000300Cu, NULL, 0);
++        WDLOG("A0 timers: words 0x1000300C-0x1000300F (timer 3): %lu in Kernel9, %lu in Process9; 0x10003008-0x1000300B (timer 2): %lu in Kernel9, %lu in Process9\n", k3, a3 - k3, k2, a2 - k2);
++        u32 e9 = wdFindWordRange(img, nWords, 0x10000200u, 0x10000201u, hit, 8);
++        WDLOG("A0 ext mem: words 0x10000200 (CFG9_EXTMEMCNT9) in Kernel9: %lu (3dbrew: the New3DS ARM9 kernel crt0 writes 1 = show the extra 512 KB at 0x08100000)\n", e9);
++        for(u32 k = 0; k < e9 && k < 4; k++) WDLOG("A0 ext mem:   Kernel9 +0x%lX\n", 4 * hit[k]);
++        if(ISN3DS)
++        {
++            u32 ext = *(volatile u8 *)0x10000200;      //inside Luma's 2 MB IO region
++            WDLOG("A0 ext mem: CFG9_EXTMEMCNT9 now (payload time, before Kernel9) = 0x%02lX: extra ARM9 RAM is %s\n", ext, (ext & 1) ? "SHOWN" : "hidden");
++        }
++        extern char __itcm_end__[];
++        WDLOG("A0 ITCM: payload code/data/bss end at 0x%08lX, ITCM stack 0x01FFA800-0x01FFB800 (build.sh limit): %lu bytes between; 3dbrew: ITCM from 0x01FFB700 holds boot ROM leftovers; what Kernel9 keeps in ITCM is unknown\n",
++              (u32)__itcm_end__, 0x01FFA800u - (u32)__itcm_end__);
++    }
++
+     /* 3. idle loop candidates: WFI = mcr p15,0,rX,c7,c0,4 */
+     {
+         u32 hits[A0_WFI_LOG_MAX];

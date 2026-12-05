@@ -37,7 +37,12 @@
    This runs the Kernel9 code on paper: every register has a "known" bit, values come only from immediates, image words
    and earlier known results. Unknown inputs give unknown outputs. Loads read the image or an overlay of earlier stores
    (the stack starts at a made up address). Stores to I/O, VRAM and FCRAM are dropped. A bl is skipped (r0-r3, r12 and lr
-   become unknown). It stops at a conditional branch with unknown flags, a write to pc, bx, swi, or the step limit.
+   become unknown). bx, mov pc and ldr pc are followed when the target register or loaded value is known (ARM state only).
+   It stops at a bx or pc write with an unknown target, swi, a Thumb target, or the step limit.
+   A conditional instruction with unknown flags stops wdEmuRun (WD_EMU_UNKCOND). wdEmuExplore then runs BOTH outcomes as
+   two paths (copy of the whole state): at most WD_EMU_PATHS paths; a second fork at the same pc on one path, or no free
+   path left, takes "condition false" (this leaves a polling loop, "bne loop"). Each path has its own WdMpu; the log shows the
+   best leaf (most MPU values) and which regions all leaves agree on.
    Every "mcr p15" is recorded; the MPU ones also go into a WdMpu. It never writes to the image, touches no hardware. */
 
 #include <string.h>
@@ -45,6 +50,8 @@
 #define WD_EMU_OV      192
 #define WD_EMU_MCRLOG  64
 #define WD_EMU_SP      0xE0010000u
+#define WD_EMU_PATHS   8
+#define WD_EMU_FORKPC  16
 
 enum { WD_EMU_RUNNING = 0, WD_EMU_STEPS, WD_EMU_OUTSIDE, WD_EMU_UNKCOND, WD_EMU_PCWRITE, WD_EMU_BX, WD_EMU_SWI, WD_EMU_NV };
 
@@ -60,7 +67,9 @@ typedef struct
     u32 ovA[WD_EMU_OV], ovV[WD_EMU_OV], ovK[WD_EMU_OV], ovN, ovLost;
     u32 steps, nBl, nMcr, nMcrMpu;
     int stop;
-    u32 stopPc;
+    u32 stopPc, stopWord;
+    u32 force;                             /* 0 none; 1 = the next conditional instruction with unknown flags executes; 2 = it is skipped */
+    u32 forkPc[WD_EMU_FORKPC], nFork;      /* pcs where this path forked (or was forced) */
     WdMpu *mpu;
     WdEmuMcr mcr[WD_EMU_MCRLOG];
 } WdEmu;
@@ -187,19 +196,24 @@ static inline void wdEmuRun(WdEmu *e, u32 startPc, u32 maxSteps)
         if(cond == 15) { e->stop = WD_EMU_NV; break; }
         if(cond != 14)
         {
-            if(!e->psrKnown) { e->stop = WD_EMU_UNKCOND; break; }
-            u32 N = (e->psr >> 31) & 1, Z = (e->psr >> 30) & 1, C = (e->psr >> 29) & 1, V = (e->psr >> 28) & 1, ok;
-            switch(cond >> 1)
+            u32 ok;
+            if(e->force) { ok = e->force == 1; e->force = 0; }
+            else if(!e->psrKnown) { e->stop = WD_EMU_UNKCOND; e->stopWord = w; break; }
+            else
             {
-                case 0: ok = Z; break;
-                case 1: ok = C; break;
-                case 2: ok = N; break;
-                case 3: ok = V; break;
-                case 4: ok = C && !Z; break;
-                case 5: ok = N == V; break;
-                default: ok = N == V && !Z; break;
+                u32 N = (e->psr >> 31) & 1, Z = (e->psr >> 30) & 1, C = (e->psr >> 29) & 1, V = (e->psr >> 28) & 1;
+                switch(cond >> 1)
+                {
+                    case 0: ok = Z; break;
+                    case 1: ok = C; break;
+                    case 2: ok = N; break;
+                    case 3: ok = V; break;
+                    case 4: ok = C && !Z; break;
+                    case 5: ok = N == V; break;
+                    default: ok = N == V && !Z; break;
+                }
+                if(cond & 1) ok = !ok;
             }
-            if(cond & 1) ok = !ok;
             if(!ok) continue;
         }
 
@@ -227,7 +241,12 @@ static inline void wdEmuRun(WdEmu *e, u32 startPc, u32 maxSteps)
             }
             if(op >= 8 && op <= 11 && !s)                  //misc: mrs, msr, bx, blx, clz, saturating
             {
-                if((w & 0x0FFFFFF0u) == 0x012FFF10u) { e->stop = WD_EMU_BX; break; }
+                if((w & 0x0FFFFFF0u) == 0x012FFF10u)       //bx rm: followed when rm is known and the target is ARM state
+                {
+                    u32 t = 0;
+                    if(wdEmuReg(e, w & 15, pc, &t) && !(t & 3)) { e->r[15] = t; continue; }
+                    e->stop = WD_EMU_BX; e->stopWord = w; break;
+                }
                 if((w & 0x0FFFFFF0u) == 0x012FFF30u) { wdEmuCall(e); continue; }
                 if((w & 0x0FBF0FFFu) == 0x010F0000u || (w & 0x0FFF0FF0u) == 0x016F0F10u || (w & 0x0F900FF0u) == 0x01000050u) wdEmuSet(e, rd, 0, false);
                 else if((w & 0x0DB0F000u) == 0x0120F000u) e->psrKnown = 0;
@@ -284,7 +303,11 @@ static inline void wdEmuRun(WdEmu *e, u32 startPc, u32 maxSteps)
                 else e->psrKnown = 0;
             }
             if(op >= 8 && op <= 11) continue;
-            if(rd == 15) { e->stop = WD_EMU_PCWRITE; break; }
+            if(rd == 15)                                   //mov pc, rX and the like: followed when known (no S bit, ARM state)
+            {
+                if(inK && !s && !(res & 3)) { e->r[15] = res; continue; }
+                e->stop = WD_EMU_PCWRITE; e->stopWord = w; break;
+            }
             wdEmuSet(e, rd, res, inK);
         }
         else if(cls == 1)                                  //ldr, str, ldrb, strb
@@ -311,7 +334,11 @@ static inline void wdEmuRun(WdEmu *e, u32 startPc, u32 maxSteps)
                     vk = true;
                     if(B) val = (val >> (8 * (addr & 3))) & 0xFF;
                 }
-                if(rd == 15) { e->stop = WD_EMU_PCWRITE; break; }
+                if(rd == 15)                               //ldr pc, [..]: followed when the loaded word is known and an ARM address
+                {
+                    if(vk && !B && !(val & 3)) { e->r[15] = val; if((Wb || !P) && rn != 15 && rn != rd) wdEmuSet(e, rn, off2, ak); continue; }
+                    e->stop = WD_EMU_PCWRITE; e->stopWord = w; break;
+                }
                 wdEmuSet(e, rd, val, vk);
             }
             else if(ak)
@@ -341,7 +368,7 @@ static inline void wdEmuRun(WdEmu *e, u32 startPc, u32 maxSteps)
                 for(u32 i = 0; i < 16; i++) cnt += (list >> i) & 1;
                 bool bk = wdEmuReg(e, rn, pc, &base);
                 u32 a = U ? (P ? base + 4 : base) : (P ? base - 4 * cnt : base - 4 * cnt + 4);
-                if(L && ((list >> 15) & 1)) { e->stop = WD_EMU_PCWRITE; break; }
+                if(L && ((list >> 15) & 1)) { e->stop = WD_EMU_PCWRITE; e->stopWord = w; break; }
                 for(u32 i = 0; i < 16; i++)
                 {
                     if(!((list >> i) & 1)) continue;
@@ -355,7 +382,7 @@ static inline void wdEmuRun(WdEmu *e, u32 startPc, u32 maxSteps)
         }
         else
         {
-            if(((w >> 24) & 15) == 15) { e->stop = WD_EMU_SWI; break; }
+            if(((w >> 24) & 15) == 15) { e->stop = WD_EMU_SWI; e->stopWord = w; break; }
             if((w & 0x0F000F10u) == 0x0E000F10u)           //mcr / mrc p15
             {
                 u32 rt = (w >> 12) & 15;
@@ -373,5 +400,75 @@ static inline void wdEmuRun(WdEmu *e, u32 startPc, u32 maxSteps)
                 if(k && e->mpu && wdMpuAbsorb(e->mpu, &c, v)) e->nMcrMpu++;
             }
         }
+    }
+}
+
+/* ---- exploring both outcomes of a conditional on unknown flags ---- */
+
+typedef struct { WdEmu e; WdMpu m; } WdEmuPath;
+
+typedef struct
+{
+    WdEmuPath p[WD_EMU_PATHS];
+    u32 n;                                 /* paths in use (all of them end as leaves) */
+    u32 forks;                             /* real forks */
+    u32 forced;                            /* unknown conditionals that were forced to "false" (repeat at the same pc, or no path free) */
+    u32 best;                              /* index of the leaf with the most MPU values */
+    u32 agreeMask, conflictMask;           /* regions 0-7: all leaves that wrote it agree / at least two disagree */
+} WdEmuTree;
+
+static inline bool wdEmuSeenFork(const WdEmu *e, u32 pc)
+{
+    for(u32 i = 0; i < e->nFork && i < WD_EMU_FORKPC; i++) if(e->forkPc[i] == pc) return true;
+    return false;
+}
+
+/* Runs the tree from startPc; every path gets at most maxSteps instructions. Path 0 is the "condition false" side of every
+   fork it makes, the new path is the "condition true" side. */
+static inline void wdEmuExplore(WdEmuTree *t, const u32 *img, u32 base, u32 n, u32 startPc, u32 maxSteps)
+{
+    memset(t, 0, sizeof(*t));
+    t->n = 1;
+    wdEmuInit(&t->p[0].e, img, base, n, &t->p[0].m);
+    u32 pcs[WD_EMU_PATHS];
+    pcs[0] = startPc;
+    for(u32 i = 0; i < t->n; i++)
+    {
+        WdEmuPath *pp = &t->p[i];
+        u32 pc = pcs[i];
+        for(u32 guard = 0; guard < 4 * WD_EMU_FORKPC + 8; guard++)
+        {
+            wdEmuRun(&pp->e, pc, maxSteps);
+            if(pp->e.stop != WD_EMU_UNKCOND) break;
+            pc = pp->e.stopPc;
+            pp->e.steps--;                 //the instruction runs again
+            bool seen = wdEmuSeenFork(&pp->e, pc);
+            if(!seen && pp->e.nFork < WD_EMU_FORKPC) pp->e.forkPc[pp->e.nFork++] = pc;
+            if(seen || pp->e.nFork >= WD_EMU_FORKPC || t->n >= WD_EMU_PATHS) { pp->e.force = 2; t->forced++; continue; }
+            WdEmuPath *np = &t->p[t->n];
+            *np = *pp;                     //copy of the whole state, including the fork list
+            np->e.mpu = &np->m;
+            np->e.force = 1;
+            pcs[t->n] = pc;
+            t->n++;
+            t->forks++;
+            pp->e.force = 2;
+        }
+    }
+    u32 bestVal = 0;
+    for(u32 i = 0; i < t->n; i++)
+        if(t->p[i].e.nMcrMpu > bestVal) { bestVal = t->p[i].e.nMcrMpu; t->best = i; }
+    for(u32 r = 0; r < 8; r++)
+    {
+        bool have = false, same = true;
+        u32 v = 0;
+        for(u32 i = 0; i < t->n; i++)
+        {
+            const WdMpu *m = &t->p[i].m;
+            if(!(m->have & WD_HAVE_REG(r))) continue;
+            if(!have) { have = true; v = m->reg[r]; }
+            else if(m->reg[r] != v) same = false;
+        }
+        if(have) { if(same) t->agreeMask |= 1u << r; else t->conflictMask |= 1u << r; }
     }
 }

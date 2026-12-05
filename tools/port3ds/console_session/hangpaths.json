@@ -1,0 +1,224 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED console session for the hang paths (docs/PORT_3DS_EXIT_PATHS.md, 'Hang classes'). ONE install (H0); every other step is a devupdate restart. Each class has a trigger step T<n> (the game makes the hang, devupdate is on, so a hang report hands the process to recovery mode; recoverywait=8 ends it by itself 8 s later) and a check step C<n> (a plain short run: its boot logs the previous exit record as 'lastexit: ...'). PASS for C<n>: 'lastexit: ... reason HANG_<class>', 'lastexit: total N ms' and 'lastexit: E9' (the exit reached its last state), no 'lastexit: incomplete', no TERMINAL, and the console is back on the game (the devupdate relaunch with plain arguments) or on the HOME Menu, never a system restart. Nobody touches the console. All runs use seed=1 and a few seconds on gor_01. The classes: main (game thread sleeps for good, hangtest=main), spin (crashtest=hang: endless loop), slow (hangtest=slow: one frame per second, the progress watchdog), log (hangtest=log: the log writer stops draining), gpu (gpuhangtest, no recovery: the game thread waits for the GPU), crash (crashtest=fatal: a crash, recovery mode timeout), plus the plain crash screen with devupdate off is NOT run here (it needs the PC to start the next step). Run: session.py run --manifest tools/port3ds/console_session/hangpaths.json --ip 192.168.8.221 --owner-go.",
+ "defaults": {
+  "timeout_s": 150,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 0,
+  "tag": true,
+  "fail_on": []
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_configs": {},
+ "steps": [
+  {
+   "id": "H0",
+   "phase": "S",
+   "title": "install the dev CIA (the only push)",
+   "cia": "dev",
+   "switches": "devupdate fastboot livelog",
+   "until": "switches",
+   "timeout_s": 240,
+   "expect": [
+    "hwb=H0"
+   ],
+   "retries": 2,
+   "fail_on": []
+  },
+  {
+   "id": "T1",
+   "phase": "T",
+   "title": "trigger: main hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1 wdog=5 hangwait=3 recoverywait=8 crashwait=3 hangtest=main:120",
+   "until": "hangtest: main",
+   "timeout_s": 150,
+   "expect": [
+    "hangtest: main"
+   ],
+   "expect_crash": true,
+   "fail_on": []
+  },
+  {
+   "id": "C1",
+   "phase": "C",
+   "title": "check: the exit record of the main hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
+   "until": "gxthread \\d frame 61:|frame 61",
+   "timeout_s": 150,
+   "expect": [
+    "hwb=C1",
+    "lastexit: .*reason HANG_FRAME",
+    "lastexit: total \\d+ ms",
+    "lastexit: E9"
+   ],
+   "fail_on": [
+    "lastexit: incomplete",
+    "TERMINAL"
+   ]
+  },
+  {
+   "id": "T2",
+   "phase": "T",
+   "title": "trigger: spin hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1 wdog=5 hangwait=3 recoverywait=8 crashwait=3 crashtest=hang crashframe=120",
+   "until": "crashtest=hang at frame",
+   "timeout_s": 150,
+   "expect": [
+    "crashtest=hang at frame"
+   ],
+   "expect_crash": true,
+   "fail_on": []
+  },
+  {
+   "id": "C2",
+   "phase": "C",
+   "title": "check: the exit record of the spin hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
+   "until": "gxthread \\d frame 61:|frame 61",
+   "timeout_s": 150,
+   "expect": [
+    "hwb=C2",
+    "lastexit: .*reason HANG_FRAME",
+    "lastexit: total \\d+ ms",
+    "lastexit: E9"
+   ],
+   "fail_on": [
+    "lastexit: incomplete",
+    "TERMINAL"
+   ]
+  },
+  {
+   "id": "T3",
+   "phase": "T",
+   "title": "trigger: slow hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1 wdog=5 hangwait=3 recoverywait=8 crashwait=3 hangtest=slow:120 slowdog=10 slowframes=30",
+   "until": "hangtest: slow",
+   "timeout_s": 150,
+   "expect": [
+    "hangtest: slow"
+   ],
+   "expect_crash": true,
+   "fail_on": []
+  },
+  {
+   "id": "C3",
+   "phase": "C",
+   "title": "check: the exit record of the slow hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
+   "until": "gxthread \\d frame 61:|frame 61",
+   "timeout_s": 150,
+   "expect": [
+    "hwb=C3",
+    "lastexit: .*reason HANG_SLOW",
+    "lastexit: total \\d+ ms",
+    "lastexit: E9"
+   ],
+   "fail_on": [
+    "lastexit: incomplete",
+    "TERMINAL"
+   ]
+  },
+  {
+   "id": "T4",
+   "phase": "T",
+   "title": "trigger: log hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1 wdog=5 hangwait=3 recoverywait=8 crashwait=3 hangtest=log:120 logdog=8",
+   "until": "hangtest: log",
+   "timeout_s": 150,
+   "expect": [
+    "hangtest: log"
+   ],
+   "expect_crash": true,
+   "fail_on": []
+  },
+  {
+   "id": "C4",
+   "phase": "C",
+   "title": "check: the exit record of the log hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
+   "until": "gxthread \\d frame 61:|frame 61",
+   "timeout_s": 150,
+   "expect": [
+    "hwb=C4",
+    "lastexit: .*reason HANG_LOG",
+    "lastexit: total \\d+ ms",
+    "lastexit: E9"
+   ],
+   "fail_on": [
+    "lastexit: incomplete",
+    "TERMINAL"
+   ]
+  },
+  {
+   "id": "T5",
+   "phase": "T",
+   "title": "trigger: gpu hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1 wdog=5 hangwait=3 recoverywait=8 crashwait=3 gpuhangtest=300 gpuhangrecover=0",
+   "until": "gpuhangtest",
+   "timeout_s": 150,
+   "expect": [
+    "gpuhangtest"
+   ],
+   "expect_crash": true,
+   "fail_on": []
+  },
+  {
+   "id": "C5",
+   "phase": "C",
+   "title": "check: the exit record of the gpu hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
+   "until": "gxthread \\d frame 61:|frame 61",
+   "timeout_s": 150,
+   "expect": [
+    "hwb=C5",
+    "lastexit: .*reason HANG_FRAME",
+    "lastexit: total \\d+ ms",
+    "lastexit: E9"
+   ],
+   "fail_on": [
+    "lastexit: incomplete",
+    "TERMINAL"
+   ]
+  },
+  {
+   "id": "T6",
+   "phase": "T",
+   "title": "trigger: crash hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1 wdog=5 hangwait=3 recoverywait=8 crashwait=3 crashtest=fatal crashframe=120",
+   "until": "crashtest=fatal at frame",
+   "timeout_s": 150,
+   "expect": [
+    "crashtest=fatal at frame"
+   ],
+   "expect_crash": true,
+   "fail_on": []
+  },
+  {
+   "id": "C6",
+   "phase": "C",
+   "title": "check: the exit record of the crash hang",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
+   "until": "gxthread \\d frame 61:|frame 61",
+   "timeout_s": 150,
+   "expect": [
+    "hwb=C6",
+    "lastexit: .*reason HANG_RECOVERY",
+    "lastexit: total \\d+ ms",
+    "lastexit: E9"
+   ],
+   "fail_on": [
+    "lastexit: incomplete",
+    "TERMINAL"
+   ]
+  }
+ ]
+}

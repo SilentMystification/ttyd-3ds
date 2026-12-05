@@ -307,6 +307,9 @@ static int s_hang_recover, s_hang_times = 1, s_hang_fired; /* switches gpuhangre
 /* Threads inside gpu_fence_wait (gxsplit's stuck detector reads it: a decode thread in a fence wait is waiting for the GPU,
  * whose hang recovery below has its own bounds; docs/PORT_3DS_GXSPLIT_STALL.md). One add on entry and one on exit. */
 static volatile u32 s_fence_waiters;
+/* The GPU is proven hung: a fence wait passed its 2 s timeout and still waits. Read by the devupdate "reboot" command to
+ * choose between the normal bounded exit (healthy GPU) and the console reboot (dead GPU only). */
+int plat_gpu_hung(void) { return __atomic_load_n(&s_fence_overdue, __ATOMIC_ACQUIRE) != 0; }
 int plat_gpu_fence_waiting(void) { return __atomic_load_n(&s_fence_waiters, __ATOMIC_RELAXED) != 0; }
 
 static void gpu_fence_wait(u32 seq) {
@@ -344,7 +347,7 @@ static void gpu_fence_wait(u32 seq) {
                 if (owned >= 10000u) {
                     PLOG_E("gpu: fence wait for seq %lu: the render thread never reached the GPU in %lu ms: recovery exit",
                            (unsigned long)seq, (unsigned long)owned);
-                    plat_exit_request(PLAT_EXIT_WATCHDOG, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL);
+                    plat_exit_hang(PLAT_EXIT_HANG_GPU);
                     break;
                 }
                 continue;
@@ -360,6 +363,19 @@ static void gpu_fence_wait(u32 seq) {
             plat_wd_hold(0);
             /* Reset the GPU and let the render thread rebuild citro3d: the wait then ends (done seq moves on). */
             gpu_reset_try("fence wait");
+            /* No reset ends this wait (the limiter gave up, or the GPU stays dead): the watchdog report is the first
+             * answer; this is the same exit from the app's own side, at twice the watchdog limit (30 s at least). */
+            static u32 s_bound_ms;
+            if (s_bound_ms == 0) {
+                const u32 w = (u32)plat_switch_int("wdog", 10) * 2000u;
+                s_bound_ms = w < 30000u ? 30000u : w;
+            }
+            if (gpuown_owned_ms() - own0 >= s_bound_ms) {
+                PLOG_E("gpu: fence wait for seq %lu: no end in %lu ms of owned time: hang exit", (unsigned long)seq,
+                       (unsigned long)s_bound_ms);
+                plat_exit_hang(PLAT_EXIT_HANG_GPU);
+                break;
+            }
         }
     }
     __atomic_store_n(&s_fence_overdue, 0, __ATOMIC_RELEASE);

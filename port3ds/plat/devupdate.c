@@ -331,7 +331,14 @@ static void on_exit_request(int kind, bool relaunch, void* user) {
     (void)user;
     (void)relaunch;
     if (kind == DEVUPDATE_EXIT_REBOOT) {
-        plat_exit_request(PLAT_EXIT_DEVUPDATE_REBOOT, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL);
+        if (plat_gpu_hung()) {
+            /* A proven-dead GPU: the one case the console reboot (NS_RebootToTitle, then the hardware reset) is for. */
+            plat_exit_request(PLAT_EXIT_DEVUPDATE_REBOOT, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL);
+        } else {
+            /* A healthy GPU: the same bounded exit as every other restart (no forced GPU reset, GPU released, then the
+             * title starts itself again). The console reboot twice stopped a console with a healthy game running. */
+            plat_exit_request(PLAT_EXIT_REBOOT_CMD, PLAT_EXIT_RESTART, PLAT_EXIT_T_SELF, 0, NULL);
+        }
     }
 }
 
@@ -345,7 +352,11 @@ static void on_recovery_exit(bool relaunch, void* user) {
  * fine as the console reboots; if the reboot fails the rest of this run is not logged to the card). */
 static int on_reboot(void* user) {
     (void)user;
-    PLOG_W("devupdate: reboot command: flushing the log, then NS_RebootToTitle");
+    if (!plat_gpu_hung()) {
+        PLOG_W("devupdate: reboot command: the GPU answers, so the bounded exit and a relaunch (no console reboot)");
+        return 0; /* the log writer stays on: the exit controller writes its record and stops it */
+    }
+    PLOG_W("devupdate: reboot command: GPU hung: flushing the log, then NS_RebootToTitle");
     plat_log_crash_flush();
     return 0;
 }

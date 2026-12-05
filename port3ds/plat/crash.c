@@ -20,9 +20,11 @@
  */
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ctrdk/crash.h"
+#include "ctrdk/devupdate.h"
 #include "ctrdk/supervisor.h"
 #include "gpuown.h"
 #include "plat/owner.h"
@@ -151,6 +153,77 @@ static int remote_threads(CrashRemoteThread* out, int max, uint32_t* snap, void*
     return n;
 }
 
+/* The log writer health check (the library calls it once a second from the watchdog thread, counters only): the queue has
+ * lines and its tail does not move for logdog seconds (default 30: a card sync takes seconds, not half a minute). */
+static int s_logdog = 30;
+static int health_check(CrashHealth* out, void* user) {
+    (void)user;
+    static uint32_t s_last_tail;
+    static int s_stalled;
+    uint32_t head, tail;
+    if (!plat_log_progress(&head, &tail)) {
+        s_stalled = 0;
+        s_last_tail = tail;
+        return 0;
+    }
+    s_stalled = (head != tail && tail == s_last_tail) ? s_stalled + 1 : 0;
+    s_last_tail = tail;
+    if (s_logdog <= 0 || s_stalled < s_logdog) {
+        return 0;
+    }
+    out->code = 1; /* CRASH_EXIT_APP_HANG + 1: exitctl names it HANG_LOG */
+    out->no_io = 1;
+    snprintf(out->detail, sizeof(out->detail), "the log writer made no progress for %d s (%lu lines queued)", s_stalled,
+             (unsigned long)(head - tail));
+    plat_log_io_suspect(); /* from now no card or socket write on the crash path */
+    return 1;
+}
+static bool recovery_busy(void* user) {
+    (void)user;
+    return plat_devupdate_enabled() && devupdate_busy();
+}
+
+/* hangtest=CLASS[:FRAME] (Debug mode): makes one hang class on purpose, at game frame FRAME (default 120). main: the game
+ * thread sleeps for good (frames stop, the other threads run). slow: from then on every frame takes one second (frames
+ * move, so only the progress watchdog sees it). log: the log writer stops draining. The gpu class is gpuhangtest, the
+ * crash classes are crashtest. Set slowdog=S slowframes=N logdog=S to shorten the limits in a test. */
+void plat_hangtest_frame(uint32_t frame) {
+    static int s_parsed, s_kind, s_frame = -1, s_active;
+    if (!s_parsed) {
+        s_parsed = 1;
+        char v[24];
+        if (plat_debug() && plat_switch_value("hangtest", v, sizeof(v))) {
+            char* c = strchr(v, ':');
+            s_frame = c != NULL ? atoi(c + 1) : 120;
+            if (c != NULL) {
+                *c = '\0';
+            }
+            s_kind = strcmp(v, "main") == 0 ? 1 : strcmp(v, "slow") == 0 ? 2 : strcmp(v, "log") == 0 ? 3 : 0;
+            if (s_kind == 0) {
+                s_frame = -1;
+                PLOG_W("hangtest=%s: not understood (main, slow or log, then :FRAME)", v);
+            }
+        }
+    }
+    if (s_frame < 0 || (int)frame < s_frame) {
+        return;
+    }
+    if (!s_active) {
+        s_active = 1;
+        PLOG_W("hangtest: %s at game frame %lu", s_kind == 1 ? "main" : s_kind == 2 ? "slow" : "log", (unsigned long)frame);
+        if (s_kind == 3) {
+            plat_log_hangtest();
+        }
+    }
+    if (s_kind == 1) {
+        for (;;) {
+            svcSleepThread(1000000000LL);
+        }
+    } else if (s_kind == 2) {
+        svcSleepThread(1000000000LL);
+    }
+}
+
 static char s_test[16];
 
 /* Early, from main (before the log writer and the watchdog): the config and
@@ -168,6 +241,17 @@ void plat_crash_setup(void) {
     cfg.screen_wait_seconds = wait > 0 ? wait : -1;
     cfg.wrap_svcbreak = true;
     cfg.on_recovery = plat_devupdate_recovery_hook(); /* NULL without the devupdate switch */
+    /* Hang detection (all bounded; every hang ends in exitctl with a HANG reason, docs/PORT_3DS_EXIT_PATHS.md): no frame for
+     * wdog s; fewer than slowframes frames in slowdog s (generous: 0.5 fps); no frame in the first bootdog s; the log writer
+     * stuck for logdog s. A hang report waits hangwait s for START, recovery mode recoverywait s, a crash crashwait s. */
+    cfg.slow_window_seconds = plat_switch_int("slowdog", 60);
+    cfg.slow_min_frames = plat_switch_int("slowframes", 30);
+    cfg.boot_limit_seconds = plat_switch_int("bootdog", 300);
+    s_logdog = plat_switch_int("logdog", 30);
+    cfg.health = health_check;
+    cfg.hang_wait_seconds = plat_switch_int("hangwait", 30);
+    cfg.recovery_wait_seconds = plat_switch_int("recoverywait", 600);
+    cfg.recovery_busy = recovery_busy;
     cfg.remote_threads = remote_threads;
     cfg.on_exit_request = on_exit_request;
     cfg.on_guard_expired = on_guard_expired;

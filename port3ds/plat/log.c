@@ -82,6 +82,8 @@ static int s_crashlog_fd = -1;
 static int s_writer_on, s_writer_stop, s_crashed, s_dirty;
 static int s_quiesce;          /* exit E8 on: plat_vlog does no I/O on any thread (RAM ring only) */
 static u32 s_quiesce_dropped;  /* lines dropped in quiesce mode (no ring) */
+static int s_io_suspect;       /* the hang watch found the writer stuck: the crash path does no card or socket I/O */
+static int s_test_stall;       /* hangtest=log: the writer thread stops draining (a stand-in for a stuck write) */
 static Thread s_writer;
 static LightLock s_drain_lock, s_console_lock;
 static LightEvent s_wake, s_flushed;
@@ -657,6 +659,9 @@ static void writer_main(void* arg) {
     u64 last_sync = svcGetSystemTick(), last_accept = 0;
     for (;;) {
         int woke = LightEvent_WaitTimeout(&s_wake, 250000000LL) == 0;
+        while (__atomic_load_n(&s_test_stall, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s_writer_stop, __ATOMIC_ACQUIRE)) {
+            svcSleepThread(100000000LL); /* test only: no drain, no progress, the queue fills */
+        }
         u64 t_in = s_cost_on ? svcGetSystemTick() : 0;
         if (woke) {
             /* A line arrived: wait a little so one wake drains a burst (one SD write and one send for the window's
@@ -725,6 +730,27 @@ void plat_log_exit_quiesce(void) {
     __atomic_store_n(&s_quiesce, 1, __ATOMIC_RELEASE);
 }
 
+/* The hang watch (plat/crash.c health check, once per second, counters only): head and tail of the line queue. 1 when the
+ * writer is meant to drain (on, no crash, no exit quiesce). The writer is stuck when head != tail and tail does not move. */
+int plat_log_progress(uint32_t* head, uint32_t* tail) {
+    *head = __atomic_load_n(&s_head, __ATOMIC_RELAXED);
+    *tail = __atomic_load_n(&s_tail, __ATOMIC_RELAXED);
+    return __atomic_load_n(&s_writer_on, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s_crashed, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&s_quiesce, __ATOMIC_ACQUIRE);
+}
+
+/* The writer is stuck on the card or the socket: from here the crash path writes nothing there (ring and screen only),
+ * and the exit does not wait for the writer's drain lock. */
+void plat_log_io_suspect(void) {
+    __atomic_store_n(&s_io_suspect, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_quiesce, 1, __ATOMIC_RELEASE);
+}
+
+void plat_log_hangtest(void) {
+    PLOG_W("hangtest=log: the log writer stops draining now");
+    __atomic_store_n(&s_test_stall, 1, __ATOMIC_RELEASE);
+}
+
 void plat_log_stop(void) {
     if (s_writer == NULL) {
         return;
@@ -736,6 +762,9 @@ void plat_log_stop(void) {
     LightEvent_Signal(&s_wake);
     threadJoin(s_writer, (u64)plat_exit_clamp_ms(2000) * 1000000ULL);
     __atomic_store_n(&s_writer_on, 0, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&s_io_suspect, __ATOMIC_ACQUIRE)) {
+        return; /* the writer is stuck in I/O and holds the drain lock: no drain, no sync, no wait */
+    }
     LightLock_Lock(&s_drain_lock);
     drain_locked();
     LightLock_Unlock(&s_drain_lock);
@@ -771,6 +800,11 @@ void plat_log_crash_flush(void) {
     if (!__atomic_load_n(&s_writer_on, __ATOMIC_ACQUIRE)) {
         return;
     }
+    if (__atomic_load_n(&s_io_suspect, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s_crashed, 1, __ATOMIC_RELEASE); /* the queue is not drained: the card or socket may block */
+        __atomic_store_n(&s_writer_on, 0, __ATOMIC_RELEASE);
+        return;
+    }
     __atomic_store_n(&s_crashed, 1, __ATOMIC_RELEASE);
     plat_sd_crashed();
     int got = LightLock_TryLock(&s_drain_lock) == 0;
@@ -790,6 +824,9 @@ void plat_log_crash_flush(void) {
 int plat_log_sd_on(void) { return s_logsd; }
 
 void plat_log_crash_sync(void) {
+    if (__atomic_load_n(&s_io_suspect, __ATOMIC_ACQUIRE)) {
+        return;
+    }
     if (s_log_fd >= 0) {
         fsync(s_log_fd);
     }
@@ -799,6 +836,9 @@ void plat_log_crash_sync(void) {
 }
 
 void plat_log_crash_close(void) {
+    if (__atomic_load_n(&s_io_suspect, __ATOMIC_ACQUIRE)) {
+        return;
+    }
     if (s_crashlog_fd >= 0) {
         fsync(s_crashlog_fd);
         close(s_crashlog_fd);
@@ -836,7 +876,7 @@ void plat_log_always(const char* fmt, ...) {
  * no allocation, no lock, plain open and write like the crash library's own crash.txt. The log lines the other
  * threads add meanwhile may be cut or missing; the copy is of the buffer as it is. */
 static void crash_save_tail(void) {
-    if (!s_ready || s_logsd) {
+    if (!s_ready || s_logsd || __atomic_load_n(&s_io_suspect, __ATOMIC_ACQUIRE)) {
         return;
     }
     s_crashlog_fd = open("crashlog.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -877,10 +917,11 @@ void plat_crash_line(const char* s, int n) {
         write(s_crashlog_fd, s, (size_t)n);
     }
     ring_add(s, n); /* the RAM log (devupdate's latest.log while it is off the card) shows the crash lines too */
-    if (s_log_fd >= 0) {
+    const int io = !__atomic_load_n(&s_io_suspect, __ATOMIC_ACQUIRE);
+    if (io && s_log_fd >= 0) {
         write(s_log_fd, s, (size_t)n); /* no fsync per line (tens of ms each on the card): plat_log_crash_sync */
     }
-    if (s_client >= 0) {
+    if (io && s_client >= 0) {
         send(s_client, s, (size_t)n, MSG_DONTWAIT);
     }
     if (plat_console_trylock()) {

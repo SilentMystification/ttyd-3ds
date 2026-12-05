@@ -177,6 +177,15 @@ typedef enum {
     PLAT_EXIT_BOOT_ERROR,
     PLAT_EXIT_TOOL_MODE, /* the gpuprobe and calib dev modes end */
     PLAT_EXIT_TEST,      /* exittest=... (the exit stress test) */
+    /* Hang classes: every detected hang ends the same way (report, then the exit controller, then HOME or a
+     * devupdate relaunch). Reason names in lastexit.txt start with "HANG". WATCHDOG is "HANG_REPORT". */
+    PLAT_EXIT_HANG_FRAME,    /* the game thread makes no frame (deadlock, endless loop, a wait that never ends) */
+    PLAT_EXIT_HANG_SLOW,     /* frames move, but fewer than the progress limit in the window */
+    PLAT_EXIT_HANG_BOOT,     /* no frame at all since start */
+    PLAT_EXIT_HANG_LOG,      /* the log writer has data and makes no progress (card or socket stuck) */
+    PLAT_EXIT_HANG_GPU,      /* a GPU or render fence wait that no reset ends */
+    PLAT_EXIT_HANG_RECOVERY, /* recovery mode waited its bound with nobody asking for an exit */
+    PLAT_EXIT_REBOOT_CMD,    /* the devupdate "reboot" command with a healthy GPU: the bounded exit and a relaunch of self */
     PLAT_EXIT_REASONS
 } PlatExitReason;
 typedef enum { PLAT_EXIT_HAPPY = 0, PLAT_EXIT_RESTART = 1, PLAT_EXIT_RECOVERY = 2 } PlatExitFlavour;

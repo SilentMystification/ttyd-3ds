@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "plat/plat.h"
+#include "port3ds/gpsub.h" /* gameprof sub-scopes: the same laps also end a gameprof segment (port_gp_sub == 2) */
 
 enum {
     MC_GLUE,     /* between the callback's start (or the last object) and the object's first line */
@@ -77,10 +78,16 @@ static inline void mc_lap(int bucket) {
     if (__builtin_expect(mc_act, 0)) {
         mc_lap_slow(bucket);
     }
+    if (__builtin_expect(port_gp_sub == 2, 0)) {
+        port_gp_sub_lap(bucket);
+    }
 }
 static inline void mc_lap_rl(int bucket) {
     if (__builtin_expect(mc_rl, 0)) {
         mc_lap_slow(bucket);
+    }
+    if (__builtin_expect(port_gp_rl, 0)) {
+        port_gp_sub_lap(bucket);
     }
 }
 static inline void mc_end(void) {

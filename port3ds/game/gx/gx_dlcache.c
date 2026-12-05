@@ -2231,6 +2231,7 @@ int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u3
         return 0;
     }
     s_mc_rl = mc_act; /* mapcost: laps inside the batch code only while this call runs */
+    port_gp_rl = port_gp_sub == 2; /* gameprof sub-scopes: the same laps */
     if (s_act != NULL) {
         bat_close();
     }
@@ -2239,6 +2240,7 @@ int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u3
     MCRL(MC_B_PREV);
     if (!bat_open(b)) {
         s_mc_rl = 0;
+        port_gp_rl = 0;
         return 0;
     }
     if (s_bat_on == 2) {
@@ -2255,6 +2257,7 @@ int gx_dlcache_run_lists(u32 tok, const void* const* lists, const u32* sizes, u3
     gx_batch_pending = 0;
     MCRL(MC_B_REST);
     s_mc_rl = 0;
+    port_gp_rl = 0;
     return 1;
 }
 

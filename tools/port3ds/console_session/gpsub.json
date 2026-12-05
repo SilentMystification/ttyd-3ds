@@ -1,0 +1,76 @@
+{
+ "format": 1,
+ "note": "gpsub: measurement only, no optimization. The gameprof sub-scopes (port3ds/include/port3ds/gpsub.h, port3ds/game/gameprof.c) split the dispDraw callbacks into rows. Anim (npcDisp, marioDisp, partyDisp, mobjDisp ... through dispProc/renderProc): a.node (pushGXModelMtx), a.dispcb (world positions, the pose's dispCallback), a.setup (shape fetch, cull mode, vertex pointers), a.mtx (PSMTXConcat + PSMTXInvXpose), a.mtxload (GXLoadPosMtxImm, GXLoadNrmMtxImm, GXSetCurrentMtx), per draw a.light, a.tex (animSetMaterial_Texture), a.blend (LastStageBlend + fog), a.tev (mapSetMaterialTev), a.paper, a.layout (vertex layout), a.draw (nanimDraw or the GXBegin loops). Map (mapDispMapGrp, mapDispMapObj ... through _mapDispMapObj and nmapDrawParts): the mapcost buckets as m.* rows (m.glue, m.groupset, m.mtx, m.cullfog, m.lookup, m.cull, m.ctx, m.texmtx, m.psetup = the blend setter, m.lightsel, m.n_apply, m.n_class, m.n_mesh, m.n_after, m.gx_dl, m.gx_lit, m.old, m.tail, and inside gx_dlcache_run_lists m.b_prev, m.b_chk, m.b_begin, m.bb_*, m.b_chunk, m.b_end, m.b_rest). Shadow (shadowDisp): s.poly, s.setup, s.cyl, s.tex, s.coll, s.proj, s.begin, s.end. x.stateev = state_event_i inside any anim or map region. Rows are EXCLUSIVE; the callback row keeps what no mark covers. gameprofsub=6 takes every 6th anim node and map object and scales the sub rows by 6 (shadow regions are all taken); the header line shows regions/frame, taken, and dropped sub. gameprofmax=3000 is the default now; the sub rows are off unless gameprofsub is given (callback rows complete: gor_01 has about 210 callbacks per frame, 2 charges each). Overhead: one counter read per mark, about 1.1 us on the N3DS (one read 1089 cyc in the gameprof header; the read cost is taken off every row), an anim node about 16 marks, a map object about 8 to 20, so a frame has about 570 regions in gor_01 and gameprofsub=6 adds about 1100 reads, about 1.2 ms per frame (gameprofsub=1 about 7 ms: do not); the callback rows and the frame time are a little high in a sub run, compare rows between sub runs only. Read the rows with sub rows `in <callback>`. Scenes gor_01 and pik_00, seed=1. GA = imiss,stall_ibuf (core 0 instruction side), GB = drmiss,dwmiss (data side). pmu must be 0 in gameprof runs. OWNER-GATED: do not run without the owner's go. Not run. Build: tools/port3ds/build.sh --dev, cp build/3ds/game-dev/ttyd.cia build/3ds/gpsub/dev.cia. Map the cb@ addresses to names with tools/port3ds/gameprof_names.py --log game_log.txt --elf build/3ds/game-dev/ttyd.elf.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/gpsub/dev.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "GA": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=3000 gameprofsub=6 pmu=0 seed=1 gameprofev=imiss,stall_ibuf",
+  "GB": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=3000 gameprofsub=6 pmu=0 seed=1 gameprofev=drmiss,dwmiss"
+ },
+ "steps": [
+  {
+   "id": "GPSUB_I",
+   "phase": "N",
+   "title": "gpsub: gameprof sub-scope rows, imiss,stall_ibuf (cia dev, install once)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "GA"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 200,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "GPSUB_D",
+   "phase": "N",
+   "title": "gpsub: gameprof sub-scope rows, drmiss,dwmiss",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "GB"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 200,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

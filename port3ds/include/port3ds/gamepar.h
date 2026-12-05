@@ -133,11 +133,14 @@ enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_
  * port_gp_on: -1 unread (marioStMain's GTBEGIN reads the switch), 0 off, 1 on. */
 #define GP_NFENCE 8
 #define GP_NCB 64
+#include "port3ds/gpsub.h"
 enum { GP_BEFORE = GT_NSLOT, GP_DONE, GP_ROOT, GP_CAL,
-       GP_L2, GP_FENCE = GP_L2 + GT2_NSLOT, GP_CB = GP_FENCE + GP_NFENCE, GP_CBOVF = GP_CB + GP_NCB, GP_N };
+       GP_L2, GP_FENCE = GP_L2 + GT2_NSLOT, GP_CB = GP_FENCE + GP_NFENCE, GP_CBOVF = GP_CB + GP_NCB,
+       GP_SUB, /* + GPS_*: the sub-scope rows inside the callbacks (gpsub.h) */
+       GP_N = GP_SUB + GPS_NSLOT };
 extern int port_gp_on;
 int port_gp_probe(void);
-/* cls: 1 level-1 (always taken), 2 dispDraw callback, 3 GT2 site (2 and 3 are capped per frame: gameprofmax).
+/* cls: 1 level-1 (always taken), 2 dispDraw callback, 3 GT2 site, 4 sub-scope (2, 3 and 4 are capped per frame: gameprofmax).
  * Returns 1 when a scope was opened (then port_gp_end closes it), 0 when dropped or another thread. */
 int port_gp_begin(int id, int cls);
 int port_gp_cb_begin(const void* callback);

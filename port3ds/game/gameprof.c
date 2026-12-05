@@ -7,9 +7,15 @@
  * rows). The cost of one charge (read plus bookkeeping, measured at start on an empty scope) is taken off every charge.
  * Cycles become us with the window's own ratio (CCNT cycles over wall ticks), so a clock change shows nowhere.
  *
- * Budget: a frame takes at most gameprofmax (default 300) charges. Level-1 scopes (the marioStMain slots, camDraw, the
- * frame-end calls) are always taken; dispDraw callbacks (class 2) and GT2 sites (class 3) have a share of the budget
- * (55% and 25%) and are dropped beyond it (their time stays in the parent); the dropped counts are in the header line.
+ * Budget: a frame takes at most gameprofmax (default 3000) charges. Level-1 scopes (the marioStMain slots, camDraw, the
+ * frame-end calls) are always taken; dispDraw callbacks (class 2), GT2 sites (class 3) and the sub-scopes (class 4)
+ * have a share of the budget (55%, 25%, 100%) and are dropped beyond it (their time stays in the parent); the dropped
+ * counts are in the header line. A callback takes 2 charges: a frame with 200 callbacks needs 400 of the 1650 (the old
+ * default of 300 dropped 130 callbacks per frame in gor_01).
+ *
+ * Sub-scopes (port3ds/gpsub.h): regions inside the callbacks (one anim node, one map object, one shadowDisp call) with
+ * GPL(id) marks that end a segment; one read per mark. Off unless gameprofsub=N (N>=1) is given; it takes every Nth anim/map region only and scales the
+ * sub rows by N at the log (the callback row gets the unsampled share back).
  *
  * Without the counters (Azahar, or pmu=N on) the clock is svcGetSystemTick and the events read 0.
  * Log (every N frames): one header line, one line per scope (largest first), a total line. See the formats below. */
@@ -19,6 +25,7 @@
 #include "plat/plat.h"
 #include "plat/pmu.h"
 #include "port3ds/gamepar.h"
+#include "port3ds/mapcost.h"
 
 #ifdef TTYD_RETAIL
 int port_gp_on; /* retail build: never probed, every hook is a dead branch */
@@ -28,7 +35,16 @@ int port_gp_cb_begin(const void* callback) { (void)callback; return 0; }
 void port_gp_end(void) {}
 void port_gp_wait(int why, u64 ticks) { (void)why; (void)ticks; }
 void port_gp_frame(void) {}
+int port_gp_sub;
+int port_gp_rl;
+int port_gp_sub_begin(int kind) { (void)kind; return 0; }
+void port_gp_sub_end(void) {}
+void port_gp_sub_lap(int id) { (void)id; }
+int port_gp_sub_open(int id) { (void)id; return 0; }
 #else
+
+_Static_assert((int)MC_N <= (int)GPS_M_CULL, "mapcost buckets overlap the gameprof sub ids");
+_Static_assert(GP_N < 256, "gameprof scope ids are u8");
 
 #define GP_DEPTH 24
 #define GP_TOP 56 /* rows per log */
@@ -38,8 +54,10 @@ int port_gp_on = -1;
 typedef struct {
     s64 c;     /* cycles x 1000 (the charge cost is a fraction of a cycle) */
     s64 e0, e1; /* events x 1000 */
+    s64 sc, se0, se1; /* a callback row: what the sub-scopes (regions) took out of it, x1000 (the sampling correction) */
     u32 calls;
     u8 par;    /* the scope it was first entered from */
+    u8 kind;   /* a callback row: the kind of its sub-scope regions (1 anim, 2 map, 3 shadow) */
 } Acc;
 
 static Acc s_acc[GP_N];
@@ -52,9 +70,15 @@ static s64 s_cal[3];      /* cycles, event 0, event 1 of one charge, x 1000 */
 static u32 s_read_cyc;    /* cycles of one plain read, x1 */
 static u32 s_read_ns;     /* ns of one plain read (wall) */
 static u32 s_every, s_win;
-static u32 s_cap_total = 300, s_cap2, s_cap3;
-static u32 s_fr_reads, s_fr_r2, s_fr_r3;
-static u64 s_reads_win, s_drop2, s_drop3, s_dropdepth;
+static u32 s_cap_total = 3000, s_cap2, s_cap3, s_cap4;
+static u32 s_fr_reads, s_fr_r2, s_fr_r3, s_fr_r4;
+static u64 s_reads_win, s_drop2, s_drop3, s_drop4, s_dropdepth;
+int port_gp_sub;
+int port_gp_rl;
+static u32 s_sub_n = 1, s_sub_rng = 12345u;
+static s64 s_lc, s_le0, s_le1; /* the last charge, x1000 (after the charge cost) */
+static s64 s_pc, s_pe0, s_pe1;  /* charged to the callback by a nested scope's start inside a region, still to be labelled */
+static u64 s_sub_regions, s_sub_taken;
 static u32 s_reads_max;
 static u64 s_raw_cyc, s_win_t0;
 static u32 s_cpus_x1000 = 804000; /* cycles per us x 1000 (the last window's; the first guess N3DS) */
@@ -83,14 +107,33 @@ static __attribute__((noinline)) void charge(void) {
     s_prev[2] = v[2];
     s_fr_reads++;
     s_raw_cyc += dc;
-    Acc* a = &s_acc[s_stk[s_sp - 1u]];
-    a->c += (s64)dc * 1000 - s_cal[0];
-    a->e0 += (s64)d0 * 1000 - s_cal[1];
-    a->e1 += (s64)d1 * 1000 - s_cal[2];
+    s_lc = (s64)dc * 1000 - s_cal[0];
+    s_le0 = (s64)d0 * 1000 - s_cal[1];
+    s_le1 = (s64)d1 * 1000 - s_cal[2];
+    u32 t = s_sp - 1u;
+    Acc* a = &s_acc[s_stk[t]];
+    a->c += s_lc;
+    a->e0 += s_le0;
+    a->e1 += s_le1;
+    if (s_stk[t] >= GP_SUB) { /* a nested sub-scope: its time is also counted on the callback it sits in */
+        while (t > 1u && s_stk[t] >= GP_SUB) {
+            t--;
+        }
+        Acc* r = &s_acc[s_stk[t]];
+        r->sc += s_lc;
+        r->se0 += s_le0;
+        r->se1 += s_le1;
+    }
 }
 
 static __attribute__((noinline)) int push(int id) {
+    const int nest = port_gp_sub && id >= GP_SUB && s_stk[s_sp - 1u] < GP_SUB;
     charge();
+    if (nest) { /* inside a region: the segment up to here belongs to the next mark, not to the callback */
+        s_pc += s_lc;
+        s_pe0 += s_le0;
+        s_pe1 += s_le1;
+    }
     s_acc[id].calls++;
     if (s_acc[id].par == 0) {
         s_acc[id].par = s_stk[s_sp - 1u];
@@ -119,6 +162,12 @@ int port_gp_begin(int id, int cls) {
             return 0;
         }
         s_fr_r3 += 2;
+    } else if (cls == 4) {
+        if (s_fr_r4 >= s_cap4) {
+            s_drop4++;
+            return 0;
+        }
+        s_fr_r4 += 2;
     }
     return push(id);
 }
@@ -164,11 +213,85 @@ void port_gp_wait(int why, u64 ticks) {
     }
 }
 
+/* ---- sub-scope regions (gpsub.h) ---- */
+int port_gp_sub_begin(int kind) {
+    if (s_sub_n == 0u || (const void*)&s_tl_mark != s_tl_game || port_gp_sub != 0) {
+        return 0;
+    }
+    s_sub_regions++;
+    if (kind != 3 && s_sub_n > 1u) {
+        s_sub_rng = s_sub_rng * 1664525u + 1013904223u;
+        if (((s_sub_rng >> 16) % s_sub_n) != 0u) {
+            return 0;
+        }
+    }
+    if (s_fr_r4 + 40u > s_cap4) {
+        s_drop4++;
+        return 0;
+    }
+    if (s_sp >= GP_DEPTH) {
+        return 0;
+    }
+    charge(); /* what ran before the region is the callback's */
+    s_pc = s_pe0 = s_pe1 = 0;
+    s_fr_r4++;
+    s_sub_taken++;
+    s_acc[s_stk[s_sp - 1u]].kind = (u8)kind;
+    port_gp_sub = kind;
+    return 1;
+}
+
+void port_gp_sub_end(void) {
+    if (port_gp_sub == 0 || (const void*)&s_tl_mark != s_tl_game) {
+        return;
+    }
+    charge(); /* the rest after the last mark stays with the callback */
+    s_fr_r4++;
+    port_gp_sub = 0;
+}
+
+void port_gp_sub_lap(int id) {
+    if ((const void*)&s_tl_mark != s_tl_game || (unsigned)id >= GPS_NSLOT) {
+        return;
+    }
+    charge();
+    s_fr_r4++;
+    const u32 top = s_stk[s_sp - 1u];
+    if (top >= GP_SUB) {
+        return; /* inside a nested scope: not a mark of the region */
+    }
+    const s64 c = s_lc + s_pc, e0 = s_le0 + s_pe0, e1 = s_le1 + s_pe1;
+    s_pc = s_pe0 = s_pe1 = 0;
+    Acc* r = &s_acc[top];
+    r->c -= c;
+    r->e0 -= e0;
+    r->e1 -= e1;
+    r->sc += c;
+    r->se0 += e0;
+    r->se1 += e1;
+    Acc* a = &s_acc[GP_SUB + id];
+    a->c += c;
+    a->e0 += e0;
+    a->e1 += e1;
+    a->calls++;
+    if (a->par == 0) {
+        a->par = (u8)top;
+    }
+}
+
+int port_gp_sub_open(int id) {
+    if (port_gp_sub != 1 && port_gp_sub != 2) {
+        return 0;
+    }
+    return port_gp_begin(GP_SUB + id, 4);
+}
+
 static void clear(void) {
     memset(s_acc, 0, sizeof(s_acc));
     s_raw_cyc = 0;
     s_win = 0;
-    s_drop2 = s_drop3 = s_dropdepth = 0;
+    s_drop2 = s_drop3 = s_drop4 = s_dropdepth = 0;
+    s_sub_regions = s_sub_taken = 0;
     s_reads_win = 0;
     s_reads_max = 0;
 }
@@ -211,10 +334,15 @@ int port_gp_probe(void) {
         return 0;
     }
     s_every = (u32)n;
-    int mx = plat_switch_int("gameprofmax", 300);
+    int mx = plat_switch_int("gameprofmax", 3000);
     s_cap_total = mx < 20 ? 20u : (u32)mx;
     s_cap2 = s_cap_total * 55u / 100u;
     s_cap3 = s_cap_total * 25u / 100u;
+    s_cap4 = s_cap_total;
+    {
+        int sn = plat_switch_int("gameprofsub", 0); /* 0: no sub-scopes (the default: the callback rows stay as before) */
+        s_sub_n = sn < 0 ? 0u : (sn > 64 ? 64u : (u32)sn);
+    }
     s_tl_game = (const void*)&s_tl_mark;
     s_pmu = plat_pmu_prof_open("gameprofev", &s_ev0, &s_ev1);
     if (!s_pmu) {
@@ -224,12 +352,12 @@ int port_gp_probe(void) {
     calibrate();
     s_win_t0 = plat_ticks();
     rd(s_prev);
-    s_fr_reads = s_fr_r2 = s_fr_r3 = 0;
-    PLOG_I("[GAMEPROF] on: log every %lu frames, %s [%s %s], one read %lu cyc %lu ns, one charge %ld.%03ld cyc %ld.%03ld/%ld.%03ld events, max %lu charges/frame",
+    s_fr_reads = s_fr_r2 = s_fr_r3 = s_fr_r4 = 0;
+    PLOG_I("[GAMEPROF] on: log every %lu frames, %s [%s %s], one read %lu cyc %lu ns, one charge %ld.%03ld cyc %ld.%03ld/%ld.%03ld events, max %lu charges/frame, sub-scopes (gameprofsub): %s %lu",
            (unsigned long)s_every, s_pmu ? "ARM11 counters" : "svcGetSystemTick (no counters)", s_ev0, s_ev1,
            (unsigned long)s_read_cyc, (unsigned long)s_read_ns, (long)(s_cal[0] / 1000), (long)(s_cal[0] % 1000),
            (long)(s_cal[1] / 1000), (long)(s_cal[1] % 1000), (long)(s_cal[2] / 1000), (long)(s_cal[2] % 1000),
-           (unsigned long)s_cap_total);
+           (unsigned long)s_cap_total, s_sub_n ? "sample every" : "off, value", (unsigned long)s_sub_n);
     port_gp_on = 1;
     return 1;
 }
@@ -237,6 +365,18 @@ int port_gp_probe(void) {
 static const char* name_of(int id, char* buf, size_t n) {
     if (id < GT_NSLOT) {
         return port_gt_name[id];
+    }
+    if (id >= GP_SUB) {
+        static const char* const mcn[GPS_MCN] = {"m.glue", "m.groupset", "m.mtx", "m.cullfog", "m.lookup", "m.build", "m.ctx", "m.psetup", "m.lightsel",
+                                                 "m.n_light", "m.n_apply", "m.n_class", "m.n_mesh", "m.n_after", "m.gx_dl", "m.gx_lit", "m.rebake",
+                                                 "m.verify", "m.old", "m.tail", "m.sync", "m.b_prev", "m.b_chk", "m.b_begin", "m.bb_ens", "m.bb_vsh",
+                                                 "m.bb_route", "m.b_chunk", "m.b_end", "m.b_rest", "m.bb_light", "m.bb_const", "m.dummy", "m.cull", "m.texmtx"};
+        static const char* const sn[GPS_NSLOT - GPS_MCN] = {"a.node", "a.dispcb", "a.mtx", "a.mtxload", "a.setup", "a.light", "a.tex", "a.blend", "a.tev",
+                                                            "a.paper", "a.layout", "a.draw", "s.poly", "s.setup", "s.cyl", "s.tex", "s.coll", "s.proj",
+                                                            "s.begin", "s.end", "x.stateev"};
+        const int k = id - GP_SUB;
+        const char* nm = k < GPS_MCN ? mcn[k] : sn[k - GPS_MCN];
+        return nm != NULL ? nm : "m.?";
     }
     switch (id) {
         case GP_BEFORE: return "DEMOBeforeRender";
@@ -258,7 +398,34 @@ static const char* name_of(int id, char* buf, size_t n) {
     return buf;
 }
 
+/* Sampling: the sub rows of a region kind are scaled by N; the callback takes the unsampled share of what the regions took. */
+static void sub_scale(void) {
+    if (s_sub_n <= 1u) {
+        return;
+    }
+    const s64 n = (s64)s_sub_n;
+    for (int i = 0; i < GP_SUB; i++) {
+        Acc* r = &s_acc[i];
+        if (r->sc != 0 && r->kind != 3) {
+            r->c -= (n - 1) * r->sc;
+            r->e0 -= (n - 1) * r->se0;
+            r->e1 -= (n - 1) * r->se1;
+        }
+    }
+    for (int i = GP_SUB; i < GP_N; i++) {
+        const int k = i - GP_SUB;
+        if (k >= GPS_S_POLY && k <= GPS_S_END) {
+            continue; /* shadow regions are all taken */
+        }
+        s_acc[i].c *= n;
+        s_acc[i].e0 *= n;
+        s_acc[i].e1 *= n;
+        s_acc[i].calls *= (u32)n;
+    }
+}
+
 static void log_window(void) {
+    sub_scale();
     const u32 f = s_win ? s_win : 1u;
     const u64 wall = plat_ticks() - s_win_t0;
     const u64 wall_us = wall / (PLAT_TICKS_PER_SEC / 1000000u);
@@ -273,10 +440,11 @@ static void log_window(void) {
     if (tot <= 0) {
         tot = 1;
     }
-    PLOG_I("[GAMEPROF] %lu frames: frame %lu us, %lu.%03lu cycles/us, %lu charges/frame (max %lu), dropped/frame cb %lu gt2 %lu depth %lu [%s %s]",
+    PLOG_I("[GAMEPROF] %lu frames: frame %lu us, %lu.%03lu cycles/us, %lu charges/frame (max %lu), dropped/frame cb %lu gt2 %lu sub %lu depth %lu, sub regions/frame %lu taken %lu [%s %s]",
            (unsigned long)f, (unsigned long)(wall_us / f), (unsigned long)(cpus / 1000u), (unsigned long)(cpus % 1000u),
            (unsigned long)(s_reads_win / f), (unsigned long)s_reads_max, (unsigned long)(s_drop2 / f),
-           (unsigned long)(s_drop3 / f), (unsigned long)(s_dropdepth / f), s_ev0, s_ev1);
+           (unsigned long)(s_drop3 / f), (unsigned long)(s_drop4 / f), (unsigned long)(s_dropdepth / f),
+           (unsigned long)(s_sub_regions / f), (unsigned long)(s_sub_taken / f), s_ev0, s_ev1);
     u8 done[GP_N];
     memset(done, 0, sizeof(done));
     s64 shown = 0;
@@ -320,7 +488,8 @@ void port_gp_frame(void) {
     if (s_fr_reads > s_reads_max) {
         s_reads_max = s_fr_reads;
     }
-    s_fr_reads = s_fr_r2 = s_fr_r3 = 0;
+    s_fr_reads = s_fr_r2 = s_fr_r3 = s_fr_r4 = 0;
+    port_gp_sub = 0;
     if (++s_win < s_every) {
         return;
     }

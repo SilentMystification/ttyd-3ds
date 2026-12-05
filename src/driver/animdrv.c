@@ -10,6 +10,8 @@
 #include "port3ds/gxmemo.h"
 #include <stddef.h>
 #include <stdlib.h>
+#else
+#define GPL(id) ((void)0) // gameprof sub-scope marks (port3ds/gpsub.h): none in the decomp build
 #endif
 #include "driver/animdrv.h"
 #include <dolphin/os/OSFastCast.h>
@@ -7386,9 +7388,13 @@ static void renderProc(s32 shapeId, s32 unused) {
         GXLoadNrmMtxImm(camMtx, 0);
 #else
         camera = camGetCurPtr();
+        GPL(GPS_A_SETUP); // gameprof: the matrix steps below end their own segments
         MTXConcat(camera->view, *g_modeling_mtx, camMtx);
+        GPL(GPS_A_MTX);
         GXLoadPosMtxImm(camMtx, 0);
+        GPL(GPS_A_LOAD);
         MTXInvXpose(camMtx, invCamMtx);
+        GPL(GPS_A_MTX);
         GXLoadNrmMtxImm(invCamMtx, 0);
 #endif
 #ifdef TARGET_PORT
@@ -7396,6 +7402,7 @@ static void renderProc(s32 shapeId, s32 unused) {
         PC_ADD(PC_RPMTX, pc_tm);
 #endif
         GXSetCurrentMtx(0);
+        GPL(GPS_A_LOAD);
 
         data = wp->curPoseData;
         shapes = data->shapes;
@@ -7451,6 +7458,7 @@ static void renderProc(s32 shapeId, s32 unused) {
 #ifdef TARGET_PORT
                     PC_N(PCN_DRAWSMAT, 1);
 #endif
+                    GPL(GPS_A_SETUP); // gameprof: cull mode, vertex pointers (first draw) or the previous draw's tail
                     lightPos = (Vec){0.0f, 0.0f, 0.0f};
                     {
                     PORT_PC_T0
@@ -7461,6 +7469,7 @@ static void renderProc(s32 shapeId, s32 unused) {
                     }
                     PORT_PC_ADD(PC_LIGHTT)
                     }
+                    GPL(GPS_A_LIGHT);
                     {
                     PORT_PC_T0
                     PORT_ABL(PCA_TEX)
@@ -7470,6 +7479,7 @@ static void renderProc(s32 shapeId, s32 unused) {
                                             &wp->textures[wp->files[wp->curPose->fileId].textureId]);
                     PORT_PC_ADD(PC_TEXT)
                     }
+                    GPL(GPS_A_TEX);
                     {
                     PORT_PC_T0
                     PORT_ABL(PCA_BLEND) {
@@ -7482,12 +7492,14 @@ static void renderProc(s32 shapeId, s32 unused) {
                     }
                     PORT_PC_ADD(PC_BLENDT)
                     }
+                    GPL(GPS_A_BLEND);
                     {
                     PORT_PC_T0
                     PORT_ABL(PCA_TEV)
                     mapSetMaterialTev(texCount, draw->drawMode, wp->curPose->materialFlag, *g_modeling_mtx);
                     PORT_PC_ADD(PC_TEVT)
                     }
+                    GPL(GPS_A_TEV);
                 }
 #ifdef TARGET_PORT
                 PC_ADD(PC_RPMAT, pc_tmat);
@@ -7551,6 +7563,7 @@ static void renderProc(s32 shapeId, s32 unused) {
                     }
                 }
 
+                GPL(GPS_A_PAPER);
                 texIds = (s8*)draw->texArrayIds;
                 firstId = draw->firstIdTex;
                 data = rpCurData();
@@ -7607,6 +7620,7 @@ static void renderProc(s32 shapeId, s32 unused) {
                     }
                 }
                 PC_ADD(PC_RPLAY, pc_tl);
+                GPL(GPS_A_LAYOUT);
                 if (tc2 == 1) { // just use texIndex[0]
 #else
                 GXClearVtxDesc();
@@ -7627,6 +7641,7 @@ static void renderProc(s32 shapeId, s32 unused) {
 #endif
 #ifdef TARGET_PORT
                     if (nanimDraw(data, draw)) {
+                        GPL(GPS_A_DRAW);
                         continue;
                     }
 #endif
@@ -7657,6 +7672,7 @@ static void renderProc(s32 shapeId, s32 unused) {
 #ifdef TARGET_PORT
                     PC_ADD(PC_GXLOOP, pc_tg);
 #endif
+                    GPL(GPS_A_DRAW);
                 } else { // enumerate texIndex
 #ifndef TARGET_PORT
                     for (jj = 0; jj < tc2; jj++) {
@@ -7667,6 +7683,7 @@ static void renderProc(s32 shapeId, s32 unused) {
 #endif
 #ifdef TARGET_PORT
                     if (nanimDraw(data, draw)) {
+                        GPL(GPS_A_DRAW);
                         continue;
                     }
 #endif
@@ -7697,6 +7714,7 @@ static void renderProc(s32 shapeId, s32 unused) {
 #ifdef TARGET_PORT
                     PC_ADD(PC_GXLOOP, pc_tg2);
 #endif
+                    GPL(GPS_A_DRAW);
                 }
             }
         }
@@ -7792,6 +7810,9 @@ static void dispProc(s32 parentId, s32 groupId, s32 xluStage, s32 nextKeyframe, 
         PC_N(PCN_GROUPSVIS, 1);
         const u64 pc_tn = PC_T();
 #endif
+#ifdef TARGET_PORT
+        const int gps_o = port_gp_on > 0 ? port_gp_sub_begin(1) : 0; // gameprof sub-scopes (a.* rows): one region per node
+#endif
         pose = wp->curPose;
         node = (AnimPoseNode*)((u32*)pose->nodes + group->nodeId);
         if (group->useSSC) {
@@ -7814,6 +7835,7 @@ static void dispProc(s32 parentId, s32 groupId, s32 xluStage, s32 nextKeyframe, 
         }
 #ifdef TARGET_PORT
         PC_ADD(PC_NODE, pc_tn);
+        GPL(GPS_A_NODE);
 #endif
         if (wp->curPose->flags & ANIM_POSE_FLAG_WORLD_POSITIONS) {
             Vec pos = {0.0f, 0.0f, 0.0f};
@@ -7884,9 +7906,22 @@ static void dispProc(s32 parentId, s32 groupId, s32 xluStage, s32 nextKeyframe, 
             if (pose->dispCallback) {
                 ((void (*)(void*, s32, Mtx*))pose->dispCallback)(pose->dispUserDataCallback, groupId, g_modeling_mtx);
             }
+#ifdef TARGET_PORT
+            GPL(GPS_A_DISPCB);
+#endif
             renderProc(group->shapeId, xluStage);
+#ifdef TARGET_PORT
+            if (gps_o) {
+                port_gp_sub_end(); // the region ends before the child nodes' own
+            }
+#endif
             dispProc(groupId, group->childGroupId, xluStage, nextKeyframe, blend);
         }
+#ifdef TARGET_PORT
+        if (gps_o) {
+            port_gp_sub_end(); // (the Vivian arm)
+        }
+#endif
         g_modeling_mtx_lv--;
         g_modeling_mtx = &g_modeling_mtx_stack[g_modeling_mtx_lv];
     }

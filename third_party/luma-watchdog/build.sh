@@ -9,7 +9,7 @@
 # 3. Host self-tests (wdprobe_selftest, ctrdk_selftest). A failure stops the build.
 # 4. Builds boot.firm in the docker image from docker/Dockerfile (devkitARM + firmtool); ITCM checks.
 # 5. Builds debug.ctrdkmod and perf.ctrdkmod (freestanding ARM9 images linked to their slot, packed by modpack).
-# 6. Writes build/luma-watchdog/{boot.firm,start_<button>.firm,debug.ctrdkmod,perf.ctrdkmod} and prints SHA-256.
+# 6. Writes build/luma-watchdog/{boot.firm,<button>_ctrdk.firm,debug.ctrdkmod,perf.ctrdkmod} and prints SHA-256.
 #
 # Never pushes anywhere and touches no console. Needs docker, git, curl access to github.com.
 
@@ -18,7 +18,7 @@ set -euo pipefail
 LUMA_URL=https://github.com/LumaTeam/Luma3DS
 LUMA_TAG=v13.5
 LUMA_COMMIT=a50bf165f04f91c1bcf8a9384f773d4855cf50e1
-PAYLOAD_BUTTON=${PAYLOAD_BUTTON:-x}    # start_<button>.firm; override with PAYLOAD_BUTTON=...
+PAYLOAD_BUTTON=${PAYLOAD_BUTTON:-x}    # <button>_ctrdk.firm (Luma matches payloads/<button>_*.firm); override with PAYLOAD_BUTTON=...
 A0_VERIFIED=${A0_VERIFIED:-0}          # 1 = the slot table was confirmed from A0 data: "on" mode becomes possible
 CTRDK_CFG_EXTRA=${CTRDK_CFG_EXTRA:-}   # extra lines for ctrdk_cfg.h, e.g. '#define CTRDK_SLOT_DEBUG_BASE 0x08140000u'
 
@@ -156,7 +156,7 @@ if grep -Eq '<(__aeabi|memcpy|memset|memmove|__udiv|__div)' "$out/itcm_code.dis"
 fi
 
 cp "$src/boot.firm" "$out/boot.firm"
-cp "$src/boot.firm" "$out/start_${PAYLOAD_BUTTON}.firm"
+cp "$src/boot.firm" "$out/${PAYLOAD_BUTTON}_ctrdk.firm"
 
 # ---- ARM9 modules ----------------------------------------------------------------------------------------------
 mb="$out/modbuild"
@@ -232,5 +232,5 @@ build_mod perf "$PERF_BASE" "-Wl,-u,mod_idle"
 git -C "$src" checkout -q -f --detach "$LUMA_TAG"
 git -C "$src" clean -q -fdx
 
-ls -l "$out/boot.firm" "$out/start_${PAYLOAD_BUTTON}.firm" "$out/debug.ctrdkmod" "$out/perf.ctrdkmod"
-sha256sum "$out/boot.firm" "$out/start_${PAYLOAD_BUTTON}.firm" "$out/debug.ctrdkmod" "$out/perf.ctrdkmod"
+ls -l "$out/boot.firm" "$out/${PAYLOAD_BUTTON}_ctrdk.firm" "$out/debug.ctrdkmod" "$out/perf.ctrdkmod"
+sha256sum "$out/boot.firm" "$out/${PAYLOAD_BUTTON}_ctrdk.firm" "$out/debug.ctrdkmod" "$out/perf.ctrdkmod"

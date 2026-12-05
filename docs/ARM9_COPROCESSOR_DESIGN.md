@@ -1,7 +1,7 @@
 # ARM9 debug coprocessor under Horizon: final design
 
 Status 2026-12-04. Owner direction: a chainloaded FIRM (our Luma fork payload, `third_party/luma-watchdog`, START
-payload `start_x.firm`) boots the normal Horizon NATIVE_FIRM, and our own ARM9 code stays alive beside Process9.
+payload `x_ctrdk.firm`) boots the normal Horizon NATIVE_FIRM, and our own ARM9 code stays alive beside Process9.
 Most or all debug work moves from the ARM11 cores to the ARM9. The ARM9 internal RAM holds the debug data.
 Not in scope: a bare-metal platform without Horizon.
 
@@ -133,7 +133,7 @@ Owner: separate the debugger and the performance work (no3d, core 3, QTM reclaim
 work together. Limit: the console boots exactly one FIRM; a FIRM cannot add patches to a NATIVE_FIRM that another FIRM
 already launched. So "two FIRMs" becomes one thin loader plus two separate modules:
 
-- `ctrdk-loader` (start_x.firm, the Luma fork): Luma v13.5 plus a module loader and two hook dispatchers (Kernel9 IRQ
+- `ctrdk-loader` (x_ctrdk.firm, the Luma fork): Luma v13.5 plus a module loader and two hook dispatchers (Kernel9 IRQ
   tick, Kernel9 idle). It contains no debugger and no performance code.
 - `debug.ctrdkmod` (sdmc:/luma/ctrdk/modules/): watchdog, flight recorder, statistics, heap audit, hang dump.
 - `perf.ctrdkmod`: no3d patches (qtm stub via luma/sysmodules), core 3 and QTM reclaim, ARM9 offload work.

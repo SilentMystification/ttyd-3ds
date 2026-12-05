@@ -58,7 +58,7 @@ Written to `sdmc:/luma/watchdog_probe.log` (buffer 15000 bytes, the file stays b
 - Allowed only if fewer than 3 entries are younger than 10 minutes. Then the new time is written, and the boot continues.
 - Stock behaviour (screen, wait for a key, A saves, other key powers off) is used instead if: 3 automatic continues are already within 10 minutes; the MCU clock is unreadable or invalid; the guard file cannot be written (CTRNAND mode, SD error); an entry is dated in the future (clock changed).
 - Reset the guard: delete the file, or wait 10 minutes.
-- **Limit of the held-button install:** stock Luma runs `detectAndProcessExceptionDumps` at the very start of boot, before it looks at the buttons. A payload `start_<button>.firm` is therefore never started on the boot that shows an exception dump, and S1 has no effect from there. S1 only works when this build is `sdmc:/boot.firm`. Keep the stock `boot.firm` as `boot_orig.firm` if you want that. S3 has no such limit.
+- **Limit of the held-button install:** stock Luma runs `detectAndProcessExceptionDumps` at the very start of boot, before it looks at the buttons. A payload `<button>_ctrdk.firm` is therefore never started on the boot that shows an exception dump, and S1 has no effect from there. S1 only works when this build is `sdmc:/boot.firm`. Keep the stock `boot.firm` as `boot_orig.firm` if you want that. S3 has no such limit.
 
 ### S3 probe
 
@@ -195,7 +195,7 @@ Needs docker, `git`, and network access to github.com (clone, firmtool download)
 third_party/luma-watchdog/build.sh
 ```
 
-The script runs two host self-tests (`wdprobe_selftest`, `ctrdk_selftest`; a failure stops the build) and fails the build if `__itcm_end__` is not below `0x01FFA800` (the ITCM stack), if a probe or loader symbol is not in ITCM, or if the ITCM code calls anything outside the allowlist (see the dispatcher section). It then builds the two modules (arm-none-eabi-gcc, `-mcpu=arm946e-s -marm -ffreestanding`, linked to the slot base, no undefined symbol allowed) and packs them with `modpack`. Output (in `build/luma-watchdog/`, gitignored): `boot.firm`, `start_x.firm` (a copy; `PAYLOAD_BUTTON=<button> build.sh` changes the name), `debug.ctrdkmod`, `perf.ctrdkmod`.
+The script runs two host self-tests (`wdprobe_selftest`, `ctrdk_selftest`; a failure stops the build) and fails the build if `__itcm_end__` is not below `0x01FFA800` (the ITCM stack), if a probe or loader symbol is not in ITCM, or if the ITCM code calls anything outside the allowlist (see the dispatcher section). It then builds the two modules (arm-none-eabi-gcc, `-mcpu=arm946e-s -marm -ffreestanding`, linked to the slot base, no undefined symbol allowed) and packs them with `modpack`. Output (in `build/luma-watchdog/`, gitignored): `boot.firm`, `x_ctrdk.firm` (a copy; `PAYLOAD_BUTTON=<button> build.sh` changes the name), `debug.ctrdkmod`, `perf.ctrdkmod`.
 The first run builds a docker image (`ctrdk-luma-wd:<hash>`) and clones Luma3DS into `build/luma-watchdog/Luma3DS`.
 
 `A0_VERIFIED=1 third_party/luma-watchdog/build.sh` builds the same sources with `on` mode possible. Do that only after the A0 log (`sdmc:/luma/watchdog_probe.log`, lines `A0 ...`) confirmed the slot table in `src/ctrdk_api.h`, the idle hook site (`sdmc:/luma/ctrdk/loader.log`, line `idle hook: chosen WFI ...`), and the FIRM section 3 path.
@@ -203,7 +203,7 @@ The first run builds a docker image (`ctrdk-luma-wd:<hash>`) and clones Luma3DS 
 ## Install (held-button payload; `boot.firm` stays stock)
 
 1. Back up `luma/config.ini`, `luma/dumps/`, `luma/sysmodules/` on the SD card.
-2. Copy `start_<button>.firm` to `sdmc:/luma/payloads/start_<button>.firm`. Luma runs it when that button is held while powering on (a normal power on runs stock Luma). Example: `start_x.firm` for X. Check the button name against the README of the installed Luma release.
+2. Copy `<button>_ctrdk.firm` to `sdmc:/luma/payloads/<button>_ctrdk.firm`. Luma runs it when that button is held while powering on (a normal power on runs stock Luma). Example: `x_ctrdk.firm` for X. Check the button name against the README of the installed Luma release.
 3. Modules (dry first): copy `debug.ctrdkmod` / `perf.ctrdkmod` to `sdmc:/luma/ctrdk/modules/`, create `sdmc:/luma/ctrdk/debug` (and `perf`) with the text `dry`, boot once, read `sdmc:/luma/ctrdk/loader.log` and `watchdog_probe.log`. `on` works only with an `A0_VERIFIED` build.
 3b. For S3: create the file `sdmc:/luma/watchdog_probe`. Empty or `dry` = dry run (log only). First boot: dry run, read the log. Then put the word `arm` in the file for the real probe.
 4. Power on while holding the button. The Luma menu title (hold SELECT) shows `ctrdk-wd-modified` if the payload runs.
@@ -212,7 +212,7 @@ Installing as `sdmc:/boot.firm` instead (needed for S1): rename the stock file t
 
 ## Remove
 
-- Payload: delete `sdmc:/luma/payloads/start_<button>.firm`. The next power on is stock Luma.
+- Payload: delete `sdmc:/luma/payloads/<button>_ctrdk.firm`. The next power on is stock Luma.
 - Probe only: delete `sdmc:/luma/watchdog_probe`.
 - Modules: delete the flag files `sdmc:/luma/ctrdk/debug` and `perf` (missing = off), or the module files.
 - Guard state: delete `sdmc:/luma/dumps/autocontinue.dat`.

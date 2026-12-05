@@ -58,3 +58,24 @@ after `crashwait`, but a hung game there is ended only by the user (HOME).
 | exit stuck | per-state bounds, guard thread, terminal path (record write could block on a stuck card) | yes | yes except the record write | HOME |
 | recovery mode | none: the server stayed up until a PC command | yes on a command only | no | waited for ever |
 | whole console | none | no | no | needs a person |
+
+## HOME Menu, sleep and the exit while suspended (2026-12-05, branch home-suspend-fix)
+
+Every watchdog treats "the app is away" (libctru `aptIsActive()` false, the lid closed) as no time passing; `crash_away()` in
+`crash.c` is the one test (a Debug-mode switch can fake it). A stay of any length ends in a clean resume or a clean Close.
+
+| Watchdog | During a long HOME or sleep | Gap that was fixed |
+|---|---|---|
+| frame, progress (slow), boot, app health (log writer) | exempt; counters restart each second while away | the log health counter kept its count across the stay |
+| crash screen and recovery waits (`screen_wait`, `hangwait`, `recoverywait`) | the clock restarts while away | they ran down in HOME and ended the run |
+| owned clock (fence wait 10 s, 30 s; gxsplit stuck 3 s; deadlines) | stands still while not owned | a fold after a long gap counted the whole stay as owned time; now folded at 60 Hz by the vblank thread and a gap over 5 s counts as nothing |
+| supervisor heartbeat | `PAUSED` also while `!aptIsActive()` (not only after the game thread's hook) | a game thread inside a load when HOME was pressed left the supervisor's timer running |
+| ARM9 link (`A9L_F_PAUSED`) | set by the game thread's hook only (gpuown.c); unchanged | none found in this repo; the ARM9 side is not in it |
+
+Exit while suspended (HOME, Close): E1 now opens the GPU fences (`exitgpu_open_fences`: `plat_gpu_closed` and the render
+thread's discard flag) when the exit starts unowned. Before, the game thread (`plat_gpu_sync`) and the decode thread
+(`gxback`, core 2, a frame-end fence wait) waited for a fence that cannot complete without the GPU right, until E4; E2 and E3
+each ran out and the decode thread was still alive when the process ended (kernel fault on core 2). E3 now names the threads
+it left, E4 joins them again once, and the record says whether they ended.
+
+Tests (Debug mode): `hangtest=home:FRAME:SECONDS` (a fake stay), `hangtest=homeclose:FRAME` (the APT exit while away).

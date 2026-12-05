@@ -53,6 +53,7 @@
 #define TICKS_PER_MS (SYSCLOCK_ARM11 / 1000u)
 
 extern void exitgpu_close(void);
+extern void exitgpu_open_fences(void);
 extern int exitgpu_idle(u32* done, u32* sub);
 extern Result exitgpu_reset(void);
 extern void exitgpu_release(int c3d_fini);
@@ -545,6 +546,11 @@ static void run_states(void) {
     plat_cpu_limit_game();
     decide_relaunch();
     args_start();
+    if (own0 != GPUOWN_OWNED) {
+        /* Suspended (HOME Menu Close, an applet, sleep): no GPU fence can complete, so no thread may wait for one in E2 or E3 */
+        exitgpu_open_fences();
+        rec("E1 not owned (%s): GPU fences opened, no thread waits for the GPU", gpuown_name(own0));
+    }
     rec("E1 disarm ok %lu ms", (unsigned long)ms_since(s_state_t0));
     rec_write();
 
@@ -585,8 +591,11 @@ static void run_states(void) {
         rec("E3 producers ok %lu ms (%d hooks, render ok)", (unsigned long)ms_since(s_state_t0), s_nquit_hooks);
         rec_write();
     } else {
+        char names[48];
+        plat_exit_left_names(names, sizeof(names));
         to_recovery();
-        rec("E3 producers timeout %lu ms (%d threads left running)", (unsigned long)ms_since(s_state_t0), left);
+        rec("E3 producers timeout %lu ms (%d threads left running: %s)", (unsigned long)ms_since(s_state_t0), left,
+            names[0] != '\0' ? names : "render thread");
         rec_write();
     }
 
@@ -597,6 +606,23 @@ static void run_states(void) {
     plat_vblank_stop();
     rec("E4 gpu_closed %lu ms (vblank stopped)", (unsigned long)ms_since(s_state_t0));
     rec_write();
+    if (left > 0) {
+        /* A thread E3 left was waiting for something the close ends (a GPU fence): it must be gone before gsp is released and
+         * the process ends. A thread on core 2 that still runs while the kernel tears the process down faulted the console
+         * (2026-12-05). One bounded join for all of them. */
+        char names[48];
+        names[0] = '\0';
+        state_begin(4, 1300u);
+        int still = plat_exit_rejoin_left(1000u, names, sizeof(names));
+        still += plat_gpu_rejoin_threads(300u);
+        if (still == 0) {
+            rec("E4 left threads ended after the close (%lu ms)", (unsigned long)ms_since(s_state_t0));
+        } else {
+            to_recovery();
+            rec("E4 %d left threads still run after the close: %s", still, names);
+        }
+        rec_write();
+    }
 
     /* E5 GPU_IDLE: polled against the tick. Not owned (HOME, an applet, sleep): no GPU wait at all. */
     int owned = gpuown_can_reset();

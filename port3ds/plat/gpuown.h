@@ -20,5 +20,6 @@ int gpuown_can_reset(void);
  * no lock (a polled clock: it folds the time since the last call). */
 uint32_t gpuown_owned_ms(void);
 void gpuown_close(void);             /* the exit gave the GPU back */
+void gpuown_test_away(int on);       /* test only (hangtest=home): behave as APTHOOK_ONSUSPEND / ONRESTORE */
 
 #endif

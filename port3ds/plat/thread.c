@@ -1,4 +1,5 @@
 /* Thread primitives over libctru (see include/plat/thread.h). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -88,6 +89,12 @@ PlatThread* plat_thread_create(void (*entry)(void* arg), void* arg, uint32_t sta
     return t;
 }
 
+/* Threads whose join timed out on the exit path. The exit joins them again after it closed the GPU (plat_exit_rejoin_left):
+ * a thread that waited for a GPU fence the HOME Menu's suspend made unreachable ends as soon as the GPU is closed, and the
+ * process must not end (and the kernel must not tear down core 2) while it still runs. */
+#define MAX_LEFT 8
+static PlatThread* s_left[MAX_LEFT];
+
 /* Bounded: a thread stuck behind a hung service must not hold the exit. Past the time the thread is left
  * (its memory too: it may still run) and the caller goes on. Returns 1 when the thread ended. */
 int plat_thread_join_ms(PlatThread* t, uint32_t ms) {
@@ -98,6 +105,12 @@ int plat_thread_join_ms(PlatThread* t, uint32_t ms) {
     if (threadJoin(t->thread, (u64)ms * 1000000ULL) != 0) {
         PLOG_W("thread %s: did not end in %lu ms, left running", t->name, (unsigned long)ms);
         plat_exit_note_left_thread();
+        for (int i = 0; i < MAX_LEFT; i++) {
+            if (s_left[i] == NULL) {
+                s_left[i] = t;
+                break;
+            }
+        }
         return 0;
     }
     threadFree(t->thread);
@@ -106,6 +119,54 @@ int plat_thread_join_ms(PlatThread* t, uint32_t ms) {
 }
 
 void plat_thread_join(PlatThread* t) { plat_thread_join_ms(t, 10000); }
+
+/* The names of the threads left by a join, for the exit record ("gxback card"); returns how many. */
+int plat_exit_left_names(char* out, size_t cap) {
+    int n = 0;
+    size_t k = 0;
+    if (cap > 0) {
+        out[0] = '\0';
+    }
+    for (int i = 0; i < MAX_LEFT; i++) {
+        if (s_left[i] != NULL) {
+            n++;
+            if (k + 1 < cap) {
+                k += (size_t)snprintf(out + k, cap - k, "%s%s", k ? " " : "", s_left[i]->name);
+            }
+        }
+    }
+    return n;
+}
+
+/* Joins the left threads again, together at most ms (the GPU is closed now, so what waited for it ends). Returns how many
+ * still run; their names are written to out. An ended thread is freed. */
+int plat_exit_rejoin_left(uint32_t ms, char* out, size_t cap) {
+    u64 t0 = svcGetSystemTick();
+    int still = 0;
+    size_t k = 0;
+    if (cap > 0) {
+        out[0] = '\0';
+    }
+    for (int i = 0; i < MAX_LEFT; i++) {
+        PlatThread* t = s_left[i];
+        if (t == NULL) {
+            continue;
+        }
+        u32 used = (u32)((svcGetSystemTick() - t0) / (SYSCLOCK_ARM11 / 1000u));
+        u64 left_ns = used >= ms ? 0 : (u64)(ms - used) * 1000000ULL;
+        if (threadJoin(t->thread, left_ns) == 0) {
+            threadFree(t->thread);
+            free(t);
+            s_left[i] = NULL;
+        } else {
+            still++;
+            if (k + 1 < cap) {
+                k += (size_t)snprintf(out + k, cap - k, "%s%s", k ? " " : "", t->name);
+            }
+        }
+    }
+    return still;
+}
 
 void plat_lock(PlatLock* l) { LightLock_Lock((LightLock*)&l->v); }
 void plat_unlock(PlatLock* l) { LightLock_Unlock((LightLock*)&l->v); }

@@ -161,6 +161,14 @@ static int health_check(CrashHealth* out, void* user) {
     static uint32_t s_last_tail;
     static int s_stalled;
     uint32_t head, tail;
+    if (crash_away()) {
+        /* HOME Menu or sleep: the writer's socket peer may be gone or the card idle for hours; nothing counts, and what
+         * counted before the suspend does not carry over to the first second after the resume. */
+        s_stalled = 0;
+        plat_log_progress(&head, &tail);
+        s_last_tail = tail;
+        return 0;
+    }
     if (!plat_log_progress(&head, &tail)) {
         s_stalled = 0;
         s_last_tail = tail;
@@ -188,7 +196,7 @@ static bool recovery_busy(void* user) {
  * move, so only the progress watchdog sees it). log: the log writer stops draining. The gpu class is gpuhangtest, the
  * crash classes are crashtest. Set slowdog=S slowframes=N logdog=S to shorten the limits in a test. */
 void plat_hangtest_frame(uint32_t frame) {
-    static int s_parsed, s_kind, s_frame = -1, s_active;
+    static int s_parsed, s_kind, s_frame = -1, s_active, s_home_s, s_home_done;
     if (!s_parsed) {
         s_parsed = 1;
         char v[24];
@@ -198,15 +206,49 @@ void plat_hangtest_frame(uint32_t frame) {
             if (c != NULL) {
                 *c = '\0';
             }
-            s_kind = strcmp(v, "main") == 0 ? 1 : strcmp(v, "slow") == 0 ? 2 : strcmp(v, "log") == 0 ? 3 : 0;
+            s_kind = strcmp(v, "main") == 0 ? 1 : strcmp(v, "slow") == 0 ? 2 : strcmp(v, "log") == 0 ? 3 : strcmp(v, "home") == 0 ? 4 : strcmp(v, "homeclose") == 0 ? 5 : 0;
+            if (s_kind == 4) {
+                const char* c2 = c != NULL ? strchr(c + 1, ':') : NULL;
+                s_home_s = c2 != NULL ? atoi(c2 + 1) : 60;
+                if (s_home_s < 1) {
+                    s_home_s = 60;
+                }
+            }
             if (s_kind == 0) {
                 s_frame = -1;
-                PLOG_W("hangtest=%s: not understood (main, slow or log, then :FRAME)", v);
+                PLOG_W("hangtest=%s: not understood (main, slow, log or home, then :FRAME[:SECONDS])", v);
             }
         }
     }
     if (s_frame < 0 || (int)frame < s_frame) {
         return;
+    }
+    if (s_kind == 4) {
+        /* home: a fake long stay in the HOME Menu. The app is "away" for every watchdog and for the GPU ownership clock
+         * (as after APTHOOK_ONSUSPEND and a suspended APT status), the game thread sleeps s_home_s seconds, then it is back.
+         * Nothing may report a hang, a stuck decode thread or a fence timeout during or right after it. */
+        if (s_home_done) {
+            return;
+        }
+        s_home_done = 1;
+        PLOG_W("hangtest: home for %d s at game frame %lu (watchdogs must stay quiet)", s_home_s, (unsigned long)frame);
+        crash_test_away(true);
+        gpuown_test_away(1);
+        for (int i = 0; i < s_home_s; i++) {
+            svcSleepThread(1000000000LL);
+        }
+        gpuown_test_away(0);
+        crash_test_away(false);
+        PLOG_W("hangtest: home over, owned clock %lu ms, game frame %lu", (unsigned long)plat_owned_ms(), (unsigned long)frame);
+        return;
+    }
+    if (s_kind == 5) {
+        /* homeclose: Close in the HOME Menu. The app is away (fake) and the APT exit follows, as plat_shutdown does after
+         * aptMainLoop returned false in the suspended state: the exit must start unowned (E1 opens the GPU fences). */
+        PLOG_W("hangtest: homeclose at game frame %lu (away, then the APT exit)", (unsigned long)frame);
+        crash_test_away(true);
+        gpuown_test_away(1);
+        plat_exit_now(PLAT_EXIT_APT_EXIT, PLAT_EXIT_HAPPY, PLAT_EXIT_T_NONE, 0, NULL);
     }
     if (!s_active) {
         s_active = 1;

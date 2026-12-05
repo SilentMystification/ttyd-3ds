@@ -449,8 +449,14 @@ static volatile uint32_t s_args_ms;
 static Job* s_args_job;
 static Thread s_args_thr;
 
+/* A process that NS_RebootToTitle started has no HOME Menu in the system: an application jump (the aptExit chainload)
+ * from it hangs the whole console (builds #1343 and #1359). Its relaunches go through NS_RebootToTitle again. */
+static int s_ns_reroute;
+static uint64_t s_ns_reroute_tid;
+
 static void decide_relaunch(void) {
     s_want_args = 0;
+    s_ns_reroute = 0;
     switch (s_req.target) {
     case PLAT_EXIT_T_DEVUPDATE: s_want_args = 1; break;
     case PLAT_EXIT_T_SELF:
@@ -462,6 +468,11 @@ static void decide_relaunch(void) {
         }
         break;
     default: break;
+    }
+    if (devupdate_launched_by_ns_reboot() && s_req.target != PLAT_EXIT_T_NONE) {
+        s_ns_reroute = 1;
+        s_ns_reroute_tid = s_req.target == PLAT_EXIT_T_TITLE ? s_req.title_id :
+                           s_req.target == PLAT_EXIT_T_SELF ? devupdate_title_id() : devupdate_next_title();
     }
 }
 
@@ -501,6 +512,11 @@ static volatile const char* s_prep_stage = "-";
 static void job_prepare(void* p) {
     (void)p;
     s_prep_stage = "chainloader";
+    if (s_ns_reroute) {
+        /* No chainloader: if the NS reboot fails, aptExit must not start an application jump without a HOME Menu */
+        s_prep_stage = "done";
+        return;
+    }
     switch (s_req.target) {
     case PLAT_EXIT_T_DEVUPDATE: devupdate_set_chainloader(); break;
     case PLAT_EXIT_T_SELF:
@@ -535,7 +551,7 @@ static void end_process(const char* why) {
  * application closes and runs the chainloader); then the process ends: the GPU is idle or reset and released. */
 static void final_exit(int reboot) {
     if (reboot) {
-        Result r = devupdate_reboot_own_title(devupdate_title_id());
+        Result r = devupdate_reboot_own_title(s_ns_reroute ? s_ns_reroute_tid : devupdate_title_id());
         rec("E9 reboot NS_RebootToTitle rc %08lx", (unsigned long)r);
         rec_write();
         if (R_SUCCEEDED(r)) {
@@ -809,12 +825,12 @@ static void run_states(void) {
 
     /* E9 FINAL: the chainloader and its args (here and only here), aptExit (bounded), then the process ends */
     state_begin(9, E9_PREP_MS);
-    int reboot = s_req.reason == PLAT_EXIT_DEVUPDATE_REBOOT;
+    int reboot = s_req.reason == PLAT_EXIT_DEVUPDATE_REBOOT || s_ns_reroute;
     int prep_ok = run_bounded(job_prepare, NULL, E9_PREP_MS, 32 * 1024);
     if (!prep_ok) {
         rec("E9 prepare no answer %u ms in step \"%s\"", (unsigned)E9_PREP_MS, (const char*)s_prep_stage);
     }
-    const char* what = reboot ? "reboot own title" : s_req.target == PLAT_EXIT_T_SELF ? "chainload self" :
+    const char* what = s_ns_reroute ? "NS-started process: relaunch by NS_RebootToTitle (no chainload)" : reboot ? "reboot own title" : s_req.target == PLAT_EXIT_T_SELF ? "chainload self" :
                        s_req.target == PLAT_EXIT_T_DEVUPDATE ? "chainload devupdate target" :
                        s_req.target == PLAT_EXIT_T_TITLE ? "chainload title" : "home";
     rec("E9 %s%s (args %lu bytes) %s", what, prep_ok ? "" : " (prepare timed out)", (unsigned long)(s_req.target == PLAT_EXIT_T_TITLE ? 0 : devupdate_next_args_len()),

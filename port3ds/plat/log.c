@@ -191,7 +191,9 @@ size_t plat_log_virtual_read(const char* rel, uint64_t off, void* out, size_t ca
         for (size_t i = 0; i < fill; i++) {
             o[i] = (int)i < t && lost > (u32)t ? note[i] : ' ';
         }
-        if (fill == lost) {
+        if (fill > 0) {
+            /* Always end the chunk with a newline, also when the lost part is longer than cap: a PC reader that keeps
+             * only whole lines would otherwise never get past a long lost run (the log looks stuck). */
             o[fill - 1] = '\n';
         }
         n = fill;
@@ -357,7 +359,7 @@ static void direct_write(const char* line, int n, const char* body, size_t bl) {
         fsync(s_log_fd);
     }
     ring_add(line, n);
-    if (s_client >= 0 && send(s_client, line, (size_t)n, 0) < 0) {
+    if (s_client >= 0 && send(s_client, line, (size_t)n, 0) != n) { /* error or a part sent: the stream must not skip bytes */
         close(s_client);
         s_client = -1;
     }
@@ -551,7 +553,13 @@ static void out_batch(const char* lines, int n, const char* bodies, int bn) {
         if (r > 0) {
             s_c_sent_bytes += (u32)r;
         }
-        if (r >= 0) {
+        if (r > 0 && r < n) {
+            /* A part of the batch went out, the rest did not: the stream would skip bytes and the PC joins the stream
+             * to the RAM log by byte offset. Close: the PC reconnects and reads the gap from the RAM log. */
+            close(s_client);
+            s_client = -1;
+            s_live_ok_tick = 0;
+        } else if (r >= 0) {
             s_live_ok_tick = 0;
         } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
             close(s_client);

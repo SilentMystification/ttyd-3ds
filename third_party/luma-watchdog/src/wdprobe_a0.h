@@ -284,4 +284,51 @@ static inline u32 wdLoopsPerMs(u32 iters, u32 ticks)
     return (iters * WD_TIMER_KHZ + ticks / 2) / ticks;
 }
 
+
+/* ---- documented Kernel9 MPU regions (3dbrew "Memory layout", ARM9 MPU Regions, NATIVE_FIRM ARM9 kernel) ---- */
+
+/* Regions the NATIVE_FIRM ARM9 kernel crt0 sets, >= 8.0.0-18 (region 2 and 5 are 1 MB / 128 MB before that; 6 is 256 KB before
+   3.0.0-5, 7 is 64 KB before 3.0.0-5). log2 of the size. The same table for the Old3DS and the New3DS (3dbrew). */
+static const struct { u32 base, lg; } wdDocK9Region[8] __attribute__((unused)) = {
+    { 0xFFFF0000u, 15 }, { 0x01FF8000u, 15 }, { 0x08000000u, 21 }, { 0x10000000u, 17 },
+    { 0x10100000u, 19 }, { 0x20000000u, 28 }, { 0x08000000u, 17 }, { 0x08020000u, 15 },
+};
+
+/* 0 = region not seen in the model, 1 = matches the documented table, 2 = older documented size (region 2: 1 MB, region 5: 128 MB),
+   3 = differs. A disabled region counts as 3. */
+static inline u32 wdMpuDocMatch(const WdMpu *m, u32 i)
+{
+    if(i > 7 || !(m->have & WD_HAVE_REG(i))) return 0;
+    u32 base, lg, en;
+    wdMpuRegion(m->reg[i], &base, &lg, &en);
+    if(!en || base != wdDocK9Region[i].base) return 3;
+    if(lg == wdDocK9Region[i].lg) return 1;
+    if((i == 2 && lg == 20) || (i == 5 && lg == 27)) return 2;
+    return 3;
+}
+
+/* The single enabled region (highest number wins) that holds both lo and hi-1, -1 when there is none or the range spans two. */
+static inline int wdMpuSpanRegion(const WdMpu *m, u32 lo, u32 hi)
+{
+    if(hi <= lo) return -1;
+    int a = wdMpuLookup(m, lo), b = wdMpuLookup(m, hi - 1);
+    return a == b ? a : -1;
+}
+
+/* Words w of img[0..n) with lo <= w < hi (literal pool entries that point into an address window, e.g. the timer registers). */
+static inline u32 wdFindWordRange(const u32 *img, u32 n, u32 lo, u32 hi, u32 *out, u32 max)
+{
+    u32 total = 0;
+    for(u32 i = 0; i < n; i++)
+        if(img[i] >= lo && img[i] < hi)
+        {
+            if(total < max) out[total] = i;
+            total++;
+        }
+    return total;
+}
+
+/* 16 bit timer: ticks between two reads of TIMER_VAL when less than one wrap happened. */
+static inline u32 wdTicks16(u32 a, u32 b) { return (b - a) & 0xFFFFu; }
+
 #include "wdprobe_emu.h"   /* code emulator for the Kernel9 boot MPU setup */

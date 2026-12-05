@@ -43,6 +43,7 @@ against the firmware at boot (if the pattern is not found, nothing is patched).
 
 | `0005-ctrdk-loader-...` | Module loader and dispatchers (section "ctrdk-loader" below). Changes only existing files: `linker.ld` (dispatcher code and state in ITCM), `firm.c` (one call `patchCtrdkLoader`), `wdprobe.c/.h` (timer 3 now ticks every 10 ms and calls `ctrdkTick`; the MCU write moved to `ctrdk_disp.c`; the module flags also decide the IRQ hook; `wdA0Free` = the A0 RAM map as a function). The new code is in `src/ctrdk_*`, copied into the Luma tree by `build.sh`. |
 | `0006-A0-survey-v2-...` | A0 survey v2 (after the first real dry boot, `docs/ARM9_A0_RESULTS_20261205.md`): the Kernel9 MPU setup is resolved by running the boot code on paper (`src/wdprobe_emu.h`), the CPU rate uses timers 2/3 (or 0/1, or reads a running pair), the WFI log shows the tight self-loop flag, log buffer 20000 bytes. Changes only `wdprobe.c`. |
+| `0007-A0-survey-v3-...` | A0 survey v3 (after dry boot 2): the emulator follows `bx` / `mov pc` / `ldr pc` and forks on conditionals with unknown flags (`wdEmuExplore`), the log compares the result with the documented Kernel9 MPU table, dumps raw code words, counts timer and `EXTMEMCNT9` literals, reads `CFG9_EXTMEMCNT9` and the ITCM headroom, and measures the CPU rate with one stopped timer; log buffer 28000 bytes. Changes only `wdprobe.c`. |
 
 ### A0 survey (dry-run log lines, all start with `A0`)
 
@@ -152,6 +153,8 @@ The loader refuses a module whose load address is not its slot base, whose reque
 
 At the end of Luma's NATIVE_FIRM patching the loader fills FIRM section 3 (unused in NATIVE_FIRM): the module images, with the bss zero-filled, are staged in FCRAM at 0x23000000 (module files are read to 0x22000000 + n * 0x40000 first) and described as one section from the lowest slot base to the end of the highest module. Luma's chainloader copies all four sections to their load addresses before it starts Kernel9, so the module is in place before Kernel9 runs and the bss is already zero. No byte of Kernel9's own sections is touched except by the module's pattern patches.
 
+**Correction after dry boot 2 (`docs/ARM9_A0_RESULTS_20261205.md` section 5):** Luma's chainloader copies the sections under Luma's own MPU, which maps only `0x08000000-0x080FFFFF` (`start.s:79`, and the boot log), and the N3DS extra RAM at `0x08100000+` is hidden until Kernel9's crt0 writes `CFG9_EXTMEMCNT9` (3dbrew). The slots `0x08140000` and `0x08170000` are therefore NOT reachable by this delivery path: the copy would data-abort. The loader now logs the slot against the payload MPU and refuses such a slot in `on` mode. The chosen replacement (stage in FCRAM, copy from the first ITCM tick after checking `EXTMEMCNT9` and the MPU) is described in section 5.4 of that document and is not implemented.
+
 ### Dispatchers (ITCM)
 
 * **Tick.** The existing Kernel9 IRQ hook (S3) calls `wdprobeIrqC` on every IRQ. Timer 3 now fires every **10 ms** (it was 0.5 s; the LED counters were rescaled, the LED still changes every 10 s). Each timer 3 IRQ calls `ctrdkTick`, which calls every module's `mod_tick()`. First tick: take timer 2 (only if nobody else uses it; otherwise the dispatcher is FAILED and no module runs), then call `mod_init(api)` once.
@@ -182,7 +185,7 @@ Skeleton only: attaches to the block with the same scan rules, takes its own `mo
 1. The two RAM slots: not checked against Kernel9 `.bss`/heap/stacks or the Process9 heap. The runtime check only uses the same "candidate free" estimate as the A0 survey.
 2. FIRM section 3 as a delivery path: Luma's chainloader copies four sections in a loop (read in `chainloader.c`), but no console boot has confirmed that nothing between the patching and the launch ignores or rejects a fourth section.
 3. The idle hook site: one WFI with a loop in Kernel9 is expected; the stack depth and the IRQ state of that context are unknown (the module uses at most ~512 bytes and the dispatcher masks IRQs itself).
-4. Timer 2 and timer 3 are free under Kernel9 and Process9 (checked at run time only for "enabled by somebody": if not, the dispatcher gives up).
+4. Timer 2 and timer 3 are free under Kernel9 and Process9 (checked at run time only for "enabled by somebody": if not, the dispatcher gives up). Boot 2 saw timer 3 running (`0xC3`) at payload time; whether that is a leftover of an earlier armed probe or Kernel9 itself is open (the survey now counts literal references to each timer register).
 5. ARM946E-S D-cache behaviour for FCRAM (allocate on read miss only, 32-byte lines) and the cacheability of FCRAM in the Kernel9 MPU. The code does invalidate-before-read, store, clean-after-write on every access, which is correct under both readings, but only the console shows it.
 6. The boot ROM flush helper at 0xFFFF0830 is reachable from Kernel9's MPU (Luma uses it from its exception handler).
 7. MCU reboot register 0x20 while the ARM11 may hold the I2C bus.

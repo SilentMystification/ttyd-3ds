@@ -115,6 +115,8 @@ enum { GT2_EVTCMD, GT2_CAMLETTER, GT2_DISPSORT, GT2_DISPDRAW, GT2_SYSDUMMY, GT2_
        GT2_MOBJ_POSE, GT2_MOBJ_FUNC,
        /* animPoseMain (every caller, Debug mode only): the keyframe advance, the output arrays (blend / copy) */
        GT2_ANIM_ADV, GT2_ANIM_OUT,
+       /* evtmgrMain: the run-order build (Debug mode only) */
+       GT2_EVT_PRI,
        GT2_NONE, GT2_NSLOT };
 /* ---- Core-0 profiler (Debug mode only; switch gameprof=N, port3ds/game/gameprof.c) ----
  * Hierarchical scopes on the game thread with EXCLUSIVE time (a scope's children are taken off), calls per frame and

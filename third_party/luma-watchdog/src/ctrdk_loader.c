@@ -173,12 +173,12 @@ u32 patchCtrdkLoader(Firm *firm, u8 *arm9Section, u32 section2Size, u32 kernel9S
         CtrdkIdlePlan plan;
         u32 rej = 0;
         int rc = ctrdkPlanIdle((const u32 *)arm9Section, kernel9Address, kernel9Size, (u32)ctrdkIdleTramp, (u32)ctrdkIdleStub, &plan, &rej);
-        CKLOG("idle hook: %lu WFI word(s) in Kernel9, %lu with a loop around them\n", plan.nWfi, plan.nLoop);
-        if(rc != 0) CKLOG("idle hook: NO usable site (code %d: -1 no loop WFI, -2 several, -3 no usable window, -4 second word is a jump target, -5 decode mismatch; refused windows 0x%lX)\n", rc, rej);
+        CKLOG("idle hook: %lu WFI word(s) in Kernel9, %lu with a loop around them, %lu tight self-loop(s) (wfi; b wfi)\n", plan.nWfi, plan.nLoop, plan.nTight);
+        if(rc != 0) CKLOG("idle hook: NO usable site (code %d: -1 no loop WFI, -2 several loops and not exactly one tight, -3 no usable window, -4 second word is a jump target, -5 decode mismatch; refused windows 0x%lX)\n", rc, rej);
         else
         {
-            CKLOG("idle hook: chosen WFI at K9 0x%08lX (word 0x%08lX), window %lu, entry words at 0x%08lX become 0x%08lX 0x%08lX, trampoline %lu words, return/jump target 0x%08lX\n",
-                  plan.site, plan.wfiWord, plan.window, plan.entry, plan.e0, plan.e1, plan.ntWords, plan.returnTarget);
+            CKLOG("idle hook: chosen WFI at K9 0x%08lX (word 0x%08lX, %s), window %lu, entry words at 0x%08lX become 0x%08lX 0x%08lX, trampoline %lu words, return/jump target 0x%08lX\n",
+                  plan.site, plan.wfiWord, plan.chosenTight ? "tight self-loop" : "only WFI with a loop", plan.window, plan.entry, plan.e0, plan.e1, plan.ntWords, plan.returnTarget);
             if(wantIdle && irqHookInstalled && CTRDK_A0_VERIFIED)
             {
                 int ir = ctrdkInstallIdle((u32 *)arm9Section, kernel9Address, kernel9Size, ctrdkIdleTramp, (u32)ctrdkIdleTramp, (u32)ctrdkIdleStub, &plan);

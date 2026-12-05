@@ -60,7 +60,7 @@ for p in "$here"/patches/*.patch; do
 done
 
 # Pure helpers and the loader files (not part of a patch, so the host self-test compiles the very same files).
-for f in wdprobe_arm.h wdprobe_a0.h ctrdk_api.h ctrdk_mod.h ctrdk_idle.h ctrdk_loader.h ctrdk_loader.c ctrdk_disp.c ctrdk_asm.s; do
+for f in wdprobe_arm.h wdprobe_a0.h wdprobe_emu.h ctrdk_api.h ctrdk_mod.h ctrdk_idle.h ctrdk_loader.h ctrdk_loader.c ctrdk_disp.c ctrdk_asm.s; do
     cp "$here/src/$f" "$src/arm9/source/$f"
 done
 cp "$cfg/ctrdk_cfg.h" "$src/arm9/source/ctrdk_cfg.h"

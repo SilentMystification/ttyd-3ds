@@ -23,6 +23,111 @@ static int fails;
 #define HANDLER 0x08007700u
 #define STUB   0x01FF8E40u
 
+/* Emulator tests: a program shaped like the Kernel9 MPU setup (region table built in a loop with
+   "str r1,[lr,r0,lsl#2]", read back, written with mcr), plus the instruction classes the emulator must get right. */
+static WdEmu emuG;
+
+static void testEmu(void)
+{
+    const u32 B = 0x08006000u;
+    u32 p[32];
+    memset(p, 0, sizeof(p));
+    for(int i = 0; i < 32; i++) p[i] = 0xE1A00000u;
+    p[0] = 0xE24DEC01u;      /* sub lr, sp, #0x100 */
+    p[1] = 0xE3A00000u;      /* mov r0, #0 */
+    p[2] = 0xE1A01600u;      /* mov r1, r0, lsl #12 */
+    p[3] = 0xE381103Fu;      /* orr r1, r1, #0x3F */
+    p[4] = 0xE78E1100u;      /* str r1, [lr, r0, lsl #2] */
+    p[5] = 0xE2800001u;      /* add r0, r0, #1 */
+    p[6] = 0xE3500008u;      /* cmp r0, #8 */
+    p[7] = 0xBAFFFFF9u;      /* blt p[2] */
+    p[8] = 0xE59E0000u;      /* ldr r0, [lr] */
+    p[9] = 0xEE060F10u;      /* mcr p15,0,r0,c6,c0,0 */
+    p[10] = 0xE59E0004u;     /* ldr r0, [lr, #4] */
+    p[11] = 0xEE060F11u;     /* mcr c6,c1 */
+    p[12] = 0xE59E001Cu;     /* ldr r0, [lr, #28] */
+    p[13] = 0xEE060F17u;     /* mcr c6,c7 */
+    p[14] = 0xE59F1010u;     /* ldr r1, [pc, #16] -> p[20] */
+    p[15] = 0xEE021F10u;     /* mcr p15,0,r1,c2,c0,0 */
+    p[16] = 0xE3A02033u;     /* mov r2, #0x33 */
+    p[17] = 0xEE052F50u;     /* mcr p15,0,r2,c5,c0,2 */
+    p[18] = 0xEE065F11u;     /* mcr p15,0,r5,c6,c1,0: r5 unknown, must not be recorded as a value */
+    p[19] = 0xEAFFFFFEu;     /* b . */
+    p[20] = 0x00000029u;
+    WdMpu m;
+    memset(&m, 0, sizeof(m));
+    wdEmuInit(&emuG, p, B, 32, &m);
+    wdEmuRun(&emuG, B, 400);
+    CHECK(emuG.stop == WD_EMU_STEPS, "table program runs to the step limit, stop %d at 0x%08X", emuG.stop, emuG.stopPc);
+    CHECK(emuG.nMcr == 6 && emuG.nMcrMpu == 5, "MCRs %u, MPU values %u", emuG.nMcr, emuG.nMcrMpu);
+    CHECK(m.reg[0] == 0x3Fu && m.reg[1] == 0x103Fu && m.reg[7] == 0x703Fu, "regions from the table: 0x%X 0x%X 0x%X", m.reg[0], m.reg[1], m.reg[7]);
+    CHECK((m.have & WD_HAVE_REG(2)) == 0 && m.writes[1] == 1, "region 2 not seen, region 1 written once (the unknown-register write is not counted)");
+    CHECK(m.dCache == 0x29u && m.apD == 0x33u && (m.have & WD_HAVE_DC) && (m.have & WD_HAVE_APD), "c2 literal and c5 immediate");
+    CHECK(emuG.mcr[0].pc == B + 36 && emuG.mcr[0].crn == 6 && emuG.mcr[0].known == 1 && emuG.mcr[5].known == 0, "MCR log: pc, crn, unknown flag");
+    CHECK(emuG.stopPc == B + 76, "stopped at the b . (0x%08X)", emuG.stopPc);
+
+    /* flags and conditions: subs sets Z, moveq / movne pick the branch; adc uses the carry of adds */
+    u32 q[16];
+    for(int i = 0; i < 16; i++) q[i] = 0xE1A00000u;
+    q[0] = 0xE3A00003u;      /* mov r0, #3 */
+    q[1] = 0xE2500003u;      /* subs r0, r0, #3 */
+    q[2] = 0x03A01007u;      /* moveq r1, #7 */
+    q[3] = 0x13A01009u;      /* movne r1, #9 */
+    q[4] = 0xE3E02000u;      /* mvn r2, #0 */
+    q[5] = 0xE2923001u;      /* adds r3, r2, #1  (r3 = 0, C = 1) */
+    q[6] = 0xE2A44000u;      /* adc r4, r4, #0: r4 unknown, so r4 stays unknown */
+    q[7] = 0xE3A05000u;      /* mov r5, #0 */
+    q[8] = 0xE2A55000u;      /* adc r5, r5, #0 = 1 */
+    q[9] = 0xE3A06055u;      /* mov r6, #0x55 */
+    q[10] = 0xE92D0040u;     /* stmdb sp!, {r6} */
+    q[11] = 0xE3A06000u;     /* mov r6, #0 */
+    q[12] = 0xE8BD0080u;     /* ldmia sp!, {r7} */
+    q[13] = 0xE3540001u;     /* cmp r4, #1 (r4 unknown: flags unknown) */
+    q[14] = 0x0AFFFFFEu;     /* beq . : must stop, flags unknown */
+    wdEmuInit(&emuG, q, B, 16, NULL);
+    wdEmuRun(&emuG, B, 100);
+    CHECK(emuG.stop == WD_EMU_UNKCOND && emuG.stopPc == B + 56, "conditional on unknown flags stops (stop %d pc 0x%08X)", emuG.stop, emuG.stopPc);
+    CHECK((emuG.known & 2) && emuG.r[1] == 7, "moveq taken, movne skipped (r1 %u)", emuG.r[1]);
+    CHECK((emuG.known & 8) && emuG.r[3] == 0 && !(emuG.known & 16), "adds, unknown r4 stays unknown");
+    CHECK((emuG.known & 32) && emuG.r[5] == 1, "adc used the carry (r5 %u)", emuG.r[5]);
+    CHECK((emuG.known & 128) && emuG.r[7] == 0x55 && emuG.r[13] == WD_EMU_SP, "push and pop through the overlay (r7 0x%X, sp 0x%X)", emuG.r[7], emuG.r[13]);
+
+    /* bl is skipped and clobbers r0-r3, r12, lr; r4 survives. A word before the image stops the run. A store to I/O is dropped. */
+    u32 c[8];
+    for(int i = 0; i < 8; i++) c[i] = 0xE1A00000u;
+    c[0] = 0xE3A04009u;      /* mov r4, #9 */
+    c[1] = 0xE3A00001u;      /* mov r0, #1 */
+    c[2] = 0xEB000010u;      /* bl somewhere */
+    c[3] = 0xE3A01101u;      /* mov r1, #0x40000000 */
+    c[4] = 0xE5810000u;      /* str r0, [r1] (r0 unknown, address in the dropped range anyway) */
+    c[5] = 0xE12FFF1Eu;      /* bx lr */
+    wdEmuInit(&emuG, c, B, 8, NULL);
+    wdEmuRun(&emuG, B, 100);
+    CHECK(emuG.stop == WD_EMU_BX && emuG.nBl == 1 && !(emuG.known & 1) && (emuG.known & 16) && emuG.r[4] == 9 && emuG.ovN == 0, "bl skipped, bx stops (stop %d bl %u ov %u)", emuG.stop, emuG.nBl, emuG.ovN);
+    wdEmuInit(&emuG, c, B, 8, NULL);
+    wdEmuRun(&emuG, B + 0x1000, 100);
+    CHECK(emuG.stop == WD_EMU_OUTSIDE && emuG.steps == 0, "start outside the image");
+
+    /* shifter: lsl/lsr/asr/ror by immediate and by register, rrx */
+    u32 s[12];
+    for(int i = 0; i < 12; i++) s[i] = 0xE1A00000u;
+    s[0] = 0xE3A00102u;      /* mov r0, #0x80000000 (2 ror 2) */
+    s[1] = 0xE1A01FC0u;      /* mov r1, r0, asr #31 = 0xFFFFFFFF */
+    s[2] = 0xE1A02FA0u;      /* mov r2, r0, lsr #31 = 1 */
+    s[3] = 0xE3A03004u;      /* mov r3, #4 */
+    s[4] = 0xE1A04370u;      /* mov r4, r0, ror r3 = 0x08000000 */
+    s[5] = 0xE1B05060u;      /* movs r5, r0, rrx: carry-in unknown -> stays unknown, no flags */
+    wdEmuInit(&emuG, s, B, 12, NULL);
+    wdEmuRun(&emuG, B, 6);
+    CHECK(emuG.r[0] == 0x80000000u && emuG.r[1] == 0xFFFFFFFFu && emuG.r[2] == 1 && emuG.r[4] == 0x08000000u, "shifts: 0x%X 0x%X 0x%X 0x%X", emuG.r[0], emuG.r[1], emuG.r[2], emuG.r[4]);
+    CHECK(!(emuG.known & 32) && !emuG.psrKnown, "rrx with unknown carry-in stays unknown");
+    u32 co;
+    bool ck;
+    CHECK(wdEmuShift(0x80000001u, 3, 0, true, 1, true, &co, &ck) == 0xC0000000u && co == 1 && ck, "rrx with carry 1");
+    CHECK(wdEmuShift(0x80000000u, 1, 0, true, 0, false, &co, &ck) == 0 && co == 1 && ck, "lsr #0 means 32");
+    printf("selftest: A0 code emulator checked (loop with table, flags, conditions, push/pop, bl, bx, shifter)\n");
+}
+
 int main(void)
 {
     /* 1. The old branch: the encoder must refuse it, and the old formula must reproduce the crash PC. */
@@ -287,7 +392,23 @@ int main(void)
         CHECK(wdCpuMhzX100(1, 0) == 0 && wdCpuMhzX100(700000u, 100) == 0, "range guards");
         CHECK(wdLoopsPerMs(8000, 272003u) >= 1970 && wdLoopsPerMs(8000, 272003u) <= 1975, "loops per ms: %u", wdLoopsPerMs(8000, 272003u));
         CHECK(wdLoopsPerMs(70000, 1000) == 0 && wdLoopsPerMs(1, 0) == 0, "loops/ms guards");
-        printf("selftest: A0 helpers checked (MCR decode, register resolver, MPU model, WFI scan, free ranges, timer maths)\n");
+        /* tight idle loop: WFI then an unconditional B to the WFI or up to 2 words before it (the real Kernel9 idle thread) */
+        CHECK(wdTightIdle(k9, 0x08000000u, 64, 10), "wfi; b wfi (0xEAFFFFFD) is tight");
+        k9[31] = 0xEAFFFFFCu;                 /* target = 31 + 2 - 4 = 29 = idx - 1 */
+        CHECK(wdTightIdle(k9, 0x08000000u, 64, 30), "target one word before the WFI is tight");
+        k9[31] = 0xEAFFFFFBu;                 /* idx - 2 */
+        CHECK(wdTightIdle(k9, 0x08000000u, 64, 30), "target two words before the WFI is tight");
+        k9[31] = 0xEAFFFFFAu;                 /* idx - 3 */
+        CHECK(!wdTightIdle(k9, 0x08000000u, 64, 30), "target three words before is not tight");
+        k9[31] = 0x1AFFFFFDu;                 /* conditional */
+        CHECK(!wdTightIdle(k9, 0x08000000u, 64, 30), "conditional B is not tight");
+        k9[31] = 0xEB000000u;                 /* bl */
+        CHECK(!wdTightIdle(k9, 0x08000000u, 64, 30), "bl is not tight");
+        k9[31] = 0xEA000010u;                 /* forward */
+        CHECK(!wdTightIdle(k9, 0x08000000u, 64, 30), "forward B is not tight");
+        CHECK(!wdTightIdle(k9, 0x08000000u, 64, 63), "WFI at the last word: no word after it");
+        printf("selftest: A0 helpers checked (MCR decode, register resolver, MPU model, WFI scan, tight idle, free ranges, timer maths)\n");
+        testEmu();
     }
 
     printf("selftest: %s (%d failure%s)\n", fails ? "FAILED" : "PASS", fails, fails == 1 ? "" : "s");

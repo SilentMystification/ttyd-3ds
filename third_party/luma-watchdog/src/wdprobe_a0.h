@@ -229,6 +229,19 @@ static inline u32 wdLoopAround(const u32 *img, u32 base, u32 n, u32 idx, u32 win
     return 0;
 }
 
+/* "wfi; b wfi": the WFI at idx is followed by an unconditional B whose target is the WFI itself or up to 2 words before
+   it. That is the shape of a real idle thread. A WFI in a sleep or power path has other code after it. */
+static inline bool wdTightIdle(const u32 *img, u32 base, u32 n, u32 idx)
+{
+    if(idx + 1 >= n) return false;
+    u32 w = img[idx + 1];
+    if((w >> 24) != 0xEA) return false;
+    s32 d = ((s32)(w << 8)) >> 6;
+    u32 t = base + 4 * (idx + 1) + 8 + (u32)d;
+    u32 lo = idx >= 2 ? idx - 2 : 0;
+    return t >= base + 4 * lo && t <= base + 4 * idx;
+}
+
 /* ---- ARM9 RAM free ranges ---- */
 
 typedef struct { u32 lo, hi; } WdRange;   /* [lo, hi) */
@@ -270,3 +283,5 @@ static inline u32 wdLoopsPerMs(u32 iters, u32 ticks)
     if(ticks == 0 || iters > 64000u) return 0;
     return (iters * WD_TIMER_KHZ + ticks / 2) / ticks;
 }
+
+#include "wdprobe_emu.h"   /* code emulator for the Kernel9 boot MPU setup */

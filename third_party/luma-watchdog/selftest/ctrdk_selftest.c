@@ -365,7 +365,25 @@ static void testIdlePlanner(void)
     CHECK(ctrdkPlanIdle(work, base, sizeof(work), tramp, stub, &p, &rej) == -1 && p.nWfi == 1 && p.nLoop == 0, "no loop: no site");
     memcpy(work, img, sizeof(img));
     work[30] = WFI; work[31] = 0xE2511001u; work[32] = 0x1AFFFFFBu;
-    CHECK(ctrdkPlanIdle(work, base, sizeof(work), tramp, stub, &p, &rej) == -2, "two WFI loops: refused");
+    CHECK(ctrdkPlanIdle(work, base, sizeof(work), tramp, stub, &p, &rej) == -2 && p.nLoop == 2 && p.nTight == 0, "two WFI loops, none tight: refused");
+
+    /* first real A0 dry boot: a sleep-path WFI with a loop and the idle thread "wfi; b wfi": the tight one is chosen */
+    work[30] = 0xE1A00000u; work[31] = 0xE1A00000u; work[32] = 0xE1A00000u;
+    work[40] = WFI; work[41] = 0xEAFFFFFDu;                      /* b back to word 40 */
+    rc = ctrdkPlanIdle(work, base, sizeof(work), tramp, stub, &p, &rej);
+    CHECK(rc == 0 && p.site == base + 160 && p.nWfi == 2 && p.nLoop == 2 && p.nTight == 1 && p.chosenTight == 1, "tight self-loop chosen among two loops (rc %d)", rc);
+    CHECK(p.window == 1 && p.entry == base + 160 && p.ntWords == 3 && p.nt[0] == WFI && p.nt[1] == WD_LDR_PC_PCM4 && p.nt[2] == base + 160 && p.returnTarget == base + 160, "tight loop: window 1, trampoline WFI + jump back to the WFI");
+    work[30] = WFI; work[31] = 0xEAFFFFFDu;                      /* second tight loop at word 30 */
+    CHECK(ctrdkPlanIdle(work, base, sizeof(work), tramp, stub, &p, &rej) == -2 && p.nTight == 2, "two tight loops: refused");
+    memcpy(work, img, sizeof(img));
+    work[40] = WFI; work[41] = 0xEAFFFFFDu;                      /* only the tight one has a loop: unchanged old rule */
+    work[13] = 0xE1A00000u;
+    rc = ctrdkPlanIdle(work, base, sizeof(work), tramp, stub, &p, &rej);
+    CHECK(rc == 0 && p.site == base + 160 && p.nLoop == 1 && p.chosenTight == 1, "one loop, tight");
+    /* the chosen word still has to pass the jump target check */
+    work[50] = 0xEA000000u | (((base + 164 - (base + 200 + 8)) >> 2) & 0xFFFFFF);   /* b to word 41, the second displaced word */
+    rc = ctrdkPlanIdle(work, base, sizeof(work), tramp, stub, &p, &rej);
+    CHECK(rc == -4 && (rej & (1u << 4)) && (rej & (1u << 5)), "jump target check still runs: window 1 (second word) and window 2 (the WFI is the target of its own b) refused (rc %d)", rc);
 }
 
 static void testScanner(void)

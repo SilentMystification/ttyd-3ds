@@ -1,0 +1,104 @@
+{
+ "format": 1,
+ "note": "drawnext: core-0 ring hand-off cost (docs/PORT_3DS_ICACHE_CORE0.md section 12). drawnext=1: a state event is not published at its own commit (the following draw/imm/call event publishes it; every wait publishes first) and the ring lines a new event fills are requested ahead with PLD. drawnext=2: as 1 + log of waits that found an unpublished event (harmless; the log only counts). OWNER-GATED: do not run without the owner's go. Not run. Build: tools/port3ds/build.sh --dev, cp build/3ds/game-dev/ttyd.cia build/3ds/drawnext/dev.cia. Expected gain: 0.1 to 0.4 ms core 0 (estimate).",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/drawnext/dev.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "DP0": "vsync=0 gxthreadstats=60 seed=1",
+  "DP1": "vsync=0 gxthreadstats=60 seed=1 drawnext=1",
+  "DG0": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=3000 gameprofsub=6 pmu=0 seed=1 gameprofev=drmiss,dwmiss",
+  "DG1": "vsync=0 gxthreadstats=60 gameprof=120 gameprofmax=3000 gameprofsub=6 pmu=0 seed=1 gameprofev=drmiss,dwmiss drawnext=1",
+  "DV2": "vsync=0 gxthreadstats=60 seed=1 drawnext=2"
+ },
+ "steps": [
+  {
+   "id": "DN_FPS",
+   "phase": "N",
+   "title": "drawnext: plain fps, 0 / 1 (cia dev, install once)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "DP0",
+    "DP1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 300,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "DN_GP",
+   "phase": "N",
+   "title": "drawnext: gameprofsub=6 drmiss,dwmiss (x.stateev, a.draw rows), 0 / 1",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "DG0",
+    "DG1"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 380,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "DN_VERIFY",
+   "phase": "N",
+   "title": "drawnext: verify (drawnext=2)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "DV2"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 200,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

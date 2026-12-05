@@ -13,11 +13,17 @@ ARG DEVKITARM_IMAGE=devkitpro/devkitarm@sha256:116afba8df8453961de2936ffab20dd44
 FROM ${DEVKITARM_IMAGE} AS ctrtools
 ARG PROJECT_CTR_URL=https://github.com/3DSGuy/Project_CTR/archive/refs/tags/makerom-v0.19.0.tar.gz
 ARG PROJECT_CTR_SHA256=446bd23919b7e9fa10540a784202d388a0b93ef4d7165f3990481edd2aa2f946
+# makerom 0.19.0 bug (still in the latest release): user_settings.c includes version.h, whose macro VER_MINOR (19,
+# the makerom minor version) hides the enum index VER_MINOR (1) of titleVersion[], so -minor/-ver write
+# titleVersion[19] and the CIA title version always has minor 0. Use the index 1 (VER_MAJOR=0 and
+# VER_MICRO=2 are not hidden: version.h has VER_PATCH, not VER_MICRO).
 RUN set -eu; \
     mkdir -p /src /out; cd /src; \
     curl -fsSL -o pctr.tar.gz "$PROJECT_CTR_URL"; \
     echo "$PROJECT_CTR_SHA256  pctr.tar.gz" | sha256sum -c -; \
     tar xzf pctr.tar.gz --strip-components=1; \
+    sed -i 's/titleVersion\[VER_MINOR\]/titleVersion[1]/' makerom/src/user_settings.c; \
+    test "$(grep -c 'titleVersion\[1\]' makerom/src/user_settings.c)" = 3; \
     make -C makerom deps -j"$(nproc)"; make -C makerom -j"$(nproc)"; \
     make -C ctrtool deps -j"$(nproc)"; make -C ctrtool -j"$(nproc)"; \
     cp makerom/bin/makerom ctrtool/bin/ctrtool /out/

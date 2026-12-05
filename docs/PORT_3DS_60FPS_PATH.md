@@ -1786,3 +1786,22 @@ ran the same old build and is not valid either.
 
 No crash in this run (the collected crash.txt is an old one: build #154, `ARQInit: no DMA thread`, the thread-limit
 failure fixed by the create retry). The GPU still waits on core 2 (record late) for most of its idle time.
+
+## Core 0 wait, gxlatefence (2026-12-05)
+
+Question: which core 0 wait is the largest that no switch of gpukick, mobjdc, animdc, animinc or gxsplit covers. Source: console log
+`build/console-session/head_1204` (gor_01, `gxthreadstats=60`, vsync=0, seed=1) and the Azahar census above.
+
+| Core 0 wait per frame | Console gor_01 | Note |
+|---|---|---|
+| drawdone fence (frame end waits for gxback) | 1.4 to 1.8 ms of a 24.5 ms frame (6 to 7%) | `fences per frame: drawdone 1.00 1422..1813`, `split ... sleeps 1 (1.3 to 1.6 ms)`; Azahar 1.64 ms |
+| ring-full, other fences (sync, readback, release, verify) | 0 | every `gxsplit S6` and `fences per frame` line |
+| wait gpu / wait render (submit, runs on gxback) | 0.25 to 0.41 ms / under 0.01 ms | inside the gxback tail, so part of the drawdone wait |
+| retrace idle | 0.2 to 0.3 ms | vsync=0 |
+
+The drawdone wait is the lag of gxback behind core 0 at the frame end (gxback busy 20 ms against core 0 22.8 ms). `gxnofence` hides it by
+deferring the upkeep one frame, but its A/B ran on a stale build and is not valid. `gxlatefence` shortens the tail itself: in the frame
+end event gxback now hands the record over, runs `gx_tex_frame_end` and `gx_draw_frame_begin`, and only then waits for the GPU (`wait gpu`)
+and prepares the next record. The GPU wait overlaps with that upkeep. Expected gain: up to the smaller of the GPU wait (0.25 to 0.4 ms
+on gor_01, more in a GPU-bound scene) and the upkeep time; about 0.2 to 0.4 ms of the 1.5 ms drawdone wait. Honest limit: no console
+number exists for it. The remaining core 0 time is work, not wait (22.5 ms `work` in the same lines).

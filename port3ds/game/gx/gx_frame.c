@@ -317,6 +317,7 @@ static u32 us_of(u64 ticks, u32 frames) {
 
 static u32 s_prev_idle, s_prev_fence, s_prev_gpu; /* PlatGpuStats cumulative counters at the last stats line */
 static u32 s_prev_gidle, s_prev_glate, s_prev_gflush, s_prev_gents, s_prev_gruns;
+static u32 s_prev_lovl, s_prev_ln; /* gxlatefence */
 static u32 s_prev_kpieces, s_prev_kstarts, s_prev_kdecl, s_prev_kcuts, s_prev_krest, s_prev_kgap, s_prev_kflush; /* gpukick */
 
 void gx_frame_copydisp(void) {
@@ -409,6 +410,14 @@ void gx_frame_copydisp(void) {
             s_prev_kgap = gs.gpu_kgap_us;
             s_prev_kflush = gs.gpu_kflush_us;
         }
+    }
+    if (gs.late_n != s_prev_ln) {
+        /* gxlatefence: the decode thread's work between the record's hand-over and the GPU wait (texture and shader-group
+         * upkeep): it ran beside the GPU's last frame, so this much of the wait that follows is hidden */
+        PLOG_I("gxthread   gxlatefence per frame: %lu deferred, overlapped work %lu us (fence wait after it: see fences/wait gpu)",
+               (unsigned long)((gs.late_n - s_prev_ln) / f), (unsigned long)((gs.late_ovl_us - s_prev_lovl) / f));
+        s_prev_ln = gs.late_n;
+        s_prev_lovl = gs.late_ovl_us;
     }
     gx_tev_memo_log(f, (u32)(s_dda_skipped), (u32)(s_dda_calls));
     s_dda_skipped = s_dda_calls = 0;

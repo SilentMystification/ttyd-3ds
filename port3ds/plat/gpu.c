@@ -380,6 +380,23 @@ typedef struct {
     C3D_RenderTarget* target;
 } TexSlot;
 
+/* switch gxlatefence (docs/PORT_3DS_SWITCHES.md; temporary A/B, default 0): the frame end's hand-over of the record and the
+ * wait for the GPU to finish the record that is refilled next are two steps. With the switch on, the decode thread (gxback)
+ * hands the frame's record over, runs the rest of the frame end that does not touch the new record (texture cache aging,
+ * vertex shader group upkeep), and only then waits for the GPU and prepares the new record (plat_gpu_frame_finish). The
+ * game thread waits for gxback at the frame end (the drawdone fence), so the time of those steps is no longer added
+ * behind the GPU wait. s_fin_pending: the new record is not ready yet (only the decode thread sets or reads it). */
+static int s_latefence;
+static int s_fin_defer, s_fin_pending;
+static u64 s_fin_t0, s_late_ovl_t, s_late_n; /* hand-over tick; overlapped ticks and frames (read by plat_gpu_stats) */
+static void submit_finish(void);
+static void fin_now(void);
+static inline void fin_if_pending(void) {
+    if (__builtin_expect(s_fin_pending, 0)) {
+        fin_now();
+    }
+}
+
 static Record s_rec[2];
 /* gpukick counters: writer side (pieces handed over, records that went on as a segment because of a command a native frame does
  * not hold) and render side (pieces streamed, records declined at the first piece, mid-frame restarts of the GX queue) */
@@ -650,6 +667,7 @@ static inline int cmd_native(u16 type) {
 }
 
 static void* rec_put(u16 type, u32 size) {
+    fin_if_pending(); /* gxlatefence: the new record is prepared before its first command */
     Record* r = &s_rec[s_cur];
     u32 need = (u32)sizeof(CmdHead) + ((size + 3u) & ~3u);
     if (s_onehop == 1 && type != CMD_OH_WORDS) {
@@ -768,6 +786,7 @@ static void submit(int present) {
     if (__atomic_load_n(&plat_gpu_closed, __ATOMIC_ACQUIRE)) {
         return; /* the exit closed the GPU (E4): a record is not handed to the render thread any more */
     }
+    fin_if_pending(); /* (cannot happen: the deferred step ends in the same frame end) */
     Record* r = &s_rec[s_cur];
     r->present = present;
     shot_attach(r);
@@ -791,6 +810,16 @@ static void submit(int present) {
     }
     s_cur ^= 1;
     s_rec[s_cur].st_on = stereo_master(); /* a change of the master flag starts with this record, never inside one */
+    if (s_fin_defer && present) {
+        s_fin_pending = 1; /* the frame end's tail finishes it: plat_gpu_frame_finish */
+        s_fin_t0 = svcGetSystemTick();
+        return;
+    }
+    submit_finish();
+}
+
+/* The second step of submit: the record refilled next is finished on the GPU, then it is prepared for its writer. */
+static void submit_finish(void) {
     if (s_gpu_fence && s_rec[s_cur].seq != 0) {
         u64 tf = svcGetSystemTick();
         gpu_fence_wait(s_rec[s_cur].seq); /* the record refilled next is finished on the GPU */
@@ -872,6 +901,7 @@ static void flush_segment(void) {
  * vertices over all its records, and the segment flushes (arena or record full) since the last log. */
 
 PlatGpuVertex* plat_gpu_alloc_vertices(uint32_t count) {
+    fin_if_pending();
     Record* r = &s_rec[s_cur];
     if (count > ARENA_VERTICES) {
         PLOG_E("gpu: a draw of %lu vertices is larger than the vertex arena", (unsigned long)count);
@@ -1845,6 +1875,8 @@ static uint32_t s_presents;
 uint32_t plat_gpu_present_count(void) { return s_presents; }
 static void resmode_poll(void);
 
+static void frame_end_tail(void);
+
 void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
     GMARK("frame_end");
     PLAT_OWNER("plat_gpu_frame_end");
@@ -1883,12 +1915,37 @@ void plat_gpu_frame_end(uint16_t efb_w, uint16_t efb_h) {
         s_ar_framepk = s_ar_frame;
     }
     s_ar_frame = 0;
+    if (s_fin_pending) {
+        return; /* gxlatefence: the streams freed here may still be read by the record on the GPU; plat_gpu_frame_finish goes on */
+    }
+    frame_end_tail();
+}
+
+/* The part of the frame end that needs the previous record finished on the GPU. */
+static void frame_end_tail(void) {
     stream_reap(0);
     if (s_onehop) {
         oh_log();
     }
     resmode_poll(); /* a resolution change asked for (Options, or switch resmodeflip) applies between two frames */
 }
+
+/* gxlatefence: the deferred second step (the GPU wait, the new record, the frame end's tail). */
+static void fin_now(void) {
+    s_fin_pending = 0;
+    s_late_ovl_t += svcGetSystemTick() - s_fin_t0; /* the work done between the hand-over and here ran beside the GPU */
+    s_late_n++;
+    submit_finish();
+    frame_end_tail();
+}
+
+void plat_gpu_frame_end_late(uint16_t efb_w, uint16_t efb_h) {
+    s_fin_defer = s_latefence;
+    plat_gpu_frame_end(efb_w, efb_h);
+    s_fin_defer = 0;
+}
+
+void plat_gpu_frame_finish(void) { fin_if_pending(); }
 
 void (*plat_gpu_sync_pre_hook)(void);
 
@@ -1901,6 +1958,7 @@ void plat_gpu_sync(void) {
     }
     GMARK("sync");
     s_stats.syncs++;
+    fin_if_pending();
     end_segment();
     if (s_gpu_fence) {
         /* the callers read GPU results (GXPeekARGB) or free memory the GPU read (streams): wait until the GPU,
@@ -1917,6 +1975,8 @@ void plat_gpu_stats(PlatGpuStats* out) {
     out->submit_idle_us = (u32)(s_sub_idle_t / (SYSCLOCK_ARM11 / 1000000u));
     out->submit_fence_us = (u32)(s_sub_fence_t / (SYSCLOCK_ARM11 / 1000000u));
     out->gpu_sum_us = (u32)s_gpu_sum_t;
+    out->late_ovl_us = (u32)(s_late_ovl_t / (SYSCLOCK_ARM11 / 1000000u));
+    out->late_n = (u32)s_late_n;
     out->gpu_idle_us = s_nsi.idle;
     out->gpu_late_us = s_nsi.late;
     out->gpu_flush_us = s_nsi.flush;
@@ -11815,6 +11875,14 @@ void plat_gpu_init(void) {
             PLOG_W("gpukick=%d: off (it needs gxsubmit=1, gxchunk=1, gxcall=0, gxonelist=0, a render thread and gpufence=1)", s_kick);
         }
         s_kick = 0;
+    }
+    s_latefence = plat_switch_int("gxlatefence", 0) != 0; /* temporary A/B switch (docs/PORT_3DS_SWITCHES.md) */
+    if (s_latefence && (!s_threaded || !s_gpu_fence || s_kick)) {
+        PLOG_W("gxlatefence: off (it needs a render thread and gpufence=1, and no gpukick)");
+        s_latefence = 0;
+    }
+    if (s_latefence) {
+        PLOG_I("gxlatefence=1: the frame end hands the record over first and waits for the GPU after the texture and shader-group upkeep");
     }
     if (s_kick) {
         s_kick_fixed = 0;

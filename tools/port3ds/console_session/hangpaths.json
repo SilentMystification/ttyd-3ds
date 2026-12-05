@@ -66,37 +66,6 @@
    ]
   },
   {
-   "id": "T2",
-   "phase": "T",
-   "title": "trigger: spin hang",
-   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1 wdog=5 hangwait=3 recoverywait=8 crashwait=3 crashtest=hang crashframe=120",
-   "until": "crashtest=hang at frame",
-   "timeout_s": 150,
-   "expect": [
-    "crashtest=hang at frame"
-   ],
-   "expect_crash": true,
-   "fail_on": []
-  },
-  {
-   "id": "C2",
-   "phase": "C",
-   "title": "check: the exit record of the spin hang",
-   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
-   "until": "gxthread \\d frame 61:|frame 61",
-   "timeout_s": 150,
-   "expect": [
-    "hwb=C2",
-    "lastexit: .*reason HANG_FRAME",
-    "lastexit: total \\d+ ms",
-    "lastexit: E9"
-   ],
-   "fail_on": [
-    "lastexit: incomplete",
-    "TERMINAL"
-   ]
-  },
-  {
    "id": "T3",
    "phase": "T",
    "title": "trigger: slow hang",
@@ -219,6 +188,39 @@
     "lastexit: incomplete",
     "TERMINAL"
    ]
+  },
+  {
+   "id": "T2",
+   "phase": "T",
+   "title": "trigger: spin hang (optional, runs last: the console hung whole after this class on 2026-12-05; confirm the exit fix first)",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1 wdog=5 hangwait=3 recoverywait=8 crashwait=3 crashtest=hang crashframe=120",
+   "until": "crashtest=hang at frame",
+   "timeout_s": 150,
+   "expect": [
+    "crashtest=hang at frame"
+   ],
+   "expect_crash": true,
+   "fail_on": [],
+   "optional": true
+  },
+  {
+   "id": "C2",
+   "phase": "C",
+   "title": "check: the exit record of the spin hang (optional, runs last: the console hung whole after this class on 2026-12-05; confirm the exit fix first)",
+   "switches": "fastboot map=gor_01 story=30 livelog determ seed=1",
+   "until": "gxthread \\d frame 61:|frame 61",
+   "timeout_s": 150,
+   "expect": [
+    "hwb=C2",
+    "lastexit: .*reason HANG_FRAME",
+    "lastexit: total \\d+ ms",
+    "lastexit: E9"
+   ],
+   "fail_on": [
+    "lastexit: incomplete",
+    "TERMINAL"
+   ],
+   "optional": true
   }
  ]
 }

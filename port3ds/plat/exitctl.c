@@ -52,6 +52,7 @@
 #define E7_MS 800u
 #define E8_MS 700u
 #define E9_APT_MS 1500u
+#define E9_APT_GRACE_MS 1000u /* one more wait for an aptExit that ran past E9_APT_MS, before the process ends */
 #define E9_PREP_MS 700u
 #define E1_ARGS_MS 1200u /* the args file write (card), from E1 to before E8 */
 #define TICKS_PER_MS (SYSCLOCK_ARM11 / 1000u)
@@ -102,7 +103,33 @@ static u64 tick(void) { return svcGetSystemTick(); }
 static u32 ms_since(u64 t0) { return (u32)((tick() - t0) / TICKS_PER_MS); }
 
 static __thread int t_game_thread;
-void plat_exit_mark_game_thread(void) { t_game_thread = 1; }
+#define MAX_GAME_HANDLES 24
+static Handle s_game_handles[MAX_GAME_HANDLES];
+static volatile int s_n_game_handles;
+void plat_exit_mark_game_thread(void) {
+    if (!t_game_thread) {
+        int slot = __atomic_fetch_add(&s_n_game_handles, 1, __ATOMIC_ACQ_REL);
+        if (slot < MAX_GAME_HANDLES) {
+            Handle h = 0;
+            if (R_SUCCEEDED(svcDuplicateHandle(&h, CUR_THREAD_HANDLE))) {
+                s_game_handles[slot] = h;
+            }
+        }
+    }
+    t_game_thread = 1;
+}
+
+/* A hung game thread (spinning in user mode) must not take core time from the work that ends the process: every thread
+ * that runs game code goes to the lowest priority (0x3F) once the exit knows the game is dead. A spinning thread cannot
+ * be stopped on this console, but at 0x3F it only runs when nothing else on its core is ready. */
+static void demote_game_threads(void) {
+    int n = __atomic_load_n(&s_n_game_handles, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n && i < MAX_GAME_HANDLES; i++) {
+        if (s_game_handles[i] != 0) {
+            svcSetThreadPriority(s_game_handles[i], 0x3F);
+        }
+    }
+}
 int plat_exit_is_game_thread(void) { return t_game_thread; }
 
 int plat_exit_active(void) { return __atomic_load_n(&s_word, __ATOMIC_ACQUIRE) != REQ_NONE; }
@@ -522,9 +549,21 @@ static void final_exit(int reboot) {
         rec_write();
     }
     s_apt_done = 0;
+    demote_game_threads(); /* whatever the game threads still do, the APT work below gets the core first */
     run_bounded(job_aptexit, NULL, E9_APT_MS, 16 * 1024);
     if (!__atomic_load_n(&s_apt_done, __ATOMIC_ACQUIRE)) {
-        rec("E9 aptExit did not return in %u ms: svcExitProcess", (unsigned)E9_APT_MS);
+        /* aptExit is still in flight (the timeout does not stop its helper thread). svcExitProcess now would end the
+         * process in the middle of the APT close, and the HOME Menu never gets control back (console 2026-12-05, build
+         * #1334, after a spin hang). One more bounded wait for the same call; the record says which way it went. */
+        u64 g0 = tick();
+        while (!__atomic_load_n(&s_apt_done, __ATOMIC_ACQUIRE) && ms_since(g0) < E9_APT_GRACE_MS) {
+            svcSleepThread(2000000LL);
+        }
+        if (__atomic_load_n(&s_apt_done, __ATOMIC_ACQUIRE)) {
+            rec("E9 aptExit returned late (%u ms after the bound)", (unsigned)ms_since(g0));
+        } else {
+            rec("E9 aptExit did not return in %u + %u ms: svcExitProcess", (unsigned)E9_APT_MS, (unsigned)E9_APT_GRACE_MS);
+        }
         rec_write();
     }
     end_process("final");
@@ -571,6 +610,7 @@ static void run_states(void) {
         svcSleepThread(2000000LL);
     }
     if (dead_game) {
+        demote_game_threads();
         rec("E2 stop_game not waited for (%s: the game thread is crashed or hung; fenced by gpu_closed)", k_reason[s_req.reason]);
         rec_write();
     } else if (game_parked_now()) {
@@ -608,6 +648,7 @@ static void run_states(void) {
             size_t nl = strlen(names);
             snprintf(names + nl, sizeof(names) - nl, "%srender", nl ? " " : "");
         }
+        demote_game_threads(); /* a game thread the joins could not end (a spin): lowest priority for the rest of the exit */
         to_recovery();
         rec("E3 producers timeout %lu ms (%d threads left running: %s)", (unsigned long)ms_since(s_state_t0), left,
             names[0] != '\0' ? names : "render thread");

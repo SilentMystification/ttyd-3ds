@@ -774,6 +774,9 @@ void evtmgrMain(void) {
         eventId++;
     }
     runMainF = FALSE;
+#ifdef TARGET_PORT
+    evtcmdCensusTick();
+#endif
 }
 
 /**

@@ -1,0 +1,130 @@
+{
+ "format": 1,
+ "note": "evtcmd: switch evtcmd (Debug mode, temporary A/B; src/manager/evtmgr_cmd.c) for the script interpreter (gameprof row `evtmgr` minus `evtPri` = the command run: gor_01 0.67 ms at 14.8 drmiss/Kcyc, pik_00 1.5 ms at about 12). 0 off, 1 = fast variable classes in evtGetValue/evtSetValue/evtGetFloat (plain number first, LW, GW, LF, GF, save-data switches, UW/UF) + inline command decode (one dispatch per command), 2 = 1 + PLD of the script words after the decoded command, 3 = 2 + verify (fast get compared with the original chain; a difference logs [EVTCMD] MISMATCH), 4 = census over the original code (opcode and variable class counts, logged every 300 evtmgrMain calls). OWNER-GATED: do not run without the owner's go. Not run on the console. Build the dev CIA from the evtcmd branch: `tools/port3ds/build.sh --dev` -> cp build/3ds/game-dev/ttyd.cia build/3ds/evtcmd/dev.cia. Per scene (gor_01, pik_00, seed=1): CP = plain fps for evtcmd 0/1/2; CG = gameprof=120 drmiss,imiss for 0/1/2; CV = verify run (evtcmd=3) that must print no MISMATCH line; CC = census run (evtcmd=4, log only). Read: row `evtmgr` minus row `evtPri` (us, Kcyc, drmiss per frame) 0 against 1 against 2. Decision rule: keep the mode with the lowest `evtmgr` us and a plain fps equal or better; if both fall by less than 5% the misses are in the handlers' own data (user functions, NPC and map tables), not in decode: remove the switch (revert the branch). Any MISMATCH = bug, fix before measuring. pmu must be 0 in gameprof runs.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/evtcmd/dev.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "CP0": "vsync=0 gxthreadstats=60 seed=1",
+  "CG0": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1",
+  "CP1": "vsync=0 gxthreadstats=60 seed=1 evtcmd=1",
+  "CG1": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1 evtcmd=1",
+  "CP2": "vsync=0 gxthreadstats=60 seed=1 evtcmd=2",
+  "CG2": "vsync=0 gxthreadstats=60 gameprof=120 pmu=0 seed=1 evtcmd=2",
+  "CV3": "vsync=0 gxthreadstats=60 seed=1 evtcmd=3",
+  "CC4": "vsync=0 gxthreadstats=60 seed=1 evtcmd=4"
+ },
+ "steps": [
+  {
+   "id": "EC_FPS",
+   "phase": "N",
+   "title": "evtcmd: plain fps, evtcmd 0 / 1 / 2 (cia dev, install once)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "CP0",
+    "CP1",
+    "CP2"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 420,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "EC_GP",
+   "phase": "N",
+   "title": "evtcmd: gameprof drmiss,imiss on the evtmgr and evtPri rows, evtcmd 0 / 1 / 2",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "CG0",
+    "CG1",
+    "CG2"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 560,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "EC_VERIFY",
+   "phase": "N",
+   "title": "evtcmd: verify mode 3, must log no [EVTCMD] MISMATCH",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "CV3"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 240,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "\\[EVTCMD\\] MISMATCH",
+    "GPU hang|fence wait for seq"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "EC_CENSUS",
+   "phase": "N",
+   "title": "evtcmd: census (mode 4), read the [EVTCMD] lines",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "CC4"
+   ],
+   "windows": 2,
+   "timeout_s": 240,
+   "est_s": 240,
+   "fail_on": [
+    "\\[CRASH\\]"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

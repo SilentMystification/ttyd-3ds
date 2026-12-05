@@ -294,8 +294,12 @@ class Session(LiveMixin):
 
     def run_loop(self, s, attempt, extra_switches=""):
         """One attempt as `devupdate.py loop`. Returns a dict: result, detail, rc, text, dir, tag."""
-        if self.nosv:
-            return self.run_direct(s, attempt, extra_switches)
+        if self.nosv or s.get("self_exit") or s.get("attach"):
+            # self_exit / attach steps only use the game's own dev server (no supervisor)
+            try:
+                return self.run_direct(s, attempt, extra_switches)
+            finally:
+                self._stream = None
         e, tag, name = self.entry_for(s, attempt, extra_switches)
         adir = self.out / "steps" / re.sub(r"[^A-Za-z0-9._-]", "_", s["id"]) / f"attempt{attempt}"
         adir.mkdir(parents=True, exist_ok=True)
@@ -363,9 +367,19 @@ class Session(LiveMixin):
         last line that has no newline yet. Returns the text, or None if the console did not answer."""
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if self.live_port:
-            return self.fetch_log_feed(dest, fresh, final)
-        return self.fetch_log_sub(dest, fresh, final)
+        text = self.fetch_log_feed(dest, fresh, final) if self.live_port else self.fetch_log_sub(dest, fresh, final)
+        stream = getattr(self, "_stream", None)
+        if stream is not None and text is not None and not fresh:
+            # live.log of the step: whatever the poll got is appended at once and never cut, so the lines of a game
+            # that hangs (or dies) mid-step stay on the PC; latest.log is replaced when the game restarts
+            data = text.encode()
+            with open(stream, "ab") as f:
+                if len(data) < self._stream_len:
+                    f.write(b"\n=== log restarted (new process) ===\n")
+                    self._stream_len = 0
+                f.write(data[self._stream_len:])
+            self._stream_len = len(data)
+        return text
 
     def fetch_log_sub(self, dest, fresh, final):
         """fetch_log through a devupdate.py subprocess (log --append): also answers over FTP when 5050 is gone."""
@@ -459,8 +473,10 @@ class Session(LiveMixin):
         adir = self.out / "steps" / re.sub(r"[^A-Za-z0-9._-]", "_", s["id"]) / f"attempt{attempt}"
         edir = adir / "direct"
         edir.mkdir(parents=True, exist_ok=True)
-        tagged = bool(s.get("tag", self.defaults.get("tag", True)))
+        attach = bool(s.get("attach"))  # no launch: read the game that is already running (the self-exit relaunch)
+        tagged = bool(s.get("tag", self.defaults.get("tag", True))) and not attach
         logf = edir / "latest.log"
+        self._stream = None
         nap0 = self.slept()
 
         def napped():
@@ -481,6 +497,9 @@ class Session(LiveMixin):
         # runs pauses it mid-frame (devupdate's pause path), which has hung the GPU handoff on the console
         # (head_1204, p1204b); a restart with the new switches is enough.
         cia_key = None
+        if attach:
+            self.log("  attach: no restart; the game that runs now is read (its boot logged the last exit record)")
+            e = {**e, "cia": ""}
         if e["cia"]:
             st = Path(e["cia"]).stat()
             cia_key = (str(Path(e["cia"]).resolve()), st.st_size, st.st_mtime_ns)
@@ -498,7 +517,7 @@ class Session(LiveMixin):
                 # same build already on the console: devupdate skipped the install and relaunched with the new
                 # switches, which is what this step wants (PASS)
                 self.log("  already installed: install skipped, relaunched with the switches")
-        else:
+        elif not attach:
             end = self.now() + self.restart_wait
             # the previous game must answer again first: a restart sent while it still boots is lost
             while self.devupdate(["ping"], timeout=40)[0] != 0 and self.now() < end:
@@ -515,7 +534,7 @@ class Session(LiveMixin):
                 self.sleep(10)  # the title may still be relaunching
         # 2. the new boot: the tagged boot line in latest.log, else a ping after a settle time
         end = self.now() + e["start_timeout_s"] + (e["push_timeout_s"] if e["cia"] else 0)
-        if not tagged:
+        if not tagged and not attach:
             self.sleep(e["fallback_settle_s"])
         started, text, boot_lost, polls = False, None, False, 0
         while self.now() < end:
@@ -523,7 +542,7 @@ class Session(LiveMixin):
             polls += 1
             if napped():
                 return result("pc suspended", f"the PC slept {self.slept() - nap0:.0f} s while the game was starting")
-            if text is not None and (not tagged or f"hwb={tag}" in text):
+            if text is not None and (not tagged or f"hwb={tag}" in text) and (not attach or text.strip()):
                 started = True
                 break
             # A game that logs a lot pushes its boot line out of the 128 KB RAM ring. Then the server's own answer
@@ -532,6 +551,11 @@ class Session(LiveMixin):
                 started, boot_lost = True, True
                 break
             self.sleep(min(e["poll_s"], 2))
+        if started:
+            # from here every received chunk is also appended to live.log (the whole log so far first)
+            (edir.parent / "live.log").write_text(text)
+            self._stream = edir.parent / "live.log"
+            self._stream_len = len(text.encode())
         if not started and tagged and self.proves_boot(tag):
             started, boot_lost = True, True
             if text is None:
@@ -593,6 +617,9 @@ class Session(LiveMixin):
             misses, down_since, text = 0, None, new
             if len(text) != last_len:
                 last_len, last_change = len(text), self.now()
+        self_exited = False
+        if res in ("until", "crash") and s.get("self_exit"):
+            res, detail, text, self_exited = self.wait_self_exit(s, e, tag, logf, text, res, detail)
         # 4. a hang: give the game's own recovery (gpuhangrecover, watchdog, recovery mode) a bounded time
         rc = 0
         if res == "hang":
@@ -611,7 +638,7 @@ class Session(LiveMixin):
             else:
                 new = self.fetch_log(logf, final=True)
                 text = new if new is not None else text
-        elif rc != 2:
+        elif rc != 2 and not self_exited:
             # one last incremental fetch: the lines written since the previous poll
             new = self.fetch_log(logf, final=True)
             text = new if new is not None else text
@@ -650,6 +677,44 @@ class Session(LiveMixin):
             if (adir / d).is_dir():
                 shutil.copytree(adir / d, self.out / "fetched" / d, dirs_exist_ok=True)
         return result(res, detail, rc=rc, text=text, crash=crash)
+
+    def wait_self_exit(self, s, e, tag, logf, text, res, detail):
+        """A step with "self_exit": the trigger line is seen, now the game's OWN exit runs (hang wait, recovery wait,
+        E0 to E9). No restart or kill goes out. Waits up to self_exit_s (default 60) until the game stops (the dev
+        server stops answering, or a new boot replaced the log), then up to relaunch_s (default 45) for the relaunch
+        with plain arguments (devupdate); no relaunch means the HOME Menu, which is fine too. The next step (attach)
+        reads the relaunched game. Returns (res, detail, text, ended); text stays the log of the game that exited."""
+        t0 = self.now()
+        end = t0 + float(s.get("self_exit_s", 60))
+        self.log(f"  self_exit: no restart; waiting up to {s.get('self_exit_s', 60)} s for the game to end by itself")
+        down, ended = 0, False
+        while self.now() < end:
+            self.sleep(e["log_poll_s"])
+            rc_p, _ = self.devupdate(["ping"], timeout=40)
+            new = self.fetch_log(logf) if rc_p == 0 else None
+            if new is not None:
+                if f"hwb={tag}" in new:
+                    text = new  # still the game of this step
+                else:
+                    ended = True  # the relaunch is already up: the old log is gone from the RAM log
+                    break
+            down = down + 1 if rc_p != 0 else 0
+            if down >= 2:
+                ended = True
+                break
+        if not ended:
+            return "hang", f"{detail}; the game did not end by itself within {s.get('self_exit_s', 60)} s", text, False
+        took = self.now() - t0
+        back = False
+        end = self.now() + float(s.get("relaunch_s", 45))
+        while self.now() < end:
+            if self.devupdate(["ping"], timeout=40)[0] == 0:
+                back = True
+                break
+            self.sleep(3)
+        self.log(f"  self_exit: the game ended after about {took:.0f} s; " +
+                 ("relaunched, dev server answers" if back else "no relaunch (HOME Menu or console gone)"))
+        return "until", f"{detail}; self exit after ~{took:.0f} s, " + ("relaunched" if back else "no relaunch"), text, True
 
     def fetch_dir(self, remote, dest):
         for a in ((self.namespace(),) if self.nosv else (self.namespace(sv=True, timeout=30), self.namespace())):
@@ -1073,7 +1138,13 @@ def print_commands(s, out=print):
             e, _, _ = s.entry_for(st, n)
             keep = {k: e[k] for k in ("name", "cia", "switches", "until", "timeout_s") if e.get(k)}
             out(f"# attempt {n}: {json.dumps(keep)}")
-            out(f"devupdate.py {' '.join(s.net)} loop --sv-port {s.args.sv_port} <entry-json> --run r --out <dir>")
+            if st.get("attach"):
+                out(f"devupdate.py {' '.join(s.net)} log -o <dir>/latest.log    # attach: NO restart; the relaunched game is read until /{e['until']}/")
+            elif st.get("self_exit"):
+                out(f"devupdate.py {' '.join(s.net)} restart <switches>    # then log polled until /{e['until']}/; then NO restart: "
+                    f"ping until the game ends by itself (<= {st.get('self_exit_s', 60)} s) and is relaunched (<= {st.get('relaunch_s', 45)} s); live.log kept")
+            else:
+                out(f"devupdate.py {' '.join(s.net)} loop --sv-port {s.args.sv_port} <entry-json> --run r --out <dir>")
             if n < n_try:
                 out(f"#   on failure: devupdate.py {' '.join(s.net)} supervisor --sv-port {s.args.sv_port} terminate --gpureset 2")
     out("\n# silent supervisor: wait --sv-wait s, `supervisor reboot` once, then exit 2 with a --resume state")

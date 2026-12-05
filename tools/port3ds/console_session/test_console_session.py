@@ -510,6 +510,29 @@ class NoSupervisorTests(unittest.TestCase):
         self.assertTrue(any("hwb=R2-1" in " ".join(c) for c in s.cmds if c[0] == "restart"))
         self.assertTrue((Path(self.tmp.name) / "out/results/report.md").exists())
 
+    def test_self_exit_sends_no_restart_and_attach_reads_the_running_game(self):
+        s = self.sess(lambda tag: "gone_back")
+        trig = {"id": "T1", "phase": "T", "switches": "map=a", "until": "boot:", "timeout_s": 60, "expect_crash": True,
+                "self_exit": True, "self_exit_s": 45, "relaunch_s": 45}
+        chk = {"id": "C1", "phase": "C", "switches": "map=a", "until": "boot:", "timeout_s": 60, "attach": True,
+               "tag": False}
+        rec = s.do_run(trig)
+        self.assertEqual(rec["status"], "PASS", rec)
+        self.assertIn("self exit", rec["detail"])
+        verbs = [c[0] for c in s.cmds]
+        self.assertEqual(verbs.count("restart"), 1, "only the launch of T1, nothing after the trigger line")
+        self.assertIn("boot:", (Path(rec["dir"]) / "live.log").read_text())
+        rec2 = s.do_run(chk)
+        self.assertEqual(rec2["status"], "PASS", rec2)
+        self.assertEqual([c[0] for c in s.cmds].count("restart"), 1, "attach does not restart the game")
+
+    def test_self_exit_fails_when_the_game_keeps_running(self):
+        s = self.sess(lambda tag: "ok")
+        rec = s.do_run({"id": "T1", "phase": "T", "switches": "map=a", "until": "boot:", "timeout_s": 60,
+                        "self_exit": True, "self_exit_s": 20})
+        self.assertEqual(rec["status"], "FAIL", rec)
+        self.assertIn("did not end by itself", rec["detail"])
+
     def test_lost_boot_line_is_proved_by_the_ping_args(self):
         s = self.sess(lambda tag: "lost")
         rec = s.do_run({**self.steps[3], "timeout_s": 60})

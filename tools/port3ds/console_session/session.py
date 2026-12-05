@@ -54,6 +54,7 @@ _spec.loader.exec_module(du)
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 DONE_STATES = ("PASS", "FAIL", "SKIP")
 NOSV_SKIP = "SKIPPED(no supervisor)"
+LOST_RX = re.compile(r"\s*\[log: \d+ bytes lost\]")
 INFRA = ("push failed", "launch failed", "no start", "pc suspended")
 # A dead GPU (only a reboot revives it; the game process and its dev server may still answer).
 GPU_DEAD = (r"the GPU did not finish a frame", r"gxsplit: the decode thread is stuck", r"HANG no P3D completion",
@@ -134,6 +135,8 @@ def baseline_runs(step, doc, settle, windows):
             sid = f"{step['id']}.{scene}.{cfg}" + (f"_r{rep}" if rep else "")
             out.append({**{k: v for k, v in step.items() if k not in ("type", "scenes", "configs", "extra", "settle",
                                                                         "windows", "no_stats", "no_livelog")},
+                        "warp_fallback": ({"rx": win_rx, "n": -(-after // hw_baseline.WINDOW) + 1 + windows}
+                                          if rel else None),
                         "id": sid, "type": "run", "kind": "baseline", "switches": sw,
                         "until": until, "timeout_s": step.get("timeout_s", 300),
                         "meta": {"group": step["id"], "scene": scene, "config": cfg, "repeat": int(rep or 1),
@@ -145,6 +148,7 @@ def baseline_runs(step, doc, settle, windows):
 class Session(LiveMixin):
     def __init__(self, args):
         self.args = args
+        self.raw_until = {}  # attempt tag -> the step's end pattern without the boot-line wrapper
         self._pushed = set()  # CIA (path, size, mtime) installed by this session: later steps restart, no push
         self.doc = load_manifest(args.manifest)
         self.defaults = {**self.doc["defaults"]}
@@ -275,6 +279,7 @@ class Session(LiveMixin):
         if until and s.get("tag", self.defaults.get("tag", True)):
             # from the start of the boot line that carries this run's tag (the line itself may hold the pattern)
             # zero-width, so the loop's result detail stays empty (a multi-line match breaks results.tsv)
+            self.raw_until[tag] = until
             until = rf"(?m)^(?=[^\n]*hwb={re.escape(tag)}\b)(?=[\s\S]*?(?:{until}))"
         name = re.sub(r"[^A-Za-z0-9._-]", "_", s["id"])[:40]
         scale = self.args.timeout_scale
@@ -429,6 +434,12 @@ class Session(LiveMixin):
                         got.append(f"gpuhang/{p[2]}")
         return got
 
+    def proves_boot(self, tag):
+        """The dev server's ping answer holds an "args" line: the launch switches of the running game. This
+        attempt's hwb tag in it proves the new boot, whatever the RAM log kept."""
+        rc, out = self.devupdate(["ping"], timeout=40)
+        return rc == 0 and any(l.startswith("args ") and f"hwb={tag}" in l.split() for l in out.splitlines())
+
     def hang_baseline(self):
         """Remember the dumps already on the card at the session start, so runs fetch only new ones."""
         self._hang_seen = set()
@@ -505,25 +516,41 @@ class Session(LiveMixin):
         end = self.now() + e["start_timeout_s"] + (e["push_timeout_s"] if e["cia"] else 0)
         if not tagged:
             self.sleep(e["fallback_settle_s"])
-        started, text = False, None
+        started, text, boot_lost, polls = False, None, False, 0
         while self.now() < end:
             text = self.fetch_log(logf, fresh=True)
+            polls += 1
             if napped():
                 return result("pc suspended", f"the PC slept {self.slept() - nap0:.0f} s while the game was starting")
             if text is not None and (not tagged or f"hwb={tag}" in text):
                 started = True
                 break
-            self.sleep(min(e["poll_s"], 5))
+            # A game that logs a lot pushes its boot line out of the 128 KB RAM ring. Then the server's own answer
+            # (the "args" line of a ping holds this attempt's hwb tag) proves the new boot.
+            if tagged and text is not None and (LOST_RX.match(text) or polls >= 3) and self.proves_boot(tag):
+                started, boot_lost = True, True
+                break
+            self.sleep(min(e["poll_s"], 2))
+        if not started and tagged and self.proves_boot(tag):
+            started, boot_lost = True, True
+            if text is None:
+                text = self.fetch_log(logf, fresh=True) or ""
+        if boot_lost:
+            self.log("  boot line not in the RAM log; the dev server's ping shows this attempt's tag: started")
         if not started:
             if not self.reachable():
                 return result("unreachable", "no start and no answer", rc=2)
-            if text and re.match(r"\s*\[log: \d+ bytes lost\]", text):
-                # the game runs: its boot line already left the console's RAM log (the log was fetched too late).
-                # Not a dead GPU, so the text must not match GPU_DEAD.
+            if text and LOST_RX.match(text):
+                # Lost lines and no proof of a new boot (an old game build has no "args" line in its ping).
                 return result("no start", "boot line lost from the RAM log (fetched too late)")
             return result("no start", "no new boot line")
         # 3. run until the pattern, a crash line, a stall (hang) or the timeout
-        pat = re.compile(e["until"]) if e["until"] else None
+        until = e["until"]
+        if boot_lost and until:
+            # the end pattern starts at the boot line; without that line it is the plain pattern
+            until = self.raw_until.get(tag, until)
+        pat = re.compile(until) if until else None
+        wf = s.get("warp_fallback") if boot_lost else None
         end = self.now() + e["timeout_s"]
         last_len, last_change, misses = len(text), self.now(), 0
         res, detail = "timeout", f"{e['timeout_s']} s"
@@ -532,6 +559,10 @@ class Session(LiveMixin):
             scope = text[text.rfind(f"hwb={tag}"):] if tagged and f"hwb={tag}" in text else text
             if pat is not None and pat.search(text):
                 res, detail = "until", pat.search(text).group(0)[:120]
+                break
+            if wf and "warp:" not in text and len(re.findall(wf["rx"], text)) >= wf["n"]:
+                # the warp line was lost to the ring: the game's window lines past the warp say the run is done
+                res, detail = "until", f"warp line lost; {wf['n']} window lines seen"
                 break
             if "[CRASH]" in scope:
                 res, detail = "crash", "[CRASH] in latest.log"
@@ -680,7 +711,9 @@ class Session(LiveMixin):
         supervisor (a living supervisor does terminate + GPU reset itself). At most --max-gpu-reboots per session.
         Returns True when the console came back, False when no reboot was needed or it did not work (the caller goes
         on with its normal recovery)."""
-        if getattr(self.args, "no_gpu_reboot", False) or (not self.nosv and self.sv_alive(tries=1)):
+        # Off unless --gpu-reboot: twice (2026-12-05) the console hung right after this reboot (NS_RebootToTitle).
+        if (getattr(self.args, "no_gpu_reboot", False) or not getattr(self.args, "gpu_reboot", False)
+                or (not self.nosv and self.sv_alive(tries=1))):
             return False
         hit = next((m.group(0) for rx in GPU_DEAD for m in [re.search(rx, f"{why}\n{text}")] if m), None)
         if hit is None:
@@ -1112,7 +1145,9 @@ def main():
                     "answer (dev server, FTP) for this long during a run, without waiting for the game's recovery")
     ap.add_argument("--nap-s", type=int, default=30, help="a PC suspend longer than this inside an attempt repeats the attempt")
     ap.add_argument("--no-inhibit", action="store_true", help="do not hold a systemd sleep and lid-switch inhibitor while running")
-    ap.add_argument("--no-gpu-reboot", action="store_true", help="no `devupdate reboot` after a dead-GPU failure")
+    ap.add_argument("--gpu-reboot", action="store_true", help="send `devupdate reboot` after a dead-GPU failure "
+                    "(off by default: the console hung after it twice)")
+    ap.add_argument("--no-gpu-reboot", action="store_true", help="kept for old command lines (the default is no reboot)")
     ap.add_argument("--reboot-wait", type=int, default=150, help="seconds to wait for the game after a dead-GPU `devupdate reboot`")
     ap.add_argument("--max-gpu-reboots", type=int, default=5, help="most dead-GPU reboots in one session")
     ap.add_argument("--hang-wait", type=int, default=60, help="no-supervisor: seconds to wait for the game's own hang "

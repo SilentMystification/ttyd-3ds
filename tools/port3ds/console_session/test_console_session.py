@@ -395,6 +395,14 @@ class NoSvConsole(S.Session):
         dt, tag, m, _ = self._state()
         if not tag:
             return ""
+        if m in ("lost", "lostwarp", "oldproc"):
+            # a chatty game: the boot line left the RAM ring, only the tail is left
+            text = "[log: 93021 bytes lost]\n"
+            if m == "lostwarp":
+                text += "".join(window(0, 60 * i) for i in range(1, 1 + max(0, int((dt - 5) // 3))))
+            elif dt >= 20:
+                text += "[I] RUN DONE\n"
+            return text if tag else ""
         text = boot(tag, "x")
         if m in ("ok", "gone_back") and dt >= 20:
             text += "[I] RUN DONE\n"
@@ -414,7 +422,8 @@ class NoSvConsole(S.Session):
         c = argv[0]
         files_ok = up or self.ftp
         if c == "ping":
-            return (0, f"pong recovery={1 if m == 'hang' else 0}") if up else (1, "no answer")
+            args = "hwb=OLD-1 x" if m == "oldproc" else f"hwb={tag} x"
+            return (0, f"pong recovery={1 if m == 'hang' else 0}\nargs {args}\ndone") if up else (1, "no answer")
         if c in ("push", "restart"):
             if not up:
                 return 1, "connection refused"
@@ -500,6 +509,30 @@ class NoSupervisorTests(unittest.TestCase):
         self.assertNotIn("supervisor", verbs)
         self.assertTrue(any("hwb=R2-1" in " ".join(c) for c in s.cmds if c[0] == "restart"))
         self.assertTrue((Path(self.tmp.name) / "out/results/report.md").exists())
+
+    def test_lost_boot_line_is_proved_by_the_ping_args(self):
+        s = self.sess(lambda tag: "lost")
+        rec = s.do_run({**self.steps[3], "timeout_s": 60})
+        self.assertEqual(rec["status"], "PASS", rec)
+        self.assertEqual([c[0] for c in s.cmds].count("restart"), 1, "no second attempt")
+        self.assertNotIn("reboot", [c[0] for c in s.cmds])
+        self.assertIn("RUN DONE", (Path(rec["dir"]) / "latest.log").read_text())
+
+    def test_lost_boot_line_and_old_process_is_no_start(self):
+        s = self.sess(lambda tag: "oldproc")
+        rec = s.do_run({**self.steps[3], "timeout_s": 60})
+        self.assertNotEqual(rec["status"], "PASS")
+        self.assertIn("no start", " ".join(a["result"] for a in rec["attempts"]))
+
+    def test_lost_warp_line_ends_on_the_window_lines(self):
+        s = self.sess(lambda tag: "lostwarp")
+        step = {"id": "B1", "phase": "A", "switches": "map=a", "est_s": 90, "timeout_s": 300,
+                "until": r"warp: \S+ [^\n]*at game frame \d+(?:[\s\S]*?gxthread \d frame \d+:){4}",
+                "warp_fallback": {"rx": r"gxthread \d frame \d+:", "n": 4}}
+        rec = s.do_run(step)
+        self.assertEqual(rec["status"], "PASS", rec)
+        self.assertLess(s.t, 120, "did not wait for the 300 s timeout")
+        self.assertIn("warp line lost", " ".join(a["detail"] for a in rec["attempts"]))
 
     def test_log_polls_move_only_new_bytes(self):
         s = self.sess(lambda tag: "ok")
@@ -798,6 +831,7 @@ class GpuRebootTests(unittest.TestCase):
     """A dead-GPU failure with a live dev server sends `devupdate reboot`; anything else does not."""
 
     def make(self, tmp, answers, **kw):
+        kw.setdefault("gpu_reboot", True)
         s = S.Session(make_args(tmp, **kw))
         s.nosv = True
         s.sent = []
@@ -854,6 +888,12 @@ class GpuRebootTests(unittest.TestCase):
             self.assertFalse(s.gpu_reboot("", "the GPU did not finish a frame"))
             self.assertFalse(s.gpu_reboot("", "the GPU did not finish a frame"))
             self.assertEqual([a[0] for a in s.sent].count("reboot"), 1)
+
+    def test_default_is_no_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.make(tmp, {}, gpu_reboot=False)
+            self.assertFalse(s.gpu_reboot("", "the GPU did not finish a frame"))
+            self.assertEqual(s.sent, [])
 
     def test_switch_off(self):
         with tempfile.TemporaryDirectory() as tmp:

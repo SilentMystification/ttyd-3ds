@@ -283,6 +283,7 @@ int plat_frame_poll(void) {
     plat_wd_progress();
     plat_a9l_frame(plat_wd_frames(), nowt); /* switch arm9link: heartbeat + the frame record + one cache clean */
     plat_exit_test_frame(plat_wd_frames()); /* switch exittest=KIND:FRAME (the exit stress test) */
+    plat_hangtest_frame(plat_wd_frames());  /* switch hangtest=CLASS:FRAME (Debug mode: makes a hang on purpose) */
     plat_exit_frame_check(); /* an exit by another thread is under way: this thread stops here (synced), never returns */
     if (supervisor_wanted()) {
         /* ctr-devkit supervisor (docs/CTR_DEVKIT_PLAN.md "Supervisor"): stores two words; a client

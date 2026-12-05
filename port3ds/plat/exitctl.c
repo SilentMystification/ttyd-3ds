@@ -88,8 +88,9 @@ static volatile int s_left_threads; /* joins that timed out while the exit ran *
 
 static const char* const k_reason[PLAT_EXIT_REASONS] = {
     "HOME_EXIT", "POWER_OFF", "APT_EXIT", "REBOOT_GAME", "OPTIONS_RELAUNCH", "CHAINLOAD", "DEVUPDATE_RESTART",
-    "DEVUPDATE_PUSH", "DEVUPDATE_LAUNCH", "DEVUPDATE_REBOOT", "SUPERVISOR", "CRASH", "FATAL", "WATCHDOG",
-    "RECOVERY_EXIT", "BOOT_ERROR", "TOOL_MODE", "TEST"};
+    "DEVUPDATE_PUSH", "DEVUPDATE_LAUNCH", "DEVUPDATE_REBOOT", "SUPERVISOR", "CRASH", "FATAL", "HANG_REPORT",
+    "RECOVERY_EXIT", "BOOT_ERROR", "TOOL_MODE", "TEST", "HANG_FRAME", "HANG_SLOW", "HANG_BOOT", "HANG_LOG", "HANG_GPU",
+    "HANG_RECOVERY", "REBOOT"};
 static const char* const k_flavour[] = {"HAPPY", "RESTART", "RECOVERY"};
 
 static u64 tick(void) { return svcGetSystemTick(); }
@@ -198,16 +199,37 @@ static void rec(const char* fmt, ...) {
     }
 }
 
-/* FSFILE_Write at offset 0 and SetSize: one IPC call each, no stdio, no lock of ours. */
-static void rec_write(void) {
-    /* The live log first: its writer lags up to 275 ms, and the next step may end the whole console. */
-    plat_log_flush_now();
-    if (!s_fh_ok) {
-        return;
+/* The card may be what hangs (a stuck log writer, a hang class "log", the terminal path): then the record is written by
+ * a bounded helper, and after one miss not at all, so the exit never waits on the card. 0 normal, 1 bounded, 2 given up. */
+static volatile int s_sd_suspect;
+static int run_bounded(void (*fn)(void*), void* arg, uint32_t ms, uint32_t stack);
+void plat_exit_sd_suspect(void) {
+    if (__atomic_load_n(&s_sd_suspect, __ATOMIC_ACQUIRE) == 0) {
+        __atomic_store_n(&s_sd_suspect, 1, __ATOMIC_RELEASE);
     }
+}
+
+/* FSFILE_Write at offset 0 and SetSize: one IPC call each, no stdio, no lock of ours. */
+static void rec_fs_write(void* p) {
+    (void)p;
     u32 written = 0;
     FSFILE_SetSize(s_fh, (u64)s_rec_n);
     FSFILE_Write(s_fh, &written, 0, s_rec, (u32)s_rec_n, FS_WRITE_FLUSH);
+}
+static void rec_write(void) {
+    const int mode = __atomic_load_n(&s_sd_suspect, __ATOMIC_ACQUIRE);
+    /* The live log first: its writer lags up to 275 ms, and the next step may end the whole console. */
+    if (mode == 0) {
+        plat_log_flush_now();
+    }
+    if (!s_fh_ok || mode == 2) {
+        return;
+    }
+    if (mode == 0) {
+        rec_fs_write(NULL);
+    } else if (!run_bounded(rec_fs_write, NULL, 150, 8 * 1024)) {
+        __atomic_store_n(&s_sd_suspect, 2, __ATOMIC_RELEASE); /* the card does not answer: no more writes */
+    }
 }
 
 /* The previous run's record, logged at boot (a relaunch loses the RAM log), and the handle for this run's. */
@@ -532,7 +554,9 @@ static void run_states(void) {
     /* A crash, a fatal, a watchdog report or a recovery exit: the crashed or hung game thread will not reach a frame end
      * (it waits in the crash screen or spins). It is not waited for; plat_gpu_closed fences it off the GPU (E4). */
     const int dead_game = s_req.reason == PLAT_EXIT_CRASH || s_req.reason == PLAT_EXIT_FATAL ||
-                          s_req.reason == PLAT_EXIT_WATCHDOG || s_req.reason == PLAT_EXIT_RECOVERY_EXIT;
+                          s_req.reason == PLAT_EXIT_WATCHDOG || s_req.reason == PLAT_EXIT_RECOVERY_EXIT ||
+                          s_req.reason == PLAT_EXIT_HANG_FRAME || s_req.reason == PLAT_EXIT_HANG_BOOT ||
+                          s_req.reason == PLAT_EXIT_HANG_GPU || s_req.reason == PLAT_EXIT_HANG_RECOVERY;
     while (!dead_game && !game_parked_now() && ms_since(s_state_t0) < E2_MS) {
         svcSleepThread(2000000LL);
     }
@@ -742,6 +766,7 @@ void plat_exit_terminal(const char* what) {
     if (__atomic_exchange_n(&s_terminal, 1, __ATOMIC_ACQ_REL)) {
         return;
     }
+    plat_exit_sd_suspect(); /* the controller is stuck: the card may be why; the record goes through a bounded helper */
     rec("TERMINAL: guard \"%s\" fired in state E%lu after %lu ms", what != NULL ? what : "?",
         (unsigned long)__atomic_load_n(&s_state_no, __ATOMIC_ACQUIRE), (unsigned long)ms_since(s_t0));
     rec_write();
@@ -797,7 +822,38 @@ void plat_exit_test_frame(uint32_t frame) {
 /* ---- Glue for the other modules ---- */
 
 /* The crash library's requests (plat/crash.c wires them). */
+static PlatExitReason hang_reason(int why) {
+    switch (why) {
+    case CRASH_EXIT_HANG_SLOW: return PLAT_EXIT_HANG_SLOW;
+    case CRASH_EXIT_HANG_BOOT: return PLAT_EXIT_HANG_BOOT;
+    case CRASH_EXIT_APP_HANG + 1: return PLAT_EXIT_HANG_LOG;
+    default: return PLAT_EXIT_HANG_FRAME;
+    }
+}
+
+/* A detected hang ends like this, always: the recovery flavour (GPU reset when owned) and, with the updater on, a
+ * relaunch of the title with plain arguments (the test switches of the run that hung are not replayed); else HOME. */
+static void hang_exit(PlatExitReason reason) {
+    if (reason == PLAT_EXIT_HANG_LOG) {
+        plat_exit_sd_suspect();
+    }
+    if (plat_devupdate_enabled()) {
+        devupdate_set_next_args("");
+        plat_exit_request(reason, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_DEVUPDATE, 0, NULL);
+    } else {
+        plat_exit_request(reason, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL);
+    }
+}
+
+/* The app's own detectors (the GPU fence wait): the same path as the library's hang reports, without a report. */
+void plat_exit_hang(PlatExitReason reason) { hang_exit(reason); }
+
 void plat_exit_from_crash(int why) {
+    if (why >= CRASH_EXIT_APP_HANG || why == CRASH_EXIT_HANG || why == CRASH_EXIT_HANG_SLOW || why == CRASH_EXIT_HANG_BOOT ||
+        why == CRASH_EXIT_RECOVERY_TIMEOUT) {
+        hang_exit(why == CRASH_EXIT_RECOVERY_TIMEOUT ? PLAT_EXIT_HANG_RECOVERY : hang_reason(why));
+        return;
+    }
     switch (why) {
     case CRASH_EXIT_RECOVERY: plat_exit_request(PLAT_EXIT_RECOVERY_EXIT, PLAT_EXIT_RECOVERY, PLAT_EXIT_T_NONE, 0, NULL); break;
     case CRASH_EXIT_RECOVERY_CHAINLOAD:

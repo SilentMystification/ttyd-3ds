@@ -54,6 +54,14 @@ _spec.loader.exec_module(du)
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 DONE_STATES = ("PASS", "FAIL", "SKIP")
 NOSV_SKIP = "SKIPPED(no supervisor)"
+def tag_line_rx(tag):
+    """A log line that carries this attempt's hwb tag and is not a dev server line. The game that restarts logs its
+    own 'devupdate: relaunch requested (args "hwb=TAG ...")' line BEFORE it ends, so the OLD process's log holds the tag
+    too (and every switch word): only the new process's boot line proves the new boot (q1205b hang paths: T3/T4 never
+    followed the new process, T5 matched 'gpuhangtest' in that args line at once)."""
+    return rf"(?m)^(?![^\n]*devupdate:)[^\n]*hwb={re.escape(tag)}\b"
+
+
 LOST_RX = re.compile(r"\s*\[log: \d+ bytes lost\]")
 INFRA = ("push failed", "launch failed", "no start", "pc suspended")
 # A dead GPU (only a reboot revives it; the game process and its dev server may still answer).
@@ -281,7 +289,7 @@ class Session(LiveMixin):
             # from the start of the boot line that carries this run's tag (the line itself may hold the pattern)
             # zero-width, so the loop's result detail stays empty (a multi-line match breaks results.tsv)
             self.raw_until[tag] = until
-            until = rf"(?m)^(?=[^\n]*hwb={re.escape(tag)}\b)(?=[\s\S]*?(?:{until}))"
+            until = rf"(?m)^(?![^\n]*devupdate:)(?=[^\n]*hwb={re.escape(tag)}\b)(?=[\s\S]*?(?:{until}))"
         name = re.sub(r"[^A-Za-z0-9._-]", "_", s["id"])[:40]
         scale = self.args.timeout_scale
         e = {k: v for k, v in d.items() if k in du.LOOP_DEFAULTS or k == "collect"}
@@ -542,7 +550,7 @@ class Session(LiveMixin):
             polls += 1
             if napped():
                 return result("pc suspended", f"the PC slept {self.slept() - nap0:.0f} s while the game was starting")
-            if text is not None and (not tagged or f"hwb={tag}" in text) and (not attach or text.strip()):
+            if text is not None and (not tagged or re.search(tag_line_rx(tag), text)) and (not attach or text.strip()):
                 started = True
                 break
             # A game that logs a lot pushes its boot line out of the 128 KB RAM ring. Then the server's own answer

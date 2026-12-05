@@ -740,6 +740,14 @@ branch_random_16K     1000 ops      5.00 ms       5.00 ns/op
 SYN_PMU = "branch_random_16K  cycles/op 12.5 dmiss/op 0.10 imiss/op 0.01\n"
 
 
+class TagLineTests(unittest.TestCase):
+    def test_the_old_process_relaunch_line_is_not_a_boot_line(self):
+        old = '#136 devupdate: relaunch requested (this title, args "hwb=T3-1 fastboot hangtest=slow:120")\n'
+        new = '#2 TTYD 3DS v0, switches "hwb=T3-1 fastboot hangtest=slow:120"\n'
+        self.assertIsNone(re.search(S.tag_line_rx("T3-1"), old))
+        self.assertIsNotNone(re.search(S.tag_line_rx("T3-1"), old + new))
+
+
 class ConsoleLogFormatTests(unittest.TestCase):
     """The console log of 2026-12-01: the boot line holds 256 characters (the tag at the end of a long switch list was
     cut) and the gxthread line has a translator field before render."""

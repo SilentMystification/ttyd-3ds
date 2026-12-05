@@ -152,7 +152,7 @@
    "expect_crash": true,
    "fail_on": [],
    "self_exit": true,
-   "self_exit_s": 45,
+   "self_exit_s": 90,
    "relaunch_s": 45
   },
   {

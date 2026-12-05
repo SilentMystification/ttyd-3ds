@@ -36,6 +36,7 @@ The image tag is the first 12 hex digits of the Dockerfile's SHA-256, so editing
 Build options (`build.sh`):
 
 - `--dev` (or `TTYD_DEV=1`): a separate directory `build/3ds/<name>-dev` configured with `-DTTYD_LTO=OFF -DTTYD_GX_O3=OFF`. The release directory keeps LTO. Later `-D` options still win. Dev builds do not archive the ELF.
+- `-DTTYD_DISC_ART=ON` (LOCAL ONLY, default OFF): the CIA/3dsx icon is the Mario medallion of the chapter card (`e/us/effect_sys.tpl` image 0) and the banner is the English title logo (`mariost.tpl` image 21), both from the owner's US disc. `tools/port3ds/make_disc_art.py` makes them on the host into `<build dir>/disc_art/` (the container cannot see the disc); dev builds keep the DEV band. `-DTTYD_DISC_ART_SRC=<iso or dir>` picks the disc (default: `iso/`). Never use it for release or shared builds: those hold no game assets. Nothing it makes is committed (`build/` is ignored). The banner sound stays the generated chime.
 - `TTYD_CCACHE=1`: compile jobs go through ccache, with one cache shared by all checkouts in `${XDG_CACHE_HOME:-~/.cache}/ttyd3ds/ccache`. Off by default: a warm-cache build was not byte-identical to a no-ccache build of the same commit (loadable image differs; two no-ccache builds were identical).
 - `BUILD_JOBS` unset: host threads minus 2 when no other build holds a slot, 6 otherwise. The container runs at low priority (`nice`, `--cpu-shares 256`).
 - Each phase prints its wall time to stderr. The split comes from ninja's log.

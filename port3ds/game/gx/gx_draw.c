@@ -1989,7 +1989,45 @@ static void bbox_draw_out(const Out* o, u32 n) {
 }
 
 /* The box of a draw the shader makes: positions only (gxvshbbox=1); with 2 also the old box through transform(). */
+static inline int flkclip_on(void);
+static u32 s_flkc_vdraws, s_flkc_vcross, s_flkc_vfar;
+static void flkclip_shader_draw(const GxVertex* v, u32 n) { /* flkclip: per draw, not per triangle (the index order is the GPU's) */
+    Out o;
+    f32 p[3];
+    u32 front = 0, back = 0, far = 0;
+    f32 worst = 0.0f;
+    for (u32 i = 0; i < n; i++) {
+        xf_position(&v[i], &o, p);
+        if (o.front) {
+            f32 x = o.v.pos[0] / o.v.pos[3], y = o.v.pos[1] / o.v.pos[3];
+            x = x < 0 ? -x : x;
+            y = y < 0 ? -y : y;
+            f32 m = x > y ? x : y;
+            worst = m > worst ? m : worst;
+            far += m > 8.0f;
+            front++;
+        } else {
+            back++;
+        }
+    }
+    s_flkc_vdraws++;
+    s_flkc_vcross += front != 0 && back != 0;
+    s_flkc_vfar += far != 0;
+    if (far != 0 && front != 0 && back != 0) {
+        static u32 s_logged;
+        if (s_logged++ < 64) {
+            PLOG_W("flkclip: frame %lu: shader-path draw of %lu vertices, %lu in front, %lu behind the eye, %lu front vertices "
+                   "beyond 8 screens (worst %g); draws so far %lu, crossing %lu, far %lu",
+                   (unsigned long)gx_perf_frame_no(), (unsigned long)n, (unsigned long)front, (unsigned long)back,
+                   (unsigned long)far, (double)worst, (unsigned long)s_flkc_vdraws, (unsigned long)s_flkc_vcross,
+                   (unsigned long)s_flkc_vfar);
+        }
+    }
+}
 static void bbox_shader_draw(const GxVertex* v, u32 n) {
+    if (flkclip_on()) {
+        flkclip_shader_draw(v, n);
+    }
     if (!gx_bbox_active && !s_bref_on) {
         return;
     }
@@ -2044,9 +2082,60 @@ static int culled(const Out* a, const Out* b, const Out* c) {
 static PlatGpuVertex* s_tri_out;
 static u32 s_tri_n;
 
+/* flkclip (temporary switch, Debug only, default 0): detector for the stray-triangle report. A triangle with a vertex
+ * behind the eye (w <= 0) and one in front is clipped by the PICA, which has no guard band: the clipped corner can land
+ * far outside the screen, past the rasteriser's coordinate range. Counts such triangles and the ones with a front vertex
+ * at |x/w| or |y/w| above 8 screens; logs the first 4, every 256th and every far one (64 lines at most) with the game
+ * frame, so the lines can be matched with a flkeye spike frame. Covers the CPU path and the shader-path draws that
+ * come through bbox_shader_draw. Removed after its console run (a winner becomes a plain clip). */
+static int s_flkclip = -1;
+static u32 s_flkc_cross, s_flkc_far;
+static void flkclip_check(const Out* a, const Out* b, const Out* c, const char* where) {
+    const Out* t[3] = {a, b, c};
+    int nf = a->front + b->front + c->front;
+    int far = 0;
+    f32 worst = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        if (t[i]->front) {
+            f32 w = t[i]->v.pos[3];
+            f32 x = t[i]->v.pos[0] / w, y = t[i]->v.pos[1] / w;
+            x = x < 0 ? -x : x;
+            y = y < 0 ? -y : y;
+            f32 m = x > y ? x : y;
+            worst = m > worst ? m : worst;
+            far |= m > 8.0f;
+        }
+    }
+    int cross = nf != 0 && nf != 3;
+    if (!cross && !far) {
+        return;
+    }
+    u32 n = cross ? ++s_flkc_cross : s_flkc_cross;
+    s_flkc_far += far != 0;
+    if (n <= 4 || (n & 255u) == 0 || far) {
+        static u32 s_logged;
+        if (s_logged++ < 64) {
+            PLOG_W("flkclip: frame %lu: %s: %s triangle, %d of 3 in front, worst |x/w| or |y/w| of a front vertex %g; w %g %g "
+                   "%g (crossing so far %lu, far %lu)",
+                   (unsigned long)gx_perf_frame_no(), where, cross ? "eye-plane-crossing" : "far", nf, (double)worst,
+                   (double)a->v.pos[3], (double)b->v.pos[3], (double)c->v.pos[3], (unsigned long)s_flkc_cross,
+                   (unsigned long)s_flkc_far);
+        }
+    }
+}
+static inline int flkclip_on(void) {
+    if (__builtin_expect(s_flkclip < 0, 0)) {
+        s_flkclip = plat_debug() && plat_switch_int("flkclip", 0) != 0;
+    }
+    return s_flkclip > 0;
+}
+
 static void tri(const Out* a, const Out* b, const Out* c) {
     if (culled(a, b, c)) {
         return;
+    }
+    if (flkclip_on()) {
+        flkclip_check(a, b, c, "cpu path");
     }
     if ((a->bad | b->bad | c->bad) && s_finite_on) {
         if (s_nonfinite_logged++ == 0) {

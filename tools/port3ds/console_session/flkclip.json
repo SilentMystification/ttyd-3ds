@@ -1,0 +1,67 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. flkclip: tests the eye-plane-clip hypothesis for the stray-triangle report (gor_01 walk). Switch flkclip=1 (Debug only, temporary) logs 'flkclip:' lines with the game frame for CPU-path triangles and shader-path draws that have vertices behind the eye together with vertices in front, or front vertices beyond 8 screens (|x/w| or |y/w|). flkeye=60 detects the spike frames on the console. Compare the game frame of each 'flkclip:' line with the frame of each 'flkeye: spike frame' line: if the spikes follow the clip events, the PICA clipper (no guard band) is the cause and the fix is a CPU or shader-side near-plane clip. Walk by padscript, fixed seed. Short: ~40 windows.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {
+  "gor_01w": "map=gor_01 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
+ },
+ "extra_configs": {
+  "C0": "vsync=0 seed=1 flkeye=60 flkclip=1 gxstats=300",
+  "C1": "vsync=0 seed=1 flkeye=60 flkclip=1 gxsubmit=0"
+ },
+ "steps": [
+  {
+   "id": "FC0",
+   "phase": "S",
+   "title": "install the dev CIA",
+   "cia": "dev",
+   "switches": "devupdate fastboot livelog",
+   "until": "switches",
+   "timeout_s": 240,
+   "expect": [
+    "hwb=FC0"
+   ],
+   "retries": 2
+  },
+  {
+   "id": "FCW",
+   "phase": "N",
+   "title": "flkclip: walk in gor_01, native path (C0) and old path only (C1, gxsubmit=0)",
+   "type": "baseline",
+   "scenes": "gor_01w",
+   "configs": [
+    "C0",
+    "C1"
+   ],
+   "windows": 40,
+   "timeout_s": 240,
+   "est_s": 90,
+   "fail_on": [
+    "\\[CRASH\\]"
+   ],
+   "collect_dirs": [
+    "flkeye"
+   ],
+   "retries": 0
+  }
+ ]
+}

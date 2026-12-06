@@ -168,6 +168,11 @@ size_t plat_log_virtual_read(const char* rel, uint64_t off, void* out, size_t ca
     if (!s_ready || s_logsd || strcmp(rel, "latest.log") != 0) {
         return (size_t)-1;
     }
+    /* The writer is the lowest priority thread of core 1: a game that keeps that core busy (the gameprof runs on some
+     * maps) leaves it no time for seconds, and the ring stays empty while the game runs on (the PC saw a 0 byte
+     * latest.log and "no new boot line" for 60 s). The server thread, which has the higher priority, drains the queue
+     * into the ring itself first. */
+    plat_log_flush_now();
     char* o = out;
     u32 size = s_lb_size, mask = size - 1;
     u32 pos = __atomic_load_n(&s_lb_pos, __ATOMIC_ACQUIRE);

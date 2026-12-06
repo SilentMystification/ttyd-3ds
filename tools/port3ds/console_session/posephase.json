@@ -1,0 +1,137 @@
+{
+ "format": 1,
+ "note": "posephase: console A/B of the pose draw path in phase order (docs/PORT_3DS_ICACHE_CORE0.md, section 13). Switch posephase (TEMPORARY, Debug mode only): 0 = the original shape-by-shape order (default), 1 = phase order (walk, matrices, tables, then per batch the emit steps mtx, light+blend, tex, tev (paper poses: tex+tev+paper together), layout, each over the whole batch with the GX calls captured into slots, then the replay and the draws), 2 = verify (dry run in phase order, state put back, the original order with a sample of the marked GX words before each draw; `posephase verify:` lines; the run FAILS on a mismatch line). OWNER-GATED: do not run without the owner's go. Not run. Build the DEV CIA (the switch is Debug only): tools/port3ds/build.sh --dev . (build/3ds/game-dev/ttyd.cia). One install; the steps restart the installed game with new switches. Order: PP_VER (verify, short), PP_FPS (plain fps, P0 against P1, vsync=0 seed=1), PP_GP (gameprof with the sub-scope rows: a.* rows I-stall per row, imiss,stall_ibuf), PP_GD (the data side drmiss,dwmiss: the slot arena and the base copy are new data traffic). WINDOWS: the session ends a run 1 + ceil(after_warp/60) + `windows` window lines after the `warp:` line (session.py baseline_runs), a window is 60 frames (gxthreadstats=60), and the first counted window starts `after_warp` frames past the warp. The earlier manifests asked for 1 to 2 windows with after_warp 120, so a run ended at frame about 841 to 1021; here every plain run counts 4 windows (240 frames), every gameprof run 6 windows (360 frames: gameprof logs every 120 frames, so at least two full gameprof windows, and the sub rows are read from the last one). With the warp at game frame about 600 on the console a gameprof run ends about frame 1200. Decision rule: P1 wins if the median fps of the 4 windows rises on both scenes (or core-0 busy falls) with a.* I-stall (stall_ibuf per Kcyc, rows a.tex, a.light, a.tev, a.layout, a.draw) falling and no `posephase verify:` line in PP_VER; the estimate is 0.8 to 1.2 ms of 9.8 ms pose draw per frame. Read the rows with tools/port3ds/gameprof_names.py. pmu must be 0 in gameprof runs. A loser: delete the switch, ppPose and gx_slot.c (switch lifecycle); a winner: the phase path becomes plain code (the original order stays only as the fallback for the poses ppPose does not take).",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "P0": "vsync=0 seed=1",
+  "P1": "vsync=0 seed=1 posephase=1",
+  "P2": "vsync=0 seed=1 posephase=2",
+  "PG0": "vsync=0 seed=1 gxthreadstats=60 gameprof=120 gameprofmax=3000 gameprofsub=6 pmu=0 gameprofev=imiss,stall_ibuf",
+  "PG1": "vsync=0 seed=1 posephase=1 gxthreadstats=60 gameprof=120 gameprofmax=3000 gameprofsub=6 pmu=0 gameprofev=imiss,stall_ibuf",
+  "PD0": "vsync=0 seed=1 gxthreadstats=60 gameprof=120 gameprofmax=3000 gameprofsub=6 pmu=0 gameprofev=drmiss,dwmiss",
+  "PD1": "vsync=0 seed=1 posephase=1 gxthreadstats=60 gameprof=120 gameprofmax=3000 gameprofsub=6 pmu=0 gameprofev=drmiss,dwmiss"
+ },
+ "steps": [
+  {
+   "id": "PP_VER",
+   "phase": "N",
+   "title": "posephase=2 verify on gor_01 and pik_00 (phase order against the original order, GX words at every draw; any mismatch line fails the run)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "P2"
+   ],
+   "windows": 3,
+   "timeout_s": 300,
+   "est_s": 240,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "posephase verify: pose",
+    "GX slot arena overflow"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "PP_FPS",
+   "phase": "N",
+   "title": "posephase fps: P0 (original order) against P1 (phase order), 4 windows of 60 frames each, vsync=0 seed=1",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "P0",
+    "P1",
+    "P0#2",
+    "P1#2"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 700,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "GX slot arena overflow"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "PP_GP",
+   "phase": "N",
+   "title": "posephase gameprof (imiss,stall_ibuf) with the a.* sub rows: PG0 against PG1, 6 windows (3 gameprof windows of 120 frames)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "PG0",
+    "PG1"
+   ],
+   "windows": 6,
+   "timeout_s": 360,
+   "est_s": 500,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "GX slot arena overflow"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "PP_GD",
+   "phase": "N",
+   "title": "posephase gameprof data side (drmiss,dwmiss): PD0 against PD1, 6 windows",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "PD0",
+    "PD1"
+   ],
+   "windows": 6,
+   "timeout_s": 360,
+   "est_s": 500,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "GX slot arena overflow"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

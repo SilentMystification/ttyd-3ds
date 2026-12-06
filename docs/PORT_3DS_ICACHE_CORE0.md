@@ -401,6 +401,122 @@ following event publishes them anyway.
   the A/B (switch lifecycle).
 - Verify (Azahar, dev build #1370, `determ_ab.py`, seed=1, shots 185..190 after the warp): `drawnext=0` against `drawnext=1`: gor_01 6/6 identical, pik_00 6/6 identical. `drawnext=2` not run in Azahar (the console manifest has it).
 
+## 13. Pose draw path in chunks, run phase by phase (switch `posephase`, 2026-12-07)
+
+Owner goal: "remove all icache stalls if possible by restructuring what is where and when it gets called to keep loops and
+hot areas consolidated". Owner rule (2026-12-07): the 14 to 28 KB of the per-pose path is split into chunks that each
+stay in the 16 KB L1 until the chunk has run over the whole batch; chunk code, with the helpers it calls, well under 16 KB.
+This section is the design (written before the code) and the result. The MAP callback (cb@0018a480, 240 parts) is a
+separate task on its own branch (`mapphase`); this section covers the pose path only.
+
+**Lesson from the map result (console 2026-12-07, `mapphase=1`): slower** (gor_01 23.3 to 24.3 ms, pik_00 28.9 to 29.7 ms; verify
+clean). The map steps that were batched were small code (0.4 to 2.4 KB) with per-part data, so the extra table writes,
+reads, guards and second list walk cost more than the saved I-misses. Rule taken from it for the pose path: **batch a step
+only when its code is large and its per-item data is small; no guard compares; no extra list walk per step.** The pose path
+fits: its steps are the GX material setters (each 5 to 20 KB of code with callees), a pose has about 12 draws (items) and
+the data per item is a few words. The small compute steps of the first sketch (camera matrices, light position, vertex
+pointers, 0.3 to 1.1 KB) are NOT separate loops: they run inside the emit step that needs them.
+
+### 13.1 Facts
+
+* Per frame (gor_01, Azahar, 500 frames, switch `posephase=1` counters): 13 poses, 25 items per pose (12 shapes and 12 draws
+  on average, one item for a shape's matrices and one per draw), about 160 draws. pik_00 about 13 poses, 27 items.
+  With paper poses (, `typeFlags != 0`: Mario, partners, most NPCs of gor_01) the draws also run the
+  paper block.
+* The GX setters write the game-side `GxState` (`gx`), mark the 32-bit words they wrote (`gx_wm`), bump version counters
+  (`gx.version`, `gx_xf_version`, `gx_vtx_version`, `gx_vdesc_ver`) and set dirty classes (`gx_dirty`). They compare their arguments
+  with `gx` and return when equal. Nothing reaches the decode thread before the next draw: the draw's state event copies the
+  marked words and clears the marks. So the effect of any run of setter calls is exactly: new values of the marked words, counter
+  increments, dirty bits. Two things outside this: the memos (`gx_memo`, `npcmemo`) read `gx` regions, and the draw itself
+  changes `gx`: it rewrites the vertex description (found by the verify run, section 13.6).
+* Code size of the steps (dev ELF, whole bodies of the functions on the path, `build/scr/sz.py` in the task; executed part is
+  25 to 50 %): see 13.3.
+
+### 13.2 Order of steps per draw, and which can move
+
+Original order (`renderProc`, per shape then per draw): matrices (concat view, inverse transpose, load pos, load nrm, current
+matrix), cull mode; per draw: light, texture, blend and fog, TEV, paper block (paper poses), vertex layout, draw. Everything
+but the layout and the draw only calls setters whose effect is the state delta above.
+
+Independence rule: step A of item i may run before step B of item i-1 only if A reads and writes no state that B writes and
+no setter of A compares against state that B changes. Region by step (from the memo regions of `gxmemo.h` and the setters):
+matrices and cull: `pos_mtx`, `nrm_mtx`, `cur_mtx`, `cull`. Light and blend: channels, ambient, material colour, lights, fog,
+konst colour 0. Texture: texture maps, texgens, texture matrices, TLUT 0. TEV: stages, stage counts, swap tables.
+Paper: texture maps 0 and 1, texgens, texture matrices, zmode, blend, alpha compare, TEV stages (the same words as texture
+and TEV): in a paper pose texture, TEV and paper are one chunk in draw order. The layout (vertex description, formats, arrays)
+is written by the layout calls AND by the draw, so it cannot run ahead of the draws: it stays live, in front of its draw.
+
+### 13.3 Chunks
+
+| Chunk | Kind | What runs over the batch | Code of the path, whole bodies (KB) | Data per item |
+|---|---|---|---|---|
+| W walk | compute | the group tree as `dispProc` walks it: node matrices (`pushGXModelMtx_*`), world positions; one row per shape | 4.3 whole bodies; executed about 2 (walk 0.9, node push 1.2, x 25 to 50 %) | one `PpUnit`: shape pointer, 8 texture-vertex pointers, 3 offsets, the model matrix (48 B): 112 B per shape |
+| MTX | emit (captured) | view concat, inverse transpose, load pos, load nrm, current matrix, cull mode (per shape) | 4.8 whole; executed about 2 (matrix loads and cull setters, fast variants) | the unit row (read) |
+| LB | emit (captured) | light position, `mapSetMaterialLight`, `mapSetMaterialLastStageBlend`, fog (per draw) | 11.4 whole; executed about 4.5 (`mapSetMaterialLight` 2.1 unlit arm, channel setters, fog, konst colour, memo 2.2) | none beyond the unit row |
+| TEX | emit (captured) | `animSetMaterial_Texture` (memo, texture maps, texgens, texture matrices, TLUT) | 11.0 whole; executed about 4.5 (memo 1.9 + 2.2, texture and texgen setters) | none |
+| TEV | emit (captured) | `mapSetMaterialTev` and the `GXSetTev*` setters | 20.4 whole (`mapSetMaterialTev` alone 10.9, one switch arm runs); executed about 8 | none |
+| MAT (paper poses) | emit (captured) | texture, TEV and the paper block, per draw in order | 31 whole (TEX + TEV + paper block 3.4 + setters); executed about 12, the largest chunk, still under 16 KB | none |
+| replay | stitch | restore `gx`, apply the slots of an item in original order | 1.6 (`gx_slot_*`, `ppBatch`) | slot rows |
+| LAYOUT + DRAW | live | per item: vertex layout (memo + 13 setter calls), then `nanimDraw` or the `GXBegin` loops (incl. state event) | 15.1 whole (layout 6.4 + draw 8.7: `nanimDraw`, `nobj_draw`, `state_event_i`); executed about 6; the two stay together because the draw writes the vertex description | the draw row |
+
+Each captured chunk is a loop of 12 iterations on average over the draws of a pose (up to PP_B = 24 items per batch), so
+its code is fetched once and used 12 times. Every row fits under 16 KB with the shared helpers; the sum of the rows is
+the original 14 to 28 KB, the largest single row is TEV (20.4 KB whole, about 8 KB executed).
+
+### 13.4 Keeping the GX stream identical
+
+Capture and replay (`port3ds/game/gx/gx_slot.c`, `include/port3ds/gx_slot.h`, game-agnostic):
+
+1. `gx_slot_begin`: copy `gx` (5 060 B), stash the pending marks, dirty bits and counters, clear marks.
+2. Each captured step runs between `gx_slot_open(slot)` and `gx_slot_close()`: the marked words with their new values, the
+   counter increments and the dirty bits go to the slot (only the mark words the summary bits name are read).
+3. `gx_slot_replay`: put the words any slot wrote back to their values before the batch, put the counters, marks and dirty bits
+   back to the pending state.
+4. In item order: apply the slots of the item in the original order (words written, marks set, counters added), then the live
+   layout and draw. At the draw `gx`, the marks, the counters and the dirty bits equal the original run's, so the state event
+   carries the same words in the same order.
+
+The batch holds 24 items (about 12 draws): the arena (4 096 entries, 32 KB) was measured at 299 words for the largest batch
+(largest slot 25 words), the data side of a batch is the unit rows (2.7 KB at 24 items), the slot table (256 slots of 28 B)
+and the base copy of `gx` (5 KB), all well inside the 32 KB L1 D-cache next to the working set of the chunk.
+
+Not taken (the original order runs, counted as "poses not taken"): a pose with a dispCallback or the Vivian chain, a
+recording GX mode (display list, open primitive, gxown, statededup), posecost counters, more than 96 shapes or 224 draws.
+In the two Azahar scenes no pose is refused.
+
+### 13.5 Batch overhead (measured in Azahar, where one tick is about one instruction) and estimate for the console
+
+Measured with the Azahar tick census (`gametime=120`, gor_01, seed=1; Azahar counts instructions with a fixed cost, not
+cache misses, so a difference there is extra work): the `camDraw` row (all draw callbacks of a frame) is **13 357 us per frame
+with posephase=0 and 15 300 to 15 700 us with posephase=1: +2.0 ms (+15 %)**. gameprof sub rows (Azahar, P0 -> P1):
+a.layout 501 -> 1065 (this row also takes the slot replay), a.tex 1318 -> 1587, a.mtx 421 -> 839, a.tev 487 -> 627,
+a.node 750 -> 891, a.blend 272 -> 300, a.draw 1403 -> 1421. So capture and replay cost about 2 ms of instructions per frame
+(about 10 us per draw: slot open and close, the 5 KB base copy per batch, the slot apply, the walk table). Reductions tried:
+mark-run copies instead of per-word, apply skipped for slots that changed nothing, light and blend in one slot, no tables for
+the matrices: about -0.3 ms in total. **The gameprof I-stall of the pose callbacks was 255 to 497 stall_ibuf per Kcyc (about
+3.2 ms of the 9.8 ms); the method can win only if it removes more than 2 ms of that, i.e. 60 % of the I-stall.** That is the
+trade the map version lost on the console (+0.9 ms). The honest estimate is -0.5 ms to +1 ms; the console run decides. If
+it wins only a little, the first cut is the capture cost: fewer, larger slots (one per chunk and batch), or a capture that
+records the setter arguments instead of the resulting words. Other levers named by the map result: large compute steps to
+the job workers (`animprejob` already does the pose evaluation).
+
+### 13.6 Verify and identity
+
+* `posephase=2`: a pose runs in phase order with real draws and a sample (hash of the marked GX words, dirty bits and counter
+  increments) before each draw; the state goes back; the pose runs in the original order with the same samples; the samples
+  and the end state of `gx` (hash of all words) are compared. Finding 1: the layout cannot be a captured step because the draw
+  changes the vertex description; it runs live. Finding 2: a singular matrix (a zero-scale node) leaves `MTXInvXpose`'s output
+  as it is, so the original loaded stack garbage as the normal matrix; both orders now start from the identity (a change in the
+  default path for that case only, invisible). Result (Azahar, dev build, seed=1): gor_01 8 448 poses, pik_00 6 400, a gor_01 walk 12 288: 0 word mismatches, 0 counter mismatches, 0 end-state differences, 0 poses not taken. Battle (gon_02, btlauto): 91 of 3 328 poses differ, always pose 14, sample 0 only (the first draw): the original emits an immediate draw before its first sample, which consumed marks (swap-table words) that the phase order still carries into its first sample; the end state is equal and the battle shots are identical, so this is open and probably a sampling artefact of that pose (not resolved).
+* `determ_ab.py --a "seed=1" --b "seed=1 posephase=1"`, shots 185 to 190: gor_01 6/6, pik_00 6/6 byte-identical (final code); battle 6/6 on the previous revision of the slot code.
+
+### 13.7 Console plan and decision rule
+
+`tools/port3ds/console_session/posephase.json` (owner-gated): PP_VER (verify, 3 windows), PP_FPS (P0/P1, twice, 4 windows
+each), PP_GP (gameprof imiss,stall_ibuf with the a.* sub rows, 6 windows = 3 gameprof windows), PP_GD (drmiss,dwmiss). P1 wins
+if fps rises on both scenes with the a.* I-stall falling; otherwise delete the switch, `ppPose` and `gx_slot.c` (switch
+lifecycle). Estimate before the console: -0.5 to +1.0 ms of core-0 time per frame (the original 0.8 to 1.2 ms estimate minus the 2 ms measured overhead plus recovered I-stall); the map result (slower) argues for the low end.
+
 ## 14. Map draw by phases: compute chunks batched at `mapDisp` (switch `mapphase`, 2026-12-07, removed)
 
 **Result: slower on the console (numbers below), removed 2026-12-07.** Console run (mapphase.json, 4 windows, vsync=0, seed=1): gor_01 off 23.3 / 23.4 ms against on 24.3 / 24.3 ms (core 0: 21.5 against 22.4 ms); pik_00 off 28.9 / 28.7 ms against on 29.7 / 29.7 ms. `mapphase=2` was clean (0 mismatches), so the loss is cost, not a fault. Cause (inferred): the extra passes over memory, the table writes and reads and the guard compares cost more than the I-cache gain of compute chunks of only 0.4 to 2.4 KB. **Lesson: batching small compute steps into separate loops costs more than it saves.** The switch, `portMapPhaseBatch`, the guards, the `mapSetTextureMatrixP` variant and `mapphase.json` are deleted; the text below stays as the record of the design.

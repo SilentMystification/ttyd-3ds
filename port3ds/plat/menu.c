@@ -87,6 +87,7 @@ static char s_hud_line[HUD_ROWS][COLS + 1];
 static char s_log[LOG_ROWS][COLS + 1];
 static int s_log_col; /* characters in the last row */
 static char s_build_row[COLS + 1];
+static char s_map_rows[2][COLS + 1]; /* plat_hud_set_map: rows 6 and 8 */
 static char s_notice[COLS + 1]; /* plat_notice: the player's message on row 29, "" when none */
 static uint32_t s_notice_until;  /* plat_uptime_ms() when it goes */
 static const char k_dashes[] = "----------------------------------------";
@@ -172,9 +173,9 @@ static void repaint(int force) {
     for (int r = 0; r < HUD_ROWS; r++) {
         at(1 + r, s_hud_line[r]);
     }
-    at(HUD_ROWS + 1, "");
+    at(HUD_ROWS + 1, s_map_rows[0]);
     at(HUD_ROWS + 2, k_dashes);
-    at(HUD_ROWS + 3, "");
+    at(HUD_ROWS + 3, s_map_rows[1]);
     for (int r = LOG_FIRST; r <= LOG_LAST; r++) {
         at(r, s_log[LOG_ROWS - 1 - (LOG_LAST - r)]);
     }
@@ -305,6 +306,22 @@ static void hud_line(int row, const char* text) {
     if (!s_menu_mode && !s_upd) {
         at(row, text);
     }
+}
+
+/* The map rows (game/maphud_ttyd.c): remembered, and drawn unless a menu covers the screen. The game thread calls
+ * this when the text changes; the console lock is only tried. */
+int plat_hud_set_map(const char* row6, const char* row8) {
+    if (!s_console_up || !plat_console_trylock()) {
+        return 0;
+    }
+    snprintf(s_map_rows[0], sizeof(s_map_rows[0]), "%.40s", row6);
+    snprintf(s_map_rows[1], sizeof(s_map_rows[1]), "%.40s", row8);
+    if (!s_menu_mode && !s_upd) {
+        at(HUD_ROWS + 1, s_map_rows[0]);
+        at(HUD_ROWS + 3, s_map_rows[1]);
+    }
+    plat_console_unlock();
+    return 1;
 }
 
 #define NOTICE_MS 120000u

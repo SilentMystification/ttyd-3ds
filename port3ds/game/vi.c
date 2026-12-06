@@ -585,6 +585,7 @@ static void map_log_frame(void) {
 }
 
 void port_cheats_frame(void); /* cheats_ttyd.c */
+void port_maphud_frame(void); /* maphud_ttyd.c */
 
 static void frame_hooks(void) {
     if (port_gp_on > 0) { /* switch gameprof */
@@ -616,6 +617,7 @@ static void frame_hooks(void) {
     port_cheats_frame(); /* cheats_ttyd.c: does nothing while every cheat is off */
     sweep_frame();
     map_log_frame();
+    port_maphud_frame(); /* maphud_ttyd.c: the bottom screen's map rows, changed text only */
     if (port_lp_active()) {
         int seq = gp != NULL ? seqGetSeq() : SEQ_UNDEFINED;
         int ready = (seq == SEQ_BATTLE && _battleWorkPointer != NULL && gp->inBattle);

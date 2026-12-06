@@ -23,6 +23,11 @@ typedef struct {
 /* Once per game frame from the game thread. */
 void plat_hud_frame(const PlatHudStats* stats);
 
+/* The map rows of the bottom screen (rows 6 and 8, plat/menu.c): two lines of text, drawn only when they differ
+ * from what is there. Returns 0 when the console was busy (the caller sends again at the next frame; the game
+ * thread never waits). */
+int plat_hud_set_map(const char* row6, const char* row8);
+
 /* Warp requests from the debug menu: returns 1 and the map name (and the
  * entrance, may be empty) when the menu asked for a warp since last time. */
 int plat_take_warp_request(char* map, uint32_t map_size, char* bero, uint32_t bero_size);

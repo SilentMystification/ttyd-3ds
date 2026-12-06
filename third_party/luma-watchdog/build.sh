@@ -60,7 +60,7 @@ for p in "$here"/patches/*.patch; do
 done
 
 # Pure helpers and the loader files (not part of a patch, so the host self-test compiles the very same files).
-for f in wdprobe_arm.h wdprobe_a0.h ctrdk_api.h ctrdk_mod.h ctrdk_idle.h ctrdk_loader.h ctrdk_loader.c ctrdk_disp.c ctrdk_asm.s; do
+for f in wdprobe_arm.h wdprobe_a0.h wdhb.h ctrdk_api.h ctrdk_mod.h ctrdk_idle.h ctrdk_loader.h ctrdk_loader.c ctrdk_disp.c ctrdk_asm.s; do
     cp "$here/src/$f" "$src/arm9/source/$f"
 done
 cp "$cfg/ctrdk_cfg.h" "$src/arm9/source/ctrdk_cfg.h"
@@ -70,6 +70,9 @@ cp "$cfg/ctrdk_cfg.h" "$src/arm9/source/ctrdk_cfg.h"
 echo "build.sh: host self-test (wdprobe)"
 cc -Wall -Wextra -Werror -O1 -o "$out/wdprobe_selftest" "$here/selftest/wdprobe_selftest.c"
 "$out/wdprobe_selftest" | tee "$out/wdprobe_selftest.log"
+echo "build.sh: host self-test (wdhb: heartbeat reader, patch 0009)"
+cc -Wall -Wextra -Werror -O1 -o "$out/wdhb_selftest" "$here/selftest/wdhb_selftest.c"
+"$out/wdhb_selftest" | tee "$out/wdhb_selftest.log"
 echo "build.sh: host self-test (ctrdk)"
 cc -std=gnu11 -Wall -Wextra -Werror -O1 -DCTRDK_USE_CFG_H -I"$cfg" -I"$proto" -o "$out/ctrdk_selftest" "$here/selftest/ctrdk_selftest.c"
 "$out/ctrdk_selftest" | tee "$out/ctrdk_selftest.log"
@@ -137,7 +140,7 @@ for fn in wdprobeIrqC ctrdkTick ctrdkIdleC ctrdkMcuWrite ctrdkMcuReboot ctrdkFlu
     # direct calls: target symbol must be on the allowlist
     for tgt in $(grep -E '[[:space:]]bl(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?[[:space:]]+[0-9a-f]+ <' "$out/$fn.dis" | sed -E 's/.*<([A-Za-z0-9_]+)(\+0x[0-9a-f]+)?>.*/\1/'); do
         case "$tgt" in
-            ctrdkTick|ctrdkMcuWrite|ctrdkIdleC) ;;
+            ctrdkTick|ctrdkMcuWrite|ctrdkIdleC|ctrdkMcuReboot|ctrdkFlushAll) ;;     # 0009: the trip path of wdprobeIrqC
             *) echo "build.sh: $fn calls $tgt, which is not an ITCM function of the allowlist" >&2; exit 1 ;;
         esac
     done

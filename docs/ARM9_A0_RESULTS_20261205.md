@@ -483,3 +483,131 @@ Boot 3 is a verification boot, not a discovery boot. Two steps:
    A0 live PXI: PXI_SYNC (0x10008000) at the first hook run 0x..., PXI_CNT 0x...; after 100 ticks 0x...; last 0x...; changes seen on N ticks: M
    ```
    Questions this answers (all INFERRED so far): is the live table the documented one (region 2, 2 MB, covers `0x08100000-0x0817FFFF`); are DTCM off and ITCM on after Kernel9 (c9 values, c1 bits 16 and 18); did `0x01FFA700` keep the snapshot (the `A0 live` line appearing at all proves ITCM survives the soft reboot); which region is a repurposing candidate for one uncached AXI WRAM line; do Process9 or `pxi` rewrite `PXI_SYNC` after boot (channel research T5).
+
+## 8. Watchdog trip session (ARM9 heartbeat watchdog, patch 0009)
+
+Branch `a9trip`, from `port3ds` 57c201eb. Code only: no console was used. Marks: **PROVEN** = read in a cited source file or document. **INFERRED** = our reasoning, not confirmed on the console. This session has one goal: show that the ARM9 reboots the console when the ARM11 game stops writing its heartbeat byte.
+
+### 8.1 What was built
+
+| Part | Where |
+|---|---|
+| ARM9 reader and trip, in the Kernel9 IRQ hook | `third_party/luma-watchdog/patches/0009-*.patch` (`wdprobe.c`, `linker.ld`), `src/wdhb.h` (state machine, `wd` flag parser), `src/wdprobe_a0.h` (`WdWd`, `WdTrip`, snapshot version 2) |
+| Trip record read at the next payload boot | `wdTripReport()` in patch 0009, called at every payload boot after the SD card is mounted |
+| Host test of the reader | `third_party/luma-watchdog/selftest/wdhb_selftest.c` (run by `build.sh`, 57 checks) |
+| Game side: heartbeat writer | `port3ds/plat/a9hb.c` (switches `a9hb`, `a9hbstop`, `a9hbforce`) |
+
+Only the flag word `wd` turns the watchdog on. Plain `arm` is unchanged. The `A0_VERIFIED` gate does not apply: it guards `on` mode of the ctrdk modules, not the probe hook. The gate was not changed.
+
+### 8.2 Protocol (what the code does)
+
+- The byte is the PXI_SYNC byte that the ARM11 sends to the ARM9. ARM11 side: PA `0x10163000`, bits 8-15. The game writes VA `0x90163001`. ARM9 side: bits 0-7 of `0x10008000`.
+  - PROVEN: Luma's pxi sysmodule writes this byte as `*(vu8 *)(0x1EC63000 + 1)` (`sysmodules/pxi/source/PXI.h` lines 13-16). `0x1EC63000` is the kernel mapping of PA `0x10163000`.
+  - PROVEN: Luma maps all physical memory below `0x30000000` at `PA | 0x80000000` for the ARM11 kernel (`k11_extension/source/main.c` lines 90-99, `docs/ARM9_CHANNEL_RESEARCH.md` F4).
+  - INFERRED: the game process may use that mapping (research T1, still open). The game checks it with `svcQueryMemory` first and turns itself off if the answer is no.
+- Values. 0 = not started. 2..255 = heartbeat. 1 = clean exit. The game writes 2, 3, ... 255, 2, ... once per second. (The design text `v = (v % 254) + 2` gives even values only. The reader accepts any change, so it works with both. The host test checks both.)
+- Reader (`wdhb.h`), one step per hook entry:
+  - Waiting: the first value >= 2 is the baseline. A second, different value >= 2 arms the reader. A constant byte never arms it.
+  - Armed: each change restarts the time. N seconds without a change (default 20, `wdNN` sets 5..120) is a trip.
+  - Byte 1 when armed, or byte 0 when armed: off for ever.
+  - **Change from the design:** a 1 or a 0 before the reader is armed only resets the baseline. Reason (PROVEN): the pxi sysmodule sends 1 and then 2 at its start (`sysmodules/pxi/source/main.c` lines 77 and 83), and it writes 0 to the register in `PXIReset` at its start and its end (`PXI.c` line 13, `main.c` lines 49 and 95). A "disarm on 1 at any time" rule would switch the watchdog off during boot. The expected byte after boot is 2 (the last handshake value). The game's first value is 2 as well. Its second value (3) arms the reader.
+- Time base: ARM9 timer 2 at F/1024 (65456.6 Hz), 16 bit, free running, IRQ on overflow (every 1.0012 s). The hook adds `(value - last) & 0xFFFF` on every entry. The time is exact as long as the hook runs at least once per second. If it runs less often, the time runs slow and a trip comes late, never early (INFERRED from the 16 bit difference).
+- Why timer 2 and not timer 3 (the old LED probe timer, IRQ 11). PROVEN (boot 2 log, section 5.1): at payload time timers 0, 1 and 3 had their IRQ bits set and timer 2 was stopped. Timer 3 may belong to Kernel9. Timer 2 is the only one that was free. The hook gives up (and records `fail` 1) if timer 2 runs, or its IRQ is enabled, at the first hook run.
+- IRQ id of timer 2 = 10 (`1 << 10` in IF and IE). INFERRED from the documented sequence (timer 3 = 11, as the existing probe uses; PXI sync = 12). If it is wrong, the hook still runs at every other Kernel9 IRQ, but on a quiet console the time runs slow. The `A0 wd` line shows the hook time.
+- Where the code runs: the hook (`wdprobeIrqC`) runs at every Kernel9 IRQ, not only at the timer IRQ. The idle WFI hook is not used (it is installed in `on` mode only).
+- Trip, in this order (all in ITCM, in IRQ context, no call outside ITCM except two ITCM helpers):
+  1. Write the trip record to FCRAM `0x25F00000`: the fields, then a copy of the live snapshot (`WdLive`, with the reader state), then the checksum, then the two magic words last.
+  2. `ctrdkFlushAll()`: the boot ROM helper at `0xFFFF0830`. It cleans the D-cache and drains the write buffer. Luma's exception handler does the same before it reboots (`arm9_exception_handlers.c` line 108).
+  3. `ctrdkMcuReboot()`: MCU register `0x20`, bit 2, three tries. It is the same register write as Luma's `I2C_writeReg(I2C_DEV_MCU, 0x20, 1 << 2)` (`arm9_exception_handlers.c` line 110). The code uses the restricted routine of the loader (`ctrdkMcuWrite`) and not Luma's `I2C_writeReg`, because it has bounded waits (a hung ARM11 may have left a transfer open) and it does not set the I2C IRQ enable bit. I2C is used on the trip path only.
+  4. If the console does not reset, the hook tries again once per second.
+- The trip record address `0x25F00000`:
+  - PROVEN: Luma's exception dump is at `0x25000000` (`arm9_exception_handlers.c` line 31, `exceptions.c` line 139) and survives the same MCU reboot. Its largest size is about `0x182000` bytes (header, registers, stack and the optional 1.5 MB ARM9 memory dump), so it ends before `0x25182000`. Our record is 15 MB above that.
+  - Our magic words are `WDTP` and `TRIP` (`0x57445450`, `0x54524950`). They differ from Luma's `0xDEADC0DE` and `0xDEADCAFE`, so stock Luma never reads our record as a dump.
+  - PROVEN: Luma reads the payload file to `0x20001000` (`firm.c` lines 43 and 300). The loader staging (modules, `on` mode only) is at `0x22000000-0x23FFFFFF`. Nothing in the boot reaches `0x25F00000` before the payload runs. INFERRED: FCRAM keeps its content over the MCU reboot and over the stock Luma start (Luma's own dump feature relies on the same, but only for `0x25000000`).
+  - INFERRED: Kernel9's MPU region 5 (documented: `0x20000000`, 128 MB or 256 MB, RW; section 5.2 item 1) covers `0x25F00000`. If it does not, the store is a data abort. Luma's handler then writes a normal exception dump and reboots the console. The reboot still happens.
+  - The D-cache state of FCRAM under Kernel9 is not known (section 5.1). The flush helper makes it irrelevant.
+- The next payload boot reads the record (in any mode, even without the flag file), checks the magic words and the checksum, writes the log lines of section 8.4, and clears the magic words.
+
+### 8.3 Owner steps (one console session)
+
+Needs: `build/luma-watchdog/x_ctrdk.firm` (sha256 in section 8.7), the game dev CIA from this branch (`tools/port3ds/build.sh --dev`), Debug mode on.
+
+0. **Before:** back up `luma/config.ini`, `luma/dumps/` and `luma/sysmodules/` as in `third_party/luma-watchdog/README.md`. Remove the flag files `@sd/luma/ctrdk/debug` and `@sd/luma/ctrdk/perf`, or set them to `off` or `dry`. A module in `on` mode refuses the watchdog.
+1. Copy `x_ctrdk.firm` to `@sd/luma/payloads/x_ctrdk.firm`.
+2. Create `@sd/luma/watchdog_probe` with the text `arm wd` (trip after 20 s). For a first dry look, use `dry wd`: the log shows the plan and the line `heartbeat watchdog requested`, and nothing is patched.
+3. Switch the console off completely (power off, not a restart). A power cycle clears the timer state of any earlier boot. Power it on **while holding X**. Check that Luma starts the payload (the Luma menu title with `ctrdk-wd-modified`).
+4. Start the game dev CIA from the HOME menu with the switches `a9hb=1 a9hbstop=60`, and Debug mode on. Start it the same way as for `axiprobe=1`. Let the game run in a map. Do not open the Rosalina menu and do not press HOME.
+5. Wait. The game writes its last heartbeat 60 s after the first one. The ARM9 trips 20 s later. The console switches the screens off and restarts about 80 s after the first `[A9HB] first heartbeat` line (plus or minus 2 s). Until then the game runs on (the frames continue, so the soft watchdog `wdog` does not fire).
+6. **Hold X again from about 70 s after the first heartbeat until Luma shows the payload.** The record stays in FCRAM only until the first normal boot of Horizon overwrites it. If you do not hold X, the console starts the HOME menu. The reboot itself is still the proof, but the record is lost.
+7. After the payload boot, power the console off. Read `@sd/luma/watchdog_probe.log` and the game log (`@sd/3ds/ttyd/`).
+8. Controls (same session or the next):
+   - **No false trip.** `a9hb=1` without `a9hbstop`: run 5 minutes (15 times the limit). The console must not restart. Then leave the game with the normal exit. The log shows `[A9HB] exit: wrote 1`. Wait 60 s in the HOME menu: no restart.
+   - **HOME disarm.** `a9hb=1`, press HOME at once and stay there 60 s. The log shows `[A9HB] HOME/sleep: wrote 1`. No restart.
+   - **Short limit.** Flag `arm wd5` and `a9hbstop=30`: the restart comes about 35 s after the first heartbeat.
+9. **Remove:** delete `@sd/luma/watchdog_probe` and `@sd/luma/payloads/x_ctrdk.firm`. The next power on is stock Luma.
+
+### 8.4 Expected log lines
+
+Game log:
+
+```
+[A9HB] query va 90163000: result 00000000 base ... size ... perm 3 state ...      (perm 3 = read and write; another answer: "heartbeat off" follows)
+[A9HB] PXI_SYNC (ARM11 side, VA 90163000) = 0000xx02 before the first write (bits 8-15 = byte to the ARM9 = 2, bits 0-7 = byte from it = N)
+[A9HB] on: one value per second at VA 90163001, stop after 60 s (0 = never)
+[A9HB] first heartbeat written: 2; PXI_SYNC reads 0000xx02 (bits 8-15 should be 2)
+[A9HB] heartbeat value 60 (second 58)
+[A9HB] a9hbstop: no more heartbeat after 60 s (last value 61); the game goes on, the ARM9 watchdog should trip
+```
+
+The byte before the first write should be 2 (the pxi handshake value). Any other value is a finding: send the log.
+
+Payload log `watchdog_probe.log` of the first boot (arm mode):
+
+```
+wdprobe: flag file found, ... probe mode: ARM (the hook will be installed)
+wdprobe: flag word 'wd': heartbeat watchdog requested, trip time 20 s (needs the word 'arm' as well)
+wdprobe: hook installed: K9 IRQ handler 0x...
+wdprobe: heartbeat watchdog ON: trip after 20 s (1309140 timer 2 ticks) without a change of the PXI_SYNC byte, once armed; timer 2 is the time base; trip record at FCRAM 0x25F00000
+```
+
+Payload log of the boot after the trip (the new file replaces the old one):
+
+```
+A0 trip: THE ARM9 HEARTBEAT WATCHDOG REBOOTED THE CONSOLE on the previous run (record at FCRAM 0x25F00000).
+A0 trip: last heartbeat byte <61>, raw byte at the trip <61>, PXI_SYNC word 0x....3D..; armed at <t1> s, last change at <t2> s, trip at <t3> s (hook time, timer 2); limit 20 s; <n> changes while armed; reboot attempts at the copy time: 0
+A0 live: snapshot found in the trip record (FCRAM), taken by the IRQ hook inside Kernel9 on a previous boot (c1 control 0x...)
+A0 wd: limit 20 s, timer 2 start failure code 0 (0 ok, 1 busy at start, 2 changed later), hook time <t3> s, reader TRIPPED, off reason -, last value <61>, ...
+A0 live K9 region <0..7> ...      (the live Kernel9 MPU: this answers the open questions of section 7.5 as a side effect)
+A0 live PXI: PXI_SYNC (0x10008000) at the first hook run 0x..., ...
+```
+
+Checks: `t3 - t2` is 20 s (plus or minus 1 s). `n` is about 58. The hook time starts at the first Kernel9 IRQ, so `t3` is the time since boot: the boot-to-game time plus about 80 s.
+
+If the snapshot also survived in ITCM, a second block `A0 live: snapshot found in ITCM` appears. That answers whether ITCM keeps its content over the MCU reboot.
+
+### 8.5 What each failure means
+
+| What you see | Meaning | What to do |
+|---|---|---|
+| `[A9HB] ... is not mapped read/write for this process: heartbeat off` | `svcQueryMemory` refuses `0x90163000` for the game process. The mapping may still work (the guard is conservative). Research T1 stays open. | Try `a9hbforce=1` once (a fault is a normal crash report). Send the `query` line. |
+| `[A9HB] first heartbeat ... PXI_SYNC reads` shows bits 8-15 not equal to the value written | The register does not read back the byte the game wrote (write-only lane, or something rewrote it). The ARM9 view can still be right. | Look at the `A0 live PXI` line: it shows what the ARM9 saw. |
+| The console never restarts and the `a9hbstop` line is in the log | The hook does not see the byte change, or the hook does not run, or the time runs slow. | Read the payload log of the NEXT boot (power cycle, hold X, flag `dry wd`). If ITCM survived, `A0 wd` shows the reader state and the hook time. `reader waiting` with `distinct 1`: the byte never changed on the ARM9 side (Process9 or pxi may rewrite it, or the lane is wrong). `fail 1 or 2`: timer 2 is not free. Hook time much below real time: the hook runs rarely (IRQ id 10 may be wrong). |
+| The console restarts too early | Not possible by design: the time cannot run fast. | Send the log. |
+| The console restarts, but there are no `A0 trip` lines and the HOME menu starts | X was not held in time, or FCRAM did not keep the record. | Repeat with X held from 70 s on. If it fails again, FCRAM does not keep the record. The reboot proof stands. The record needs another carrier (the ITCM block). |
+| `A0 trip: record found ... not valid` | The record was half written (the console reset during the copy) or damaged. | Send the line. |
+| The console restarts after a HOME press, a long load, or with the Rosalina menu open | The heartbeat stops by design in these cases. HOME and sleep write 1 first. The Rosalina menu and a hold of the game watchdog longer than N seconds do not. | Use `wdNN` with a larger N for such tests. |
+| The screen stays black and the console does not restart when it should | The ARM9 stalls too (bus lock), or the reboot write failed (I2C). A later `A0 wd` line shows `reboot attempts`. | Power cycle. This is the "ARM9 dies too" answer of design section 2.3. |
+
+### 8.6 Risks that this session decides
+
+1. **Does the byte change reach the ARM9?** Process9 or the pxi sysmodule may rewrite the byte (channel research T5). Luma's pxi writes it only at its start and end (PROVEN, sources above). Process9 is closed source: unknown.
+2. **Does the hook run when the ARM11 hangs?** The hook runs at every Kernel9 IRQ and at the timer 2 overflow IRQ. A hung ARM11 does not stop the ARM9 timers (INFERRED). This session does not hang the ARM11: the game only stops writing and runs on. A real hang is the next step.
+3. **Is timer 2 free?** The `fail` code tells.
+4. **FCRAM write at the trip.** A bus lock by the ARM11 or the GPU could stall this write. It is the first thing the trip does. The design accepts this (section 2.3).
+5. **False trips.** Any stall of the heartbeat longer than N seconds restarts the console: a load that holds the game watchdog, the Rosalina menu, a debugger. The writer runs only with `a9hb=1`, Debug mode and a dev build. The ARM9 side runs only with `arm wd`.
+
+### 8.7 Build result
+
+Payload `x_ctrdk.firm` (`third_party/luma-watchdog/build.sh`, rc 0, both host self-tests pass): sha256 `a41e18137b9a4fd7efcb1d297c06ae604f4ae78dd9ae3ce7029bb3f285370058`.
+Game dev build (`tools/port3ds/build.sh --dev`, rc 0, build #1380): `ttyd.cia` sha256 `6679147fef8dba615ba8c6e989451163cee50a193e24a8eaae32945b8fcc85c8`.
+ITCM: the payload image ends at `0x01FF9D40` (it was `0x01FF9940`). The `perf` slot moved from `0x01FF9A00` to `0x01FF9E00` to make room (192 bytes gap). Free ITCM below the snapshot: `0x01FFA500-0x01FFA6FF` (512 bytes). The section 7.3 table shows the old numbers.

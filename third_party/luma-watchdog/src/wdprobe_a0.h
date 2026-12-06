@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include "wdhb.h"       //ctrdk-wd patch 0009: heartbeat reader state machine (WdHb)
+
 /* ctrdk-wd stage A0 (docs/ARM9_COPROCESSOR_DESIGN.md): pure helpers for the read-only dry-run survey. No Luma
    dependency except the types u32 and bool, so the host self-test (third_party/luma-watchdog/selftest) compiles
    this same file. build.sh copies it to arm9/source/ of the Luma checkout. Nothing here writes to its inputs. */
@@ -335,7 +337,20 @@ static inline u32 wdTicks16(u32 a, u32 b) { return (b - a) & 0xFFFFu; }
 /* ---- live Kernel9 snapshot (taken by the IRQ hook the first time it runs inside Kernel9; read-only mrc and ldr) ---- */
 
 #define WD_LIVE_MAGIC   0x4C495645u     /* "LIVE" */
-#define WD_LIVE_VERSION 1u
+#define WD_LIVE_VERSION 2u              /* 2: the heartbeat watchdog state (WdWd) replaces the reserved words */
+
+/* Heartbeat watchdog state (patch 0009, "arm wd"), kept inside the live snapshot so that a trip record and a surviving ITCM show the same data. */
+typedef struct
+{
+    u32 limit;          /* trip time in timer 2 ticks (F/1024), set at patch time; 0 = watchdog off */
+    u32 fail;           /* 0 ok; 1 timer 2 was busy or its IRQ enabled at the start; 2 timer 2 or its IRQ enable changed later */
+    u32 now;            /* time: timer 2 ticks since the first hook run */
+    u32 lastV;          /* last timer 2 value read */
+    u32 started;        /* 1 after timer 2 was started */
+    u32 tripTry;        /* number of reboot attempts */
+    u32 tripLast;       /* time of the last reboot attempt */
+    WdHb hb;            /* reader state (wdhb.h) */
+} WdWd;
 
 /* 256 bytes at WD_LIVE_ADDR in ITCM (ctrdk_api.h). Written by wdprobeIrqC, read and cleared by the next payload run (if ITCM
    survived the reboot: UNVERIFIED). Only plain 32 bit fields. */
@@ -352,8 +367,37 @@ typedef struct
     u32 pxiSync0, pxiCnt0;                  //0x10008000 / 0x10008004 at the first hook run
     u32 pxiSync1;                           //0x10008000 at the PXI_SAMPLE_TICK-th timer tick
     u32 pxiLast, pxiChanges, ticks;         //last value seen on a timer tick, number of changes, timer ticks counted
-    u32 reserved[11];
+    WdWd wd;                                //heartbeat watchdog state
 } WdLive;
+
+/* ---- trip record (patch 0009): written by the ARM9 hook before the MCU reboot, read and cleared by the next payload boot ---- */
+
+/* FCRAM address of the trip record. Reason (INFERRED, see docs/ARM9_A0_RESULTS_20261205.md section 8):
+   - Luma's own exception dump is at 0x25000000 (arm9_exception_handlers.c FINAL_BUFFER, exceptions.c detectAndProcessExceptionDumps) and
+     survives the same MCU reboot (bit 2). It can be up to 0x180000 + 0x2000 bytes long (ARM9 memory dump), so it ends below 0x25182000.
+   - 0x25F00000 is 15 MB above it, inside FCRAM of both O3DS (0x20000000-0x27FFFFFF) and N3DS, inside Luma's payload MPU region 5 (0x20000000, 128 MB).
+   - The payload is read to 0x20001000 (firm.c line 43), NATIVE_FIRM follows it; the module loader stages at 0x22000000-0x23FFFFFF. None reaches 0x25F00000. */
+#define WD_TRIP_ADDR     0x25F00000u
+#define WD_TRIP_MAGIC0   0x57445450u     /* "WDTP", not Luma's 0xDEADC0DE */
+#define WD_TRIP_MAGIC1   0x54524950u     /* "TRIP", not Luma's 0xDEADCAFE */
+#define WD_TRIP_VERSION  1u
+
+typedef struct
+{
+    u32 magic0, magic1, version, sum;       //sum: wdTripSum over the words after these four; the magics are written last
+    u32 lastValue;                          //last heartbeat byte (2..255)
+    u32 armedAt, lastChange, tripAt;        //time, in timer 2 ticks since the hook started
+    u32 limit, changes, raw, pxiSync;       //limit in ticks; byte changes while armed; byte at the trip; whole PXI_SYNC word at the trip
+    u32 tripNo, pad[3];
+    WdLive live;                            //copy of the live snapshot (the WdWd inside is the same state)
+} WdTrip;
+
+static inline __attribute__((always_inline)) u32 wdTripSum(const volatile u32 *w, u32 words)
+{
+    u32 s = 0x57445453u;
+    for(u32 i = 0; i < words; i++) s = ((s << 5) | (s >> 27)) ^ w[i];
+    return s;
+}
 
 #define WD_PXI_SAMPLE_TICK 100u         //timer tick (10 ms each) of the second PXI_SYNC sample = 1 s after the first IRQ
 

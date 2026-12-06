@@ -109,6 +109,10 @@ static void hook_console(void* u) {
     (void)u;
     plat_console_trylock(); /* taken for good: the log must not draw on the old console */
 }
+static void hook_a9hb(void* u) {
+    (void)u;
+    plat_a9hb_exit(); /* switch a9hb: a crash or hang report is on screen: the owner reads it, the ARM9 watchdog must not reboot the console */
+}
 static void hook_gpu(void* u) {
     (void)u;
     plat_crash_gpu_down();
@@ -161,6 +165,9 @@ static int health_check(CrashHealth* out, void* user) {
     static uint32_t s_last_tail;
     static int s_stalled;
     uint32_t head, tail;
+    if (!crash_away()) {
+        plat_a9hb_tick(); /* switch a9hb: the ARM9 watchdog's heartbeat, once per second (no-op when off) */
+    }
     if (crash_away()) {
         /* HOME Menu or sleep: the writer's socket peer may be gone or the card idle for hours; nothing counts, and what
          * counted before the suspend does not carry over to the first second after the resume. */
@@ -309,6 +316,7 @@ void plat_crash_setup(void) {
         cfg.screen_dump = s_dump; /* test aid: crashshot=shots/crash writes shots/crash_top.ppm and _bottom.ppm */
     }
     crash_setup(&cfg);
+    crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_a9hb, NULL, -10);
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_console, NULL, 0);
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_gpu, NULL, 10);
     crash_add_shutdown_hook(CRASH_STAGE_SCREEN, hook_log_sync, NULL, 20);

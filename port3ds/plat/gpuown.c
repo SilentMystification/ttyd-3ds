@@ -17,6 +17,7 @@ static void supervisor_suspended(int on) {
     (void)on;
     ctrdk_supervisor_set_suspended(on != 0); /* the supervisor watchdog holds its timer while HOME or sleep runs */
     plat_axi_pause(on != 0);                 /* switch axiprobe: a summary at the HOME/sleep change */
+    plat_a9hb_pause(on != 0);                /* switch a9hb: HOME/sleep writes 1, the ARM9 watchdog disarms */
     plat_a9l_pause(1, on != 0);             /* the same for the ARM9 hang check (A9L_F_PAUSED) */
 }
 

@@ -517,6 +517,7 @@ int main(int argc, char** argv) {
     plat_crash_init();
     plat_exit_start(); /* the exit controller thread and the last exit's record; before anything that can ask for an exit */
     plat_axi_init(); /* switch axiprobe=1 (dev build, Debug mode): read-only probe of the 0x80000000|PA mapping */
+    plat_a9hb_init(); /* switch a9hb=1 (dev build, Debug mode): the ARM9 hang watchdog's heartbeat byte (plat/a9hb.c) */
     plat_a9l_init(); /* switch arm9link=1 (dev build, Debug mode): the ARM9 channel's control block; the exit zeroes its magic */
     plat_devupdate_init();
     if (probe_mode) {

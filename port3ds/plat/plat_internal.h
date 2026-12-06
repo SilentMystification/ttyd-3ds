@@ -89,6 +89,14 @@ void plat_axi_frame(uint32_t frame, uint64_t now_tick); /* the game thread, once
 void plat_axi_pause(int on);                            /* HOME/sleep begin or end (gpuown) */
 void plat_axi_exit(void);                               /* E8 start */
 
+/* a9hb.c: the ARM9 hard-hang watchdog's heartbeat writer (switch a9hb=1, dev builds, Debug mode only; third_party/luma-watchdog
+ * patch 0009). Every call is a no-op while it is off. */
+void plat_a9hb_init(void);   /* boot: reads the switches, checks the mapping, logs the PXI_SYNC word */
+int plat_a9hb_on(void);
+void plat_a9hb_tick(void);   /* once per second, the crash library's monitor thread (crash.c health_check) */
+void plat_a9hb_pause(int on); /* HOME/sleep begin (on = 1): writes 1 (the ARM9 disarms) */
+void plat_a9hb_exit(void);   /* every exit path: writes 1 */
+
 /* devupdate.c (glue to libs/ctr-devkit/devupdate; switch devupdate) */
 typedef bool (*PlatRecoveryHook)(const char* report, void* user);
 int plat_devupdate_enabled(void);

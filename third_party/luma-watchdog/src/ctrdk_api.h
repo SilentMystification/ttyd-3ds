@@ -30,14 +30,14 @@
 #endif
 /* The perf slot is in the free ITCM slice (docs/ARM9_A0_RESULTS_20261205.md section 7). ITCM map of the payload build:
      0x01FF8000 .. __itcm_end__ (0x01FF97E0 in the build before this change)   payload code, data, bss
-     0x01FF9A00 .. 0x01FFA100   perf slot (1792 bytes; perf needs 1632: code 1572 + bss 60)
-     0x01FFA100 .. 0x01FFA700   free (1536 bytes)
+     0x01FF9E00 .. 0x01FFA500   perf slot (1792 bytes; perf needs 1632: code 1572 + bss 60; moved up from 0x01FF9A00 by patch 0009, the heartbeat watchdog code grew the payload image to 0x01FF9D40)
+     0x01FFA500 .. 0x01FFA700   free (512 bytes)
      0x01FFA700 .. 0x01FFA800   live CP15 / PXI snapshot of the IRQ hook (WD_LIVE_ADDR, 256 bytes)
      0x01FFA800 .. 0x01FFB800   payload ITCM stack
    Kernel9 region 1 covers 0x01FF8000-0x01FFFFFF (32 KB) (3dbrew Memory_layout, quoted in the A0 results section 5.2), and the
    payload hook code already runs there. build.sh checks that __itcm_end__ stays at or below the perf slot base. */
 #ifndef CTRDK_SLOT_PERF_BASE
-#define CTRDK_SLOT_PERF_BASE   0x01FF9A00u
+#define CTRDK_SLOT_PERF_BASE   0x01FF9E00u
 #endif
 #ifndef CTRDK_SLOT_PERF_SIZE
 #define CTRDK_SLOT_PERF_SIZE   0x00000700u

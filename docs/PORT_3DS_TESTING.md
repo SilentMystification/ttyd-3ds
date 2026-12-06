@@ -202,6 +202,7 @@ Switches the game reads (space-separated words in `--switches`):
 | `gxvshdecal=0/1` | 1 (default): a decal-like draw on the CPU path links the earlier shader-capable groups in its viewport, so they take one path. 0 only counts the links; it breaks the offload rules |
 | `gxvshimm=0/1` | 1 (default): immediate-mode draws and decoded lists may take the shader path; 0 keeps them on the CPU |
 | `gxvsh_check=N` | Logs every pass group of frame N (path, eligibility, streak, reasons, decal links) |
+| `zfixk=K` | Temporary (z-fight A/B, remove after the console test; `console_session/zfight.json`): 1..40, default 1 = the game's own map-decal depth bias. The map's decal groups (`MAPOBJ_FLAG_DEPTH_BIAS`, `mapdrv.c`) get their bias from a change of the projection z scale (about 6e-7 of NDC depth per joint index at near 1 / far 32768, 10 LSB of the GC 24-bit Z); K multiplies it so it stays above what the PICA depth path resolves. Not reproducible in Azahar (shaders run in 32-bit float there) |
 | `gxvshs16=0/1`, `gxvshkb=N` | s16 stream attributes where exact (default 1); stream memory in KB (default 6144) |
 | `gxdepthshot` | Each shot also saves the depth buffer (`shots/NNNNN.dep`). Debug only |
 | `gxclearrgb=RRGGBB` | Test only: the frame clear colour (the seam test uses `FF00FF`) |

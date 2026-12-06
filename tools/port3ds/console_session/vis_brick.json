@@ -1,0 +1,65 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. Branch vis_brick. Owner report (real N3DS, build 57c201eb): noise on clusters of brick textures in Rogueport (gor_01, gor_02), a corrupted pause background and a corrupted pipe-transition screenshot. Azahar does not show it (it has no CPU cache and no real VRAM aliasing). Round 1 is one run each with the probe vtverify=4, which reads promoted textures back from the tier (VRAM arenas, lent copy-target slots, QTM) and compares them with their linear copies: a 'vtverify: MISMATCH ... tier|LENT|QTM arena' line names where a bad copy lives (arena kind, offset, format, size, first differing byte, VRAM and linear bytes). NOTE: in Azahar the probe reports false mismatches for RGBA5551 textures (the emulator's raw copy reads zeros back); on the console any mismatch is real. Configs: V0 default plus the probe; V1 vtlend=0 (idle copy-target slots are not lent to the tier: tells lending from the rest); V2 vtqtm=0 (no QTM arena: tells the CPU-written QTM copy, now cleaned on the writing core, from the VRAM copies); V3 texasync=0 (textures decoded on the render core by the game thread, not by the core-2 job); V4 gxflushrender=0 (flush on the recording thread: a cross-core cache-clean cause would vanish); V5 gxsplit=0 (no decode thread). The scenes walk gor_01 for 600 frames and then open the pause menu (START) and close it; the pipe is in gor_02 / gor_00 (walk to a pipe by hand: the owner looks at the screen). The owner's eye on the shots is the decider: the glitch is visible in the shots (run with shots). Deciders in the log: any 'vtverify: MISMATCH' line, mismatch count at 'vtverify: frame N', 'taken back from the tier' count in the vramstats line. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {
+  "gor_01p": "map=gor_01 story=30 warprel padscript=cr*30,cu*30,cl*30,cd*30,wait*300,start*3,wait*100,b*3,wait*60"
+ },
+ "extra_configs": {
+  "V0": "vsync=0 vramstats=60 vtverify=4",
+  "V1": "vsync=0 vramstats=60 vtverify=4 vtlend=0",
+  "V2": "vsync=0 vramstats=60 vtverify=4 vtqtm=0",
+  "V3": "vsync=0 vramstats=60 vtverify=4 texasync=0",
+  "V4": "vsync=0 vramstats=60 vtverify=4 gxflushrender=0",
+  "V5": "vsync=0 vramstats=60 vtverify=4 gxsplit=0"
+ },
+ "steps": [
+  {
+   "id": "VB",
+   "phase": "N",
+   "title": "vis_brick: default and five switches in gor_01 with a pause, vtverify probe on",
+   "type": "baseline",
+   "scenes": "gor_01p",
+   "configs": [
+    "V0",
+    "V1",
+    "V2",
+    "V3",
+    "V4",
+    "V5"
+   ],
+   "windows": 2,
+   "timeout_s": 180,
+   "est_s": 120,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "vtverify: MISMATCH"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

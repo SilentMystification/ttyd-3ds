@@ -105,6 +105,18 @@ enum { TF_GAME, TF_LINEAR, TF_MIP, TF_NEAREST };
 static u8 s_mode = TF_GAME;
 static int s_mode_forced;      /* texfilter= switch given: the option is ignored */
 static float s_lod_bias;       /* texlodbias= */
+static int s_lod_bias_forced; /* texlodbias= given: it replaces the resolution mode's bias */
+
+/* The LOD bias added to every texture: the switch texlodbias= when given, else +0.5 in 3DS Native and 3DS Wide.
+ * Those modes render one EFB pixel per screen pixel (no 2x2 supersampling), so fine texture detail shimmers and
+ * looks harsh; half a mip level softer matches what the 2x2 average of GC Native shows (owner 2026-12-06). */
+static float lod_bias_extra(void) {
+    if (s_lod_bias_forced) {
+        return s_lod_bias;
+    }
+    int m = plat_gpu_resmode();
+    return m == PLAT_OPT_RES_3DS || m == PLAT_OPT_RES_3DS_WIDE ? 0.5f : 0.0f;
+}
 static u32 s_mip_extra_made;   /* uploads in mip mode, whose texture got a chain */
 static u32 s_live_n, s_live_bytes, s_live_mip;
 static u8 *s_mip_out, *s_mip_a, *s_mip_b; /* mip chain scratch, allocated on the first use of mip mode */
@@ -2471,7 +2483,7 @@ void gx_tex_unit_sampler(PlatGpuTexUnit* tu, const GxTexObj* t, int map) {
     tu->mag_linear = t->mag_filter != GX_NEAR;
     tu->min_linear = t->min_filter == GX_LINEAR || t->min_filter == GX_LIN_MIP_NEAR || t->min_filter == GX_LIN_MIP_LIN;
     tu->mip_linear = 0;
-    tu->lod_bias = 0.0f;
+    tu->lod_bias = lod_bias_extra(); /* 0 in the GC modes unless texlodbias= is given; acts only on textures with mips */
     if (s_mode == TF_GAME && s_texmip && !copy && !ind && !tiny && !t->mipmap && t->min_filter == GX_LINEAR &&
         s_last.levels != 0) {
         tu->mip_linear = 1; /* texmip: the chain wants_mips made, read by LOD (the game's min/mag filters stay) */
@@ -2487,14 +2499,14 @@ void gx_tex_unit_sampler(PlatGpuTexUnit* tu, const GxTexObj* t, int map) {
     case TF_MIP:
         tu->mag_linear = tu->min_linear = 1;
         tu->mip_linear = s_last.levels != 0;
-        tu->lod_bias = (f32)t->lod_bias_q / 32.0f + s_lod_bias;
+        tu->lod_bias = (f32)t->lod_bias_q / 32.0f + lod_bias_extra();
         break;
     default: /* TF_LINEAR */
         tu->mag_linear = tu->min_linear = 1;
         break;
     }
     if (s_mode != TF_MIP) {
-        tu->lod_bias = s_lod_bias;
+        tu->lod_bias = lod_bias_extra();
     }
 }
 
@@ -2518,6 +2530,7 @@ static void mode_init(void) {
     s_lod_bias = 0.0f;
     if (plat_switch_value("texlodbias", v, sizeof(v))) {
         s_lod_bias = (float)atof(v);
+        s_lod_bias_forced = 1;
     }
     if (plat_switch_value("texfilter", v, sizeof(v))) {
         for (int i = 0; i < 4; i++) {

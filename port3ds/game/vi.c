@@ -606,7 +606,9 @@ static void frame_hooks(void) {
     if (!plat_frame_poll()) {
         plat_shutdown();
     }
-    char map[16], bero[16];
+    /* static: seqSetSeq keeps the pointers, and the map-change sequence reads them after this function returns
+     * (a stack buffer gave mapDataPtr a garbage name, NULL, and a data abort in _load) */
+    static char map[16], bero[16];
     if (plat_take_warp_request(map, sizeof(map), bero, sizeof(bero))) {
         warp_to(map, bero);
     }

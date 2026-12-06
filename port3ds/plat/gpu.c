@@ -8287,6 +8287,12 @@ void plat_gpu_pace_vblank(u64 now) {
                (unsigned long)lc.sent_bytes, (unsigned long)lc.sd_writes, (unsigned long)lc.call_time_us,
                (unsigned long)(s_dc_games ? lc.call_time_us / s_dc_games : 0), (unsigned long)lc.deferred,
                (unsigned long)lc.call_time_lines);
+        PLOG_I("dbgcost writer: accept %lu us (longest %lu us), drain %lu us%s", (unsigned long)lc.accept_us,
+               (unsigned long)lc.accept_max_us, (unsigned long)lc.drain_us, lc.probe_on ? " | core 1 probe:" : "");
+        if (lc.probe_on) {
+            PLOG_I("core1 probe: ran %lu us, not running %lu us (longest %lu us) in %lu s", (unsigned long)lc.probe_run_us,
+                   (unsigned long)lc.probe_gap_us, (unsigned long)lc.probe_gap_max_us, (unsigned long)s_dc_windows);
+        }
         s_dc_windows = s_dc_games = 0;
     }
     u32 keep = s_pv.shown_through;

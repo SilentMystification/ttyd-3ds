@@ -403,7 +403,15 @@ static void worker(void* arg) {
         }
         Req req = s_queue[s_tail % QUEUE];
         LightLock_Unlock(&s_lock);
+        u64 x0 = svcGetSystemTick();
         exec_req(&req);
+        u64 xdt = svcGetSystemTick() - x0;
+        if (xdt > 250ull * (PLAT_TICKS_PER_SEC / 1000u)) {
+            /* A card call that took a quarter of a second or more (console 2026-12-07: a first game frame of 14.7 s right
+             * after a relaunch, with every thread of core 1 running): says whether the file service was the wait. The
+             * request's data and path are read before exec_req freed an owned buffer, so only the kind and the path. */
+            PLOG_W("sd: slow %s %s: %lu ms", kKindName[req.kind], req.path, (unsigned long)(xdt / (PLAT_TICKS_PER_SEC / 1000u)));
+        }
         LightLock_Lock(&s_lock);
         s_tail++;
         if (req.kind <= K_WRITEAT) {

@@ -344,6 +344,7 @@ int port_gp_probe(void) {
         s_sub_n = sn < 0 ? 0u : (sn > 64 ? 64u : (u32)sn);
     }
     s_tl_game = (const void*)&s_tl_mark;
+    PLOG_I("[GAMEPROF] probe: counters next (gameprofev), then the calibration");
     s_pmu = plat_pmu_prof_open("gameprofev", &s_ev0, &s_ev1);
     if (!s_pmu) {
         s_ev0 = s_ev1 = "-";

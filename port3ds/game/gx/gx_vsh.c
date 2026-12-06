@@ -883,16 +883,84 @@ void gx_vsh_imm_write(const GxVertex* v, u32 n, const u8* vtx_desc, u8* out, u8 
 
 u8* gx_vsh_imm_dst(void) { return s_imm[s_imm_cur].base + s_imm[s_imm_cur].used * s_imm_stride; }
 
+/* Non-finite positions in the ring (incident build 1388, gor_01 moon jump: the hang dump's immediate draws held NaN
+ * float positions, written by game code far out of bounds; the GPU hung on that record every frame). The CPU path and
+ * the uniform blocks already refuse such values (switch gpufinite, default 1, gx_draw.c / plat/gpu.c); the ring wrote
+ * the game's floats unchecked. imm_scan runs on a draw's vertices before they are committed (still in the cache): a
+ * position with NaN, infinity or |x| >= 2^64 (float24 overflow) is remembered, and imm_fix_idx then turns every
+ * triangle that uses such a vertex into a degenerate one (v0 v0 v0), so the index count is unchanged and the GPU
+ * never fetches the vertex. */
+static u32 s_imm_bad_first, s_imm_bad_n, s_imm_nbad;
+static u32 s_imm_badbits[IMM_MAX_VERTS / 32];
+static int s_imm_finite = -1;
+static u32 s_imm_dropped_draws, s_imm_dropped_tris;
+static inline u32 imm_pos_bad(const u32* w) {
+    return ((w[0] & 0x7F800000u) >= 0x5F800000u) | ((w[1] & 0x7F800000u) >= 0x5F800000u) |
+           ((w[2] & 0x7F800000u) >= 0x5F800000u);
+}
+static void imm_scan(const u8* base, u32 first, u32 n) {
+    if (__builtin_expect(s_imm_finite < 0, 0)) {
+        s_imm_finite = plat_switch_int("gpufinite", 1) != 0;
+    }
+    s_imm_nbad = 0;
+    if (!s_imm_finite || n > IMM_MAX_VERTS) {
+        return;
+    }
+    const u8* p = base + first * s_imm_stride + s_imm_off[0];
+    u32 any = 0;
+    for (u32 i = 0; i < n; i++, p += s_imm_stride) {
+        u32 w[3];
+        memcpy(w, p, 12);
+        any |= imm_pos_bad(w);
+    }
+    if (__builtin_expect(any == 0, 1)) {
+        return;
+    }
+    memset(s_imm_badbits, 0, (n + 31) / 32 * 4);
+    p = base + first * s_imm_stride + s_imm_off[0];
+    for (u32 i = 0; i < n; i++, p += s_imm_stride) {
+        u32 w[3];
+        memcpy(w, p, 12);
+        if (imm_pos_bad(w)) {
+            s_imm_badbits[i >> 5] |= 1u << (i & 31);
+            s_imm_nbad++;
+        }
+    }
+    s_imm_bad_first = first;
+    s_imm_bad_n = n;
+    if (s_imm_dropped_draws++ == 0) {
+        PLOG_W("gx: immediate shader-path draw with %lu non-finite vertex position(s) of %lu (first vertex %lu): their "
+               "triangles are dropped (game frame %lu; logged once)",
+               (unsigned long)s_imm_nbad, (unsigned long)n, (unsigned long)first, (unsigned long)gx_perf_frame_no());
+    }
+}
+/* cnt indices at ix (written by emit_tris for the draw scanned last): triangles with a bad vertex become v0 v0 v0 */
+static void imm_fix_idx(u32 first, u32 n, u16* ix, u32 cnt) {
+    if (__builtin_expect(s_imm_nbad == 0, 1) || first != s_imm_bad_first || n != s_imm_bad_n) {
+        return;
+    }
+    for (u32 k = 0; k + 2 < cnt; k += 3) {
+        u32 a = (u32)ix[k] - first, b = (u32)ix[k + 1] - first, c = (u32)ix[k + 2] - first;
+        if (((s_imm_badbits[a >> 5] >> (a & 31)) | (s_imm_badbits[b >> 5] >> (b & 31)) |
+             (s_imm_badbits[c >> 5] >> (c & 31))) & 1u) {
+            ix[k + 1] = ix[k + 2] = ix[k];
+            s_imm_dropped_tris++;
+        }
+    }
+}
+
 /* The n vertices written at gx_vsh_imm_dst are a draw: committed, counted, indexed. */
 const GxVshImm* gx_vsh_imm_done(u8 prim, u32 n, const u8 attr_slot[8]) {
     typeof(s_imm[0])* c = &s_imm[s_imm_cur];
     u32 first = c->used;
+    imm_scan(c->base, first, n);
     plat_gpu_stream_commit(c->base + first * s_imm_stride, n * s_imm_stride);
     c->used += n;
     c->last_frame = plat_gpu_present_count();
     c->seq = fl_seq_next();
     u16* dst = imm_idx_dst(prim, n);
     u16* end = emit_tris(prim, first, n, dst);
+    imm_fix_idx(first, n, dst, (u32)(end - dst));
     memcpy(s_imm_out.attr_slot, attr_slot, sizeof(s_imm_out.attr_slot));
     s_imm_out.base = c->base;
     s_imm_out.layout = s_imm_layout;
@@ -906,6 +974,7 @@ const GxVshImm* gx_vsh_imm_done(u8 prim, u32 n, const u8 attr_slot[8]) {
 const void* gx_vsh_imm_commit(u32 n, u32* first, u32* layout) {
     typeof(s_imm[0])* c = &s_imm[s_imm_cur];
     u32 f = c->used;
+    imm_scan(c->base, f, n);
     plat_gpu_stream_commit(c->base + f * s_imm_stride, n * s_imm_stride);
     c->used += n;
     c->last_frame = plat_gpu_present_count();
@@ -917,7 +986,11 @@ const void* gx_vsh_imm_commit(u32 n, u32* first, u32* layout) {
     return c->base;
 }
 
-u32 gx_vsh_imm_emit(u8 prim, u32 first, u32 n, u16* ix) { return (u32)(emit_tris(prim, first, n, ix) - ix); }
+u32 gx_vsh_imm_emit(u8 prim, u32 first, u32 n, u16* ix) {
+    u32 cnt = (u32)(emit_tris(prim, first, n, ix) - ix);
+    imm_fix_idx(first, n, ix, cnt);
+    return cnt;
+}
 
 /* Writes an immediate draw (room checked) and returns its stream. */
 const GxVshImm* gx_vsh_imm_build(u8 prim, const GxVertex* v, u32 n) {

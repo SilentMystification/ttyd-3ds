@@ -161,3 +161,55 @@ Other fixes from the same review: a stopped game never reboots the console (see 
 - **Not recovered by any user-mode module:** a hang of the whole kernel or of all cores (nothing runs, including this thread); a hung `pm` or `ns` or `ptm` or `apt` **and** a kernel call that does nothing (all four ladder steps fail: `failed` is written, the watchdog disarms); a hung `fs` or SD card (the limit and breadcrumb writes time out, the ladder goes on after 5 s, but the SD cannot be read back at the next boot); a power-off or a Luma panic (the screen is the exception handler; no module runs after it). The supervisor module itself can die in a kernel panic of a neighbour (dump 26 and 27): then nothing watches. A hardware watchdog does not exist on the 3DS that user mode can arm.
 - A supervisor that is not running recovers nothing. The 4 `--no-supervisor` sessions listed above are exactly this case.
 - Not verified on hardware (nothing was run on the console): that core 3 is granted, which of the four steps reboots this console (`svcKernelSetState(7)` is documented only by the task, not checked against Luma's kernel), and the boot resume path.
+
+## 7. Core 3 watchdog console test (2026-12-06)
+
+Goal: the fewest console tests that prove, on a real New 3DS, that the supervisor's watchdog thread runs on core 3, that it detects a stalled game and starts its ladder, and that the console ends in a usable state. Manifest: `tools/port3ds/console_session/core3wd.json` (steps W1 and W2). Nothing here was run on the console yet.
+
+### What the test uses
+
+- Opt-in: the game needs the switch `supervisor` and Debug mode (the dev CIA has both), and no kill file (`sdmc:/3ds/ttyd/nosupervisor`, `sdmc:/3ds/ctrdk/nosupervisor`). The manifest sets `supervisor` itself.
+- The watchdog is armed by the PC: the loop entry key `watch` sends `watch N` to the module after the launch (`watch 20` here). The thread is created on that call (`sv_wdg_arm`), when a game is known.
+- New game switch `svhbstop=N` (Debug mode only, `port3ds/plat/boot.c`): N seconds after the first frame the game stops calling `ctrdk_supervisor_heartbeat`. The game keeps running, so its own watchdogs (`wdog`, `slowdog`) stay quiet. The last heartbeat goes out with flags 0 and logs `svhbstop: heartbeat stopped at frame F after N s`. The library's client thread keeps sending the same frame value, so the module sees a frame that does not move (a stale game that runs).
+- New loop key `keep_watch` (`devupdate.py loop`): the loop does not send `watch 0` after the entry. New session step key `expect_files` (`{file: [regex]}`): regexes checked on a collected file. `collect` entries that start with `@` now work: `@ctrdk/x` is read from the supervisor (`@sv/x`) or from the game's server (`@ctrdk/x`, also FTP).
+- Crumbs: `sdmc:/3ds/ctrdk/sv_state.txt` (`core=`, `state=`, `switches=`) and `sv_crumbs.log`. The first crumb is `armed: watch 20s game <tid> core 3 (core 3 asked: rc 00000000)`: `core 3` is what `svcGetProcessorID` returned inside the thread, `rc` is the kernel's answer for a probe thread on core 3.
+- The module did not change (`wd.c` already logs the core). No module rebuild and no reinstall. Only the game CIA changed (switch `svhbstop`).
+
+### Owner steps (short)
+
+0. Power-cycle if the console was NS-rebooted earlier (memory `ns-reboot-restart-hang`). Start TTYD from HOME. Run `devupdate.py restart "supervisor"` once, then `devupdate.py supervisor ping`: it must answer (the module starts at game frame 180, up to 10 s later). Check that `sdmc:/3ds/ctrdk/sv_reboots.txt` has fewer than 3 entries from the last 30 min (delete it for a clean run).
+1. W1: `session.py run --manifest tools/port3ds/console_session/core3wd.json --ip 192.168.8.221 --only W1 --owner-go`. It pushes the dev CIA, starts the game with `supervisor`, arms `watch 20`, waits for `supervisor: frame 600: running` and collects both files. PASS means: `core=3` in `sv_state.txt` and the `armed ... core 3 (core 3 asked: rc 00000000)` crumb.
+2. W2 only after W1 PASS. Same command with `--only W2`. It launches the game again with `supervisor svhbstop=20`, arms `watch 20` and keeps it armed. The step ends when the game logs the heartbeat stop. About 20 s later (`watch`) the watchdog fires. Do not touch the console and do not send any command to it (no `restart`, no `push`, no `supervisor terminate`).
+3. Ladder step 0 is `NS_RebootToTitle`: the console reboots into the game without switches (about 40 to 60 s). Wait 90 s. Then only read: `devupdate.py files get @ctrdk/sv_crumbs.log` and `devupdate.py files get @ctrdk/sv_state.txt`. After this reboot NEVER send `restart` to that game.
+4. End: press HOME and close the game (a clean exit), or hold the power button if the console is on a black screen. The supervisor is not running after step 3 (the game was started without the switch), so nothing watches the console any more; that is expected.
+
+### Expected crumbs (W2, in order)
+
+```
+armed: watch 20s game <tid> core 3 (core 3 asked: rc 00000000) ...
+stale: frame F flags 0 unchanged 2xxxx ms, game running (not ended), relaunches 0 of 2, beats N
+ladder: step 0 ns (counter written, resume=1)
+ladder: step 0 ns returned rc=00000000
+```
+
+`sv_state.txt` then shows `state=ladder`, `resume=1`. The `resume` flag is harmless: it expires after 15 min (wall clock), or the next supervisor start with the game running clears it (`resumed`).
+
+### What each outcome means
+
+| Outcome | Meaning | Next |
+|---|---|---|
+| W1: `core=3`, `rc 00000000` | Core 3 works for the watchdog thread. Proof (1) done. | W2 |
+| W1: `core=` not 3 and `rc` not 0 (the crumb gives the kernel's result) | The kernel refused core 3 for this process; the thread runs on the system core. The watchdog still works, but not on core 3. | Fix `wd.c` / `supervisor.rsf` (AffinityMask 2, try 3 in the rsf) and reinstall the module |
+| W1: `core=3` but `rc` not 0 | Probe failed, real thread worked (`-3` means the opposite). Read the crumb text. | Report |
+| W1: no `sv_state.txt` or no `armed` line | The thread did not start: no game id, or the heartbeat service is not registered (`supervisor.log`: `watchdog not started`). | `devupdate.py supervisor log --sv` |
+| W1: step FAIL, `supervisor: frame 600` missing | The game did not run 600 frames with the switch `supervisor`: look at `latest.log` | Report |
+| W2: no `stale` crumb after 60 s, console unchanged | The watchdog did not see a stale heartbeat: `watch` not armed (the loop log shows `watch 20: ...`), or the frame flags paused/loading. | Read `devupdate.py supervisor status` (`wd` line) |
+| W2: `stale`, then `ladder step 0 ns returned rc=` not 0 | NS refused (or no answer in 5 s). The ladder goes on to step 1 (APT reset), then step 2 (PTM reboot), then step 3 (`svcKernelSetState(7)`, untested). Each reboots the console to HOME or restarts it. Read the crumbs afterwards. | Note which step rebooted; this is the finding |
+| W2: `ladder step 0 ns: no reboot 20 s after it` | NS returned success but nothing happened; step 1 follows | Same |
+| W2: `failed: every reboot step failed` | No reboot step works on this console; the watchdog disarmed and the game is left as it is. A real finding. | Close the game with HOME |
+| W2: console dead (black, no ping) 3 min after `stale` | A ladder step hung the console | Power cycle; read crumbs, they name the last step; report |
+| W2: `limit` crumb | `sv_reboots.txt` has 3 entries in 30 min: no reboot by design | Delete the file and run again |
+
+Which step reboots: step 0 (NS) reboots straight into the game (title reboot). Steps 1 and 2 (APT hardware reset, PTM reboot) do a full console reboot to HOME; step 3 is the kernel state call. No step sends `restart`; the session itself sends nothing after W2.
+
+Proof summary: (1) `core=3` and `rc 00000000` (W1, and again in the `armed` crumb of W2); (2) `stale` and `ladder step 0 ...` crumbs after the stall; (3) the console boots into the game (step 0) or to HOME (steps 1 to 3) and answers on 5050 (`devupdate.py ping`).

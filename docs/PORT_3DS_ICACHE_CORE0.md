@@ -337,7 +337,7 @@ Decision: keep `-O3`. A smaller draw path does not pay (O2 -13% on gor_01, Os -3
 `TTYD_DRAW_OPT` and `TTYD_HOT_ORDER`, `tools/port3ds/hot_order.py` and `hot_order.txt` are removed. The hot/cold split (option A)
 and the other levers stay. The manifests icache1.json and icache2.json still name the removed CIAs (history; do not rebuild them).
 
-## 12. Decision 2026-12-06: where the draw time goes, and the first step (switch `drawnext`)
+## 12. Decision 2026-12-06: where the draw time goes, and the first step (switch `drawnext`, removed)
 
 Data: console build 6803a4da + gpsub, gor_01 and pik_00, gameprof sub-scopes (`gameprofsub=6`, rows scaled by 6, rows EXCLUSIVE),
 last 120-frame window, `q1205b_2302_gpsub`. Frame 29.7 ms in the sub run (about 1.2 ms of that is the marks). The gor_01 D run
@@ -381,7 +381,9 @@ following event publishes them anyway.
 | (c) pose step fission (compute a.layout, a.mtx, a.setup for all poses of a type into a table, then draw loop with only the GX steps) | the compute steps are 1.7 ms of rows; the I-stall share of each could fall from 330 to 100 per Kcyc: estimate 0.8 to 1.2 ms | medium: `animprejob` and `nanim` already hold part of it; the matrix results must be identical bit for bit | not started; next candidate after the `drawnext` console numbers |
 | (d) remove instructions in a.tex / a.light / a.blend / a.tev (1.0 to 1.7 ms each): skip the setter when the material did not change (the `npcmemo` family) | estimate 0.5 to 1.0 ms | low to medium (GX state is identical by the memo rule) | next to (c) |
 
-### 12.1 Implementation: `drawnext` (TEMPORARY switch, `gx_split.c`)
+### 12.1 Implementation: `drawnext` (switch removed 2026-12-07)
+
+**Result: neutral, removed 2026-12-07.** Console build #1398 (vsync=0, seed=1): gor_01 frame 25.0 ms (drawnext=0) against 25.1 ms (drawnext=1), core-0 busy 23.2 against 23.2; pik_00 shown frames 21.9 against 22.4 per 60 vblanks (noise). drawnext=2 verify ran clean on both maps. The switch, its code paths and its manifest are deleted; the default (drawnext=0) behaviour is unchanged. The text below is the historical description.
 
 - `drawnext=0` (default): unchanged.
 - `drawnext=1`: (1) `ring_commit` does not call `publish()` for an `EV_STATE` event; the draw, imm, call or verts event that follows
@@ -393,6 +395,6 @@ following event publishes them anyway.
   may start on a state event moves later by the time of the next event).
 - Estimate: 529 publishes less per frame (each about 2 full barriers, about 60 to 100 cycles each on ARM11 when the write buffer
   holds ring lines) plus about 2 000 data misses per frame hidden: **0.1 to 0.4 ms of core 0** (estimate; Azahar cannot model it).
-  Console manifest: `tools/port3ds/console_session/drawnext.json` (fps 0/1, gameprof drmiss,dwmiss, verify). Remove the switch after
+  Console manifest (deleted) (fps 0/1, gameprof drmiss,dwmiss, verify). Remove the switch after
   the A/B (switch lifecycle).
 - Verify (Azahar, dev build #1370, `determ_ab.py`, seed=1, shots 185..190 after the warp): `drawnext=0` against `drawnext=1`: gor_01 6/6 identical, pik_00 6/6 identical. `drawnext=2` not run in Azahar (the console manifest has it).

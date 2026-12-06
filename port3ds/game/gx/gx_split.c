@@ -699,11 +699,6 @@ static PlatEvent* s_ev_done;    /* decode thread -> game: s_want_pos reached */
 static u32 s_spin = 4096;       /* polls before a wait sleeps (switch gxsplitspin) */
 #define s_ref_mode gx_split_ref /* switch gxsplitref (TEMPORARY): 0 off, 1 stable vertex arrays by reference, 2 as 1 + hash check */
 static u32 s_pub = 1;           /* events between read-index stores (switch gxsplitpub, TEMPORARY) */
-/* Switch drawnext (TEMPORARY, docs/PORT_3DS_ICACHE_CORE0.md section 12): 0 off; 1 a state event is not published at its own
- * commit (the draw, imm or call event that follows it publishes both; every wait publishes first) and the ring lines a
- * new event will fill are requested ahead (PLD); 2 as 1 + counts the waits that found an unpublished event. */
-static u32 s_drawnext;
-static u32 s_dn_late;
 
 /* Live change of gxsplitpub (port3ds/game/test_live.c, game thread): the decode thread reads s_pub once per event, a plain
  * 32-bit word. Returns 0 when the decode thread is not running (gxsplit=1). */
@@ -1179,12 +1174,6 @@ static inline void publish(void) {
 /* Game side: waits until the decode thread has decoded everything before ring position pos. Bounded: a spin, then
  * sleeps of 50 ms with a timeout; 3 s without progress is fatal. */
 static void wait_pos(u32 pos) {
-    if (s_drawnext != 0 && s_wr_pub != s_wr) { /* a deferred state event: the decode thread must see it before the game waits */
-        if (s_drawnext == 2 && s_dn_late++ < 3u) {
-            PLOG_I("drawnext=2: a wait found an unpublished event (wr %lu pub %lu)", (unsigned long)s_wr, (unsigned long)s_wr_pub);
-        }
-        publish();
-    }
     if (reached(load_sc(&s_rd_pub), pos)) {
         return;
     }
@@ -1254,12 +1243,6 @@ static u32* ring_reserve(u32 nw) {
         }
     }
     u32* const p = s_ring + (s_wr & s_mask);
-    if (s_drawnext != 0) {
-        __builtin_prefetch(p + 8, 1); /* ARM11: PLD, no stream prefetcher; the decode thread read these lines last lap */
-        __builtin_prefetch(p + 16, 1);
-        __builtin_prefetch(p + 24, 1);
-        __builtin_prefetch(p + 32, 1);
-    }
     return p;
 }
 
@@ -1272,7 +1255,7 @@ static void ring_commit(u32* e, u32 kind, u32 nw) {
     s_wr += nw;
     s_st.ev[kind]++;
     s_st.bytes[kind] += nw * 4u;
-    if (gx_split_thr && (kind != EV_STATE || s_drawnext == 0)) {
+    if (gx_split_thr) {
         publish();
     }
 }
@@ -2382,13 +2365,6 @@ void gx_split_ring_init(void) {
             PLOG_I("gxsplitref=%d: stable vertex arrays go by reference%s", s_ref_mode, s_ref_mode == 2 ? " (hash checked)" : "");
         }
         s_nofence = plat_switch_int("gxnofence", 0) != 0; /* TEMPORARY (docs/PORT_3DS_SWITCHES.md) */
-        s_drawnext = (u32)plat_switch_int("drawnext", 0) & 3u;
-        if (s_drawnext == 3u) {
-            s_drawnext = 2u;
-        }
-        if (s_drawnext != 0) {
-            PLOG_I("drawnext=%lu: state events published with the next event, ring lines requested ahead", (unsigned long)s_drawnext);
-        }
         const int pb = plat_switch_int("gxsplitpub", 0);
         s_pub = pb <= 1 ? 1u : (u32)pb;
         int bp = plat_debug() ? plat_switch_int("gxbprof", 0) : 0;

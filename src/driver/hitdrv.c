@@ -247,6 +247,202 @@ static inline HitEntry* hdcNext(s32* pi, const Vec* e, f32 reach) {
 }
 #endif
 
+
+#ifdef TARGET_PORT
+/* Switch hitent (default 0; 1 = entry-level reject, 2 = verify: the entry-level skip is taken and every triangle it skips is also
+   run through the per-triangle test, differences counted). Needs hitfast. Read once.
+   A horizontal or straight-down/up ray of hitfast tests each triangle's box. Here the boxes of one entry are summed
+   at build time in two classes (HitSum): F = floor-like (|nq y| >= 13), O = the rest. For one ray a whole class is skipped
+   when the per-triangle test of hitfast would reject every triangle of it:
+   - straight-down/up ray (hf_miss_ud): every F triangle is rejected when the point lies outside the union box in x or z, or the
+     height range [ylo, yhi] misses the union's. The O triangles are never rejected there (only the exact test), so they stay.
+   - horizontal ray (hf_miss_xz): every F triangle is rejected when the ray height is outside the union's height. Every O
+     triangle is rejected (hf_miss_gen: separating axes against its box, plus the guard that the ray is not nearly parallel to the
+     plane) when the same separating-axis test on the union box separates the segment (each box is inside the union, so each is
+     separated as well) and the guard holds for every distinct (nq x, nq z) of the class (dir y = 0, so only those enter the dot).
+   The skipped triangles are those hitfast would skip, so the answer equals hitfast's. Every union test has 0.01 slack (float
+   error of the tests is below 0.002 for coordinates under 1e4). The index lists keep the triangle order. */
+static s32 s_hitent = -1;
+static u32 s_he_rays, s_he_skipF, s_he_skipO, s_he_differ;
+static s32 hitentMode(void) {
+    if (s_hitent < 0) {
+        s32 m = plat_switch_int("hitent", 0);
+        s_hitent = (m < 0 || m > 2) ? 0 : m;
+        if (s_hitent != 0) {
+            PLOG_I("hitent=%d: collision rays skip whole classes of an entry's triangles%s", (int)s_hitent,
+                   s_hitent == 2 ? " (verify: skipped triangles are also tested, differences counted)" : "");
+        }
+    }
+    return s_hitent;
+}
+
+#define HE_SLACK 0.01f
+
+static HitSum* hitSumAlloc(s32 numVectors) {
+    HitSum* h;
+    if (hitentMode() == 0 || hitfastMode() == 0 || numVectors <= 0) {
+        return NULL;
+    }
+    h = (HitSum*)malloc(sizeof(HitSum) + (size_t)numVectors * sizeof(u32));
+    if (h != NULL) {
+        h->fl = (u32*)(h + 1);
+        h->ol = h->fl;
+        h->nf = h->no = 0;
+    }
+    return h;
+}
+
+static void hitSumBuild(HitSum* h, const HitBox* b, s32 n) {
+    s32 i, k;
+    s32 nf = 0, no = 0;
+    u32* lst = (u32*)(h + 1);
+    int fbad = 0, obad = 0;
+    for (k = 0; k < 3; k++) {
+        h->flo[k] = h->olo[k] = 1.0e30f;
+        h->fhi[k] = h->ohi[k] = -1.0e30f;
+    }
+    h->ngp = 0;
+    /* count the classes first: the F list is lst[0..nf), the O list lst[nf..nf+no) */
+    for (i = 0; i < n; i++) {
+        if (b[i].nq[1] >= 13 || b[i].nq[1] <= -13) {
+            nf++;
+        }
+    }
+    h->fl = lst;
+    h->ol = lst + nf;
+    h->nf = (u32)nf;
+    h->no = (u32)(n - nf);
+    nf = 0;
+    for (i = 0; i < n; i++) {
+        const HitBox* x = &b[i];
+        int isF = x->nq[1] >= 13 || x->nq[1] <= -13;
+        f32* lo = isF ? h->flo : h->olo;
+        f32* hi = isF ? h->fhi : h->ohi;
+        int* bad = isF ? &fbad : &obad;
+        for (k = 0; k < 3; k++) {
+            f32 l = x->c[k] - x->e[k], u = x->c[k] + x->e[k];
+            if (!(l - l == 0.0f) || !(u - u == 0.0f)) {
+                *bad = 1;
+                continue;
+            }
+            lo[k] = l < lo[k] ? l : lo[k];
+            hi[k] = u > hi[k] ? u : hi[k];
+        }
+        if (isF) {
+            h->fl[nf++] = (u32)i;
+        } else {
+            h->ol[no++] = (u32)i;
+            if (h->ngp >= 0) {
+                s32 g;
+                for (g = 0; g < h->ngp; g++) {
+                    if (h->gp[g][0] == x->nq[0] && h->gp[g][1] == x->nq[2]) {
+                        break;
+                    }
+                }
+                if (g == h->ngp) {
+                    if (h->ngp < 8) {
+                        h->gp[h->ngp][0] = x->nq[0];
+                        h->gp[h->ngp][1] = x->nq[2];
+                        h->ngp++;
+                    } else {
+                        h->ngp = -1;
+                    }
+                }
+            }
+        }
+    }
+    if (fbad) { /* a box that is not finite: the class is never skipped */
+        for (k = 0; k < 3; k++) {
+            h->flo[k] = -1.0e30f;
+            h->fhi[k] = 1.0e30f;
+        }
+    }
+    if (obad) {
+        for (k = 0; k < 3; k++) {
+            h->olo[k] = -1.0e30f;
+            h->ohi[k] = 1.0e30f;
+        }
+    }
+}
+#endif
+
+
+#ifdef TARGET_PORT
+/* The separating-axis test of hf_miss_gen against a box (centre c, half extent e), without the guard. */
+static inline BOOL hf_sat(const f32* c, const f32* e, const HfRay* r) {
+    f32 mx = r->m.x - c[0];
+    f32 my = r->m.y - c[1];
+    f32 mz = r->m.z - c[2];
+    return HF_ABS(my) > e[1] + r->ha.y || HF_ABS(mx) > e[0] + r->ha.x || HF_ABS(mz) > e[2] + r->ha.z ||
+           HF_ABS(my * r->hs.z - mz * r->hs.y) > e[1] * r->ha.z + e[2] * r->ha.y ||
+           HF_ABS(mz * r->hs.x - mx * r->hs.z) > e[2] * r->ha.x + e[0] * r->ha.z ||
+           HF_ABS(mx * r->hs.y - my * r->hs.x) > e[0] * r->ha.y + e[1] * r->ha.x;
+}
+
+/* Which classes of the entry a horizontal ray (dir y == 0) skips: bit 0 = F, bit 1 = O. */
+static inline u32 he_skip_xz(const HitSum* h, const HfRay* r) {
+    u32 m = 0;
+    if (h->nf == 0 || r->m.y < h->flo[1] - HE_SLACK || r->m.y > h->fhi[1] + HE_SLACK) {
+        m |= 1;
+    }
+    if (h->no == 0) {
+        m |= 2;
+    } else if (h->ngp >= 0) {
+        f32 c[3], e[3];
+        s32 g, k;
+        for (k = 0; k < 3; k++) {
+            c[k] = 0.5f * (h->olo[k] + h->ohi[k]);
+            e[k] = 0.5f * (h->ohi[k] - h->olo[k]) + HE_SLACK;
+        }
+        if (hf_sat(c, e, r)) {
+            for (g = 0; g < h->ngp; g++) {
+                s32 dq = h->gp[g][0] * r->di[0] + h->gp[g][1] * r->di[2];
+                if ((dq < 0 ? -dq : dq) < r->thr) {
+                    break;
+                }
+            }
+            if (g == h->ngp) {
+                m |= 2;
+            }
+        }
+    }
+    return m;
+}
+
+/* The F class of the entry for a straight-down/up ray at p with the height range [ylo, yhi]: 1 = skipped. */
+static inline u32 he_skip_ud(const HitSum* h, const Vec* p, f32 ylo, f32 yhi) {
+    if (h->nf == 0 || p->x < h->flo[0] - HE_SLACK || p->x > h->fhi[0] + HE_SLACK || p->z < h->flo[2] - HE_SLACK ||
+        p->z > h->fhi[2] + HE_SLACK || h->fhi[1] + 0.05f + HE_SLACK < ylo || h->flo[1] - 0.05f - HE_SLACK > yhi) {
+        return 1;
+    }
+    return 0;
+}
+
+/* hitent=2: the triangles of the skipped classes through hitfast's own per-triangle test; a triangle it would not reject is a
+   difference. */
+static void he_verify(const HitEntry* en, u32 skip, int ud, const HfRay* hf, const Vec* p, f32 ylo, f32 yhi) {
+    const HitSum* h = en->sum;
+    u32 q, c;
+    for (c = 0; c < 2; c++) {
+        const u32* l = c == 0 ? h->fl : h->ol;
+        u32 n = c == 0 ? h->nf : h->no;
+        if (!(skip & (1u << c))) {
+            continue;
+        }
+        for (q = 0; q < n; q++) {
+            BOOL miss = ud ? hf_miss_ud(&en->boxes[l[q]], p, ylo, yhi) : hf_miss_xz(&en->boxes[l[q]], hf);
+            if (!miss) {
+                s_he_differ++;
+                if (s_he_differ <= 8) {
+                    PLOG_W("hitent verify: class %u triangle %u of entry %p not rejected by the per-triangle test", (unsigned)c,
+                           (unsigned)l[q], (const void*)en);
+                }
+            }
+        }
+    }
+}
+#endif
+
 // prototypes for asm stopgap forward references
 static void hitDamageReturnSet(HitEntry* hit, HitDamageReturn* damage, BOOL recursion);
 static void hitObjGetPosSub(HitEntry* hit, Vec* position, s32* counter, BOOL recursion);
@@ -355,6 +551,8 @@ void hitReInit(void) {
 #ifdef TARGET_PORT
                 free(hit->boxes);
                 hit->boxes = NULL;
+                free(hit->sum);
+                hit->sum = NULL;
 #endif
             }
             _mapFree(entry->hitEntries);
@@ -404,6 +602,7 @@ static HitEntry* _hitEnt(MapFileJoint* joint, HitEntry* parent, Mtx parentMtx, s
     hit->vectors = NULL;
 #ifdef TARGET_PORT
     hit->boxes = NULL;
+    hit->sum = NULL;
 #endif
 
     if (joint->drawMode != NULL) {
@@ -459,6 +658,7 @@ static HitEntry* _hitEnt(MapFileJoint* joint, HitEntry* parent, Mtx parentMtx, s
             hit->vectors = _mapAlloc(sizeof(HitVector) * numVectors);
 #ifdef TARGET_PORT
             hit->boxes = hitBoxAlloc(numVectors);
+            hit->sum = hit->boxes != NULL ? hitSumAlloc(numVectors) : NULL;
 #endif
             hit->vectorCount = hitCalcVtxPosition(hit);
         }
@@ -1009,6 +1209,11 @@ static s32 hitCalcVtxPosition(HitEntry* hit) {
             }
         }
     }
+#ifdef TARGET_PORT
+    if (hit->boxes != NULL && hit->sum != NULL) {
+        hitSumBuild(hit->sum, hit->boxes, count);
+    }
+#endif
     return count;
 }
 
@@ -1389,6 +1594,9 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     BOOL hfLim = FALSE;
     BOOL dcOk = FALSE;
     s32 di = -1;
+    s32 hent = fast ? hitentMode() : 0;
+    s32 t, cnt;
+    const u32* lst;
 #endif
 
 #ifdef TARGET_PORT
@@ -1459,7 +1667,33 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                         query->singleSided = 0;
                     }
                     vec = entry->vectors;
+#ifdef TARGET_PORT
+                    cnt = entry->vectorCount;
+                    lst = NULL;
+                    if (hent != 0 && bx != NULL && hfLim && entry->sum != NULL) {
+                        u32 sk = he_skip_xz(entry->sum, &hf);
+                        s_he_rays++;
+                        if (hent == 2 && sk != 0) {
+                            he_verify(entry, sk, 0, &hf, NULL, 0.0f, 0.0f);
+                        }
+                        s_he_skipF += sk & 1;
+                        s_he_skipO += sk >> 1;
+                        if (sk == 3) {
+                            cnt = 0;
+                        } else if (sk == 1) {
+                            lst = entry->sum->ol;
+                            cnt = (s32)entry->sum->no;
+                        } else if (sk == 2) {
+                            lst = entry->sum->fl;
+                            cnt = (s32)entry->sum->nf;
+                        }
+                    }
+                    for (t = 0; t < cnt; t++) {
+                        i = lst != NULL ? (s32)lst[t] : t;
+                        vec = entry->vectors + i;
+#else
                     for (i = 0; i < entry->vectorCount; i++, vec++) {
+#endif
 #ifdef TARGET_PORT
                         if (bx != NULL && hfLim && hf_miss_xz(&bx[i], &hf)) {
                             continue;
@@ -1503,7 +1737,29 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                             query->singleSided = 0;
                         }
                         vector = entry->vectors;
+#ifdef TARGET_PORT
+                        cnt = entry->vectorCount;
+                        lst = NULL;
+                        if (hent != 0 && bx != NULL && entry->sum != NULL) {
+                            f32 ylo_ = hfLim ? query->targetPos.y - hf.ha.y * 2.0f : -1.0e30f;
+                            f32 yhi_ = query->targetPos.y;
+                            u32 sk = he_skip_ud(entry->sum, &query->targetPos, ylo_, yhi_);
+                            s_he_rays++;
+                            if (sk != 0) {
+                                if (hent == 2) {
+                                    he_verify(entry, 1, 1, &hf, &query->targetPos, ylo_, yhi_);
+                                }
+                                s_he_skipF++;
+                                lst = entry->sum->ol;
+                                cnt = (s32)entry->sum->no;
+                            }
+                        }
+                        for (t = 0; t < cnt; t++) {
+                            i = lst != NULL ? (s32)lst[t] : t;
+                            vector = entry->vectors + i;
+#else
                         for (i = 0; i < entry->vectorCount; i++, vector++) {
+#endif
 #ifdef TARGET_PORT
                             if (bx != NULL && hf_miss_ud(&bx[i], &query->targetPos,
                                                          hfLim ? query->targetPos.y - hf.ha.y * 2.0f : -1.0e30f,
@@ -1547,7 +1803,29 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
                             query->singleSided = 0;
                         }
                         vector = entry->vectors;
+#ifdef TARGET_PORT
+                        cnt = entry->vectorCount;
+                        lst = NULL;
+                        if (hent != 0 && bx != NULL && entry->sum != NULL) {
+                            f32 ylo_ = query->targetPos.y;
+                            f32 yhi_ = hfLim ? query->targetPos.y + hf.ha.y * 2.0f : 1.0e30f;
+                            u32 sk = he_skip_ud(entry->sum, &query->targetPos, ylo_, yhi_);
+                            s_he_rays++;
+                            if (sk != 0) {
+                                if (hent == 2) {
+                                    he_verify(entry, 1, 1, &hf, &query->targetPos, ylo_, yhi_);
+                                }
+                                s_he_skipF++;
+                                lst = entry->sum->ol;
+                                cnt = (s32)entry->sum->no;
+                            }
+                        }
+                        for (t = 0; t < cnt; t++) {
+                            i = lst != NULL ? (s32)lst[t] : t;
+                            vector = entry->vectors + i;
+#else
                         for (i = 0; i < entry->vectorCount; i++, vector++) {
+#endif
 #ifdef TARGET_PORT
                             if (bx != NULL && hf_miss_ud(&bx[i], &query->targetPos, query->targetPos.y,
                                                          hfLim ? query->targetPos.y + hf.ha.y * 2.0f : 1.0e30f)) {
@@ -1634,6 +1912,14 @@ static HitEntry* hitCheckVecFilter_run(HitCheckQuery* query, HitFilterCallback c
     HitCheckQuery qa;
     HitEntry *ra, *rb;
     if (mode != 2) {
+        if (hitentMode() != 0 && mode == 1) {
+            static u32 s_he_calls;
+            if ((++s_he_calls & 0x3FFF) == 0) {
+                PLOG_I("[HITENT] %lu rays, entry checks %lu, F class skipped %lu, O class skipped %lu, verify differ %lu",
+                       (unsigned long)s_he_calls, (unsigned long)s_he_rays, (unsigned long)s_he_skipF,
+                       (unsigned long)s_he_skipO, (unsigned long)s_he_differ);
+            }
+        }
         return hitCheckVecFilter_impl(query, callback, mode);
     }
     qa = *query;

@@ -499,3 +499,51 @@ is done anyway) and the guards (24 word compares for the matrix, 7 for the proje
 console confirms a gain: batch the fog setup arguments (`GXSetFog` computes from camera near/far and map constants each object:
 check `m.cullfog` 0.42 ms), and offload C2/C3/C4 to `plat_job_pfor_dyn` workers (they are pure: no GX, heap or OS call; the `mapdispjob`
 pattern), which would remove them from core 0 completely. Console manifest: `tools/port3ds/console_session/mapphase.json`.
+
+## 15. pik_00 against gor_01, and the collision rays (switch `hitent`, 2026-12-07, temporary)
+
+Data: console build #1417 (gpsub), `GPSUB_I.pik_00.GA` (imiss, stall_ibuf) and `GPSUB_D.pik_00.GB` (drmiss, dwmiss), last 120-frame window,
+`gameprofsub=6` (sub rows scaled by 6, rows exclusive), seed=1. Frame 34.3 ms in the sub run (the marks cost about 1.2 ms). Mario stands
+still. gor_01 rows are the group sums of section 12 (sub run, frame 29.7 ms).
+
+**Why pik_00 is about 4.6 ms heavier than gor_01 (sub-run ms per frame):**
+
+| Group | pik_00 | gor_01 | Difference | Cause |
+|---|---|---|---|---|
+| Map callbacks (`m.*`, 275 to 296 parts) | 10.6 | 6.2 | +4.4 | per part, not more parts: `m.n_apply` 1.97 ms (7 us per call, 5 500 cycles, imiss 9.9 and drmiss 8.5 per Kcyc) against 0.64 in gor_01 (the part's state delta changes many more words, with a `gx_mark_word` for each); `m.b_prev` 1.24 against 0.60; `m.mtx`, `m.cull`, `m.lookup`, `m.b_chk` 0.6 to 0.7 each |
+| Poses (`a.*`, 114 draws, 236 nodes) | 7.8 | 11.4 | -3.6 | fewer poses (gor_01 has 227) |
+| Collision rays of Mario and party | about 3.0 | not in the top rows | +3.0 | `marioChkWallAround` 1.86 (2 calls, 931 us each: low imiss 0.7, compute and data bound), `searchFrontWall` 0.51, `marioSearchUnder` 0.31, `marioSearchGround` 0.28, `marioChkOverhead` 0.36, `p.moveFunc` 0.67, `s.coll` 0.65 (shadow ground rays) |
+| `mapDisp` + `evtmgr` | 2.5 | about 1.5 | +1 | `mapDisp` 1.27, `evtmgr` 1.24 (low imiss; data) |
+| `x.stateev`, `dispDraw` itself, `wait:drawdone` | 1.74, 1.20, 1.57 | 1.7, 1.2 | 0 | same |
+
+Top rows that are not the pose draw (`a.draw` 3.49 ms, `x.stateev` 1.74): `m.n_apply` 1.97, `marioChkWallAround` 1.86, `mapDisp` 1.27,
+`m.b_prev` 1.24, `evtmgr` 1.24, `dispDraw` 1.20, `m.b_chk` 0.68, `m.mtx` 0.67, `p.moveFunc` 0.67, `s.coll` 0.65, `m.cull` 0.63. The map rows are
+GX-layer state hand-off (a redesign item, not a local fix). The collision rays are plain game logic with a clear waste, and are the row taken here.
+
+**Where a ray's time goes** (`gametime=1`, pik_00): per ray about 11 entries pass the sphere test and about 320 triangles are walked
+(`tri`), 4 are tested exactly (`tst`). hitfast (in SP) already rejects a triangle with its box, but each box test is still about 60 to 70
+cycles, so a ray is about 22 000 cycles (931 us per call of 32 rays: 29 us a ray). The triangles of an entry far from the segment are walked
+one by one although the whole entry is out of reach.
+
+**`hitent` (default 0; 1 = on; 2 = verify; needs `hitfast`).** `hitSumBuild` (end of `hitCalcVtxPosition`, also for moving entries) sums the boxes of
+each entry in two classes, F (floor-like: normal y at least 13/127) and O (the rest): union box and index lists in triangle order, and the
+distinct (nx, nz) of the O normals (up to 8). A ray skips a class when hitfast's own per-triangle test would reject every triangle of it:
+straight-down/up ray: F skipped when the point is outside the union box in x or z or the height range misses (`hf_miss_ud`; O is never rejected
+there); horizontal ray: F skipped when the ray height is outside the union height (`hf_miss_xz`), O skipped when the separating-axis test of the
+segment against the union box separates it (each box is inside the union, so each is separated) and the guard (ray not nearly parallel to the
+plane) holds for every distinct O normal. Union tests have 0.01 slack. So the skipped triangles are the ones hitfast skips: the answer equals
+hitfast's (and hitfast's equals the original, `hitfast=2`). The loops then walk only the remaining class through the index list (same order, so the
+first-closest tie rule is kept).
+
+**Result (Azahar, dev build, seed=1, `gx_perf_ab.py`, 2 runs per cell, core-0 busy):** pik_00 20.6 -> 19.7 ms (-0.9), frame 22.2 -> 21.5;
+gor_01 15.6 -> 15.4 (-0.2). Azahar does not model the box reads (3 box lines per 4 triangles walked), so the console gain should be larger
+(the rows show drmiss 4 to 10 per Kcyc in the ray rows). Entry checks 355 000 in the first 800 frames of pik_00 walking: F class skipped 93 %,
+O class skipped 22 %. **Verify:** `hitent=2` (every skipped triangle also through the per-triangle test): differ 0 in 32 768 rays (pik_00,
+walking); `hitfast=2 hitent=1` (original against fast): differ 0 in 45 056 rays. **Identity:** `determ_ab.py` hitent 0 against 1, shots 185 to 190:
+pik_00, gor_01 and the walk scene (gor_01, Mario walking): 6 of 6 identical each. Console manifest: `tools/port3ds/console_session/pikprof.json` (off/on twice,
+standing and walking, verify). The switch is removed after the console test (switch lifecycle): if it wins, the class skip becomes plain code in
+`hitCheckVecFilter_impl`; if not, delete `HitSum`, `hitSumBuild`, `he_*` and the loop changes.
+
+Not changed (next candidates from the table): `m.n_apply` (state delta words with a mark per changed word; a per-class precomputed word list
+would need the gxsplit decoder to take whole-delta marks), and the O-class skip rate (22 %: most walls have more than 8 distinct normals or fail the
+guard; a per-entry coarse grid of the O triangles would raise it).

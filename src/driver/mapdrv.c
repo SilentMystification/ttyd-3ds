@@ -3256,7 +3256,23 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
             GXGetProjectionv(proj);
             d = 1.0f;
             d = (d * (camera->far + camera->near)) * (d + scale);
+#ifdef TARGET_PORT
+            {
+                /* Temporary A/B (switch zfixk, 1..40, default 1 = the game's own bias): the PICA depth path has far
+                 * less resolution than the GC's 24-bit Z, so the game's bias (6e-7 of NDC depth per joint index at
+                 * near 1 / far 32768) can fall below one quantum and the decal flickers against its floor. K
+                 * multiplies the bias; the order of the layers is the game's. */
+                static int s_zk;
+                if (s_zk == 0) {
+                    s_zk = plat_switch_int("zfixk", 1);
+                    if (s_zk < 1) s_zk = 1;
+                    if (s_zk > 40) s_zk = 40;
+                }
+                proj[5] *= 1.0f + (f32)s_zk * ((scale * (((-2.0f) * camera->far) * camera->near)) / d);
+            }
+#else
             proj[5] *= 1.0f + ((scale * (((-2.0f) * camera->far) * camera->near)) / d);
+#endif
             GXSetProjectionv(proj);
         }
         mode = obj->blendMode;

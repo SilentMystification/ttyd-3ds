@@ -1,0 +1,54 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. Z-fight A/B (owner report 2026-12-06: puddles flicker in and out in gor_01, layered Goombella textures too). Inferred cause: the map's decal groups (MAPOBJ_FLAG_DEPTH_BIAS, src/driver/mapdrv.c) get their depth bias only from a 2 percent change of the projection's z scale per joint index = about 6e-7 of NDC depth (10 LSB of the GC's 24-bit Z) per index at near 1 / far 32768; the PICA path (24-bit float matrix rows and outputs) resolves less than that, so the bias is lost or random and a decal fights its floor. Temporary switch zfixk=K (1..40, default 1 = the game's bias) multiplies the bias. Configs: Z0 default; Z1 zfixk=8; Z2 zfixk=32; Z3 gxvsh=0 (the CPU path: tells shader-specific from general). Stand where the puddles are in gor_01 (the scene start), look at the shots for each config; decider: the owner's eye (puddles stable, Mario's feet not hidden by a puddle at K=32). Remove the switch after the test (winner becomes plain code). Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "Z0": "vsync=0",
+  "Z1": "vsync=0 zfixk=8",
+  "Z2": "vsync=0 zfixk=32",
+  "Z3": "vsync=0 gxvsh=0"
+ },
+ "steps": [
+  {
+   "id": "ZF",
+   "phase": "N",
+   "title": "zfight: puddle decals in gor_01, zfixk 1/8/32 and gxvsh=0",
+   "type": "baseline",
+   "scenes": "gor_01",
+   "configs": [
+    "Z0",
+    "Z1",
+    "Z2",
+    "Z3"
+   ],
+   "windows": 2,
+   "timeout_s": 150,
+   "est_s": 160,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq"
+   ],
+   "retries": 0
+  }
+ ]
+}

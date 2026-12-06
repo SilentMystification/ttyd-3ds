@@ -1,0 +1,67 @@
+{
+ "format": 1,
+ "note": "OWNER-GATED: do not run without the owner's go. oobhang: reproduces the moon-jump GPU hang of build 1388 (gor_01) and tests the fix. No switch places Mario at coordinates, so the scene uses the cheat itself: cheat_moon=1 and the pad held on A (the cheat keeps the rise going while A is held) with the circle pad right, from a warp to gor_01. C1 (gpufinite=0) switches the guards off, as in the incident: expected 'gpu: the GPU hung again after 3 resets' and a game watchdog 'no frame for 10 s' (the dump is in gpuhang/). C0 (default, gpufinite=1) has the immediate-ring position guard: expected the log line 'gx: immediate shader-path draw with N non-finite vertex position(s)' (once) and no hang. Run C0 first. gpufinite is the existing guard switch (CPU path, uniforms, now the immediate ring); remove it after this A/B (the guard stays as plain code). Fixed seed, short.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia",
+  "release": "build/3ds/game/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {
+  "gor_01moon": "map=gor_01 story=30 warprel cheat_moon=1 padscript=wait*60,a+cr*900"
+ },
+ "extra_configs": {
+  "C0": "vsync=0 seed=1 gxstats=300",
+  "C1": "vsync=0 seed=1 gxstats=300 gpufinite=0"
+ },
+ "steps": [
+  {
+   "id": "OH0",
+   "phase": "S",
+   "title": "install the dev CIA",
+   "cia": "dev",
+   "switches": "devupdate fastboot livelog",
+   "until": "switches",
+   "timeout_s": 240,
+   "expect": [
+    "hwb=OH0"
+   ],
+   "retries": 2
+  },
+  {
+   "id": "OHM",
+   "phase": "N",
+   "title": "oobhang: moon jump in gor_01, guard on (C0), guard off (C1, expects the hang)",
+   "type": "baseline",
+   "scenes": "gor_01moon",
+   "configs": [
+    "C0",
+    "C1"
+   ],
+   "windows": 25,
+   "timeout_s": 120,
+   "est_s": 60,
+   "fail_on": [
+    "\\[CRASH\\]"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

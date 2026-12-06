@@ -69,6 +69,7 @@
 #define VT_QTM_COPY (256u << 10)    /* the most a frame copies into QTM (CPU memcpy on the render thread) */
 #define VT_ALIGN 0x80u
 #define VT_FREE_DELAY 3u /* frames between an eviction and the reuse of its VRAM */
+#define VT_COPY_MAX (1024u << 10) /* the largest texture the tier takes (vramtexmax is capped at 1024 KB) */
 #define VT_PAUSE 600u    /* frames without the tier after a failed target allocation */
 #define VT_FORMATS 14
 #define VT_RECENT 60u /* vramtable: a texture bound within this many frames is a candidate */
@@ -83,6 +84,7 @@ typedef struct {
     u16 frame_binds;
     u16 frames_used;
     u8 arena;
+    u32 promoted_at; /* frame of the promotion (vtverify) */
     u64 bw; /* texbw: bytes sampled (binds x level-0 size) in the interval */
 } VtEnt;
 
@@ -120,6 +122,12 @@ static u32 s_reserve, s_cap, s_rate, s_budget;
 static u32 s_stats_every;
 static u32 s_lend_idle[VT_NLENT];
 static u32 s_lent_n, s_taken_n;
+/* Temporary A/B and probe switches (branch vis_brick; remove after the console test, docs/PORT_3DS_SWITCHES.md):
+ * vtlend=0 turns the lending of idle copy-target slots off; vtverify=N reads N promoted textures back every frame
+ * (round robin) and compares them with their linear copies. */
+static int s_vt_lend = 1;
+static u32 s_verify_n, s_verify_cur, s_verify_bad;
+static u8* s_verify_buf;
 static int s_qtm_want;     /* texqtm: the QTM pool is on */
 static int s_vram_pool = 1; /* the VRAM arenas are on (vramtex, vramtable or gpuplace; not texqtm alone) */
 static int s_wide;         /* promotion by bytes sampled (vramtable or texqtm) */
@@ -157,7 +165,7 @@ static void vt_init(void) {
     s_stats_every = (u32)plat_switch_int("vramstats", 0);
     s_bw_every = (u32)plat_switch_int("texbw", 0);
     s_table_want = plat_vtable_wanted();
-    s_qtm_want = 1;
+    s_qtm_want = plat_switch_int("vtqtm", 1) != 0; /* temporary A/B (vis_brick): 0 = no QTM arena */
     int vram_on = plat_switch_int("vramtex", 0) != 0 || s_table_want; /* vramtable=1 implies the tier */
     int on = vram_on || s_qtm_want;
     s_vram_pool = vram_on;
@@ -166,6 +174,8 @@ static void vt_init(void) {
         PLOG_W("vramtex: off with vramfail=1 (copy targets in linear memory cannot be told from textures)");
         on = 0;
     }
+    s_vt_lend = plat_switch_int("vtlend", 1) != 0;
+    s_verify_n = (u32)plat_switch_int("vtverify", 0);
     s_reserve = (u32)plat_switch_int("vramtexreserve", 512) << 10;
     s_cap = (u32)plat_switch_int("vramtexmax", 1024);
     if (s_cap > 1024) {
@@ -196,7 +206,15 @@ static void vt_init(void) {
         }
     }
     if (mode == 2) {
-        PLOG_I("vramtex: idle copy-target slots lend their VRAM to the tier after %u frames", VT_LEND_IDLE);
+        if (s_vt_lend) {
+            PLOG_I("vramtex: idle copy-target slots lend their VRAM to the tier after %u frames", VT_LEND_IDLE);
+        } else {
+            PLOG_I("vramtex: lending is off (vtlend=0)");
+        }
+        if (s_verify_n != 0) {
+            PLOG_I("vramtex: vtverify=%lu: promoted textures are read back and compared with their linear copies",
+                   (unsigned long)s_verify_n);
+        }
         PLOG_I("vramtex: on, reserve %lu KB, textures up to %lu KB, %lu KB copied per frame at most",
                (unsigned long)(s_reserve >> 10), (unsigned long)(s_cap >> 10), (unsigned long)(s_rate >> 10));
     }
@@ -807,14 +825,91 @@ static void vt_lend_step(void) {
     }
 }
 
+/* The GX raw copy moves whole 16-byte units, in lines of `width` bytes (at most 0x8000 here: the width field has 16
+ * bits of 16-byte units). A texture's byte count (all mip levels) is not always a multiple of 16, and the old width
+ * (bytes & 0xFFFF) did not always divide it, so the last line was short. The size is rounded up to 16 (the tier's
+ * blocks are 0x80-aligned and linear data is allocated in 0x80 steps, so the extra bytes are inside both) and the width
+ * is the largest power of two, at most 0x8000, that divides it. */
+static inline u32 vt_copy_bytes(u32 bytes) { return (bytes + 15u) & ~15u; }
+static inline u32 vt_copy_width(u32 cbytes) {
+    u32 w = cbytes & (0u - cbytes);
+    return w > 0x8000u ? 0x8000u : w;
+}
+
+/* vtverify: the VRAM copy of promoted textures against their linear copies (render thread, s_lock held, in the tier's
+ * frame step). The copy is read back by the same raw GX copy that promoted it (queue order: after the record just
+ * queued), then compared. QTM copies are CPU memory and compared in place. A difference is logged with where the
+ * texture is (arena kind, offset), which tells an overwritten slot from a bad copy. */
+static void vt_verify_step(void) {
+    if (s_verify_buf == NULL) {
+        s_verify_buf = linearAlloc(VT_COPY_MAX + 16u);
+        if (s_verify_buf == NULL) {
+            PLOG_W("vtverify: no linear memory for the read-back buffer: off");
+            s_verify_n = 0;
+            return;
+        }
+    }
+    u32 done = 0;
+    for (u32 n = 0, i = s_verify_cur; n < VT_SLOTS && done < s_verify_n; n++) {
+        i = (i + 1) & (VT_SLOTS - 1);
+        VtEnt* e = &s_ent[i];
+        if (e->tex == NULL || e->vram == NULL || e->bytes > VT_COPY_MAX || s_frame - e->promoted_at < 4u) {
+            continue;
+        }
+        s_verify_cur = i;
+        done++;
+        const u8* got = (const u8*)e->vram;
+        u32 cbytes = vt_copy_bytes(e->bytes);
+        if (e->arena != VT_QARENA) {
+            u32 width = vt_copy_width(cbytes);
+            GSPGPU_InvalidateDataCache(s_verify_buf, cbytes);
+            if (!plat_gpu_xfer_sync(1, (u32*)e->vram, GX_BUFFER_DIM(width, 0), (u32*)s_verify_buf, GX_BUFFER_DIM(width, 0),
+                                    cbytes, 8)) {
+                return;
+            }
+            GSPGPU_InvalidateDataCache(s_verify_buf, cbytes);
+            got = s_verify_buf;
+        }
+        u32 first = 0xFFFFFFFFu, diff = 0;
+        const u8* want = (const u8*)e->lin;
+        for (u32 b = 0; b < e->bytes; b++) {
+            if (got[b] != want[b]) {
+                diff++;
+                if (first == 0xFFFFFFFFu) {
+                    first = b;
+                }
+            }
+        }
+        if (diff != 0) {
+            s_verify_bad++;
+            if (s_verify_bad <= 40) {
+                PLOG_W("vtverify: MISMATCH %ux%u fmt %s levels %u, %lu bytes, %s arena %u at +%lu, promoted %lu frames ago: "
+                       "%lu bytes differ, first at %lu (VRAM %02x%02x%02x%02x, linear %02x%02x%02x%02x)",
+                       (unsigned)e->tex->width, (unsigned)e->tex->height, k_fmt[e->tex->fmt < VT_FORMATS ? e->tex->fmt : 0],
+                       (unsigned)e->tex->maxLevel, (unsigned long)e->bytes,
+                       e->arena >= VT_LENT0 ? "LENT" : e->arena == VT_QARENA ? "QTM" : "tier", (unsigned)e->arena,
+                       (unsigned long)((u8*)e->vram - s_arena[e->arena].base), (unsigned long)(s_frame - e->promoted_at),
+                       (unsigned long)diff, (unsigned long)first, got[first], got[first + 1], got[first + 2], got[first + 3],
+                       want[first], want[first + 1], want[first + 2], want[first + 3]);
+            }
+        }
+    }
+    if (s_frame % 300u == 0) {
+        PLOG_I("vtverify: frame %lu: %lu mismatches so far", (unsigned long)s_frame, (unsigned long)s_verify_bad);
+    }
+}
+
 /* A frame was queued to the GPU (render thread, outside a frame). */
 static void vt_frame(void) {
     u32 done = s_frame; /* the frame the binds since the last call belong to */
     s_frame++;
     s_st.frames++;
     vt_zombies_reap();
-    if (s_mode == 2 && s_arenas_made) {
+    if (s_mode == 2 && s_arenas_made && s_vt_lend) {
         vt_lend_step();
+    }
+    if (s_mode == 2 && s_verify_n != 0) {
+        vt_verify_step();
     }
     if (s_pressure) {
         s_pressure = 0;
@@ -894,12 +989,16 @@ static void vt_frame(void) {
                     continue;
                 }
                 memcpy(v, e->lin, e->bytes);
+                /* clean on THIS core first: a cache operation by address acts on the L1 of the core that runs it, and
+                 * the GSP service runs the flush on another core, so lines still dirty here would stay out of memory */
+                plat_gpu_clean(v, e->bytes);
                 GSPGPU_FlushDataCache(v, e->bytes);
                 qcopied += e->bytes;
             } else {
                 /* raw copy, contiguous (gap 0); the linear data was flushed when it was filled */
-                u32 width = e->bytes & 0xFFFFu ? e->bytes & 0xFFFFu : 0x8000u;
-                if (!plat_gpu_xfer_sync(1, (u32*)e->lin, GX_BUFFER_DIM(width, 0), (u32*)v, GX_BUFFER_DIM(width, 0), e->bytes,
+                u32 cbytes = vt_copy_bytes(e->bytes);
+                u32 width = vt_copy_width(cbytes);
+                if (!plat_gpu_xfer_sync(1, (u32*)e->lin, GX_BUFFER_DIM(width, 0), (u32*)v, GX_BUFFER_DIM(width, 0), cbytes,
                                         8)) {
                     break; /* a GPU reset came first: nothing was committed, try again later */
                 }
@@ -907,6 +1006,7 @@ static void vt_frame(void) {
             }
             e->vram = v;
             e->arena = arena;
+            e->promoted_at = s_frame;
             e->tex->data = v;
             plat_tex_epoch_bump();
             vt_rebind(e->tex);

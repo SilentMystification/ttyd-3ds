@@ -269,7 +269,7 @@ class Session(LiveMixin):
     # ---- one loop entry ----
     def entry_for(self, s, attempt, extra_switches=""):
         d = {**self.defaults, **{k: v for k, v in s.items() if k in self.defaults or k in
-                                 ("cia", "switches", "until", "frames", "timeout_s", "watch", "collect")}}
+                                 ("cia", "switches", "until", "frames", "timeout_s", "watch", "collect", "keep_watch")}}
         sw = expand(d.get("switches", ""), self.vars) + (" " + extra_switches if extra_switches else "")
         words = sw.split()
         if attempt > 1:
@@ -348,7 +348,7 @@ class Session(LiveMixin):
             if (adir / d).is_dir():
                 shutil.copytree(adir / d, self.out / "fetched" / d, dirs_exist_ok=True)
         return {"result": res, "detail": detail or "", "rc": rc, "text": text, "crash": crash, "dir": str(adir),
-                "tag": tag, "entry": e}
+                "tag": tag, "entry": e, "edir": str(edir)}
 
     # ---- no supervisor: everything over the game's own dev server (5050), FTP when 5050 is gone ----
     def reachable(self):
@@ -766,6 +766,15 @@ class Session(LiveMixin):
         for rx in s.get("expect", []):
             if not re.search(rx, full):
                 return False, f"expected line missing: {rx}"
+        # expect_files: {collected file: [regex, ...]}, for lines the game does not log (the supervisor's sv_state.txt)
+        for name, rxs in s.get("expect_files", {}).items():
+            p = Path(r["edir"]) / name if r.get("edir") else None
+            body = p.read_text(errors="replace") if p is not None and p.exists() else None
+            if body is None:
+                return False, f"expected file not collected: {name}"
+            for rx in rxs:
+                if not re.search(rx, body, re.M):
+                    return False, f"{name}: expected text missing: {rx}"
         if s.get("kind") == "scenes":
             return self.live_verdict(s, r)
         if s.get("kind") == "baseline":

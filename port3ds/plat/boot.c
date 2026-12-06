@@ -290,7 +290,26 @@ int plat_frame_poll(void) {
         /* ctr-devkit supervisor (docs/CTR_DEVKIT_PLAN.md "Supervisor"): stores two words; a client
          * thread sends them once per second. A held watchdog (load, menu) is reported as loading. */
         static u32 s_sv_frame;
-        ctrdk_supervisor_heartbeat(++s_sv_frame, crash_wd_held() ? CTRDK_SV_HB_LOADING : 0);
+        /* svhbstop=N (Debug mode, a console test of the supervisor watchdog): N seconds after the first frame the game stops
+         * calling the heartbeat. The game itself keeps running, so its own watchdogs stay quiet and only the supervisor
+         * sees a frame value that does not move. The last value goes out with flags 0 (a "loading" flag would make the
+         * limit four times longer). docs/SUPERVISOR_PM_PANIC.md "Core 3 watchdog console test". */
+        static int s_hbstop_s = -1, s_hbstopped;
+        static u64 s_hbstop_t0;
+        if (s_hbstop_s < 0) {
+            s_hbstop_s = plat_debug() ? plat_switch_int("svhbstop", 0) : 0;
+            s_hbstop_t0 = svcGetSystemTick();
+        }
+        if (s_hbstop_s > 0 && !s_hbstopped && (svcGetSystemTick() - s_hbstop_t0) / PLAT_TICKS_PER_SEC >= (u64)s_hbstop_s) {
+            s_hbstopped = 1;
+            ctrdk_supervisor_heartbeat(s_sv_frame, 0);
+            PLOG_W("svhbstop: heartbeat stopped at frame %u after %d s; the game keeps running (the supervisor's watchdog must "
+                   "see it stale)",
+                   (unsigned)s_sv_frame, s_hbstop_s);
+        }
+        if (!s_hbstopped) {
+            ctrdk_supervisor_heartbeat(++s_sv_frame, crash_wd_held() ? CTRDK_SV_HB_LOADING : 0);
+        }
         if (s_sv_frame == SV_START_FRAME) {
             /* The only start of the module: once, after the first frames. It also writes enabled=1 (without it the
              * module ends at once). Nothing happens when it is not installed or blocked. PM's start of the module can

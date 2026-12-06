@@ -1,0 +1,42 @@
+diff --git a/src/core/cpu/arm.cpp b/src/core/cpu/arm.cpp
+index 0de3763..b14698a 100644
+--- a/src/core/cpu/arm.cpp
++++ b/src/core/cpu/arm.cpp
+@@ -222,6 +222,13 @@ void ARM_CPU::jp(uint32_t addr, bool change_thumb_state)
+             return;
+     }*/
+ 
++    //Bench debug aid: CORGI_TRACE_JP=1 logs the first 40 jumps of ARM11 core 0 that leave the boot ROM / boot stack area.
++    if (id == 11 && getenv("CORGI_TRACE_JP") && addr >= 0x20000 && (addr < 0x1FFF0000 || addr >= 0x1FFFE000))
++    {
++        static int n = 0;
++        if (n++ < 40)
++            printf("[CORGI] ARM11#0 jp $%08X -> $%08X lr=$%08X r0=$%08X sp=$%08X cpsr=$%08X sp_svc=$%08X sp_irq=$%08X\n", gpr[15] - 8, addr, gpr[14], gpr[0], gpr[13], CPSR.get(), SP_svc, SP_irq);
++    }
+     gpr[15] = addr;
+     fetch_new_instr_ptr(addr);
+ 
+diff --git a/src/core/emulator.cpp b/src/core/emulator.cpp
+index 8b6fbe3..922ed37 100644
+--- a/src/core/emulator.cpp
++++ b/src/core/emulator.cpp
+@@ -179,6 +179,7 @@ void Emulator::reset(bool cold_boot)
+         arm11_mmu[i].reset();
+         arm11_mmu[i].add_physical_mapping(boot11_free, 0, 1024 * 64);
+         arm11_mmu[i].add_physical_mapping(boot11_free, 0x10000, 1024 * 64);
++        arm11_mmu[i].add_physical_mapping(boot11_free, 0xFFFF0000, 1024 * 64); //3dbrew Memory_layout: ARM11 0xFFFF0000 bootrom mirror
+         arm11_mmu[i].add_physical_mapping(dsp_mem, 0x1FF00000, 1024 * 512);
+         arm11_mmu[i].add_physical_mapping(axi_RAM, 0x1FF80000, 1024 * 512);
+         arm11_mmu[i].add_physical_mapping(fcram, 0x20000000, fcram_size);
+@@ -654,9 +655,11 @@ void Emulator::arm9_write8(uint32_t addr, uint8_t value)
+                 {
+                     arm11_mmu[i].remove_physical_mapping(0, 1024 * 64);
+                     arm11_mmu[i].remove_physical_mapping(0x10000, 1024 * 64);
++                    arm11_mmu[i].remove_physical_mapping(0xFFFF0000, 1024 * 64);
+ 
+                     arm11_mmu[i].add_physical_mapping(boot11_locked, 0, 1024 * 64);
+                     arm11_mmu[i].add_physical_mapping(boot11_locked, 0x10000, 1024 * 64);
++                    arm11_mmu[i].add_physical_mapping(boot11_locked, 0xFFFF0000, 1024 * 64);
+                 }
+             }
+ 

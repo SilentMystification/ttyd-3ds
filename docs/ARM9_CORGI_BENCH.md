@@ -42,6 +42,7 @@ commit and applies these patches. The patches are derived from Corgi3DS and so a
 |---|---|
 | `0001-cmake-drop-unused-Qt5Multimedia.patch` | Qt5Multimedia is linked but never used. Removing it lets the build run without root (the package `libqt5multimedia5-dev` is not installed here). |
 | `0002-headless-bench-env-pad-frames-flush-log.patch` | Environment switches: `CORGI_PAD` (hex mask of buttons held from reset; bit 0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L, 10 X, 11 Y), `CORGI_PAD_RELEASE` (frame to release them), `CORGI_MAX_SECONDS` / `CORGI_MAX_FRAMES` (stop, flush the SD image, exit 0), `CORGI_LOG_EVERY` (every n frames print ARM9 PC, mode, IRQ counts), `CORGI_HEADLESS` (no message boxes: boot errors exit 4, fatal emulation errors print the CPU state and exit 3). New method `Interrupt9::print_counts` (per-IRQ assert counts and IE/IF). |
+| `0003-arm11-bootrom-mirror-ffff0000-and-jp-trace.patch` | Maps the boot11 ROM array also at ARM11 physical `0xFFFF0000` (64 KB, swapped to the locked copy at lockout, like the two other mappings). Env switch `CORGI_TRACE_JP=1`: log the first 40 jumps of ARM11 core 0 that leave the boot ROM (address, lr, r0, sp, CPSR, banked SVC/IRQ sp). See section 8. |
 
 Build flags (in `build_corgi.sh`, no source change): `-include cstdint -w` (the 2020 code misses `<cstdint>` and fails on GCC 13+) and
 `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` (the old `CMakeLists.txt` fails on CMake 4).
@@ -159,3 +160,53 @@ chosen frames; PC trace on ARM9 data aborts; screenshot (`get_top_buffer`) writt
 - Owner files (`boot9.bin`, `boot11.bin`, the NAND dump) stay in `~/3ds-private/` (`CORGI_DATA`). The scripts never copy them into the repo, and never print their content.- `sd_after.img` has only Luma files and our payload, no console data. The emulator log may contain console-specific values from the early boot lines (not checked); do not publish it.
 - No game assets are in the repo or the SD image.
 - Corgi3DS and the patches are GPLv3. They live under `build/` and are not committed. `tools/corgibench/*.sh`, `*.py` and this document are MIT.
+
+## 8. Step 0 results (baseline, no payload, owner NAND N3DS)
+
+Command: `make_sd.py --no-payload --probe-flag none --luma-config ~/3ds-private/config.ini`, then `run.sh -s 300 -b none`.
+
+### 8.1 First failure and cause (fixed by patch 0003)
+
+Before patch 0003, step 0 stopped at frame 0: `[ARM11] Invalid write32 $FFFFFFFC: $1FF80240`, ARM11 core 0 at `0x1FF806D0` with sp = 0.
+
+What the trace (`CORGI_TRACE_JP=1`) showed:
+
+1. Boot9 sends the FIRM ARM11 entry `0x1FF80200` over PXI (`[PXI] Send to 11: $1FF80200`). That is the ARM11 entry of the boot9strap FIRM
+   (header word written by `build_boot9strap_firm.py` in SciresM/boot9strap: `struct.pack('<III', 0, 0x1FF80200, 0x08000500)`).
+   Boot11 jumps there from boot ROM code in SYS mode (CPSR `0xDF`) with sp_sys = 0 (boot11 only sets the SVC and IRQ stacks: sp_svc `0x1FFF4000`, sp_irq `0x1FFF3F00`).
+2. The code at `0x1FF80200` is boot9strap stage 2 ARM11 `start.s` (linker script: `__start__ = 0x1FF80200`, `__stack_top__ = 0x1FFFE000`).
+   In the build used here, `ldr sp,=__stack_top__` comes AFTER `bl memset` (the instruction words at `0x1FF80254` and the `bl` at `0x1FF8023C` show it; memset is `push {r4,lr}` ... `pop {r4,lr}; bx lr`, with size 0 because `__bss_start__ == __bss_end__`).
+   So the first `push` runs with the stale sp_sys of the boot ROM, here 0, so it writes `0xFFFFFFF8` and `0xFFFFFFFC`.
+3. Corgi3DS maps the boot ROM only at `0x00000000` and `0x00010000` for the ARM11 (`Emulator::reset`). Address `0xFFFF0000..0xFFFFFFFF` is not mapped, so the write hits the "Invalid write32" die.
+   3dbrew Memory_layout lists, for the ARM11 physical map, `0xFFFF0000`, size `0x10000`, "Bootrom mirror" (https://www.3dbrew.org/wiki/Memory_layout, section "ARM11").
+   On the console this address is therefore valid, and B9S (which works on all 3DS models) needs the push/pop pair to keep its data.
+
+Not a New3DS-only path: the emulator reads `CFG11` socinfo (`0x10140FFC`) correctly (`0x5 | n3ds << 1`), and boot11 reaches the same jump.
+The earlier idea "boot11 skips the stack setup on N3DS" is NOT the cause: boot11 never sets sp_sys on any model; B9S relies on the mirror.
+
+### 8.2 Fix
+
+Patch 0003 maps the boot11 ROM array at `0xFFFF0000` for every ARM11 core, and swaps it for the locked copy at lockout (`CFG11_BOOTROM` / `0x10000001` write, same as the two existing mappings).
+Limit: Corgi3DS ROM arrays are plain RAM, so the push at `0xFFFFFFF8` really stores into the locked copy (upper half, zeros) and the pop reads it back.
+Whether the console's mirror keeps written data is not confirmed from a source here. The B9S source needs it to (or needs a stale sp_sys that is not 0). The bench accepts this model.
+
+### 8.3 How far step 0 boots now
+
+| Item | Result |
+|---|---|
+| Emulated frames reached | 2493 in a 900 s run (339 in 120 s, 906 in 300 s). No emulation error, no abort. |
+| Boot9 | Runs, SD and NAND found, FIRM loaded, boot9strap FIRM entered (ARM9 `0x08000500`, ARM11 `0x1FF80200`). |
+| B9S stage 2 ARM11 | Runs, initialises the screen registers (`[GPU] Set screenfill`, framebuffer addresses `0x18300000`). |
+| Luma (boot.firm from the SD image) | Loaded: ARM9 PC is in `0x08006000..0x0801FFFF` (Luma ARM9 range) and in ITCM code at `0x01FF8xxx`. 9 SD reads, 80 NAND reads, then no more storage access. |
+| NATIVE_FIRM | NOT reached. No firmlaunch seen in 900 s, no further NAND/SD read after the first ~25 frames. The ARM9 polls the MCU over I2C (device `0x4A`, registers `0x0F`, `0x10`) in a steady loop. Pressing START (`-b start -r 400`) changed nothing. |
+
+### 8.4 Next blocker (not solved)
+
+Luma stops (or idles) before it boots NATIVE_FIRM. The reason is unknown: the bench has no screen output, so a Luma message or the config menu cannot be seen.
+Candidates, cheapest check first:
+
+1. Add a PPM dump of the top/bottom framebuffer at the end of the run (listed in section 6 as a possible patch). It shows the Luma screen at once.
+2. Luma `config.ini` version mismatch (the owner's file against the Luma build in the SD image): the config menu waits for input; MINIMAL_CONFIG in `make_sd.py` is the control (run without `--luma-config`).
+3. MCU model: the ARM9 reads `0x4A` reg `0x10` (pending interrupts) in a loop. Corgi3DS I2C MCU may return a value Luma does not accept (power button state, pending flags).
+
+The emulator log holds values derived from the owner's console files (the boot ROM prints AES key generation lines). Do not publish or paste `emu.log`.

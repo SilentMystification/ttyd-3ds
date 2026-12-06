@@ -1,0 +1,161 @@
+# ARM9 payload test bench with Corgi3DS (corgibench)
+
+Status: 2026-12-06. The bench is built and the tools are tested with dummy files. It has NOT been run with real console files
+(none are on this host yet), so every statement about what boots is UNVERIFIED until the owner steps in section 4 are done.
+
+Purpose: before a Luma payload change (hook install in Kernel9, timers, IRQ rules, the `third_party/luma-watchdog` build) goes on
+the console, check offline that the chain still reaches the HOME Menu and still starts an application. The console is not touched.
+
+## 1. What it is
+
+[Corgi3DS](https://github.com/PSI-Rockin/Corgi3DS) (GPLv3, last commit 2020, pinned `38d3d38`) is a low-level 3DS emulator. It runs the
+real `boot9` and `boot11` ROMs, reads a NAND dump, runs Kernel9 / Process9 / NATIVE_FIRM, and emulates the ARM9 timers, the ARM9 interrupt
+controller, ITCM/DTCM, the SD/NAND controller (`emmc`), the AES/SHA/RSA engines, the MCU on I2C, and the HID pad register. Its README says it boots
+B9S and then an ARM9 payload from an SD image, and that it reaches the HOME Menu and some games.
+
+Chain that the bench should run (all steps UNVERIFIED until section 4 is done):
+
+```
+boot9 -> NAND FIRM0 (B9S, from the owner's NAND dump) -> sdmc:/boot.firm (Luma, from our SD image)
+      -> button X held -> sdmc:/luma/payloads/x_ctrdk.firm (our payload) -> NATIVE_FIRM -> HOME Menu
+```
+
+Facts read in the Corgi3DS source (file: what):
+
+| Topic | Finding |
+|---|---|
+| Inputs | `--boot9`, `--boot11` (64 KB ROMs), `--nand` (GodMode9 dump), `--sd` (raw SD image), `--autoload` (cart), `--autoload-nocart`. Paths are also stored in `~/.config/CorgiCorp` (the bench redirects this with `XDG_CONFIG_HOME`). |
+| SD image | `emmc.cpp`: the file is the whole card (sector 0 = MBR). It is opened read/write, so the bench always works on a copy. B9S and Luma read it with their own FAT driver, so the image needs an MBR and a FAT32 partition: `make_sd.py` writes that. |
+| OTP / CID | `parse_essentials`: read from `essential.exefs` at NAND offset 0x200. No separate OTP file. The NAND dump must come from a recent GodMode9. |
+| N3DS | `emmc.is_n3ds()`: true if a partition crypt type at NAND offset 0x118..0x11F is 3. Then `emulator.cpp` uses 4 ARM11 cores, ARM9 RAM 1.5 MB (`0x08000000`, so `0x08100000..0x0817FFFF` IS mapped), FCRAM 256 MB, a 4 MB QTM RAM. Otherwise Old3DS: 2 cores, ARM9 RAM 1 MB, FCRAM 128 MB. |
+| `CFG9_EXTMEMCNT9` (0x10000200) | Read returns 0 ("New3DS memory hidden"); write is ignored (comment: "we do O3DS for now"). The extra ARM9 RAM is mapped no matter what the register says. |
+| Logging | Everything is `printf` to stdout: `FRAME n` per frame, `[Int9] Assert IRQ: n`, `[Int9] IE/IF`, `[I2C_MCU] Unrecognized write register $xx`, and so on. No ARM9 PC trace, no headless mode, no frame limit in the original. |
+| MCU | `i2c.cpp`: register 0x20 bit 0 = power off (fatal in the emulator), bit 2 = reboot (the emulator resets, FCRAM is NOT kept). Register 0x2D (LED) is "unrecognized write": it shows in the log, so an LED blink of the probe can be seen as log lines. |
+| Input | Qt keys only (X key = A button, S = X button, ...). No way to hold a button at boot in the original. |
+
+## 2. Patches (tools/corgibench/patches/)
+
+Corgi3DS is not copied into the repo. `tools/corgibench/build_corgi.sh` clones it into `build/corgi3ds` (git-ignored), checks out the pinned
+commit and applies these patches. The patches are derived from Corgi3DS and so are GPLv3; the scripts and this document are MIT like the rest of the repo.
+
+| Patch | What |
+|---|---|
+| `0001-cmake-drop-unused-Qt5Multimedia.patch` | Qt5Multimedia is linked but never used. Removing it lets the build run without root (the package `libqt5multimedia5-dev` is not installed here). |
+| `0002-headless-bench-env-pad-frames-flush-log.patch` | Environment switches: `CORGI_PAD` (hex mask of buttons held from reset; bit 0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L, 10 X, 11 Y), `CORGI_PAD_RELEASE` (frame to release them), `CORGI_MAX_SECONDS` / `CORGI_MAX_FRAMES` (stop, flush the SD image, exit 0), `CORGI_LOG_EVERY` (every n frames print ARM9 PC, mode, IRQ counts), `CORGI_HEADLESS` (no message boxes: boot errors exit 4, fatal emulation errors print the CPU state and exit 3). New method `Interrupt9::print_counts` (per-IRQ assert counts and IE/IF). |
+
+Build flags (in `build_corgi.sh`, no source change): `-include cstdint -w` (the 2020 code misses `<cstdint>` and fails on GCC 13+) and
+`-DCMAKE_POLICY_VERSION_MINIMUM=3.5` (the old `CMakeLists.txt` fails on CMake 4).
+
+## 3. Build and use
+
+Build (done on this host, no root needed; Qt 5.15 and GMP dev packages were already installed):
+
+```
+tools/corgibench/build_corgi.sh          # clones to build/corgi3ds, applies patches, builds build/corgi3ds/b/Corgi3DS (about 1 min)
+```
+
+Needed packages if they are missing (these need root, `apt install`): `qtbase5-dev libgmp-dev cmake g++ dosfstools python3`.
+
+SD image (no mtools, no root, no loop mount; the FAT32 writer is `tools/corgibench/fat32.py`, formatting is `mkfs.fat`):
+
+```
+third_party/luma-watchdog/build.sh                       # produces build/luma-watchdog/boot.firm and x_ctrdk.firm
+tools/corgibench/make_sd.py --probe-flag dry             # default out: build/corgibench/sd.img
+tools/corgibench/make_sd.py --probe-flag arm --luma-config ~/3ds-private/config.ini    # armed, owner's own Luma settings
+tools/corgibench/make_sd.py --no-payload --probe-flag none                              # baseline (stock behaviour, no payload)
+```
+
+Contents: `boot.firm`, `luma/config.ini`, `luma/payloads/x_ctrdk.firm`, `luma/watchdog_probe` (flag text), `luma/ctrdk/modules/*.ctrdkmod`
+and `luma/ctrdk/<flag>` (`--ctrdk-file`, `--ctrdk-flag`). No `Nintendo 3DS` folder, no installed titles, no game data. `--boot-firm` / `--payload`
+choose other files (for example the owner's stock Luma as `boot.firm` and our fork as the payload).
+Luma discards a `config.ini` with another `config_version` than its own (3.16 for v13.5) and then waits in its config menu for START. If that
+happens in the bench, copy the real `luma/config.ini` from the console SD card (`--luma-config`).
+
+Run (after section 4):
+
+```
+tools/corgibench/run.sh -s 180 -b x               # 180 s wall clock, X held at boot (the payload button of build.sh)
+tools/corgibench/run.sh -s 180 -b none            # no button: Luma starts the NATIVE_FIRM without the payload chain
+tools/corgibench/run.sh -f 3000 -r 600 -b x       # 3000 frames, release the button at frame 600
+```
+
+Output in `build/corgibench/out/<time>/`: `emu.log`, `summary.txt` (exit code, frames, last `[CORGI]` lines, IRQ counts), `sd_after.img`,
+and copied out of the SD image: `watchdog_probe.log`, `loader.log`, `dump_*` (Luma exception dumps). `CORGI_DATA` (default `~/3ds-private`) is read
+only. The NAND is copied to `$CORGI_DATA/work/` for the run and deleted after it.
+The window is not shown (`QT_QPA_PLATFORM=offscreen`): the bench has no picture. "Boots to HOME" is judged from the log (section 5).
+
+## 4. Owner checklist (needed once; the bench stops with `MISSING:` lines until all exist)
+
+Private files. They live ONLY in `~/3ds-private/` (or the folder in `CORGI_DATA`). They must never be copied into the repo, committed, or uploaded.
+`build/` is git-ignored, but the bench keeps the private files out of it anyway.
+
+1. Boot GodMode9 on the console (Luma payload: hold START at boot, if `GodMode9.firm` is in `sdmc:/luma/payloads/`). Use a recent GodMode9 (v2.x).
+2. `boot9.bin` and `boot11.bin`: in the drive list open `M: MEMORY VIRTUAL`, select `boot9.bin`, press A, choose "Copy to 0:/gm9/out" (or press Y to copy, go to `0:/gm9/out`, paste with Y). Same for `boot11.bin`. Each file is 64 KB (some GodMode9 versions show 0x10000 bytes).
+3. SysNAND dump with `essential.exefs`: press HOME in the drive list, open "More ..." (or "Backup options"), choose the SysNAND backup entry
+   (the wording differs between versions: the result must be a full NAND image such as `NAND.bin` or `NAND_<serial>.bin` in `0:/gm9/out/`).
+   A GodMode9 NAND dump has `essential.exefs` at offset 0x200; Corgi3DS takes the OTP and CID from there. Check the size: New3DS 0x4D800000 bytes (1.2 GB),
+   Old3DS 0x3AF00000 bytes (943 MB). If you only have a dump without it, use "Build essential backup" first, then dump again.
+4. Power off. Take out the SD card, copy `gm9/out/boot9.bin`, `boot11.bin` and the NAND image to the PC with a card reader:
+
+   ```
+   mkdir -p ~/3ds-private && chmod 700 ~/3ds-private
+   cp /media/<you>/<card>/gm9/out/boot9.bin  ~/3ds-private/boot9.bin
+   cp /media/<you>/<card>/gm9/out/boot11.bin ~/3ds-private/boot11.bin
+   cp /media/<you>/<card>/gm9/out/NAND*.bin  ~/3ds-private/nand.bin
+   ```
+
+   Optional: copy `luma/config.ini` from the card to `~/3ds-private/config.ini`.
+5. Delete the dumps from the card (`gm9/out/*`) after copying. Keep the NAND dump on the PC only.
+6. Tell me when `~/3ds-private/` is filled; then run section 5 step 0.
+
+Not needed: OTP file (it is inside `essential.exefs`), encrypted `movable.sed` (read from the NAND), game dumps.
+
+## 5. Test procedure for a payload change
+
+0. First time only, baseline, to learn what the emulator can do with the owner's NAND (all later results depend on it):
+   `make_sd.py --no-payload --probe-flag none`, then `run.sh -s 300 -b none`. In `summary.txt` look for `Running as New3DS`, then whether the frame counter keeps going
+   without exit code 3. Pass: no fatal error and ARM9 IRQs (IRQ ids for timers, SDMMC, PXI) keep being asserted. If the N3DS run dies early, the bench cannot be used until Corgi3DS is
+   patched for N3DS (see section 6); report the last `[CORGI]` lines and the `emu.log` tail.
+1. Payload chain, dry run: build the payload (`third_party/luma-watchdog/build.sh`), `make_sd.py --probe-flag dry`, `run.sh -s 300 -b x`.
+   Pass: `watchdog_probe.log` exists in the output folder and contains `mode: DRY RUN` and the planned-patch lines; no `pattern not found`; the boot goes on to the same state as step 0
+   (same IRQ ids, frame counter running).
+2. Armed run: `make_sd.py --probe-flag arm` (or `arm wd30`), `run.sh -s 300 -b x`.
+   Pass: `hook installed at K9 0x...` in `watchdog_probe.log`; no exit code 3; `[CORGI] ... ARM9 IRQ 11` counts keep rising after the hook (timer 3 IRQ id 11 is the probe tick);
+   `[I2C_MCU] Unrecognized write register $2D` lines appear (the LED writes, one per 10 s of emulated time at most); the frame counter and the other IRQ ids behave as in step 0.
+3. Application: HOME Menu reaches the point where the console would launch an app. The bench has no screen, so this is a log check: compare the IRQ id set and the I2C/MCU lines of step 2 with step 0 at the same
+   frame. A launch needs HID input (cart or SD title); the first version of the bench cannot press buttons after boot except by `-r` (release). Treat "HOME stage reached, same IRQ pattern as the baseline, no hang" as the pass criterion until a screenshot or a scripted input is added. UNVERIFIED which log line marks HOME.
+4. Watchdog trip test (patch 0009): `--probe-flag "arm wd5"`; the game byte does not exist in the bench, so the watchdog never arms (it arms after two different PXI_SYNC byte values). Do not expect a trip.
+5. Compare each run with the step-0 baseline. A change that adds exit code 3, stops the frame counter, or removes IRQ ids is a FAIL: do not boot the console.
+6. Keep the output folder name and the commit hash of the payload in the test notes.
+
+## 6. What the bench can and cannot prove
+
+Can prove (if step 0 passes):
+
+- The patched firmware reaches the payload chain: Luma finds `x_ctrdk.firm`, the pattern search in Kernel9 matches, `watchdog_probe.log` lines are written by real Kernel9 code.
+- The hook install does not crash Kernel9 on a full boot: no ARM9 data/prefetch abort, no hang during NATIVE_FIRM start and HOME start.
+- IRQ rules: the ITCM stub, the timer 3 re-arm and the pass-through of other IRQs to Kernel9 (counts per IRQ id before and after the hook).
+- A crash in the payload code shows as exit code 3 with the ARM9 state, instead of a black console screen.
+
+Cannot prove, or only partly (each one is a reason to still do the dry boot on the console first):
+
+| Limit | Effect |
+|---|---|
+| Corgi3DS N3DS support is partial. The bench uses the owner's N3DS NAND, so the N3DS path of NATIVE_FIRM runs. It may not boot at all. If it does not, no O3DS fallback exists: an O3DS NATIVE_FIRM needs an O3DS NAND. | Step 0 decides everything. UNKNOWN until run. |
+| `CFG9_EXTMEMCNT9` reads 0 and ignores writes; the extra ARM9 RAM (`0x08100000..0x0817FFFF`) is mapped regardless. Real N3DS: boot9/Kernel9 enable it. | Any payload check of the register differs (`A0 ... EXTMEMCNT9` lines). Use of the slot at `0x08140000` is not proven by the bench: real RAM timing and the real enable state are not tested. MARK in results as "N3DS extra RAM: not tested". |
+| Timing: Corgi3DS runs the ARM9 at a fixed model (`ARM9_CLOCKRATE`), without the real cache and bus timing, and runs a frame at a time. The ARM9 cycle counts of the A0 survey (about 134 MHz, loops per ms) do not apply. | No timing, throughput or "the hook is too slow" claim. A race with the ARM11 I2C driver (the LED write against the bus) is not reproduced. |
+| Caches and MPU: the CPU core is an interpreter without cache coherency effects. The Kernel9 MPU (regions, cacheable FCRAM, uncached mailbox) is not enforced like hardware. | Cache-clean/invalidate mistakes (for example the trip record in FCRAM, mailbox lines) pass here and can fail on the console. |
+| Reboot: the MCU reboot (register 0x20 bit 2) resets the emulator and does NOT keep FCRAM. | The trip record at `0x25F00000` and the "next boot reads it" path cannot be tested. |
+| The PXI_SYNC heartbeat byte comes from the game. The bench has no game. | The watchdog arm/trip logic is host-tested only (`selftest/wdhb_selftest.c`). |
+| No picture, almost no input. | "HOME works" is a log judgement. No touch/button test after boot. |
+| Not every hardware block is emulated (camera, WiFi chip parts, DSP). | HOME features that need them can fail without meaning the payload is wrong. Always compare with the baseline run. |
+| Corgi3DS is a 2020 emulator; its behaviour is not hardware truth. | Pass in the bench is a gate, not a proof. Fail in the bench is a reason to stop and read the log; it may also be an emulator limit. Check against the baseline before blaming the payload. |
+
+Possible Corgi3DS patches for later (not done, each is a small change): N3DS `EXTMEMCNT9` read/write model; keep FCRAM across the MCU reboot; script input at
+chosen frames; PC trace on ARM9 data aborts; screenshot (`get_top_buffer`) written as PPM at the end of a run.
+
+## 7. Privacy and licence
+
+- Owner files (`boot9.bin`, `boot11.bin`, the NAND dump) stay in `~/3ds-private/` (`CORGI_DATA`). The scripts never copy them into the repo, and never print their content.- `sd_after.img` has only Luma files and our payload, no console data. The emulator log may contain console-specific values from the early boot lines (not checked); do not publish it.
+- No game assets are in the repo or the SD image.
+- Corgi3DS and the patches are GPLv3. They live under `build/` and are not committed. `tools/corgibench/*.sh`, `*.py` and this document are MIT.

@@ -265,3 +265,45 @@ Not reached. 7225 frames (1500 s): Kernel11 runs on 4 cores, only the loader hoo
 1. Verify TWLN (and TWLP) decryption: capture the decrypted first sectors (`CORGI_DUMP_AT=<hex nand offset>` dumps ARM9 RAM at the end of the frame that reads it; the sector was not found in RAM yet, the buffer needs a tighter capture, e.g. at NDMA completion) and compare with a correct DSi-mode AES-CTR (key = rol42((X^Y)+C), counter byte order).
 2. If TWL is fine, trace which FS call returns 0xC8A04573 first (`CORGI_TRACE_PC9`).
 3. Debug env switches in patch 0005: `CORGI_ABORT_DUMP`, `CORGI_TRACE_PC9`, `CORGI_DUMP_AT`, `CORGI_EXIT_CLEAN`. Dumps hold console data: keep in build/.
+
+## 11. TWL NAND data corruption, HOME Menu reached (patch 0006)
+
+### 11.1 Research
+
+- TWL NAND crypto, from the GodMode9 source (`arm9/source/nand/nand.c`, `arm9/source/crypto/aes.c`, `aes.h`): TWLN/TWLP use keyslot 0x03 (DSi key registers, written with AES_CNT input endian/order cleared), mode `AES_CTR_MODE` without endian/order bits; counter = first 16 bytes of SHA-1(NAND CID), byte-reversed, plus `sector * 0x20` (absolute NAND sector); key X words `{custid_lo, "NINT", "ENDO", custid_hi}`, Y from the console key area, key = rol128((X ^ Y) + C, 42) with the TWL constant C. 3dbrew AES_Registers describes the same (page not reachable from this host during the work; the formula was checked against GodMode9 and by decryption, see 11.2).
+- Corgi `aes.cpp`: `gen_dsi_key` is the same formula; DSi key register writes, counter writes and the FIFO word/byte order give the same result as the GodMode9 algorithm.
+
+### 11.2 Offline check (private script in the scratchpad, not in the repo; only pass/fail is recorded)
+
+1. Reference: key from the X/Y words the emulator received, counter from the CID in essentials.exefs, AES-CTR with reversed key stream. Sector 0 (partition table, encrypted) gives `55 AA`; TWLN sector 0x97 (byte 0x12E00) gives a FAT boot sector (`55 AA`, "FAT"). PASS. So key derivation, counter and mode in Corgi were already correct; the earlier suspicion (AES/TWL key) was wrong.
+2. New hook `CORGI_AES_CAPTURE=<file>` (patch 0006) records counter, input block, output block and the output words as the FIFO delivers them for every CTR block with keyslot 3. Corgi AES math: 8480 of 8480 blocks equal the reference. Memory output of TWLN sector 0x97 equals the reference. But sector 0x98 and later: the second half of each sector (blocks 16-31) was decrypted from wrong input (input differs from the NAND ciphertext at that position).
+
+### 11.3 Cause
+
+The NAND code in Process9 reads a multi-block transfer in three pieces: an immediate NDMA channel takes the first 0x100 bytes of the first 0x200-byte block, a request-driven channel (startup mode 6, MMC1) is armed for the following blocks, and a second immediate channel takes the second half of the first block. On the console the mode-6 request is only active while the FIFO holds a whole untouched block. Corgi raised `NDMA_MMC1` at command time and kept it high after the first partial read, so the request-driven channel (lower channel number, runs first) consumed the second half of block 1 and everything after it was shifted by 0x100 bytes. Every multi-block NAND read through that code path (TWL and CTR partitions alike) returned shifted data; the FS archive for `/shared2/0000` failed with 0xC8A04573 and Process9 dereferenced NULL (the 225 "Data abort at vaddr 0" events).
+
+### 11.4 Fix (patch 0006)
+
+- `EMMC::read_fifo32`: after any partial block read, clear `NDMA_MMC1`; `data_ready()` raises it again when the next whole block is loaded.
+- `CORGI_AES_CAPTURE` capture hook (debug only, env gated).
+- `wifi.cpp`: an unknown WMI command is logged and ignored instead of ending the emulation (see 11.6).
+
+### 11.5 Result
+
+| Check | Before | After |
+|---|---|---|
+| TWL AES blocks equal to reference (45 s run) | 4736 of 8480 | 9920 of 9920 (first occurrences 5536 of 5536) |
+| ARM9 "Data abort at vaddr 0" | 225 in 7225 frames | 0 in 573 frames |
+| Processes started (loader hook) | pxi, fs, loader, pm, sm, rosalina | all 39 of the system list, including ns, gsp, menu, hid, dsp, am, nwm |
+| Screens | black | HOME Menu rendered on both screens (top: clock/date/battery/coins; bottom: folder/icons grid), PPMs in `build/corgibench/out/home1` (may show console data, keep in build/) |
+
+Step 0 command as in section 8, `run.sh -s 1800 -b none` with the PGO binary. The first run stopped at frame 572 with `[WiFi] Unrecognized WMI command $00` (emulation error, exit code 3), after the HOME Menu was already drawn.
+
+### 11.6 Next blocker
+
+- WiFi (nwm): WMI command id 0 is unknown to Corgi's AR6014 model; made non-fatal in patch 0006. The follow-up run (11.7) shows the WiFi model is the next blocker.
+- Speed stays at about 4-5 emulated frames per second; HOME Menu input (pad) is not exercised yet.
+
+### 11.7 Follow-up run after the WMI change
+
+Run `home2` (PGO binary rebuilt with the WMI change, `-s 900`): no emulation error and no ARM9 abort; the emulator reached frame 877 and then ended with exit code 139 (segmentation fault) while the WiFi model (nwm firmware path, AR6014 SDIO mailbox emulation in `src/core/arm11/wifi.cpp`) was in a long `Read FIFO16` sequence. WMI commands `$00`, `$01`, `$52` were received and ignored (5, 2 and 4 times). So the HOME Menu boot is unblocked; the next blocker is the WiFi mailbox/WMI model (unknown commands plus an invalid memory access in a mailbox read). Suggested next step: build a `-g` binary, run to frame 877 with `CORGI_LOG_EVERY` low, get the faulting line from a core dump or gdb, and fix the mailbox read bound; or stub the SDIO WiFi device (reply "no device") so nwm stops probing. Also the exit path loses the buffered `emu.log` tail on a crash (stdout is fully buffered).

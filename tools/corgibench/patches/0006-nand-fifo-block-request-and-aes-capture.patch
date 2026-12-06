@@ -1,0 +1,94 @@
+diff --git a/src/core/arm11/wifi.cpp b/src/core/arm11/wifi.cpp
+--- a/src/core/arm11/wifi.cpp	2026-12-07 04:45:11.295918301 +0900
++++ b/src/core/arm11/wifi.cpp	2026-12-07 04:45:11.298962056 +0900
+@@ -960,7 +960,9 @@
+             printf("[WiFi] WMI_HOST_EXIT_NOTIFY\n");
+             break;
+         default:
+-            EmuException::die("[WiFi] Unrecognized WMI command $%02X", cmd);
++            //Bench: an unknown WMI command is logged and ignored (the HOME Menu boot sends one with id 0 and died here)
++            printf("[WiFi] Unrecognized WMI command $%02X (ignored)\n", cmd);
++            break;
+     }
+ 
+     //Remove all remaining data from the mbox
+diff --git a/src/core/arm9/aes.cpp b/src/core/arm9/aes.cpp
+--- a/src/core/arm9/aes.cpp	2026-12-07 04:45:11.317128650 +0900
++++ b/src/core/arm9/aes.cpp	2026-12-07 04:45:11.318948178 +0900
+@@ -1,10 +1,16 @@
+ #include <cstdio>
+ #include <cstring>
++#include <cstdlib>
+ #include "aes.hpp"
+ #include "dma9.hpp"
+ #include "interrupt9.hpp"
+ #include "../common/common.hpp"
+ 
++static FILE* cap = getenv("CORGI_AES_CAPTURE") ? fopen(getenv("CORGI_AES_CAPTURE"), "wb") : nullptr;
++static bool cap_pending = false;
++static uint8_t cap_mem_out[16];
++static uint8_t cap_rec_keep[48];
++
+ const static uint8_t key_const[] = {0x1F, 0xF9, 0xE9, 0xAA, 0xC5, 0xFE, 0x04, 0x08, 0x02, 0x45,
+                                      0x91, 0xDC, 0x5D, 0x52, 0x76, 0x8A};
+ 
+@@ -191,6 +197,15 @@
+ 
+             //printf("Output FIFO: $%08X\n", value);
+             output_fifo.push(value);
++            if (cap_pending)
++                memcpy(cap_mem_out + i * 4, &value, 4);
++        }
++        if (cap_pending)
++        {
++            fwrite(cap_rec_keep, 1, 48, cap);
++            fwrite(cap_mem_out, 1, 16, cap);
++            fflush(cap);
++            cap_pending = false;
+         }
+ 
+         block_count--;
+@@ -247,7 +262,26 @@
+         input_fifo.pop();
+     }
+ 
++    //Bench debug aid: CORGI_AES_CAPTURE=<file> records (counter, in, out) 16-byte records of CTR blocks done with keyslot 3
++    //(TWL NAND). The file holds decrypted console data: keep it in build/.
++    static long cap_n = 0;
++    uint8_t cap_rec[48];
++    bool capture = cap && (KEYSEL & 0x3F) == 3 && cap_n < 40000;
++    if (capture)
++    {
++        memcpy(cap_rec, lib_aes_ctx.Iv, 16);
++        memcpy(cap_rec + 16, crypt_results, 16);
++    }
++
+     AES_CTR_xcrypt_buffer(&lib_aes_ctx, (uint8_t*)crypt_results, 16);
++
++    if (capture)
++    {
++        memcpy(cap_rec + 32, crypt_results, 16);
++        cap_pending = true;
++        memcpy(cap_rec_keep, cap_rec, 48);
++        cap_n++;
++    }
+ }
+ 
+ void AES::decrypt_cbc()
+diff --git a/src/core/arm9/emmc.cpp b/src/core/arm9/emmc.cpp
+--- a/src/core/arm9/emmc.cpp	2026-12-07 04:45:11.335315090 +0900
++++ b/src/core/arm9/emmc.cpp	2026-12-07 04:45:11.337796266 +0900
+@@ -617,6 +617,13 @@
+         transfer_pos += 4;
+         transfer_size -= 4;
+ 
++        //The FIFO is only "full" (NDMA startup mode 6 request) while it holds a whole untouched block. After a partial
++        //read (the NAND code reads the first 0x100 bytes with an immediate channel, then arms a request-driven channel
++        //for the rest) the request must stay low until the next block is loaded, or the request-driven channel takes
++        //the second half of the current block and shifts all following data by 0x100 bytes.
++        if (transfer_size)
++            dma9->clear_ndma_req(NDMA_MMC1);
++
+         if (!transfer_size)
+         {
+             data_ready();

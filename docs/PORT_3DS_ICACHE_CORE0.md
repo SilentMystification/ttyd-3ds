@@ -401,7 +401,9 @@ following event publishes them anyway.
   the A/B (switch lifecycle).
 - Verify (Azahar, dev build #1370, `determ_ab.py`, seed=1, shots 185..190 after the warp): `drawnext=0` against `drawnext=1`: gor_01 6/6 identical, pik_00 6/6 identical. `drawnext=2` not run in Azahar (the console manifest has it).
 
-## 14. Map draw by phases: compute chunks batched at `mapDisp` (switch `mapphase`, 2026-12-07, temporary)
+## 14. Map draw by phases: compute chunks batched at `mapDisp` (switch `mapphase`, 2026-12-07, removed)
+
+**Result: slower on the console (numbers below), removed 2026-12-07.** Console run (mapphase.json, 4 windows, vsync=0, seed=1): gor_01 off 23.3 / 23.4 ms against on 24.3 / 24.3 ms (core 0: 21.5 against 22.4 ms); pik_00 off 28.9 / 28.7 ms against on 29.7 / 29.7 ms. `mapphase=2` was clean (0 mismatches), so the loss is cost, not a fault. Cause (inferred): the extra passes over memory, the table writes and reads and the guard compares cost more than the I-cache gain of compute chunks of only 0.4 to 2.4 KB. **Lesson: batching small compute steps into separate loops costs more than it saves.** The switch, `portMapPhaseBatch`, the guards, the `mapSetTextureMatrixP` variant and `mapphase.json` are deleted; the text below stays as the record of the design.
 
 Owner goal: the 14 to 28 KB per-part path (section 12) runs as one cycle larger than the 16 KB L1 I-cache. Split it into chunks of at most
 8 to 10 KB; run each chunk over all parts of the frame before the next chunk starts.

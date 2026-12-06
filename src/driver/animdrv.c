@@ -4529,50 +4529,30 @@ static inline u32 apjSize4(u32 n) {
 
 static void portAnimPoseMainBody(s32 poseId, PortAnimSlot* port_slot);
 void portAnimDcReport(u32 frame);
-static void portAnimIncReport(u32 frame);
 
-/* ---- Switch animdc (Debug mode, TEMPORARY A/B; docs/PORT_3DS_SWITCHES.md): cache-miss restructure of animPoseMain ----
+/* ---- Cache-miss restructure of animPoseMain ----
  * Per call a pose reads its keyframe/delta tables and the base buffers (pose->bufferVtxPos/Nrm/Node, per pose, read
  * only between keyframes) and overwrites its output arrays (grpA/grpB/pose->nodes, written whole every frame). On the
  * ARM11 (L1 D 16 KB 4-way 32 B lines, L2 2 MB about 27 cycles, FCRAM about 168) each 32 B line of those streams is an
  * L1 miss, and the delta lists, the keyframe scans and the target vertices of the deltas are more.
- * 0: off (the original code). 1: PLD 64 B ahead; 2: PLD 192 B ahead; 3: as 1 plus incremental output (animinc below); 4: as 3 plus a check; 5: as 3 plus incremental keyframe advance (animadv below); 6: as 5 plus the check. With 1 or 2 the blend step (frame < next frame)
- * is fused: the base array is copied in runs up to each delta's target vertex and the delta is added at once, so the
- * target line is still in L1 from the copy (the original copies the whole array, then walks the deltas); the copies
- * and the delta walks prefetch the source, the destination, the delta stream and the next delta's target line.
- * The float operations and their order are the original ones: results are bit identical.
+ * The streams are prefetched (PLD 64 B ahead), and the blend step (frame < next frame) is fused: the base array is
+ * copied in runs up to each delta's target vertex and the delta is added at once, so the target line is still in L1
+ * from the copy (the original copies the whole array, then walks the deltas); the copies and the delta walks prefetch
+ * the source, the destination, the delta stream and the next delta's target line. The output is incremental (animinc
+ * below). The float operations and their order are the original ones: results are bit identical.
  * animdcstat=1 (Debug mode): a census of what each call touches, logged every 120 frames as [ANIMDC]. */
-static int s_animdc = -1;
-static int s_animdc_stat;
-static u32 s_adc_dist = 64;
-
-static int animdcMode(void) {
-    if (s_animdc < 0) {
-        int m = plat_debug() ? plat_switch_int("animdc", 0) : 0;
-        if (m < 0 || m > 6) {
-            m = 0;
-        }
-        s_adc_dist = m == 2 ? 192u : 64u;
-        s_animdc_stat = plat_debug() ? plat_switch_int("animdcstat", 0) : 0;
-        if (m) {
-            PLOG_I("[ANIMDC] on: mode %d (prefetch %lu B ahead, fused blend)", m, (unsigned long)s_adc_dist);
-        }
-        s_animdc = m;
-    }
-    return s_animdc;
-}
+static int s_animdc_stat = -1;
+#define ADC_DIST 64u
 
 #define ADC_PF(d, e, v, sz)                                                  \
     do {                                                                     \
-        if (dc > 0) {                                                        \
-            __builtin_prefetch((d) + dist);                                  \
-            if ((d) + 4 < (e))                                               \
-                __builtin_prefetch((v) + (u32)(d)[4] * (u32)(sz));           \
-        }                                                                    \
+        __builtin_prefetch((d) + dist);                                      \
+        if ((d) + 4 < (e))                                                   \
+            __builtin_prefetch((v) + (u32)(d)[4] * (u32)(sz));               \
     } while (0)
 #define ADC_PFK(q, i, cnt, stride)                                           \
     do {                                                                     \
-        if (dc > 0 && (i) + 3 < (cnt))                                       \
+        if ((i) + 3 < (cnt))                                                 \
             __builtin_prefetch((q) + 3 * (stride));                          \
     } while (0)
 #define ADC_GP_BEGIN(id) (port_gp_on > 0 && port_slot == NULL ? port_gp_begin(GP_L2 + (id), 3) : 0)
@@ -4727,7 +4707,6 @@ static void adcBlendNode(u8* dst, const u8* src, u32 nwords, const u8* d, const 
 
 void portAnimDcReport(u32 frame) {
     static u32 s_last_calls;
-    portAnimIncReport(frame);
     if (s_animdc_stat <= 0 || frame % 120 != 0 || s_adc_c.calls == s_last_calls) {
         return;
     }
@@ -4749,7 +4728,7 @@ void portAnimDcReport(u32 frame) {
     }
 }
 
-/* ---- animdc=3 / 4 (Debug mode, TEMPORARY A/B): incremental output of animPoseMain ----
+/* ---- Incremental output of animPoseMain ----
  * The output arrays of a pose (grpA = pose->vtxArrayPos, grpB = pose->vtxArrayNrm, pose->nodes) are written whole every
  * call by the original code: a copy of the base arrays plus the sparse deltas of the next keyframe. The base arrays only
  * change when the pose's keyframe advances, so between advances the output is "base + deltas(next keyframe)": only
@@ -4760,20 +4739,15 @@ void portAnimDcReport(u32 frame) {
  * deltas in place; a copy-only call after a copy-only call does nothing. The same float operations on the same values
  * as the full copy: bit identical. Invalid (full copy, state rebuilt): first call, keyframe advance (base changed),
  * float scratch call (grpA is the shared scratch), a job run of the pose (animprejob writes the arrays and restores
- * a backup), buffer pointer or animation change, a verify repair.
- * animdc=4: after every call the result is compared with a full evaluation into scratch buffers. */
+ * a backup), buffer pointer or animation change. */
 typedef struct {
     const void* anim;
     u8 *grpA, *grpB, *nodes, *bp, *bn, *bd;
-    s32 nA, nB, nD, prevNext, advLo, advHi;
-    u8 valid, kind, why, pend;
+    s32 nA, nB, nD, prevNext;
+    u8 valid, kind;
 } AincState;
-enum { AINC_W_FIRST, AINC_W_ADV, AINC_W_JOB, AINC_W_SCRATCH, AINC_W_KEY, AINC_W_REPAIR, AINC_W_N };
 static AincState* s_ainc;
 static s32 s_ainc_n;
-static struct {
-    u64 calls, skip, restoreCalls, rVec, rNrm, rNode, aVec, aNrm, aNode, inc, full[AINC_W_N], cmp, mism, advInc, advBig, advRest;
-} s_ainc_c;
 
 static AincState* aincGet(s32 poseId) {
     if (s_ainc == NULL) {
@@ -4783,28 +4757,24 @@ static AincState* aincGet(s32 poseId) {
     return poseId >= 0 && poseId < s_ainc_n ? &s_ainc[poseId] : NULL;
 }
 
-static inline void aincInval(AincState* st, u8 why) {
+static inline void aincInval(AincState* st) {
     st->valid = 0;
-    st->pend = 0;
-    st->why = why;
 }
 
 /* a job (worker thread) runs the pose: it writes the arrays and restores a backup afterwards */
 static inline void aincInvalJob(s32 poseId) {
     if (s_ainc != NULL && poseId >= 0 && poseId < s_ainc_n) {
-        aincInval(&s_ainc[poseId], AINC_W_JOB);
+        aincInval(&s_ainc[poseId]);
     }
 }
 
 static int aincUsable(AincState* st, const void* anim, u8* grpA, u8* grpB, u8* nodes, const u8* bp, const u8* bn,
                       const u8* bd, s32 nA, s32 nB, s32 nD) {
     if (!st->valid) {
-        s_ainc_c.full[st->why]++;
         return 0;
     }
     if (st->anim != anim || st->grpA != grpA || st->grpB != grpB || st->nodes != nodes || st->bp != bp || st->bn != bn ||
         st->bd != bd || st->nA != nA || st->nB != nB || st->nD != nD) {
-        s_ainc_c.full[AINC_W_KEY]++;
         return 0;
     }
     return 1;
@@ -4823,7 +4793,6 @@ static void aincSetFull(AincState* st, const void* anim, u8* grpA, u8* grpB, u8*
     st->nB = nB;
     st->nD = nD;
     st->valid = 1;
-    st->pend = 0;
     st->kind = frame == nextFrame ? 1 : 2;
     st->prevNext = nextFrame;
 }
@@ -4901,174 +4870,28 @@ static u32 aincApplyNode(u8* dst, const u8* d, const u8* e, f32 t, f32 dt) {
 #define AINC_NRM(k) (anim->vtxNrmDeltas + (k)->vtxNrmStart * 4), (anim->vtxNrmDeltas + (k)->vtxNrmStart * 4 + (k)->vtxNrmCount * 4)
 #define AINC_NOD(k) (anim->nodeDeltas + (k)->nodeStart * 4), (anim->nodeDeltas + (k)->nodeStart * 4 + (k)->nodeCount * 4)
 
-/* ---- animdc=5 / 6 (animadv): keyframe advance without a full copy ----
- * An advance (keyframe lastFrameZero -> frame, forward) adds the deltas of keyframes advLo..advHi to the base arrays,
- * so base changes only at the vertices of those lists. The output arrays hold base_old (kind 1) or base_old + deltas
- * (prevNext) (kind 2), so they differ from the new base only at the vertices of the advance lists and of the previous
- * delta list. The advance is recorded here (pend); the next incremental call copies exactly those vertices from the
- * new base, then applies its own deltas: the same values as the full copy, bit identical. A reset or a big range
- * (more list entries than half of the array entries) still does the full copy. animdc=6 compares every call. */
-static void aincAdvance(AincState* st, AnimData* anim, s32 lastFrame, s32 frame, s32 nA, s32 nB, s32 nD) {
-    s32 lo, k;
-    u32 sum = 0;
-    if (!st->valid) {
-        return;
-    }
-    if (lastFrame < 0 || lastFrame >= frame) {
-        aincInval(st, AINC_W_ADV); // reset: the base is rebuilt from the file
-        return;
-    }
-    lo = st->pend ? st->advLo : lastFrame + 1;
-    for (k = lo; k <= frame; k++) {
-        const AnimKeyframe* kf = &anim->keyframes[k];
-        sum += (u32)kf->vtxPosCount + (u32)kf->vtxNrmCount + (u32)kf->nodeCount;
-    }
-    if (sum * 2u > (u32)(nA + nB + nD)) {
-        s_ainc_c.advBig++;
-        aincInval(st, AINC_W_ADV);
-        return;
-    }
-    st->advLo = lo;
-    st->advHi = frame;
-    st->pend = 1;
-    s_ainc_c.advInc++;
-}
-
 /* the incremental call: the arrays hold base (kind 1) or base + deltas(prevNext) (kind 2) */
 static void aincRun(AincState* st, AnimData* anim, s32 frame, s32 nextFrame, f32 t, u8* grpA, u8* grpB, u8* nodes,
                     const u8* bp, const u8* bn, const u8* bd, s32 nA, s32 nB, s32 nD) {
-    int restored = 0;
-    s_ainc_c.inc++;
-    if (st->pend) {
-        s32 k;
-        for (k = st->advLo; k <= st->advHi; k++) {
-            const AnimKeyframe* ak = &anim->keyframes[k];
-            s_ainc_c.advRest += aincRestoreVec(grpA, bp, (u32)nA, AINC_POS(ak));
-            s_ainc_c.advRest += aincRestoreVec(grpB, bn, (u32)nB, AINC_NRM(ak));
-            s_ainc_c.advRest += aincRestoreNode(nodes, bd, (u32)nD, AINC_NOD(ak));
-        }
-        st->pend = 0;
-        restored = 1;
-    }
     if (st->kind == 2) {
         const AnimKeyframe* pk = &anim->keyframes[st->prevNext];
-        s_ainc_c.rVec += aincRestoreVec(grpA, bp, (u32)nA, AINC_POS(pk));
-        s_ainc_c.rNrm += aincRestoreVec(grpB, bn, (u32)nB, AINC_NRM(pk));
-        s_ainc_c.rNode += aincRestoreNode(nodes, bd, (u32)nD, AINC_NOD(pk));
-        s_ainc_c.restoreCalls++;
-        restored = 1;
+        aincRestoreVec(grpA, bp, (u32)nA, AINC_POS(pk));
+        aincRestoreVec(grpB, bn, (u32)nB, AINC_NRM(pk));
+        aincRestoreNode(nodes, bd, (u32)nD, AINC_NOD(pk));
         st->kind = 1;
     }
     if (frame == nextFrame) {
-        if (!restored) {
-            s_ainc_c.skip++;
-        }
         return;
     }
     {
         const AnimKeyframe* nk = &anim->keyframes[nextFrame];
         const f32 s = 0.0625f * t;
         const f32 dt = anim->keyframes[nextFrame].time - anim->keyframes[frame].time;
-        s_ainc_c.aVec += aincApplyVec(grpA, AINC_POS(nk), s);
-        s_ainc_c.aNrm += aincApplyVec(grpB, AINC_NRM(nk), s);
-        s_ainc_c.aNode += aincApplyNode(nodes, AINC_NOD(nk), t, dt);
+        aincApplyVec(grpA, AINC_POS(nk), s);
+        aincApplyVec(grpB, AINC_NRM(nk), s);
+        aincApplyNode(nodes, AINC_NOD(nk), t, dt);
         st->kind = 2;
         st->prevNext = nextFrame;
-    }
-}
-
-/* animdc=4: the full evaluation into scratch buffers, compared with the arrays; a mismatch is logged and repaired */
-static u8* s_ainc_ref;
-static u32 s_ainc_ref_cap;
-
-static void aincVerify(AincState* st, s32 poseId, AnimData* anim, s32 frame, s32 nextFrame, f32 t, u8* grpA, u8* grpB,
-                       u8* nodes, const u8* bp, const u8* bn, const u8* bd, s32 nA, s32 nB, s32 nD) {
-    const u32 sA = (u32)nA * sizeof(Vec), sB = (u32)nB * sizeof(Vec), sD = (u32)nD * 4u;
-    const u32 need = sA + sB + sD + 16u;
-    u8 *rA, *rB, *rD;
-    int bad = 0;
-    if (need > s_ainc_ref_cap) {
-        u8* p = (u8*)realloc(s_ainc_ref, need);
-        if (p == NULL) {
-            return;
-        }
-        s_ainc_ref = p;
-        s_ainc_ref_cap = need;
-    }
-    rA = s_ainc_ref;
-    rB = rA + sA;
-    rD = rB + sB;
-    memcpy(rA, bp, sA);
-    memcpy(rB, bn, sB);
-    memcpy(rD, bd, sD);
-    if (frame != nextFrame) {
-        const AnimKeyframe* nk = &anim->keyframes[nextFrame];
-        const f32 s = 0.0625f * t;
-        const f32 dt = anim->keyframes[nextFrame].time - anim->keyframes[frame].time;
-        aincApplyVec(rA, AINC_POS(nk), s);
-        aincApplyVec(rB, AINC_NRM(nk), s);
-        aincApplyNode(rD, AINC_NOD(nk), t, dt);
-    }
-    s_ainc_c.cmp++;
-    {
-        static u32 s_logged;
-        const struct {
-            const char* name;
-            const u8 *a, *r;
-            u32 size, elem;
-        } arr[3] = {{"grpA(pos)", grpA, rA, sA, 12}, {"grpB(nrm)", grpB, rB, sB, 12}, {"nodes", nodes, rD, sD, 4}};
-        for (int k = 0; k < 3; k++) {
-            if (arr[k].size != 0 && memcmp(arr[k].a, arr[k].r, arr[k].size) != 0) {
-                u32 i = 0;
-                while (i < arr[k].size && arr[k].a[i] == arr[k].r[i]) {
-                    i++;
-                }
-                bad = 1;
-                if (s_logged < 20) {
-                    s_logged++;
-                    PLOG_W("[ANIMINC] mismatch pose %ld array %s index %lu (byte %lu) frame %ld next %ld kind %d", (long)poseId,
-                           arr[k].name, (unsigned long)(i / arr[k].elem), (unsigned long)i, (long)frame, (long)nextFrame,
-                           (int)st->kind);
-                }
-                break;
-            }
-        }
-    }
-    if (bad) {
-        s_ainc_c.mism++;
-        memcpy(grpA, rA, sA);
-        memcpy(grpB, rB, sB);
-        memcpy(nodes, rD, sD);
-        aincInval(st, AINC_W_REPAIR);
-    }
-}
-
-static void portAnimIncReport(u32 frame) {
-    static u32 s_last;
-    if (s_animdc < 3 || frame % 120 != 0 || s_ainc_c.calls == s_last) {
-        return;
-    }
-    s_last = (u32)s_ainc_c.calls;
-    {
-        const u64 c = s_ainc_c.calls ? s_ainc_c.calls : 1;
-        u64 full = 0;
-        for (int i = 0; i < AINC_W_N; i++) {
-            full += s_ainc_c.full[i];
-        }
-        PLOG_I("[ANIMINC] frame %lu: %lu calls (output stage, game thread): %lu skipped (nothing copied), %lu restore+apply "
-               "(%lu incremental in all), %lu full copies; restored vertices pos %lu nrm %lu node %lu, applied deltas pos %lu "
-               "nrm %lu node %lu",
-               (unsigned long)frame, (unsigned long)s_ainc_c.calls, (unsigned long)s_ainc_c.skip,
-               (unsigned long)s_ainc_c.restoreCalls, (unsigned long)s_ainc_c.inc, (unsigned long)full,
-               (unsigned long)s_ainc_c.rVec, (unsigned long)s_ainc_c.rNrm, (unsigned long)s_ainc_c.rNode,
-               (unsigned long)s_ainc_c.aVec, (unsigned long)s_ainc_c.aNrm, (unsigned long)s_ainc_c.aNode);
-        PLOG_I("[ANIMINC] full copies by reason: first %lu, keyframe advance %lu, job %lu, float scratch %lu, key/pointer %lu, "
-               "verify repair %lu (advance done incrementally %lu, too big %lu, restored entries %lu); per mille: skip %lu, restore+apply %lu, full %lu; verify compared %lu mismatches %lu",
-               (unsigned long)s_ainc_c.full[0], (unsigned long)s_ainc_c.full[1], (unsigned long)s_ainc_c.full[2],
-               (unsigned long)s_ainc_c.full[3], (unsigned long)s_ainc_c.full[4], (unsigned long)s_ainc_c.full[5],
-               (unsigned long)s_ainc_c.advInc, (unsigned long)s_ainc_c.advBig, (unsigned long)s_ainc_c.advRest,
-               (unsigned long)(s_ainc_c.skip * 1000 / c), (unsigned long)(s_ainc_c.restoreCalls * 1000 / c),
-               (unsigned long)(full * 1000 / c), (unsigned long)s_ainc_c.cmp, (unsigned long)s_ainc_c.mism);
     }
 }
 
@@ -5574,10 +5397,7 @@ void animPoseMain(s32 poseId) {
 #ifdef TARGET_PORT
 #define APM_CPY(d, s, n)                                      \
     do {                                                      \
-        if (dc > 0)                                           \
-            adcCopy((u8*)(d), (const u8*)(s), (n), dist);     \
-        else                                                  \
-            memcpy_as4((d), (s), (n));                        \
+        adcCopy((u8*)(d), (const u8*)(s), (n), dist);         \
     } while (0)
 #else
 #define APM_CPY(d, s, n)             memcpy_as4((d), (s), (n))
@@ -5635,11 +5455,10 @@ void animPoseMain(s32 poseId) {
     s64 ms;
     s32 paperId;
 #ifdef TARGET_PORT
-    int dc = animdcMode();
-    u32 dist = s_adc_dist;
+    u32 dist = ADC_DIST;
     int gp_a;
     int gp_o;
-    AincState* ast = NULL; /* animdc=3/4: incremental output state of this pose (game thread, own arrays only) */
+    AincState* ast = NULL; /* incremental output state of this pose (game thread, own arrays only) */
     int inc = 0;
 #endif
 
@@ -5675,17 +5494,16 @@ void animPoseMain(s32 poseId) {
     if (anim == NULL)
         return;
 #ifdef TARGET_PORT
-    if (dc >= 3) {
-        if (port_slot != NULL) {
-            aincInvalJob(poseId); // the job writes the arrays and restores a backup: the state no longer holds
-        } else {
-            ast = aincGet(poseId);
-            if (ast != NULL && (s32)wp->useFloatScratch != 0) {
-                aincInval(ast, AINC_W_SCRATCH); // grpA is the shared scratch
-                s_ainc_c.calls++;
-                s_ainc_c.full[AINC_W_SCRATCH]++;
-                ast = NULL;
-            }
+    if (s_animdc_stat < 0) {
+        s_animdc_stat = plat_debug() ? plat_switch_int("animdcstat", 0) : 0;
+    }
+    if (port_slot != NULL) {
+        aincInvalJob(poseId); // the job writes the arrays and restores a backup: the state no longer holds
+    } else {
+        ast = aincGet(poseId);
+        if (ast != NULL && (s32)wp->useFloatScratch != 0) {
+            aincInval(ast); // grpA is the shared scratch
+            ast = NULL;
         }
     }
 #endif
@@ -5791,11 +5609,7 @@ void animPoseMain(s32 poseId) {
         }
         gp_a = ADC_GP_BEGIN(GT2_ANIM_ADV);
         if (ast != NULL) {
-            if (dc >= 5) {
-                aincAdvance(ast, anim, pose->lastFrameZero, frame, nA, nB, nD);
-            } else {
-                aincInval(ast, AINC_W_ADV); // the base arrays change
-            }
+            aincInval(ast); // the base arrays change
         }
         if (s_animdc_stat > 0 && port_slot == NULL) {
             s_adc_c.adv++;
@@ -6005,7 +5819,6 @@ void animPoseMain(s32 poseId) {
         }
     }
     if (ast != NULL && frame <= nextFrame) {
-        s_ainc_c.calls++;
         inc = aincUsable(ast, anim, grpA, grpB, (u8*)pose->nodes, (u8*)pose->bufferVtxPos, (u8*)pose->bufferVtxNrm,
                          (u8*)pose->bufferNode, nA, nB, nD);
     }
@@ -6025,8 +5838,8 @@ void animPoseMain(s32 poseId) {
         AnimKeyframe* nextKf;
         nextKf = &anim->keyframes[nextFrame];
 #ifdef TARGET_PORT
-        if (dc > 0) {
-            // fused copy + delta add (switch animdc): the same float operations as the blocks below
+        {
+            // fused copy + delta add: the same float operations as the blocks below
             s = 0.0625f * t;
             adcBlendVec(grpA, (u8*)pose->bufferVtxPos, nA, anim->vtxPosDeltas + nextKf->vtxPosStart * 4,
                         anim->vtxPosDeltas + nextKf->vtxPosStart * 4 + nextKf->vtxPosCount * 4, s, dist);
@@ -6035,8 +5848,8 @@ void animPoseMain(s32 poseId) {
             dt = anim->keyframes[nextFrame].time - anim->keyframes[frame].time;
             adcBlendNode((u8*)pose->nodes, (u8*)pose->bufferNode, nD, anim->nodeDeltas + nextKf->nodeStart * 4,
                          anim->nodeDeltas + nextKf->nodeStart * 4 + nextKf->nodeCount * 4, t, dt, dist);
-        } else
-#endif
+        }
+#else
         {
         {
             u8* d;
@@ -6105,16 +5918,13 @@ void animPoseMain(s32 poseId) {
             }
         }
         }
+#endif
     }
 #ifdef TARGET_PORT
     if (ast != NULL && frame <= nextFrame) {
         if (!inc) {
             aincSetFull(ast, anim, grpA, grpB, (u8*)pose->nodes, (u8*)pose->bufferVtxPos, (u8*)pose->bufferVtxNrm,
                         (u8*)pose->bufferNode, nA, nB, nD, frame, nextFrame);
-        }
-        if (dc == 4 || dc == 6) {
-            aincVerify(ast, poseId, anim, frame, nextFrame, t, grpA, grpB, (u8*)pose->nodes, (u8*)pose->bufferVtxPos,
-                       (u8*)pose->bufferVtxNrm, (u8*)pose->bufferNode, nA, nB, nD);
         }
     }
     ADC_GP_END(gp_o);
@@ -8753,7 +8563,7 @@ void animStrippedPool(f32* p, u32 n) {
 
 /** Returns pose poseId's entry. */
 #ifdef TARGET_PORT
-/* address of pose poseId without the early-job settle of animPoseGetAnimPosePtr: for prefetch (switch mobjdc) only, never dereferenced */
+/* address of pose poseId without the early-job settle of animPoseGetAnimPosePtr: for prefetch only, never dereferenced */
 const void* port_anim_pose_addr(s32 poseId) {
     return &wp->poses[poseId];
 }

@@ -866,127 +866,35 @@ static inline void npcMoveSide(NpcEntry* entry, f32 mx, f32 mz) {
 }
 #endif
 #ifdef TARGET_PORT
-// npcdc (port3ds/include/port3ds/gamepar.h): npcMain's repeated work for the New 3DS caches. 0 off, 1 on, 2 on + each
-// result compared with the original path ([NPCDC] mismatches). On: the kpa_03 name compare and the camera lookup once per
-// call, the next NPC entry and its pose prefetched, the NPC's regular event found through a remembered pool slot
-// (checked against the event id, so the result is the walk's), and the unused event walk in npcCheckInterrupt dropped.
+// npcMain's repeated work for the New 3DS caches: the kpa_03 name compare and the camera lookup once per call, the next NPC
+// entry and its pose prefetched, the NPC's regular event found through a remembered pool slot (checked against the event
+// id, so the result is the walk's), and the unused event walk in npcCheckInterrupt dropped.
 const void* port_anim_pose_addr(s32 poseId); /* animdrv.c, prefetch only */
-static int s_npcdc = -1;
-static struct {
-    u32 calls, npcs, hintHits, hintWalks, compared, mismatches;
-} s_npcdcs;
 static s16 s_npcEvtHint[2][NPC_FIELD_MAX_COUNT];
 
-static int npcdcMode(void) {
-    if (s_npcdc < 0) {
-        s_npcdc = plat_switch_int("npcdc", 0);
-        if (s_npcdc < 0 || s_npcdc > 2) {
-            s_npcdc = 0;
-        }
-        if (s_npcdc != 0) {
-            PLOG_I("npcdc=%d: npcMain with hoisted lookups, prefetch and a remembered event slot%s", s_npcdc,
-                   s_npcdc == 2 ? ", compared with the original" : "");
-        }
-    }
-    return s_npcdc;
-}
-
-void portNpcDcFrame(u32 frame) {
-    static u32 s_last;
-    if (s_npcdc <= 0 || frame % 120 != 0 || s_npcdcs.npcs == s_last) {
-        return;
-    }
-    s_last = s_npcdcs.npcs;
-    PLOG_I("[NPCDC] frame %lu: %lu calls, %lu npcs, %lu event slot hits, %lu event walks; compared %lu, mismatches %lu",
-           (unsigned long)frame, (unsigned long)s_npcdcs.calls, (unsigned long)s_npcdcs.npcs,
-           (unsigned long)s_npcdcs.hintHits, (unsigned long)s_npcdcs.hintWalks, (unsigned long)s_npcdcs.compared,
-           (unsigned long)s_npcdcs.mismatches);
-}
-
-static inline void npcdcCheck(const void* a, const void* b) {
-    s_npcdcs.compared++;
-    if (a != b && s_npcdcs.mismatches++ < 8) {
-        PLOG_W("npcdc: cached %p differs from the original %p", a, b);
-    }
-}
-
-// npcposedc (port3ds/include/port3ds/gamepar.h): the visible-NPC part of npcMain after npcdc. 0 off, 1 on, 2 on + each
-// result compared with the original ([NPCPOSEDC] mismatches). On: the shadow offset's facing test skips reviseAngle's
-// double fmod when the direction is already in [0, 360) (fmod returns it unchanged), the shadow offset's sin(90 deg) /
-// sin(270 deg) are computed once (they are constants of a double sin), and the next shadow entry and the NPC's pose
-// material words are prefetched.
+// The visible-NPC part of npcMain: the shadow offset's facing test skips reviseAngle's double fmod when the direction is
+// already in [0, 360) (fmod returns it unchanged), the shadow offset's sin(90 deg) / sin(270 deg) are computed once (they
+// are constants of a double sin), and the next shadow entry and the NPC's pose material words are prefetched.
 void portShadowPrefetchNext(void); /* shadowdrv.c, prefetch only */
-static int s_npcpose = -1;
-static struct {
-    u32 calls, angles, fast, sins, compared, mismatches;
-} s_npcposes;
 static f32 s_npcposeSin[2];
 static u8 s_npcposeSinOk;
 
-static int npcposeMode(void) {
-    if (s_npcpose < 0) {
-        s_npcpose = plat_switch_int("npcposedc", 0);
-        if (s_npcpose < 0 || s_npcpose > 2) {
-            s_npcpose = 0;
-        }
-        if (s_npcpose != 0) {
-            PLOG_I("npcposedc=%d: NPC shadow offset without fmod/sin, shadow entry and pose prefetch%s", s_npcpose,
-                   s_npcpose == 2 ? ", compared with the original" : "");
-        }
-    }
-    return s_npcpose;
-}
-
-void portNpcPoseDcFrame(u32 frame) {
-    static u32 s_last;
-    if (s_npcpose <= 0 || frame % 120 != 0 || s_npcposes.calls == s_last) {
-        return;
-    }
-    s_last = s_npcposes.calls;
-    PLOG_I("[NPCPOSEDC] frame %lu: %lu shadow offsets, %lu angle tests, %lu fast; compared %lu, mismatches %lu",
-           (unsigned long)frame, (unsigned long)s_npcposes.calls, (unsigned long)s_npcposes.angles,
-           (unsigned long)s_npcposes.fast, (unsigned long)s_npcposes.compared, (unsigned long)s_npcposes.mismatches);
-}
-
-static inline void npcposeCheck(f32 a, f32 b) {
-    s_npcposes.compared++;
-    if (memcmp(&a, &b, sizeof(f32)) != 0 && s_npcposes.mismatches++ < 8) {
-        PLOG_W("npcposedc: fast %f differs from the original %f", (double)a, (double)b);
-    }
-}
-
 // reviseAngle(dir) < 180.0f. fmod(x, 360) is x for 0 <= x < 360 (and -0.0 stays -0.0, which is < 180 as well).
 static inline int npcposeLt180(f32 dir) {
-    int r;
     if (dir >= 0.0f && dir < 360.0f) {
-        s_npcposes.fast++;
-        r = dir < 180.0f;
-    } else {
-        r = reviseAngle(dir) < 180.0f;
+        return dir < 180.0f;
     }
-    if (s_npcpose == 2) {
-        npcposeCheck((f32)r, (f32)(reviseAngle(dir) < 180.0f));
-    }
-    return r;
+    return reviseAngle(dir) < 180.0f;
 }
 
 // sinfd(90 or 270 chosen by the facing test); the value is a constant, computed by sinfd itself on first use.
 static inline f32 npcposeShadowSin(f32 dir) {
-    int right;
-    f32 r;
     if (!s_npcposeSinOk) {
         s_npcposeSin[0] = sinfd(270.0f);
         s_npcposeSin[1] = sinfd(90.0f);
         s_npcposeSinOk = 1;
     }
-    s_npcposes.angles++;
-    right = npcposeLt180(dir);
-    r = s_npcposeSin[right];
-    if (s_npcpose == 2) {
-        npcposeCheck(r, sinfd(reviseAngle(dir) < 180.0f ? 90.0f : 270.0f));
-    }
-    s_npcposes.calls++;
-    return r;
+    return s_npcposeSin[npcposeLt180(dir)];
 }
 
 // evtGetPtrID(entry->regularEvtId) through the pool slot it was found in last time. Event ids are unique among the active
@@ -999,18 +907,11 @@ static EventEntry* npcdcEvtLookup(int pool, int idx, s32 id) {
     if (h > 0 && h < ew->count) {
         e = &ew->entries[h];
         if ((e->flags & EVENT_ACTIVE) && e->eventId == id) {
-            s_npcdcs.hintHits++;
-            r = e;
-            goto done;
+            return e;
         }
     }
-    s_npcdcs.hintWalks++;
     r = evtGetPtrID(id);
     s_npcEvtHint[pool][idx] = r ? (s16)(r - ew->entries) : 0;
-done:
-    if (s_npcdc == 2) {
-        npcdcCheck(r, evtGetPtrID(id));
-    }
     return r;
 }
 #endif
@@ -1046,21 +947,14 @@ void npcMain(void) {
     npcMainCount++;
 
 #ifdef TARGET_PORT
-    int dc = npcdcMode();
     int dcPool = gp->inBattle ? 1 : 0;
-    int pose_dc = npcposeMode();
-    int dcKpa = 0;
-    CameraEntry* dcCam = NULL;
-    if (dc) {
-        dcKpa = !strcmp(gp->currentMapName, "kpa_03");
-        dcCam = camGetPtr((CameraId)4);
-        s_npcdcs.calls++;
-    }
+    int dcKpa = !strcmp(gp->currentMapName, "kpa_03");
+    CameraEntry* dcCam = camGetPtr((CameraId)4);
 #endif
     total = npcwork->total;
     for (i = 0, entry = npcwork->entries; i < total; i++, entry++) {
 #ifdef TARGET_PORT
-        if (dc && i + 1 < total) {
+        if (i + 1 < total) {
             const char* nx = (const char*)(entry + 1);
             __builtin_prefetch(nx);
             __builtin_prefetch(nx + 32);
@@ -1069,16 +963,11 @@ void npcMain(void) {
             __builtin_prefetch(nx + 128);
             if (entry[1].poseId >= 0) {
                 __builtin_prefetch(port_anim_pose_addr(entry[1].poseId));
-                if (pose_dc) {
-                    __builtin_prefetch((const char*)port_anim_pose_addr(entry[1].poseId) + 0xE0);
-                }
+                __builtin_prefetch((const char*)port_anim_pose_addr(entry[1].poseId) + 0xE0);
             }
         }
 #endif
         if (entry->flags & NPC_FLAG_USED && entry->flags & NPC_FLAG_ACTIVE) {
-#ifdef TARGET_PORT
-            s_npcdcs.npcs += dc != 0;
-#endif
             if (entry->flags & NPC_FLAG_INSTANT_TURN) {
                 animPoseGetAnimPosePtr(entry->poseId)->flags |= ANIM_POSE_FLAG_INSTANT_TURN;
             } else {
@@ -1127,10 +1016,7 @@ void npcMain(void) {
                 {
                     f32 f30v;
 #ifdef TARGET_PORT
-                    if (dc == 2) {
-                        npcdcCheck((const void*)(intptr_t)dcKpa, (const void*)(intptr_t)!strcmp(gp->currentMapName, "kpa_03"));
-                    }
-                    if ((dc ? dcKpa : !strcmp(gp->currentMapName, "kpa_03")) && !(entry->position.y > 365.0f)) {
+                    if (dcKpa && !(entry->position.y > 365.0f)) {
 #else
                     if (!strcmp(gp->currentMapName, "kpa_03") && !(entry->position.y > 365.0f)) {
 #endif
@@ -1210,7 +1096,7 @@ void npcMain(void) {
                 }
                 if (entry->regularEvtId) {
 #ifdef TARGET_PORT
-                    EventEntry* evt = dc ? npcdcEvtLookup(dcPool, i, entry->regularEvtId) : evtGetPtrID(entry->regularEvtId);
+                    EventEntry* evt = npcdcEvtLookup(dcPool, i, entry->regularEvtId);
 #else
                     EventEntry* evt = evtGetPtrID(entry->regularEvtId);
 #endif
@@ -1320,7 +1206,7 @@ void npcMain(void) {
                             }
                             PSVECSubtract(&entry->prevPosition, &entry->position, &step);
                             #ifdef TARGET_PORT
-                            dir = (pose_dc ? npcposeLt180(entry->direction) : reviseAngle(entry->direction) < 180.0f) ? 90.0f : 270.0f;
+                            dir = npcposeLt180(entry->direction) ? 90.0f : 270.0f;
 #else
                             dir = reviseAngle(entry->direction) < 180.0f ? 90.0f : 270.0f;
 #endif
@@ -1339,7 +1225,7 @@ void npcMain(void) {
                             sqrtf(dist);
                             PSVECSubtract(&entry->prevPosition, &entry->position, &step);
                             #ifdef TARGET_PORT
-                            dir = (pose_dc ? npcposeLt180(entry->direction) : reviseAngle(entry->direction) < 180.0f) ? 90.0f : 270.0f;
+                            dir = npcposeLt180(entry->direction) ? 90.0f : 270.0f;
 #else
                             dir = reviseAngle(entry->direction) < 180.0f ? 90.0f : 270.0f;
 #endif
@@ -1401,9 +1287,9 @@ void npcMain(void) {
                     CameraEntry* cam;
 
 #ifdef TARGET_PORT
-                    cam = dc ? dcCam : camGetPtr((CameraId)4);
+                    cam = dcCam;
                     PSMTXMultVec(cam->view, &entry->position, &dv);
-                    cam = dc ? dcCam : camGetPtr((CameraId)4);
+                    cam = dcCam;
 #else
                     cam = camGetPtr((CameraId)4);
                     PSMTXMultVec(cam->view, &entry->position, &dv);
@@ -1429,9 +1315,7 @@ void npcMain(void) {
                         if (!(entry->flags & NPC_FLAG_HIDDEN) &&
                             (!(entry->fbatHitCooldown & 2) || (entry->jumpFlags & NPC_STATUS_FROZEN))) {
 #ifdef TARGET_PORT
-                            if (pose_dc) {
-                                portShadowPrefetchNext();
-                            }
+                            portShadowPrefetchNext();
 #endif
                             if (entry->color.a != 0xFF) {
                                 dispEntry((CameraId)entry->cameraId, prio, 2, npcDisp_xlu, entry);
@@ -1446,7 +1330,7 @@ void npcMain(void) {
                                     if (entry->tribe) {
                                         #ifdef TARGET_PORT
                                         sp.x += entry->tribe->shadowOffsetX * entry->scale.x *
-                                                (pose_dc ? npcposeShadowSin(entry->direction) : sinfd(reviseAngle(entry->direction) < 180.0f ? 90.0f : 270.0f));
+                                                npcposeShadowSin(entry->direction);
 #else
                                         sp.x += entry->tribe->shadowOffsetX * entry->scale.x * sinfd(reviseAngle(entry->direction) < 180.0f ? 90.0f : 270.0f);
 #endif
@@ -3445,10 +3329,9 @@ BOOL npcCheckInterrupt(NpcEntry* npc) {
     EventEntry* evt;
     u32 flags;
 
-#ifdef TARGET_PORT
-    if (!npcdcMode())
+#ifndef TARGET_PORT
+    evtGetPtrID(npc->regularEvtId); // the result is unused
 #endif
-        evtGetPtrID(npc->regularEvtId); // the result is unused
     flags = npc->interruptFlags;
 #if VERSION <= VERSION_DEMO_JP
     // the demo has no 0x100..0x800 interrupt bits to keep

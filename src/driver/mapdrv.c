@@ -1881,26 +1881,8 @@ static void portMtxCollect(MapObject* o) {
 }
 
 
-// mapdc (port3ds/include/port3ds/gamepar.h): the map matrix pass and the mapMain name lookups restructured for the New 3DS
-// caches. 0 off, 1 on, 2 on + each result compared with the original path ([MAPDC] mismatches).
-static int s_dc = -1;
-static struct {
-    u32 recalcs, nodes, dirtyNodes, builds, planBuilds, lookups, mismatches, compared;
-} s_dcs;
-
-static int dcMode(void) {
-    if (s_dc < 0) {
-        s_dc = plat_switch_int("mapdc", 0);
-        if (s_dc < 0 || s_dc > 2) {
-            s_dc = 0;
-        }
-        if (s_dc != 0) {
-            PLOG_I("mapdc=%d: flat preorder matrix pass, cached mapMain lookups%s", s_dc, s_dc == 2 ? ", compared with the original" : "");
-        }
-    }
-    return s_dc;
-}
-
+// The map matrix pass and the mapMain name lookups restructured for the New 3DS caches (flat preorder matrix pass, cached
+// mapMain lookups; same results as the original walks).
 // One root chain as an array in preorder (the order mapReCalcMatrix visits): node, parent index (-1: the caller's matrix).
 // The nodes' addresses are known up front, so the flag lines are prefetched ahead instead of read through child and next
 // pointers one after the other. A node is dirty when its flag is set or its parent was (the original's force).
@@ -1951,12 +1933,11 @@ static DcFlat* dcFlatFor(MapObject* root) {
         f->root = root;
         f->epoch = 0;
     }
-    if (f->epoch != port_mapdc_epoch) {
+    if (f->epoch != port_name_epoch) {
         f->n = 0;
         f->bad = FALSE;
         dcCollect(f, root, -1);
-        f->epoch = port_mapdc_epoch;
-        s_dcs.builds++;
+        f->epoch = port_name_epoch;
     }
     return f->bad ? NULL : f;
 }
@@ -1971,7 +1952,6 @@ static BOOL dcRecalc(MapObject* root, Mtx mtx) {
     MapObject** o = f->o;
     s32* par = f->par;
     u8* dirty = f->dirty;
-    u32 nd = 0;
     for (u32 k = 0; k < 8 && k < n; k++) {
         __builtin_prefetch(o[k]);
     }
@@ -1997,12 +1977,8 @@ static BOOL dcRecalc(MapObject* root, Mtx mtx) {
                 PSMTXConcat(obj->modelWorldMtx, obj->transformMtx, obj->modelWorldMtx);
             }
             obj->flags &= ~MAPOBJ_FLAG_MTX_DIRTY;
-            nd++;
         }
     }
-    s_dcs.recalcs++;
-    s_dcs.nodes += n;
-    s_dcs.dirtyNodes += nd;
     return TRUE;
 }
 
@@ -2019,35 +1995,7 @@ static void portMapReCalc(MapObject* root, Mtx mtx) {
         }
     }
     if (s_mmj <= 0) {
-        int dc = dcMode();
-        if (dc == 2) {
-            s_mmj_save_n = 0;
-            portMtxCollect(root);
-            if (!dcRecalc(root, mtx)) {
-                mapReCalcMatrix(root, mtx, 0);
-                return;
-            }
-            for (u32 i = 0; i < s_mmj_save_n; i++) { // the flat result, then the original state back
-                PortMtxSave* e = &s_mmj_save[i];
-                e->flags1 = e->o->flags;
-                memcpy(e->m1, e->o->modelWorldMtx, sizeof(Mtx));
-                e->o->flags = e->flags;
-                memcpy(e->o->modelWorldMtx, e->m0, sizeof(Mtx));
-            }
-            mapReCalcMatrix(root, mtx, 0);
-            for (u32 i = 0; i < s_mmj_save_n; i++) {
-                PortMtxSave* e = &s_mmj_save[i];
-                s_dcs.compared++;
-                if (e->flags1 != e->o->flags || memcmp(e->m1, e->o->modelWorldMtx, sizeof(Mtx)) != 0) {
-                    if (s_dcs.mismatches++ < 8) {
-                        PLOG_W("mapdc: object %p differs from mapReCalcMatrix (flags %08lx / %08lx)", (void*)e->o,
-                               (unsigned long)e->flags1, (unsigned long)e->o->flags);
-                    }
-                }
-            }
-            return;
-        }
-        if (dc == 1 && dcRecalc(root, mtx)) {
+        if (dcRecalc(root, mtx)) {
             return;
         }
         mapReCalcMatrix(root, mtx, 0);
@@ -2326,7 +2274,7 @@ static inline u8* mapMainFindTbl_(const char* nm_) {
 
 
 #ifdef TARGET_PORT
-// mapdc: what mapMain looks up by name each frame, resolved once per map load (port_mapdc_epoch): the map object of every
+// What mapMain looks up by name each frame, resolved once per map load (port_name_epoch): the map object of every
 // joint animation item, the material (blend colour / texture transform) data of every material and alpha animation item
 // under the three suffixes. The lookups are pure (names against the loaded tables), so a result stays right until the
 // epoch moves (loads, unloads, light and hit changes also bump it). Lights are looked up as before: their flags change
@@ -2368,7 +2316,6 @@ static void dcBuildAnim(DcAnim* a, MapAnimHeader* h) {
     MapAnimList* al = h->alphaAnims;
     dcPlanFree(a);
     a->hdr = h;
-    s_dcs.planBuilds++;
     if (jl && jl->count > 0) {
         a->jo = calloc((u32)jl->count, sizeof(MapObject*));
         for (s32 k = 0; a->jo && k < jl->count; k++) {
@@ -2402,14 +2349,14 @@ static DcAnim* dcPlanFor(MapEntry* entry, int group, int i, int j) {
         return NULL;
     }
     p = &s_dcp[group][i];
-    if (p->epoch != port_mapdc_epoch || p->key != key || p->cap < (u32)entry->numAnims) {
+    if (p->epoch != port_name_epoch || p->key != key || p->cap < (u32)entry->numAnims) {
         for (u32 k = 0; k < p->cap; k++) {
             dcPlanFree(&p->an[k]);
         }
         free(p->an);
         p->an = calloc((u32)entry->numAnims, sizeof(DcAnim));
         p->cap = p->an ? (u32)entry->numAnims : 0;
-        p->epoch = port_mapdc_epoch;
+        p->epoch = port_name_epoch;
         p->key = key;
     }
     if (p->an == NULL) {
@@ -2420,26 +2367,6 @@ static DcAnim* dcPlanFor(MapEntry* entry, int group, int i, int j) {
         dcBuildAnim(a, ((MapEntryAnimData*)entry->animData)[j].anim);
     }
     return a;
-}
-
-void portMapDcFrame(u32 frame) {
-    static u32 s_last;
-    if (s_dc <= 0 || frame % 120 != 0 || s_dcs.recalcs + s_dcs.lookups == s_last) {
-        return;
-    }
-    s_last = s_dcs.recalcs + s_dcs.lookups;
-    PLOG_I("[MAPDC] frame %lu: %lu recalcs, %lu nodes scanned, %lu dirty, %lu flat builds; %lu cached lookups, %lu plan builds; "
-           "compared %lu, mismatches %lu",
-           (unsigned long)frame, (unsigned long)s_dcs.recalcs, (unsigned long)s_dcs.nodes, (unsigned long)s_dcs.dirtyNodes,
-           (unsigned long)s_dcs.builds, (unsigned long)s_dcs.lookups, (unsigned long)s_dcs.planBuilds,
-           (unsigned long)s_dcs.compared, (unsigned long)s_dcs.mismatches);
-}
-
-static inline void dcCheck(const void* cached, const void* orig) {
-    s_dcs.compared++;
-    if (cached != orig && s_dcs.mismatches++ < 8) {
-        PLOG_W("mapdc: cached lookup %p differs from the name walk %p", cached, orig);
-    }
 }
 #endif
 
@@ -2537,17 +2464,13 @@ void mapMain(void) {
                 }
             }
 #ifdef TARGET_PORT
-            DcAnim* dca = dcMode() > 0 ? dcPlanFor(entry, activeGroup, i, j) : NULL;
+            DcAnim* dca = dcPlanFor(entry, activeGroup, i, j);
 #endif
             if (jl) {
                 for (k = 0; k < jl->count; k++) {
 #ifdef TARGET_PORT
                     if (dca != NULL && dca->jo != NULL) {
                         o = dca->jo[k];
-                        s_dcs.lookups++;
-                        if (s_dc == 2) {
-                            dcCheck(o, mapGetMapObj((const char*)jl->items[k]->name));
-                        }
                     } else
 #endif
                     o = mapGetMapObj((const char*)jl->items[k]->name);
@@ -2565,10 +2488,6 @@ void mapMain(void) {
                     if (dca != NULL && dca->mat != NULL) {
                         for (int x_ = 0; x_ < 3; x_++) {
                             u8* mo_ = dca->mat[k * 3 + x_];
-                            s_dcs.lookups++;
-                            if (s_dc == 2) {
-                                dcCheck(mo_, dcFindMat((const char*)ml->items[k]->name, x_ == 0 ? NULL : (x_ == 1 ? "_v" : "_v_x")));
-                            }
                             if (mo_) {
                                 mapMainMatKeys_(anim, (void*)ml->items[k], mo_);
                             }
@@ -2587,10 +2506,6 @@ void mapMain(void) {
                     if (dca != NULL && dca->alp != NULL) {
                         for (int x_ = 0; x_ < 3; x_++) {
                             u8* mo_ = dca->alp[k * 3 + x_];
-                            s_dcs.lookups++;
-                            if (s_dc == 2) {
-                                dcCheck(mo_, dcFindMat((const char*)al->items[k]->name, x_ == 0 ? NULL : (x_ == 1 ? "_v" : "_v_x")));
-                            }
                             if (mo_) {
                                 mapMainAlphaKeys_(anim, (void*)al->items[k], mo_);
                             }

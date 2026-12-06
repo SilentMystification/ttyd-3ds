@@ -14,109 +14,6 @@
 #include <string.h>
 #include "libc_decls.h"
 
-#ifdef TARGET_PORT
-#include <stdio.h>
-/* Switch evtcmd (Debug mode, TEMPORARY A/B; docs/PORT_3DS_SWITCHES.md): the script interpreter's hot path.
- * 0: off (the original code).
- * 1: evtGetValue/evtSetValue/evtGetFloat test the common variable classes first (plain number, LW, GW, LF, GF,
- *    then the save-data switches and UW/UF), so a plain number is one compare instead of thirteen and the pool base
- *    (evtGetWork) is read only for GW/GF; evtmgrCmd decodes the next command inline instead of through a second
- *    dispatch.
- * 2: 1, and the decode of a command prefetches (PLD) the script words after it.
- * 3: 2, and every fast evtGetValue/evtGetFloat answer is compared with the original chain and every fast
- *    LW/GW/LF/GF store is read back (a difference logs [EVTCMD] MISMATCH).
- * 4: census over the original code: counts opcodes (and how many ran again after a block) and the variable classes
- *    read and written; logged every 300 evtmgrMain calls.
- * Same values, same order: game state stays identical. */
-static int s_ec = -1;
-static u32 s_ecBad;
-
-enum {
-    EC_PLAIN, EC_LW, EC_GW, EC_LF, EC_GF, EC_LSWF, EC_GSWF, EC_LSW, EC_GSW, EC_UW, EC_UF, EC_FLOAT, EC_PTR, EC_ADDR,
-    EC_NCLASS
-};
-static u32 s_ecOp[128];
-static u32 s_ecBlk[128];
-static u32 s_ecGet[EC_NCLASS];
-static u32 s_ecSet[EC_NCLASS];
-static u32 s_ecGetF[EC_NCLASS];
-static u32 s_ecFrames;
-
-static void evtcmdInit(void) {
-    int v = plat_debug() ? plat_switch_int("evtcmd", 0) : 0;
-    s_ec = (v < 0 || v > 4) ? 0 : v;
-    if (s_ec) {
-        PLOG_I("[EVTCMD] on: mode %d (1 fast paths, 2 + script prefetch, 3 + verify, 4 census)", s_ec);
-    }
-}
-
-static int evtVarClass(EvtWord index) {
-    if (index > EVTDAT_LW_MAX) return EC_PLAIN;
-    if (index > EVTDAT_GW_MAX) return EC_LW;
-    if (index > EVTDAT_LF_MAX) return EC_GW;
-    if (index > EVTDAT_GF_MAX) return EC_LF;
-    if (index > EVTDAT_LSWF_MAX) return EC_GF;
-    if (index > EVTDAT_GSWF_MAX) return EC_LSWF;
-    if (index > EVTDAT_LSW_MAX) return EC_GSWF;
-    if (index > EVTDAT_GSW_MAX) return EC_LSW;
-    if (index > EVTDAT_UW_MAX) return EC_GSW;
-    if (index > EVTDAT_UF_MAX) return EC_UW;
-    if (index > EVTDAT_FLOAT_MAX) return EC_UF;
-    if (index > EVTDAT_POINTER_MAX) return EC_FLOAT;
-    if (index > EVTDAT_ADDR_MAX) return EC_PTR;
-    return EC_ADDR;
-}
-
-static void evtcmdLogTop(const char* what, const u32* cnt, int n) {
-    u8 used[128];
-    char line[480];
-    int len = 0, k, i;
-
-    memset(used, 0, sizeof(used));
-    line[0] = 0;
-    for (k = 0; k < 24; k++) {
-        int best = -1;
-        for (i = 0; i < n; i++) {
-            if (!used[i] && cnt[i] && (best < 0 || cnt[i] > cnt[best])) {
-                best = i;
-            }
-        }
-        if (best < 0) {
-            break;
-        }
-        used[best] = 1;
-        len += snprintf(line + len, sizeof(line) - len, " %d:%u", best, cnt[best]);
-        if (len > (int)sizeof(line) - 24) {
-            break;
-        }
-    }
-    PLOG_I("[EVTCMD] %s (opcode:count)%s", what, line);
-}
-
-void evtcmdCensusTick(void) {
-    static const char* const names[EC_NCLASS] = {"plain", "LW", "GW",  "LF", "GF",    "LSWF", "GSWF",
-                                                 "LSW",   "GSW", "UW", "UF", "FLOAT", "PTR",  "ADDR"};
-    char line[320];
-    int len, i, w;
-
-    if (s_ec != 4 || ++s_ecFrames % 300 != 0) {
-        return;
-    }
-    PLOG_I("[EVTCMD] census after %u evtmgrMain calls", s_ecFrames);
-    evtcmdLogTop("opcodes run", s_ecOp, 119);
-    evtcmdLogTop("opcodes run again after a block", s_ecBlk, 119);
-    for (w = 0; w < 3; w++) {
-        const u32* c = w == 0 ? s_ecGet : (w == 1 ? s_ecSet : s_ecGetF);
-        len = 0;
-        line[0] = 0;
-        for (i = 0; i < EC_NCLASS; i++) {
-            len += snprintf(line + len, sizeof(line) - len, " %s=%u", names[i], c[i]);
-        }
-        PLOG_I("[EVTCMD] %s by class:%s", w == 0 ? "evtGetValue" : (w == 1 ? "evtSetValue" : "evtGetFloat"), line);
-    }
-}
-#endif
-
 // local prototypes
 static inline f32 check_float(s32 val);
 static inline s32 change_float(f32 val);
@@ -2180,38 +2077,23 @@ s32 evtmgrCmd(EventEntry* entry) {
     s32 argCount;
     s32 status;
 
-#ifdef TARGET_PORT
-    if (s_ec < 0) {
-        evtcmdInit();
-    }
-#endif
     while (1) {
         status = EVT_RETURN_DONE;
 #ifdef TARGET_PORT
-        if (s_ec > 0) {
-            if (s_ec == 4) {
-                u32 op = (u32)entry->opcode & 127;
-                s_ecOp[op]++;
-                if (entry->blocked && op != OPCODE_NEXT) {
-                    s_ecBlk[op]++;
-                }
-            } else if (entry->opcode == OPCODE_NEXT) {
-                // decode the next command here, so the dispatch below runs its handler at once
-                args = entry->nextCommand;
-                entry->currCommand = args;
-                entry->opcode = (EventOpcode)*args;
-                argCount = *args++ >> 16;
-                entry->params = (u8)argCount;
-                entry->args = args;
-                args += argCount;
-                entry->nextCommand = args;
-                if (s_ec >= 2) {
-                    // the words of the command after this one, and the line after those
-                    __builtin_prefetch(args);
-                    __builtin_prefetch(args + 8);
-                }
-                entry->blocked = 0;
-            }
+        if (entry->opcode == OPCODE_NEXT) {
+            // decode the next command here, so the dispatch below runs its handler at once
+            args = entry->nextCommand;
+            entry->currCommand = args;
+            entry->opcode = (EventOpcode)*args;
+            argCount = *args++ >> 16;
+            entry->params = (u8)argCount;
+            entry->args = args;
+            args += argCount;
+            entry->nextCommand = args;
+            // the words of the command after this one, and the line after those
+            __builtin_prefetch(args);
+            __builtin_prefetch(args + 8);
+            entry->blocked = 0;
         }
 #endif
         switch (entry->opcode) {
@@ -2978,7 +2860,7 @@ static inline s32 evtDecodeWord(s32 data) {
 
 /* The variable classes are disjoint ranges, so the order of the tests does not change the answer: the commonest
  * first, the original chain for the rare ones (FLOAT, pointers, addresses). */
-static EvtWord evtGetValueFast(EventEntry* entry, EvtWord index) {
+EvtWord evtGetValue(EventEntry* entry, EvtWord index) {
     s32 mask;
 
     if (index > EVTDAT_LW_MAX) {
@@ -3023,34 +2905,8 @@ static EvtWord evtGetValueFast(EventEntry* entry, EvtWord index) {
     return evtGetValueOrig(entry, index);
 }
 
-EvtWord evtGetValue(EventEntry* entry, EvtWord index) {
-    EvtWord r;
-
-    if (s_ec == 0) {
-        return evtGetValueOrig(entry, index);
-    }
-    if (s_ec < 0) {
-        evtcmdInit();
-    }
-    if (s_ec == 4) {
-        s_ecGet[evtVarClass(index)]++;
-        return evtGetValueOrig(entry, index);
-    }
-    r = evtGetValueFast(entry, index);
-    if (s_ec == 3) {
-        EvtWord ref = evtGetValueOrig(entry, index);
-        if (ref != r) {
-            if (s_ecBad++ < 20) {
-                PLOG_E("[EVTCMD] MISMATCH evtGetValue(%d): fast %d original %d", index, r, ref);
-            }
-            return ref;
-        }
-    }
-    return r;
-}
-
 /* Stores: LW, GW, LF and GF (and plain numbers) here, the rest through the original chain. */
-static EvtWord evtSetValueFast(EventEntry* entry, EvtWord index, EvtWord value) {
+EvtWord evtSetValue(EventEntry* entry, EvtWord index, EvtWord value) {
     EvtWord* slot;
     EvtWord result;
     s32* word;
@@ -3063,18 +2919,12 @@ static EvtWord evtSetValueFast(EventEntry* entry, EvtWord index, EvtWord value) 
         slot = &entry->lwData[index + EVTDAT_LW_BASE];
         result = *slot;
         *slot = value;
-        if (s_ec == 3 && *slot != value) {
-            PLOG_E("[EVTCMD] MISMATCH evtSetValue LW(%d)", index);
-        }
         return result;
     }
     if (index > EVTDAT_LF_MAX) {
         slot = &evtGetWork()->gwData[index + EVTDAT_GW_BASE];
         result = *slot;
         *slot = value;
-        if (s_ec == 3 && *slot != value) {
-            PLOG_E("[EVTCMD] MISMATCH evtSetValue GW(%d)", index);
-        }
         return result;
     }
     if (index > EVTDAT_GF_MAX) {
@@ -3102,21 +2952,7 @@ static EvtWord evtSetValueFast(EventEntry* entry, EvtWord index, EvtWord value) 
     return evtSetValueOrig(entry, index, value);
 }
 
-EvtWord evtSetValue(EventEntry* entry, EvtWord index, EvtWord value) {
-    if (s_ec == 0) {
-        return evtSetValueOrig(entry, index, value);
-    }
-    if (s_ec < 0) {
-        evtcmdInit();
-    }
-    if (s_ec == 4) {
-        s_ecSet[evtVarClass(index)]++;
-        return evtSetValueOrig(entry, index, value);
-    }
-    return evtSetValueFast(entry, index, value);
-}
-
-static f32 evtGetFloatFast(EventEntry* entry, EvtWord index) {
+f32 evtGetFloat(EventEntry* entry, EvtWord index) {
     if (index > EVTDAT_LW_MAX) {
         return check_float(index);
     }
@@ -3127,32 +2963,6 @@ static f32 evtGetFloatFast(EventEntry* entry, EvtWord index) {
         return check_float(evtGetWork()->gwData[index + EVTDAT_GW_BASE]);
     }
     return evtGetFloatOrig(entry, index);
-}
-
-f32 evtGetFloat(EventEntry* entry, EvtWord index) {
-    f32 r;
-
-    if (s_ec == 0) {
-        return evtGetFloatOrig(entry, index);
-    }
-    if (s_ec < 0) {
-        evtcmdInit();
-    }
-    if (s_ec == 4) {
-        s_ecGetF[evtVarClass(index)]++;
-        return evtGetFloatOrig(entry, index);
-    }
-    r = evtGetFloatFast(entry, index);
-    if (s_ec == 3) {
-        f32 ref = evtGetFloatOrig(entry, index);
-        if (memcmp(&ref, &r, sizeof(r)) != 0) {
-            if (s_ecBad++ < 20) {
-                PLOG_E("[EVTCMD] MISMATCH evtGetFloat(%d)", index);
-            }
-            return ref;
-        }
-    }
-    return r;
 }
 #endif
 

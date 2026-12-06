@@ -267,14 +267,13 @@ static BOOL chkfilterVecVivian(HitCheckQuery* query, HitEntry* entry) {
 }
 
 #if defined(TARGET_PORT) && VERSION >= VERSION_JP
-/* Switch mariodc (Debug mode, TEMPORARY A/B; tools/port3ds/console_session/mariodc.json): Mario's wall checks cast
+/* Mario's wall checks cast
  * 10 to 40 short rays from one spot per frame (marioChkWallAround alone: up to 32), and every ray walks the whole
  * active hit list (hitActiveListTop) and reads the sphere of each entry: one or two cache lines an entry, the same
  * lines again for every ray. Here one walk before the burst keeps the entries whose sphere can reach any ray of the
  * burst, in list order, and links only those through nextActive while the burst runs; the list is restored at the end.
  * A culled entry could not be hit by any ray (its sphere is out of reach of the whole burst), the kept ones are
- * visited in the same order, so every ray returns what it returned before. 0: off. 1: culled list. 2: 1, and every
- * ray also runs on the full list; the full-list answer is used and a difference is logged ([MARIODC] lines). */
+ * visited in the same order, so every ray returns what it returned before. */
 #define MDC_MAX 160
 extern HitEntry* hitActiveListTop;
 static HitEntry* s_mdcCand[MDC_MAX];
@@ -282,21 +281,6 @@ static HitEntry* s_mdcSaved[MDC_MAX];
 static HitEntry* s_mdcTop;
 static s32 s_mdcN;
 static int s_mdcOn; /* a burst is running */
-static int s_mdcMode = -1;
-static u32 s_mdcBursts, s_mdcKept, s_mdcAll, s_mdcRays, s_mdcDiff;
-
-static int mdcMode(void) {
-    if (s_mdcMode < 0) {
-        s_mdcMode = plat_debug() ? plat_switch_int("mariodc", 0) : 0;
-        if (s_mdcMode < 0 || s_mdcMode > 2) {
-            s_mdcMode = 0;
-        }
-        if (s_mdcMode) {
-            PLOG_I("[MARIODC] on: mode %d (1 culled hit list per wall burst, 2 verify)", s_mdcMode);
-        }
-    }
-    return s_mdcMode;
-}
 
 static void mdcApply(void) {
     s32 i;
@@ -320,7 +304,7 @@ static int mdcBegin(const Vec* p, f32 reach) {
     HitEntry* e;
     s32 n = 0;
     s32 all = 0;
-    if (s_mdcOn || mdcMode() == 0 || !(reach >= 0.0f && reach < 1.0e5f)) {
+    if (s_mdcOn || !(reach >= 0.0f && reach < 1.0e5f)) {
         return 0;
     }
     s_mdcTop = hitActiveListTop;
@@ -347,9 +331,6 @@ static int mdcBegin(const Vec* p, f32 reach) {
     s_mdcN = n;
     s_mdcOn = 1;
     mdcApply();
-    s_mdcBursts++;
-    s_mdcKept += n;
-    s_mdcAll += all;
     return 1;
 }
 
@@ -360,10 +341,6 @@ static void mdcEnd(int started) {
     mdcRestore();
     s_mdcOn = 0;
     s_mdcN = 0;
-    if (s_mdcMode == 2 && (s_mdcBursts % 600) == 0) {
-        PLOG_I("[MARIODC] verify: %u bursts, %u rays, kept %u of %u entries, %u differ", s_mdcBursts, s_mdcRays, s_mdcKept,
-               s_mdcAll, s_mdcDiff);
-    }
 }
 
 /* reach of a burst around Mario: the tallest ray origin, the walk of the burst and the longest ray */
@@ -377,37 +354,10 @@ static f32 mdcReach(MarioWork* m, f32 move) {
     return hy + 4.0f * z + 2.0f * x + 3.0f * __fabsf(move) + 16.0f;
 }
 
-static HitEntry* mdcCall(HitCheckQuery* q, HitFilterCallback f) {
-    HitEntry* a;
-    HitEntry* b;
-    HitCheckQuery q2;
-    if (!s_mdcOn || s_mdcMode != 2) {
-        return hitCheckVecFilter(q, f);
-    }
-    q2 = *q;
-    a = hitCheckVecFilter(q, f);
-    mdcRestore();
-    b = hitCheckVecFilter(&q2, f);
-    mdcApply();
-    s_mdcRays++;
-    if (a != b || (b && (memcmp(&q->targetDistance, &q2.targetDistance, sizeof(f32)) != 0 ||
-                         memcmp(&q->hitPos, &q2.hitPos, sizeof(Vec)) != 0 ||
-                         memcmp(&q->hitNormal, &q2.hitNormal, sizeof(Vec)) != 0))) {
-        s_mdcDiff++;
-        if (s_mdcDiff <= 8) {
-            PLOG_W("[MARIODC] DIFFER ray at (%.3f %.3f %.3f): culled %p, full %p", q2.targetPos.x, q2.targetPos.y, q2.targetPos.z,
-                   (void*)a, (void*)b);
-        }
-    }
-    *q = q2;
-    return b;
-}
-#define MDC_HITCHECK(q, f) mdcCall(q, f)
 #else
 #define mdcBegin(p, r) 0
 #define mdcEnd(s) ((void)(s))
 #define mdcReach(m, v) 0.0f
-#define MDC_HITCHECK(q, f) hitCheckVecFilter(q, f)
 #endif
 
 /**
@@ -424,11 +374,11 @@ static inline HitEntry* marioHitCheckVecInl(Vec* pos, Vec* dir, Vec* outPos, Vec
     query.targetDir = *dir;
     query.targetDistance = *dist;
     if (marioGetPtr()->currMotionId == MARIO_MOTION_VIVIAN) {
-        hit = MDC_HITCHECK(&query, chkfilterVecVivian);
+        hit = hitCheckVecFilter(&query, chkfilterVecVivian);
     } else if (marioGetPtr()->flags & MARIO_FLAG_TUBE_MODE) {
-        hit = MDC_HITCHECK(&query, chkfilterVecRoll);
+        hit = hitCheckVecFilter(&query, chkfilterVecRoll);
     } else {
-        hit = MDC_HITCHECK(&query, chkfilterVec);
+        hit = hitCheckVecFilter(&query, chkfilterVec);
     }
     if (!hit) {
         return NULL;

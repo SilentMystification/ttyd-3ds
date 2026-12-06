@@ -7152,6 +7152,39 @@ static BOOL nanimDraw(const AnimationPoseData* data, const AnimPoseShapeDraw* dr
  * Draws shape shapeId of the current pose: points GX at the pose's evaluated vertex positions and normals
  * and the file's colours and texture coordinates, then sends its polygons.
  */
+#ifdef TARGET_PORT
+/* Temporary A/B (switch zmode bit 1 (zmode=1 or 3), zbd=N: delta N * 1e-8, default 3; Debug mode; remove after the console
+ * test; console_session/charz.json). The layers of a pose are coplanar or nearly so (node translations of 0 to a few
+ * tenths of a unit; eyes, mouths, limbs); the GameCube's 24-bit Z with f32 vertices gives layers closer than one Z step
+ * (6e-8 of depth, 0.03 units at distance 700 with near 1) the same depth and LEQUAL lets the later layer win. The PICA's
+ * f24 vertex stage and depth map add 1e-8 to 3e-8 of noise per layer, so that tie breaks at random and moves with the pose.
+ * Here the n-th shape of a pose is drawn n * delta of depth nearer (projection z row: p5 += n * delta, z' = z - n * delta * w,
+ * a depth shift of exactly n * delta for every distance), so a tie falls to the later layer as on the GameCube. A layer
+ * that is really behind an earlier one by less than n * delta (delta 3e-8 is 0.015 units at distance 700) is shown too: the
+ * A/B asks whether that shows anywhere. */
+static f32 s_zb_p[7];
+static f32 s_zb_delta;
+static int s_zb_on, s_zb_g, s_zb_cfg = -1;
+static void animZBiasBegin(void) {
+    if (s_zb_cfg < 0) {
+        const int zm = plat_debug() ? plat_switch_int("zmode", 0) : 0;
+        const int zd = plat_debug() ? plat_switch_int("zbd", 3) : 3;
+        s_zb_cfg = (zm & 1) ? 1 : 0;
+        s_zb_delta = (f32)zd * 1e-8f;
+    }
+    if (s_zb_cfg) {
+        GXGetProjectionv(s_zb_p);
+        s_zb_on = s_zb_p[0] == (f32)GX_PERSPECTIVE;
+        s_zb_g = 0;
+    }
+}
+static void animZBiasEnd(void) {
+    if (s_zb_on) {
+        s_zb_on = 0;
+        GXSetProjectionv(s_zb_p);
+    }
+}
+#endif
 static void renderProc(s32 shapeId, s32 unused) {
 #ifdef TARGET_PORT
     const u64 pc_trp = PC_T();
@@ -7213,6 +7246,54 @@ static void renderProc(s32 shapeId, s32 unused) {
 #endif
         GXSetCurrentMtx(0);
         GPL(GPS_A_LOAD);
+#ifdef TARGET_PORT
+        if (s_zb_on) {
+            /* Temporary A/B (switch zmode bit 1, Debug mode; remove after the console test): see animZBiasBegin. */
+            f32 pjb[7];
+            memcpy(pjb, s_zb_p, sizeof(pjb));
+            if (s_zb_g < 40) {
+                s_zb_g++;
+            }
+            pjb[5] += (f32)s_zb_g * s_zb_delta;
+            GXSetProjectionv(pjb);
+        }
+#endif
+#ifdef TARGET_PORT
+        {
+            /* Temporary measurement (switch zlog2=N, Debug mode; remove after the console test): per pose group, the eye
+             * position of its node origin and the depth that origin gets in f32 and with the f24 steps the PICA takes. */
+            static int s_zl2 = -1, s_zl2n;
+            if (s_zl2 < 0) {
+                s_zl2 = plat_debug() ? plat_switch_int("zlog2", 0) : 0;
+            }
+            if (s_zl2 > 0 && s_zl2n < s_zl2) {
+                f32 pj[7];
+                GXGetProjectionv(pj);
+                if (pj[0] == (f32)GX_PERSPECTIVE) {
+                    s_zl2n++;
+                    f32 ze = camMtx[2][3];
+                    f32 zc = pj[5] * ze + pj[6], wc = -ze;
+                    u32 bz, bw;
+                    memcpy(&bz, &zc, 4);
+                    memcpy(&bw, &wc, 4);
+                    bz &= 0xFFFFFF80u;
+                    bw &= 0xFFFFFF80u;
+                    f32 z24, w24;
+                    memcpy(&z24, &bz, 4);
+                    memcpy(&w24, &bw, 4);
+                    PLOG_I("zlog2: n %d pose %d grp %d w %.5f d32 %.9f d24 %.9f | model %.4f %.4f %.4f | eye %.4f %.4f", s_zl2n,
+                           (int)(wp->curPose - wp->poses), (int)shapeId, (double)wc, 1.0 + (double)zc / (double)wc,
+                           1.0 + (double)z24 / (double)w24, (double)(*g_modeling_mtx)[0][3], (double)(*g_modeling_mtx)[1][3],
+                           (double)(*g_modeling_mtx)[2][3], (double)camMtx[0][3], (double)camMtx[1][3]);
+                    PLOG_I("zlog2m: n %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g p %.9g %.9g", s_zl2n,
+                           (double)camMtx[0][0], (double)camMtx[0][1], (double)camMtx[0][2], (double)camMtx[0][3],
+                           (double)camMtx[1][0], (double)camMtx[1][1], (double)camMtx[1][2], (double)camMtx[1][3],
+                           (double)camMtx[2][0], (double)camMtx[2][1], (double)camMtx[2][2], (double)camMtx[2][3],
+                           (double)pj[5], (double)pj[6]);
+                }
+            }
+        }
+#endif
 
         data = wp->curPoseData;
         shapes = data->shapes;
@@ -7921,7 +8002,9 @@ void _animPoseDrawMtx(AnimationPose* pose, Mtx matrix, s32 xluMode, f32 rotY, f3
     PC_N(PCN_POSEDISP, 1);
     if (!PC_ABL(PCA_DISP)) {
         const u64 pc_t2 = PC_T();
+        animZBiasBegin();
         dispProc(-1, data->groupCount - 1, keyframeIdx, nextKeyframeIdx, keyframeBlend);
+        animZBiasEnd();
         PC_ADD(PC_DISP, pc_t2);
     }
     PC_ADD(PC_POSE, pc_t0);

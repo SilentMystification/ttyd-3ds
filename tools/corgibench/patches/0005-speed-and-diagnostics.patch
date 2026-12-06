@@ -1,0 +1,234 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8ac98a7..b42677b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -9,7 +9,9 @@ set(CMAKE_AUTORCC ON)
+ set(CMAKE_AUTOUIC ON)
+ 
+ add_compile_options(-Wall -Wextra)
+-set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
++set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG -march=native -fno-plt")
++cmake_policy(SET CMP0069 NEW)
++set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+ 
+ # find Qt
+ find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets)
+diff --git a/src/core/arm9/emmc.cpp b/src/core/arm9/emmc.cpp
+index e4f8664..d041c17 100644
+--- a/src/core/arm9/emmc.cpp
++++ b/src/core/arm9/emmc.cpp
+@@ -1,3 +1,4 @@
++extern bool g_dump_request;
+ #include <cstdio>
+ #include <cstring>
+ #include "../common/common.hpp"
+@@ -414,6 +415,12 @@ void EMMC::send_cmd(int command)
+             }
+             printf("[EMMC] Read multiple blocks (start: $%lX blocks: $%08X)\n", transfer_start_addr, data_blocks);
+             printf("Reading from %s\n", (nand_selected()) ? "NAND" : "SD");
++            {
++                //Bench debug aid: CORGI_DUMP_AT=<hex NAND byte offset>: ask the emulator to dump ARM9 RAM at the end of this frame
++                static long dump_at = getenv("CORGI_DUMP_AT") ? strtol(getenv("CORGI_DUMP_AT"), nullptr, 16) : -1;
++                if (nand_selected() && dump_at >= 0 && (long)transfer_start_addr == dump_at)
++                    g_dump_request = true;
++            }
+ 
+             if (cur_transfer_drive->eof())
+                 cur_transfer_drive->clear();
+diff --git a/src/core/cpu/arm.cpp b/src/core/cpu/arm.cpp
+index b14698a..e677e7d 100644
+--- a/src/core/cpu/arm.cpp
++++ b/src/core/cpu/arm.cpp
+@@ -223,12 +223,27 @@ void ARM_CPU::jp(uint32_t addr, bool change_thumb_state)
+     }*/
+ 
+     //Bench debug aid: CORGI_TRACE_JP=1 logs the first 40 jumps of ARM11 core 0 that leave the boot ROM / boot stack area.
+-    if (id == 11 && getenv("CORGI_TRACE_JP") && addr >= 0x20000 && (addr < 0x1FFF0000 || addr >= 0x1FFFE000))
++    static const bool trace_jp = getenv("CORGI_TRACE_JP") != nullptr;   //getenv per jump was a top hot spot
++    if (trace_jp && id == 11 && addr >= 0x20000 && (addr < 0x1FFF0000 || addr >= 0x1FFFE000))
+     {
+         static int n = 0;
+         if (n++ < 40)
+             printf("[CORGI] ARM11#0 jp $%08X -> $%08X lr=$%08X r0=$%08X sp=$%08X cpsr=$%08X sp_svc=$%08X sp_irq=$%08X\n", gpr[15] - 8, addr, gpr[14], gpr[0], gpr[13], CPSR.get(), SP_svc, SP_irq);
+     }
++    //Bench debug aid: CORGI_TRACE_PC9=hex,hex,... prints r0-r3/lr when the ARM9 jumps (bl return, bx, pop pc) to one of these addresses
++    static uint32_t trace_pc9[8];
++    static int trace_pc9_n = -1;
++    if (trace_pc9_n < 0)
++    {
++        trace_pc9_n = 0;
++        if (const char* e = getenv("CORGI_TRACE_PC9"))
++            for (char* t = strtok(strdup(e), ","); t && trace_pc9_n < 8; t = strtok(nullptr, ","))
++                trace_pc9[trace_pc9_n++] = strtoul(t, nullptr, 16);
++    }
++    if (trace_pc9_n && id == 9)
++        for (int i = 0; i < trace_pc9_n; i++)
++            if ((addr & ~1u) == trace_pc9[i])
++                printf("[PC9] $%08X r0=$%08X r1=$%08X r2=$%08X r3=$%08X lr=$%08X\n", addr & ~1u, gpr[0], gpr[1], gpr[2], gpr[3], gpr[14]);
+     gpr[15] = addr;
+     fetch_new_instr_ptr(addr);
+ 
+@@ -249,8 +264,52 @@ void ARM_CPU::jp(uint32_t addr, bool change_thumb_state)
+ 
+ void ARM_CPU::data_abort(uint32_t addr, bool is_write)
+ {
+-    printf("[ARM%d] Data abort at vaddr $%08X\n", id, addr);
+-
++    printf("[ARM%d] Data abort at vaddr $%08X (%s) pc=$%08X cpsr=$%08X lr=$%08X\n", id, addr, is_write ? "write" : "read",
++        gpr[15] - (CPSR.thumb ? 4 : 8), CPSR.get(), gpr[14]);
++
++    static const bool abort_dump = getenv("CORGI_ABORT_DUMP") != nullptr;
++    if (id == 9 && abort_dump)
++    {
++        uint32_t pc = gpr[15] - (CPSR.thumb ? 4 : 8);
++        printf("[ABORTDUMP] regs");
++        for (int i = 0; i < 13; i++)
++            printf(" r%d=%08X", i, gpr[i]);
++        printf(" sp=%08X lr=%08X\n", gpr[13], gpr[14]);
++        printf("[ABORTDUMP] code@%08X:", pc - 48);
++        try { for (uint32_t a = pc - 48; a < pc + 32; a += 2) printf(" %04X", read16(a)); } catch (...) {}
++        printf("\n");
++        //first abort: dump ARM9 RAM 0x08000000..0x08100000 to $CORGI_ABORT_DUMP/arm9_ram.bin for offline disassembly (stays in build/)
++        static bool dumped = false;
++        if (!dumped && getenv("CORGI_ABORT_DUMP")[0] == '/')
++        {
++            dumped = true;
++            std::string fn = std::string(getenv("CORGI_ABORT_DUMP")) + "/arm9_ram.bin";
++            FILE* f = fopen(fn.c_str(), "wb");
++            if (f)
++            {
++                for (uint32_t a = 0x08000000; a < 0x08100000; a += 4)
++                {
++                    uint32_t w = 0;
++                    try { w = read32(a); } catch (...) {}
++                    fwrite(&w, 4, 1, f);
++                }
++                fclose(f);
++            }
++            //AXI WRAM + first 8 MB of FCRAM as seen by the ARM9
++            fn = std::string(getenv("CORGI_ABORT_DUMP")) + "/arm9_wram_fcram.bin";
++            f = fopen(fn.c_str(), "wb");
++            if (f)
++            {
++                for (uint32_t a = 0x1FF80000; a < 0x20800000; a += 4)
++                {
++                    uint32_t w = 0;
++                    try { w = read32(a); } catch (...) {}
++                    fwrite(&w, 4, 1, f);
++                }
++                fclose(f);
++            }
++        }
++    }
+     cp15->set_data_abort_regs(addr, is_write);
+ 
+     uint32_t value = CPSR.get();
+diff --git a/src/core/cpu/arm_interpret.cpp b/src/core/cpu/arm_interpret.cpp
+index eb1777c..6b7cbda 100644
+--- a/src/core/cpu/arm_interpret.cpp
++++ b/src/core/cpu/arm_interpret.cpp
+@@ -7,6 +7,27 @@
+ namespace ARM_Interpreter
+ {
+ 
++//decode_arm() is a long chain of mask compares and depends on the instruction word only: memoise it.
++static ARM_INSTR decode_arm_cached(uint32_t instr)
++{
++    struct Entry { uint32_t instr; uint32_t value; };
++    static Entry table[1 << 16];
++    static bool init = false;
++    if (!init)
++    {
++        //instr 0 would match an empty entry: pre-fill with a value that is never looked up as a hit
++        for (auto &e : table) { e.instr = 0xF0000000u; e.value = decode_arm(0xF0000000u); }
++        init = true;
++    }
++    Entry &e = table[(instr ^ (instr >> 15) ^ (instr >> 7)) & 0xFFFF];
++    if (e.instr != instr)
++    {
++        e.instr = instr;
++        e.value = decode_arm(instr);
++    }
++    return (ARM_INSTR)e.value;
++}
++
+ void interpret_arm(ARM_CPU &cpu, uint32_t instr)
+ {
+     int cond = instr >> 28;
+@@ -28,7 +49,7 @@ void interpret_arm(ARM_CPU &cpu, uint32_t instr)
+     if (!cpu.meets_condition(cond))
+         return;
+ 
+-    switch (decode_arm(instr))
++    switch (decode_arm_cached(instr))
+     {
+         case ARM_SRS:
+             cpu.srs(instr);
+diff --git a/src/core/emulator.cpp b/src/core/emulator.cpp
+index 3713c00..8941e74 100644
+--- a/src/core/emulator.cpp
++++ b/src/core/emulator.cpp
+@@ -199,6 +199,8 @@ void Emulator::reset(bool cold_boot)
+     scheduler.set_clockrate_xtensa(XTENSA_CLOCKRATE);
+ }
+ 
++bool g_dump_request = false;
++
+ void Emulator::run()
+ {
+     i2c.update_time();
+@@ -240,6 +242,31 @@ void Emulator::run()
+         wifi.run(xtensa_cycles);
+         scheduler.process_events();
+     }
++    if (g_dump_request)
++    {
++        g_dump_request = false;
++        if (const char* dir = getenv("CORGI_SHOT_DIR"))
++        {
++            static int n = 0;
++            char name[512];
++            snprintf(name, sizeof(name), "%s/ndump_%d.bin", dir, n++);
++            if (FILE* f = fopen(name, "wb"))
++            {
++                for (uint32_t a = 0x08000000; a < 0x08100000; a += 4)
++                {
++                    uint32_t w = arm9.read32(a);
++                    fwrite(&w, 4, 1, f);
++                }
++                for (uint32_t a = 0x1FF80000; a < 0x20400000; a += 4)
++                {
++                    uint32_t w = 0;
++                    try { w = arm9.read32(a); } catch (...) {}
++                    fwrite(&w, 4, 1, f);
++                }
++                fclose(f);
++            }
++        }
++    }
+     frames++;
+ }
+ 
+@@ -1471,6 +1498,9 @@ void Emulator::log_arm9(const char* tag)
+ {
+     printf("[CORGI] %s frame %d ARM9 PC=$%08X CPSR_mode=$%02X halted=%d\n", tag, frames,
+            arm9.get_PC(), (unsigned)arm9.get_CPSR()->mode, arm9.is_halted() ? 1 : 0);
++    for (int i = 0; i < (is_n3ds ? 4 : 2); i++)
++        printf("[CORGI] ARM11#%d PC=$%08X mode=$%02X halted=%d\n", i, arm11[i].get_PC(), (unsigned)arm11[i].get_CPSR()->mode,
++               arm11[i].is_halted() ? 1 : 0);
+     int9.print_counts();
+     fflush(stdout);
+ }
+diff --git a/src/qt/emuwindow.cpp b/src/qt/emuwindow.cpp
+index a68f0ca..4c7671e 100644
+--- a/src/qt/emuwindow.cpp
++++ b/src/qt/emuwindow.cpp
+@@ -286,6 +286,8 @@ void EmuWindow::frame_complete(uint8_t *top_screen, uint8_t *bottom_screen, floa
+         emuthread.log_and_flush("final");
+         printf("[CORGI] stop after %d frames\n", nframes);
+         fflush(stdout);
++        if (getenv("CORGI_EXIT_CLEAN"))
++            exit(0);    //runs atexit handlers (gprof writes gmon.out)
+         _Exit(0);
+     }
+ 

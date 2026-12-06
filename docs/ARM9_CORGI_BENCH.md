@@ -232,3 +232,36 @@ The emulator log holds values derived from the owner's console files (the boot R
 - `0x10006002` bit 10 must read 1 for the boot9 SD select (inferred, not documented).
 - NDMA startup mode 6 = SDIO1 (boot9strap `ndma.h`).
 - MCU regs `0x60`/`0x61` = free RAM index/data window as used by Luma `config.c` (`readConfigMcu`, `writeConfigMcu`).
+
+## 10. Speed, aborts and HOME attempt (patch 0005, `pgo_corgi.sh`)
+
+### 10.1 Speed
+
+Base build was already Release, but `CMakeLists.txt` forced `-O2` (no LTO, no `-march`). `perf` is not usable (`perf_event_paranoid=4`), so `gprof` (`-pg` build) was used.
+Hot spots: `decode_arm` (15 %, a linear chain of mask compares), `arm_data_processing`, `ARM_CPU::run`, `write32`, `meets_condition`, and `getenv("CORGI_TRACE_JP")` that patch 0003 called on every ARM11 core 0 jump (hidden in libc, not in gprof).
+Fixes in patch 0005: `getenv` cached, `decode_arm` memoised (64 K entry table, pure function), `-O3 -march=native -fno-plt` and LTO. `pgo_corgi.sh` adds a profile-guided build (optional, needs the owner files).
+
+| Build | 200 frames (wall, same emu.log line count) | Long run |
+|---|---|---|
+| Before (-O2) | 114 s | 1.6-1.8 frames/s |
+| 0005 plain (fresh clone) | 56 s (2.0x) | - |
+| 0005 + PGO | 45 s (2.5x) | 7225 frames in 1500 s = 4.8 frames/s (3x) |
+
+Limit: the core is an interpreter at about 40 M guest instructions/s; 10x needs a JIT or a rewritten interpreter. Larger scheduler slices (MAX_CYCLES 256 -> 512/1024/4096) are NOT usable: PXI sync handshakes between boot11 and boot9 stall (512+), and with an added yield-on-PXI-write Process9 reaches `svcBreak` at frame 46. The 256 slice stays.
+
+### 10.2 ARM9 "Data abort at vaddr $00000000"
+
+Patch 0005 prints PC/CPSR/LR (and with `CORGI_ABORT_DUMP=1` registers and code; `CORGI_TRACE_PC9=addr,..` prints r0-r3 at jumps to those addresses). All aborts are the same: ARM9 user mode (Process9), Thumb, PC `$08029526`, 225 times in 7225 frames (about every 32 frames).
+Disassembly (offline, from a RAM dump kept in build/): Process9 calls an archive `OpenFile`-like function (`$0802A508`) with the wide path `/shared2/0000`; it returns `0xC8A04573` (FS module 17, summary 5 = invalid state, description 0x173). The error path then loads a member pointer of a stack object, gets NULL and reads a vtable from it. The nearby string table is `nand`, `twln`, `twlp`, `/shared2/0000`, `sdmc`; the NAND reads just before the abort are in the TWLN/TWLP regions (`$12E00`, `$13000`.., `$9011A00`..), so the open fails on the TWL NAND archive.
+Likely cause (not proven): the TWL partitions are not read correctly (DSi-mode AES keys 0-3 / counter handling in Corgi) so the archive is "invalid". No fix yet. Aborts are a symptom: after them Process9 FS requests from ARM11 are not served.
+Also found and harmless: SDMMC regs `0x10006008` (SD_STOP), `0x24/0x28`, `0x36/0x38`, `0xF8-0xFE` are "unrecognized" (ignored).
+
+### 10.3 HOME
+
+Not reached. 7225 frames (1500 s): Kernel11 runs on 4 cores, only the loader hook lines for pxi, fs, loader, pm, sm, rosalina appear; no ns/gsp; both screens black (0 non-black pixels). The same state as in 1892 frames, so it is a blocker, not only speed: pm cannot start the CTRNAND processes while Process9 FS is broken.
+
+### 10.4 Next blocker / steps
+
+1. Verify TWLN (and TWLP) decryption: capture the decrypted first sectors (`CORGI_DUMP_AT=<hex nand offset>` dumps ARM9 RAM at the end of the frame that reads it; the sector was not found in RAM yet, the buffer needs a tighter capture, e.g. at NDMA completion) and compare with a correct DSi-mode AES-CTR (key = rol42((X^Y)+C), counter byte order).
+2. If TWL is fine, trace which FS call returns 0xC8A04573 first (`CORGI_TRACE_PC9`).
+3. Debug env switches in patch 0005: `CORGI_ABORT_DUMP`, `CORGI_TRACE_PC9`, `CORGI_DUMP_AT`, `CORGI_EXIT_CLEAN`. Dumps hold console data: keep in build/.

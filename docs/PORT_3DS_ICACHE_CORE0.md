@@ -398,3 +398,100 @@ following event publishes them anyway.
   Console manifest (deleted) (fps 0/1, gameprof drmiss,dwmiss, verify). Remove the switch after
   the A/B (switch lifecycle).
 - Verify (Azahar, dev build #1370, `determ_ab.py`, seed=1, shots 185..190 after the warp): `drawnext=0` against `drawnext=1`: gor_01 6/6 identical, pik_00 6/6 identical. `drawnext=2` not run in Azahar (the console manifest has it).
+
+## 14. Map draw by phases: compute chunks batched at `mapDisp` (switch `mapphase`, 2026-12-07, temporary)
+
+Owner goal: the 14 to 28 KB per-part path (section 12) runs as one cycle larger than the 16 KB L1 I-cache. Split it into chunks of at most
+8 to 10 KB; run each chunk over all parts of the frame before the next chunk starts.
+
+### 14.1 What `nmap` already batches, and what it does not
+
+`nmap` (`nmapDrawParts`, `docs/PORT_3DS_NATIVE_RENDER.md`) retains per part the baked GX state delta, the class record and the mesh batch. It
+changes WHAT a part does (word compare and store instead of the setter walk); it does not change WHEN: one dispDraw callback is one object
+(`mapDispMapObj` or `mapDispMapGrp`), the callbacks are in depth order and interleaved with the pose callbacks, and every step of a part runs
+inside its callback. The cycle per callback is: group set, `PSMTXConcat`, `PSMTXInvXpose`, load matrices, fog, `nmapObj` lookup, box
+cull, then per part texture matrices, blend colour, ctx, light select, apply, class step, mesh batch, after step.
+
+### 14.2 Which steps can move in front of the callbacks, and which cannot
+
+The recorded GX stream is the result of calls on the GX shadow state in order (each setter compares with the shadow state, bumps dirty
+bits and versions, and a draw event carries the class ids of the state at that point). A call recorded at another time, or in another
+order, or on another shadow state, is a different recording. Therefore:
+
+| Step (row) | Kind | Can it run in a batch before the callbacks? |
+|---|---|---|
+| `m.groupset`, `m.cullfog` (fog), load matrices (`GXLoadPosMtxImm`...), `m.ctx`, `m.psetup` (blend), `m.n_apply`, `m.n_class`, `m.n_mesh`, `m.n_after`, `m.b_*` | GX calls: read and write the shadow state in order | **No** (emit; the shadow state at the callback is the result of every earlier callback, poses included). Per-part output slots stitched afterwards would hold events built on another shadow state: not byte identical. These stay in the callback. |
+| `m.lookup` (`nmapObj`) | pure read of the retained record (a build is a GX scratch bake: not pure) | **Yes**, as `nmapObjPeek` (built records only; an unbuilt or stale record stays with the callback) |
+| `m.mtx` compute (`PSMTXConcat(view, world)`, `PSMTXInvXpose`) | pure float function of 24 words | **Yes** (camera `view` and `modelWorldMtx` are final after `camMain` and `mapDisp`'s own matrix pass) |
+| `m.cull` (`gx_cull_box_outside`) | pure function of the matrix, the bbox and the projection vector the camera's `GXSetProjection` will store | **Yes** |
+| `m.texmtx` compute (`MTXTrans/RotRad/Scale/Concat` of `MapTexXform`) | pure float function of 7 words per sampler | **Yes** (the `GXLoadTexMtxImm` and `GXSetTexCoordGen2` that use it stay) |
+| `m.lightsel` (`mapSetLight`) | loads light objects into GX (emit) | No |
+
+So the owner's picture (emit chunks into per-part slots) is not possible byte-identically; the compute half is. The compute half is
+what leaves the callback cycle; the callback keeps the emit chain, now free of about 3 KB of math code and the lookup code.
+
+### 14.3 Design and chunk table
+
+`portMapPhaseBatch` runs at the end of `mapDisp`, after the dispEntry list is complete. It walks this call's `DispEntry` records
+(`mapDispMapObj/Grp`, `_off` variants; group objects with children and following members as `_mapDispMapGrp` does), gives each object a slot
+(entry index + object index) and runs four chunk loops, each over the whole list. The tables are structure-of-arrays (`mph` in `mapdrv.c`):
+per slot the batch id, camera, flags, cull bits, `NmObj*`, world matrix copy, `mtx`, `nrm` (48 B each); per part the sampler mask and the
+pool base; a pool of `{MapTexXform copy, 12 floats}`.
+
+A callback takes an entry only after a guard (identity by construction: a failed guard runs the game's own code):
+
+| Entry | Guard |
+|---|---|
+| `mtx`, `nrm` | slot batch id is the current one, camera id equal, `modelWorldMtx` and the camera `view` equal the batch's copies (12 words each, bit compare) |
+| cull bits | `GXGetProjectionv` equals the projection vector the batch built (28 B). A depth-bias object (which edits the projection before its cull) fails and computes inline |
+| `NmObj*` | built, no rebuild due (`nmapObjPeek`); `nmapObj` returns the same pointer in the same frame (checked by `mapphase=2`) |
+| texture matrix | the sampler's `MapTexXform` equals the pool copy (28 B); the identity test stays inline |
+
+Code size of each chunk, reachable functions (arm-none-eabi-objdump + nm -S of the dev ELF, `tools/port3ds/icache_reach.py`, depth 3,
+cold paths (realloc, log, crash) not counted; upper bound as every callee counted once):
+
+| Chunk | Loop | Reachable code | Notes |
+|---|---|---|---|
+| C1 lookup | `mphChunkLookup` | 376 B | `nmapObjPeek` inlined |
+| C2 mtx | `mphChunkMtx` | 1 196 B | `mphChunkMtx` 248, `C_MTXConcat` 400, `C_MTXInvXpose` 540 |
+| C3 cull | `mphChunkCull` | 1 276 B | `gx_cull_box_outside` inlined (1 260) |
+| C4 texmtx | `mphChunkTex` | 2 352 B | loop 736, `mapTexXformMtx` 580, `MTXConcat` 400, `RotRad` 408, Trans/Scale/Copy |
+| callback (emit chain) | `_mapDispMapObj` + `nmapDrawParts` | `_mapDispMapObj` 3 840 B + `nmapDrawParts` 4 268 B own code; with callees about 112 KB reachable at depth 3, most of it cold (`mapSetMaterialTev` 10.9 KB is the GX fallback of a part, not the native path) | the hot native path was 14 to 28 KB (section 4.3) |
+
+Each chunk is far below the 8 to 10 KB limit (the largest, C4, is 2.4 KB), so each runs from a warm cache after its first object. They
+remove from the callback cycle: `C_MTXConcat` + `C_MTXInvXpose` (940 B), the box test (about 1.2 KB), `mapTexXformMtx` and the MTX
+helpers it calls (about 1.2 KB, for non-identity samplers only), `nmapObj` (the part of the 636 B that is hot). About 3 to 3.5 KB of
+the callback's footprint, not the 10 KB goal: the rest of the footprint is emit code that has to stay in order.
+
+### 14.4 Switch and verify
+
+`mapphase=0` (default): unchanged (one test of `s_mph` per object). `mapphase=1`: the batch and the guarded use. `mapphase=2`: as 1, and
+every used entry is also computed the old way in the callback and compared (matrices, normal matrix, cull outcome, record pointer, texture
+matrix); mismatches counted and logged (`[MAPPHASE] mismatch: ...`; the line `[MAPPHASE] frame N: ... guard fail matrix M proj P,
+mismatches X` every 120 frames). Debug mode only (`plat_debug()`); the switch is removed after the console test (switch lifecycle).
+Mode 2 compares the inputs of the GX calls instead of the recorded words of two runs: the only values that differ between the paths
+are these, and the GX calls are the same calls on them; the word-level proof is `determ_ab.py` (shots) below.
+
+### 14.5 Results (Azahar, dev build, seed=1)
+
+- Build: `tools/port3ds/build.sh --dev` (no LTO): rc 0, no warning in the changed files.
+- `determ_ab.py --a "seed=1" --b "seed=1 mapphase=1" --scenes gor_01,pik_00` (shots 185..190 after the warp): gor_01 6 of 6 identical,
+  pik_00 6 of 6 identical.
+- `mapphase=2` (run_azahar, 500 to 700 frames after the warp, seed=1): **mismatches 0** on gor_01, pik_00, usu_00, tik_01, hei_01, jin_00,
+  mri_01, gon_01 (about 1 to 160 thousand used entries each). Use: mtx and lookup almost every object; cull 100 % in pik_00 and
+  hei_01, 57 % in gor_01 and 53 % in mri_01 (the rest fail the projection guard: depth-bias objects edit the projection before the
+  test; counted as `guard fail proj`, they run the inline test); texture matrices used in hei_01 (1 556), mri_01 (6 477), gon_01
+  (1 061), none in the others (all samplers identity); matrix guard failures 0.
+- Not run: the console (manifest below), a long walk.
+
+### 14.6 Estimate (not measured; Azahar cannot model I-cache)
+
+The batch moves about 0.46 ms (m.mtx: the compute part of it), 0.55 ms (m.cull), 0.43 ms (m.lookup) and part of 0.21 ms (m.texmtx) of
+callback time into four warm loops. Each of those rows is mostly I-stall (their cost per call is 2 to 4 times the instruction count).
+Estimate: a warm loop costs about 30 to 40 % of the callback row. Gain **0.5 to 0.9 ms of core 0 per frame** on gor_01, plus an
+indirect gain from the shorter callback cycle that cannot be separated (the rest of the emit chain loses 3 KB of competing code).
+Cost: the batch also computes for objects that the callback later skips (cull outside takes the object after the matrix; the compute
+is done anyway) and the guards (24 word compares for the matrix, 7 for the projection, 7 per texture sampler). Next steps if the
+console confirms a gain: batch the fog setup arguments (`GXSetFog` computes from camera near/far and map constants each object:
+check `m.cullfog` 0.42 ms), and offload C2/C3/C4 to `plat_job_pfor_dyn` workers (they are pure: no GX, heap or OS call; the `mapdispjob`
+pattern), which would remove them from core 0 completely. Console manifest: `tools/port3ds/console_session/mapphase.json`.

@@ -559,6 +559,7 @@ static void end_process(const char* why) {
 /* The last state; also the tail of the terminal path. aptExit is bounded by this controller (it tells APT the
  * application closes and runs the chainloader); then the process ends: the GPU is idle or reset and released. */
 static void final_exit(int reboot) {
+    plat_a9hb_exit(); /* switch a9hb: the clean-exit value 1 (idempotent; the normal and the terminal path both end here) */
     if (reboot) {
         Result r = devupdate_reboot_own_title(s_ns_reroute ? s_ns_reroute_tid : devupdate_title_id());
         rec("E9 reboot NS_RebootToTitle rc %08lx", (unsigned long)r);
@@ -628,6 +629,7 @@ static void run_states(void) {
     state_begin(1, E1_MS);
     devupdate_exit_begin();
     crash_exit_mode();
+    plat_a9hb_exit(); /* switch a9hb: the exit has begun, the heartbeat stops by design: write the clean-exit value 1 now */
     crash_guard_arm("exit controller", GUARD_MS);
     plat_cpu_limit_game();
     decide_relaunch();
@@ -956,6 +958,7 @@ void plat_exit_terminal(const char* what) {
     if (__atomic_exchange_n(&s_terminal, 1, __ATOMIC_ACQ_REL)) {
         return;
     }
+    plat_a9hb_exit(); /* switch a9hb: the exit ends here at the latest: the clean-exit value 1 */
     plat_exit_sd_suspect(); /* the controller is stuck: the card may be why; the record goes through a bounded helper */
     rec("TERMINAL: guard \"%s\" fired in state E%lu after %lu ms", what != NULL ? what : "?",
         (unsigned long)__atomic_load_n(&s_state_no, __ATOMIC_ACQUIRE), (unsigned long)ms_since(s_t0));

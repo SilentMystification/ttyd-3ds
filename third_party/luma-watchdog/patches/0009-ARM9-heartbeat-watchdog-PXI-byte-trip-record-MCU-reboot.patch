@@ -1,0 +1,309 @@
+diff --git a/arm9/linker.ld b/arm9/linker.ld
+index 0f9ea43..ba4c2c2 100644
+--- a/arm9/linker.ld
++++ b/arm9/linker.ld
+@@ -73,7 +73,7 @@ SECTIONS
+         chainloader.o(.bss* COMMON)
+         i2c.o(.bss* COMMON)
+         arm9_exception_handlers.o(.bss* COMMON)
+-        wdprobe.o(.bss.ledPattern .bss.armed .bss.gaveUp .bss.ledState .bss.idlePolls .bss.ticksSinceWrite .bss.ledEnabled)
++        wdprobe.o(.bss.ledPattern .bss.armed .bss.gaveUp .bss.ledState .bss.idlePolls .bss.ticksSinceWrite .bss.ledEnabled .bss.wdLimit)
+         ctrdk_disp.o(.bss* COMMON)
+         . = ALIGN(32);
+         PROVIDE (__itcm_end__ = ABSOLUTE(.));
+diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
+index b54dfd5..6261584 100644
+--- a/arm9/source/wdprobe.c
++++ b/arm9/source/wdprobe.c
+@@ -84,6 +84,15 @@
+ #define TIMER3_CNT_RUN   (0x80u | 0x40u | 0x3u) /* enable, IRQ, F/1024 */
+ #define TIMER3_CNT_MASK  (0x80u | 0x40u | 0x4u | 0x3u) /* enable, IRQ, count-up, prescaler */
+ 
++/* ctrdk-wd patch 0009: heartbeat watchdog ("arm wd"). Timer 2 is the time base and the 1 Hz IRQ source: A0 boot 2 showed timers 0, 1 and 3
++   with their IRQ bits set at payload time and timer 2 stopped (docs/ARM9_A0_RESULTS_20261205.md 5.1), so timer 3 (the LED probe) may belong
++   to Kernel9 and cannot be relied on. IRQ id 10 = timer 2 is INFERRED from the documented sequence (id 11 = timer 3, used above). */
++#define REG_TIMER2_VAL   (*(vu16 *)0x10003008)
++#define REG_TIMER2_CNT   (*(vu16 *)0x1000300A)
++#define IRQ_TIMER2       (1u << 10)
++#define TIMER2_CNT_RUN   (0x80u | 0x40u | 0x3u)        /* enable, IRQ on overflow, F/1024: overflow every 65536 / 65456.6 Hz = 1.0012 s */
++#define TIMER2_CNT_MASK  (0x80u | 0x40u | 0x4u | 0x3u)
++
+ #define MCU_REGS         ((vu8 *)0x10144000)    /* ARM9 I2C bus 2: data at +0, control at +1 (see i2c.c) */
+ #define MCU_REG_LED      0x2D
+ 
+@@ -96,10 +105,13 @@ extern void wdprobeIrqStub(void);
+ //ITCM state (wdprobe.o .bss/.data). volatile: no memset call may be generated, ITCM code must not call out of ITCM
+ static volatile u8 ledPattern[100];
+ static u32 armed, gaveUp, ledState, idlePolls, ticksSinceWrite, ledEnabled;   //ledEnabled: set at patch time (probe armed)
++static u32 wdLimit;     //ctrdk-wd patch 0009: heartbeat trip time in timer 2 ticks, set at patch time; 0 = watchdog off
+ 
+ extern CtrdkItcmTab ctrdkTab;
+ extern void ctrdkTick(void);
+ extern u32 ctrdkMcuWrite(u32 reg, const volatile u8 *buf, u32 n, u32 force);
++extern u32 ctrdkMcuReboot(void);
++extern void ctrdkFlushAll(void);
+ 
+ #define WD_LIVE            ((volatile WdLive *)WD_LIVE_ADDR)
+ #define LIVE_MRC(var, crn, crm, op2) __asm__ volatile("mrc p15, 0, %0, " #crn ", " #crm ", " #op2 : "=r"(var))
+@@ -141,16 +153,102 @@ static inline __attribute__((always_inline)) void wdLiveCapture(volatile WdLive
+     l->pxiLast = l->pxiSync0;
+     l->pxiChanges = 0;
+     l->ticks = 0;
++    {   //heartbeat watchdog state: zero (plain stores, no memset call in ITCM), then the limit
++        volatile u32 *z = (volatile u32 *)&l->wd;
++        for(u32 i = 0; i < sizeof(WdWd) / 4; i++) z[i] = 0;
++        l->wd.limit = wdLimit;
++    }
+     l->version = WD_LIVE_VERSION;
+     l->magic = WD_LIVE_MAGIC;       //last: a half-written snapshot is never valid
+ }
+ 
+-/* Called from wdprobeIrqStub with IRQs masked. Returns 1 if no other IRQ source is pending
+-   (the IRQ is fully handled), 0 if Kernel9 must see it. Never clears an IF bit that is not ours. */
+-u32 wdprobeIrqC(void)
++/* Heartbeat watchdog (patch 0009). Runs on EVERY hook entry (every Kernel9 IRQ) when wdLimit is set, because it needs no IRQ of its own:
++   the time is the sum of timer 2 elapsed ticks (16 bit, F/1024), which is exact as long as the hook runs at least once per 1.0 s; timer 2
++   overflow IRQs give that rate (1 Hz) and every other Kernel9 IRQ adds entries. If entries are ever rarer than 1 per second the time runs slow,
++   so a trip comes late, never early (INFERRED from the 16 bit difference). The byte is the PXI_SYNC byte that the ARM11 sends (wdhb.h).
++   On a trip: trip record to FCRAM, D-cache clean (boot ROM helper 0xFFFF0830, as Luma's exception handler line 108), MCU reboot (reg 0x20 bit 2).
++   Returns 1 when the timer 2 IRQ was consumed here. Always inlined: ITCM code may not call out of ITCM except the two helpers. */
++static inline __attribute__((always_inline)) u32 wdWatch(void)
+ {
+-    if(WD_LIVE->magic != WD_LIVE_MAGIC) wdLiveCapture(WD_LIVE);
++    WdWd *w = &((WdLive *)WD_LIVE_ADDR)->wd;
++    volatile WdLive *l = WD_LIVE;
++    u32 own = 0;
++
++    if(w->fail) return 0;
++
++    if(!w->started)
++    {
++        //Timer 2 busy, or its IRQ already enabled, by someone else: do not touch it
++        if((REG_TIMER2_CNT & 0x80) || (REG_IRQ_IE & IRQ_TIMER2)) { w->fail = 1; return 0; }
++        REG_TIMER2_CNT = 0;
++        REG_TIMER2_VAL = 0;
++        REG_TIMER2_CNT = TIMER2_CNT_RUN;
++        REG_IRQ_IE |= IRQ_TIMER2;
++        w->lastV = 0;
++        w->now = 0;
++        w->started = 1;
++        return 0;
++    }
++
++    if(w->hb.state != WDHB_TRIPPED && ((REG_TIMER2_CNT & TIMER2_CNT_MASK) != TIMER2_CNT_RUN || !(REG_IRQ_IE & IRQ_TIMER2)))
++    {
++        w->fail = 2;
++        return 0;
++    }
++
++    u32 v = REG_TIMER2_VAL;
++    w->now += (v - w->lastV) & 0xFFFFu;
++    w->lastV = v;
++    if(REG_IRQ_IF & IRQ_TIMER2)
++    {
++        REG_IRQ_IF = IRQ_TIMER2;
++        own = 1;
++    }
++
++    u32 px = REG_PXI_SYNC;
++    if(px != l->pxiLast) { l->pxiLast = px; l->pxiChanges++; }     //the old PXI_SYNC change counter, kept
++    if(l->pxiSync1 == 0 && w->now >= WDHB_UNITS_PER_S) l->pxiSync1 = px;
+ 
++    if(wdHbStep(&w->hb, px, w->now, w->limit))
++    {
++        //First trip: the record. Marker last, after all other words, so a half written record is never valid.
++        volatile WdTrip *t = (volatile WdTrip *)WD_TRIP_ADDR;
++        t->magic0 = 0;
++        t->magic1 = 0;
++        t->version = WD_TRIP_VERSION;
++        t->lastValue = w->hb.last;
++        t->armedAt = w->hb.armedAt;
++        t->lastChange = w->hb.lastChange;
++        t->tripAt = w->now;
++        t->limit = w->limit;
++        t->changes = w->hb.changes;
++        t->raw = w->hb.raw;
++        t->pxiSync = px;
++        t->tripNo = 1;
++        t->pad[0] = 0; t->pad[1] = 0; t->pad[2] = 0;
++        {
++            volatile u32 *d = (volatile u32 *)&t->live;
++            const volatile u32 *sr = (const volatile u32 *)l;
++            for(u32 i = 0; i < sizeof(WdLive) / 4; i++) d[i] = sr[i];
++        }
++        t->sum = wdTripSum((const volatile u32 *)&t->lastValue, (sizeof(WdTrip) - 16) / 4);
++        t->magic1 = WD_TRIP_MAGIC1;
++        t->magic0 = WD_TRIP_MAGIC0;
++    }
++
++    if(w->hb.state == WDHB_TRIPPED && (w->tripTry == 0 || w->now - w->tripLast >= WDHB_UNITS_PER_S))
++    {
++        w->tripTry++;
++        w->tripLast = w->now;
++        ctrdkFlushAll();        //clean the D-cache and drain the write buffer: the record must be in FCRAM before the reset
++        ctrdkMcuReboot();       //returns only if the three I2C tries failed; the next 1 s tick tries again
++    }
++    return own;
++}
++
++/* The LED probe on timer 3 (patch 0002 / 0005), unchanged. Returns what wdprobeIrqC returned before patch 0009. */
++static inline __attribute__((always_inline)) u32 wdProbe3(void)
++{
+     if(gaveUp) return 0;
+ 
+     if(!armed)
+@@ -216,9 +314,22 @@ u32 wdprobeIrqC(void)
+     return (pending & ~IRQ_TIMER3 & REG_IRQ_IE) == 0 ? 1 : 0;
+ }
+ 
++/* Called from wdprobeIrqStub with IRQs masked. Returns 1 if no other IRQ source is pending
++   (the IRQ is fully handled), 0 if Kernel9 must see it. Never clears an IF bit that is not ours. */
++u32 wdprobeIrqC(void)
++{
++    if(WD_LIVE->magic != WD_LIVE_MAGIC) wdLiveCapture(WD_LIVE);
++
++    u32 own = wdLimit != 0 ? wdWatch() : 0;         //plain "arm": own stays 0 and the result is the old one
++    u32 r = wdProbe3();
++    if(!own) return r;
++    return (REG_IRQ_IF & REG_IRQ_IE) == 0 ? 1 : 0;   //timer 2 IRQ consumed here: Kernel9 must not see an empty IRQ
++}
++
+ /* ---- patch time (not ITCM) ---- */
+ 
+ static bool wantProbe, armMode, wantHook, probeArm;
++static u32 wdSecs;          //ctrdk-wd patch 0009: heartbeat watchdog trip time in seconds from the flag file ("wd" or "wdNN"), 0 = off
+ bool ctrdkIrqInstalled;
+ static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
+ static char logBuf[28000];      //the log file stays below 28 KB
+@@ -233,24 +344,61 @@ static void wdFlushLog(void)
+     if(logLen != 0) fileWrite(logBuf, WDPROBE_LOG_PATH, logLen);
+ }
+ 
++static void wdA0LogLive(void);
++static void wdA0LogLiveCopy(const WdLive *copy, const char *from);
++
++/* ctrdk-wd patch 0009: the trip record that the ARM9 hook of the previous run left in FCRAM (WD_TRIP_ADDR). Logged, then cleared.
++   Reads the FCRAM area under Luma's payload MPU (region 5, 0x20000000 128 MB, D-cache invalidated at payload start: start.s lines 66 and 81). */
++static void wdTripReport(void)
++{
++    volatile WdTrip *t = (volatile WdTrip *)WD_TRIP_ADDR;
++    if(t->magic0 != WD_TRIP_MAGIC0 || t->magic1 != WD_TRIP_MAGIC1) return;
++
++    static WdTrip rec;
++    memcpy(&rec, (const void *)t, sizeof(rec));
++    t->magic0 = 0;      //one report per record; Luma's chainloader cleans the D-cache before it starts Kernel9
++    t->magic1 = 0;
++
++    u32 sum = wdTripSum((const u32 *)&rec.lastValue, (sizeof(WdTrip) - 16) / 4);
++    if(rec.version != WD_TRIP_VERSION || sum != rec.sum)
++    {
++        WDLOG("A0 trip: record found at 0x%08lX but it is not valid (version %lu, checksum 0x%08lX, expected 0x%08lX): partly written\n", (u32)WD_TRIP_ADDR, rec.version, rec.sum, sum);
++        return;
++    }
++    u32 u = WDHB_UNITS_PER_S;
++    WDLOG("A0 trip: THE ARM9 HEARTBEAT WATCHDOG REBOOTED THE CONSOLE on the previous run (record at FCRAM 0x%08lX).\n", (u32)WD_TRIP_ADDR);
++    WDLOG("A0 trip: last heartbeat byte %lu, raw byte at the trip %lu, PXI_SYNC word 0x%08lX; armed at %lu.%03lu s, last change at %lu.%03lu s, trip at %lu.%03lu s (hook time, timer 2); limit %lu s; %lu changes while armed; reboot attempts at the copy time: %lu\n",
++          rec.lastValue, rec.raw, rec.pxiSync,
++          rec.armedAt / u, ((rec.armedAt % u) * 1000) / u, rec.lastChange / u, ((rec.lastChange % u) * 1000) / u, rec.tripAt / u, ((rec.tripAt % u) * 1000) / u,
++          rec.limit / u, rec.changes, rec.live.wd.tripTry);
++    wdA0LogLiveCopy(&rec.live, "the trip record (FCRAM)");
++}
++
+ u32 patchK9IrqHookLocate(u8 *pos, u32 size, u32 kernel9Address)
+ {
+     wantProbe = false;
+     armMode = false;
+     wantHook = false;
+     probeArm = false;
++    wdSecs = 0;
+     ctrdkIrqInstalled = false;
+     hookSite = NULL;
+     logLen = 0;
+ 
+     if(!mountSdCardPartition(false)) return 0;
+ 
++    wdTripReport();         //ctrdk-wd patch 0009: a trip record of the previous run, any mode, even without the flag file
++
+     ctrdkLoaderScan();      //ctrdk-loader: flags and module files; does nothing without sdmc:/luma/ctrdk/modules
+ 
+     FILINFO fi;
+     if(f_stat(WDPROBE_FLAG_PATH, &fi) == FR_OK) wantProbe = true;
+     wantHook = wantProbe || ctrdkLoaderWantsHook();
+-    if(!wantHook) return 0;
++    if(!wantHook)
++    {
++        wdFlushLog();       //only writes if the trip report above logged something
++        return 0;
++    }
+ 
+     if(wantProbe)
+     {
+@@ -258,6 +406,8 @@ u32 patchK9IrqHookLocate(u8 *pos, u32 size, u32 kernel9Address)
+         u32 flagLen = fileRead(flagBuf, WDPROBE_FLAG_PATH, sizeof(flagBuf) - 1);
+         flagBuf[flagLen] = 0;
+         probeArm = wdParseMode(flagBuf, flagLen) != 0;
++        wdSecs = wdParseWd(flagBuf, flagLen);
++        if(wdSecs != 0) WDLOG("wdprobe: flag word 'wd': heartbeat watchdog requested, trip time %lu s (needs the word 'arm' as well)\n", wdSecs);
+         WDLOG("wdprobe: flag file found, %lu bytes, probe mode: %s\n", flagLen,
+               probeArm ? "ARM (the hook will be installed)" : "DRY RUN (log only, nothing is patched)");
+     }
+@@ -421,6 +571,23 @@ u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address)
+ 
+     ledEnabled = probeArm ? 1 : 0;      //the LED blink belongs to the probe flag, not to the modules
+     ctrdkIrqInstalled = true;
++
++    {   //ctrdk-wd patch 0009
++        volatile WdLive *lv = WD_LIVE;
++        if(lv->magic == WD_LIVE_MAGIC) wdA0LogLive();       //a snapshot that survived the reboot: log it and clear it
++        lv->magic = 0;                                      //the hook takes a fresh snapshot on its first run (it also zeroes the heartbeat state)
++        if(wdSecs != 0 && probeArm)
++        {
++            if(ctrdkLoaderWantsArm()) WDLOG("wdprobe: heartbeat watchdog REFUSED: a ctrdk module is 'on' and uses timer 2\n");
++            else
++            {
++                wdLimit = wdSecs * WDHB_UNITS_PER_S;
++                WDLOG("wdprobe: heartbeat watchdog ON: trip after %lu s (%lu timer 2 ticks) without a change of the PXI_SYNC byte, once armed; timer 2 is the time base; trip record at FCRAM 0x%08lX\n",
++                      wdSecs, wdLimit, (u32)WD_TRIP_ADDR);
++            }
++        }
++        else wdLimit = 0;
++    }
+     WDLOG("wdprobe: hook installed: K9 IRQ handler 0x%08lX, displaced 0x%08lX 0x%08lX\n", info.handler, info.disp0, info.disp1);
+     WDLOG("wdprobe: entry words 0x%08lX 0x%08lX, jump target 0x%08lX (stub 0x%08lX)\n", info.entry0, info.entry1, info.entryTarget, (u32)wdprobeIrqStub);
+     WDLOG("wdprobe: trampoline 0x%08lX, return jump target 0x%08lX\n", (u32)wdprobeTramp, info.returnTarget);
+@@ -584,12 +751,33 @@ static void wdA0LogLive(void)
+         return;
+     }
+     static WdLive copy;
+-    static WdMpu lm;
+     memcpy(&copy, (const void *)lv, sizeof(copy));
+     lv->magic = 0;                  //one report per snapshot
++    wdA0LogLiveCopy(&copy, "ITCM");
++}
++
++static void wdA0LogLiveCopy(const WdLive *src, const char *from)
++{
++    if(src->magic != WD_LIVE_MAGIC || src->version != WD_LIVE_VERSION)
++    {
++        WDLOG("A0 live: the snapshot in %s is not valid (magic 0x%08lX, version %lu)\n", from, src->magic, src->version);
++        return;
++    }
++    static WdMpu lm;
++    const WdLive copy = *src;
+     memset(&lm, 0, sizeof(lm));
+     wdLiveToMpu(&copy, &lm);
+-    WDLOG("A0 live: snapshot found in ITCM, taken by the IRQ hook inside Kernel9 on a previous boot (c1 control 0x%08lX; bit0 MPU, bit2 dcache, bit12 icache, bit16 DTCM, bit18 ITCM)\n", copy.ctrl);
++    WDLOG("A0 live: snapshot found in %s, taken by the IRQ hook inside Kernel9 on a previous boot (c1 control 0x%08lX; bit0 MPU, bit2 dcache, bit12 icache, bit16 DTCM, bit18 ITCM)\n", from, copy.ctrl);
++    {
++        const WdWd *w = &copy.wd;
++        u32 u = WDHB_UNITS_PER_S;
++        static const char *const st[4] = { "waiting (not armed)", "ARMED", "OFF (disarmed forever)", "TRIPPED" };
++        static const char *const why[3] = { "-", "clean exit (byte 1)", "byte 0 after armed" };
++        if(w->limit == 0) WDLOG("A0 wd: heartbeat watchdog was not on in that run\n");
++        else WDLOG("A0 wd: limit %lu s, timer 2 start failure code %lu (0 ok, 1 busy at start, 2 changed later), hook time %lu.%03lu s, reader %s, off reason %s, last value %lu, raw byte %lu, distinct values while waiting %lu, changes while armed %lu, armed at %lu.%03lu s, last change %lu.%03lu s, reboot attempts %lu\n",
++                   w->limit / u, w->fail, w->now / u, ((w->now % u) * 1000) / u, st[w->hb.state & 3], why[w->hb.offReason % 3], w->hb.last, w->hb.raw, w->hb.distinct, w->hb.changes,
++                   w->hb.armedAt / u, ((w->hb.armedAt % u) * 1000) / u, w->hb.lastChange / u, ((w->hb.lastChange % u) * 1000) / u, w->tripTry);
++    }
+     wdA0LogMpu("live K9", &lm, true);
+     static const char *const docName[4] = { "-", "match", "match(old size)", "DIFFERS" };
+     WDLOG("A0 live K9 vs documented table (3dbrew Memory layout, NATIVE_FIRM ARM9 kernel, >=8.0.0-18: r0 0xFFFF0000/32K r1 0x01FF8000/32K r2 0x08000000/2M r3 0x10000000/128K r4 0x10100000/512K r5 0x20000000/256M r6 0x08000000/128K r7 0x08020000/32K): r0 %s r1 %s r2 %s r3 %s r4 %s r5 %s r6 %s r7 %s\n",

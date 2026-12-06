@@ -56,6 +56,18 @@ typedef struct HitBox {
     s8 pad;
     u32 pad2;
 } HitBox;
+
+/* Port only (switch hitent): the boxes of one entry in two classes, F = floor-like (|nq y| >= 13) and O = the rest, each with the union
+   of its boxes (lo = c - e, hi = c + e), and the index lists (ascending) of both classes. gp: the distinct (nq x, nq z) of the O boxes. */
+typedef struct HitSum {
+    f32 flo[3], fhi[3];
+    f32 olo[3], ohi[3];
+    u32 nf, no;
+    u32* fl; /* nf indices */
+    u32* ol; /* no indices */
+    s32 ngp; /* -1: more than 8 distinct */
+    s8 gp[8][2];
+} HitSum;
 #endif
 
 struct HitCheckQuery {
@@ -109,6 +121,7 @@ struct HitEntry {
 #endif
 #ifdef TARGET_PORT
     HitBox* boxes; // port only: one HitBox per HitVector, or NULL (switch hitfast off, or out of memory)
+    struct HitSum* sum; // port only: the entry's summary of the boxes (switch hitent), or NULL
 #endif
 };
 

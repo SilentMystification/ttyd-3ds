@@ -1,0 +1,115 @@
+{
+ "format": 1,
+ "note": "pikprof: switch hitent (Debug only, temporary; src/driver/hitdrv.c, docs/PORT_3DS_ICACHE_CORE0.md section 15). Each collision ray of Mario and the party skips, per entry, the whole class of triangles whose per-triangle box test (hitfast) would reject all of them (F floor-like, O rest; union box + guard). pik_00 gameprof (gpsub_1207b): marioChkWallAround 1.86 ms, searchFrontWall 0.51, marioSearchUnder 0.31, marioSearchGround 0.28, partyMain rays; Azahar -0.9 ms core-0 busy on pik_00. Dev CIA (hitent=0 is the old path, so one CIA serves both): tools/port3ds/build.sh --dev ., cp build/3ds/game-dev/ttyd.cia build/3ds/pikprof/dev.cia. Steps: PK_FPS = hitent off/on twice, 4 windows, vsync=0, seed=1, standing (pik_00, gor_01); PK_WALK = same with Mario walking (pik_00w, gor_01w); PK_VERIFY = hitent=2 (every skipped triangle also goes through the per-triangle test; the log line [HITENT] ... verify differ must stay 0) and hitfast=2 hitent=1 (original path against the fast path: no 'hitfast verify: differ' line). Pass = PK_VERIFY differ 0 and the on runs not slower than the off runs. If differ > 0 or the gain is under 0.3 ms: remove the switch (switch lifecycle). OWNER-GATED: do not run without the owner's go. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/pikprof/dev.cia"
+ },
+ "vars": {},
+ "extra_scenes": {
+  "gor_01w": "map=gor_01 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
+  "pik_00w": "map=pik_00 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
+ },
+ "extra_configs": {
+  "PK0": "vsync=0 gxthreadstats=60 seed=1",
+  "PK1": "vsync=0 gxthreadstats=60 seed=1 hitent=1",
+  "PK0B": "vsync=0 gxthreadstats=60 seed=1",
+  "PK1B": "vsync=0 gxthreadstats=60 seed=1 hitent=1",
+  "PKV2": "vsync=0 gxthreadstats=60 seed=1 hitent=2",
+  "PKVF": "vsync=0 gxthreadstats=60 seed=1 hitfast=2 hitent=1"
+ },
+ "steps": [
+  {
+   "id": "PK_FPS",
+   "phase": "N",
+   "title": "pikprof: hitent off/on twice, standing, 4 windows (cia dev, install once)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "pik_00,gor_01",
+   "configs": [
+    "PK0",
+    "PK1",
+    "PK0B",
+    "PK1B"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "PK_WALK",
+   "phase": "N",
+   "title": "pikprof: hitent off/on twice, Mario walking, 4 windows",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "pik_00w,gor_01w",
+   "configs": [
+    "PK0",
+    "PK1",
+    "PK0B",
+    "PK1B"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "PK_VERIFY",
+   "phase": "N",
+   "title": "pikprof: verify, hitent=2 (skipped triangles also tested) and hitfast=2 hitent=1 (original against fast), walking",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "pik_00w,gor_01w",
+   "configs": [
+    "PKV2",
+    "PKVF"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 400,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "hitent verify: class",
+    "hitfast verify: differ",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

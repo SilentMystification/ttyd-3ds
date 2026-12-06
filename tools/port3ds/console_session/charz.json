@@ -1,7 +1,7 @@
 {
  "format": 1,
- "note": "OWNER-GATED: do not run without the owner's go. Character z-fight A/B (owner report, build 951c84b8: parts of moving characters still fight; earlier puddles and Goomba textures). GC mechanism (read from src/driver/animdrv.c): the layers of a pose (eyes, mouths, limbs) are groups whose node translations differ by 0 to a few tenths of a unit; every group is drawn in tree order with GX_LEQUAL, z-update on (opaque, alpha test 0x80) or off (translucent, blend); no polygon offset and no projection bias (unlike map decals). Layers closer than one GC Z step (6e-8 of depth, 0.03 units at distance 700, near 1) tie and the later one wins. The PICA f24 vertex stage and depth map add 1e-8 to 4e-8 of noise per layer (emulated with tools/port3ds/zfight_emu.py: 14 percent of exactly coplanar adjacent layers end behind), so the tie breaks at random. Temporary switch zmode=1 with zbd=N (delta N*1e-8 of depth, default 3) draws the n-th shape of each pose n*delta nearer (animdrv.c animZBiasBegin: projection p5 += n*delta), so ties fall to the later layer as on the GC. Emulated failure of adjacent coplanar layers: delta 0: 14.4 percent, 3e-8: 0.5, 6e-8: 0. Azahar (f32): zbd=3 gives identical shots, zbd=8 differs in 54 of 291840 pixels. Configs: Z0 default; Z1 zbd=3; Z2 zbd=8; Z3 zbd=16. Mono only (stereo3d off). Shots: 6 frames, every 7th, collected from shots/. Decider: the owner's eye (Goombella, Mario, Goombas and NPCs: no flicker between shots; no layer showing that should be hidden, e.g. an eye behind a head). Remove zmode, zbd, zlog2 and animZBiasBegin/End after the test (the winner becomes plain code, or the idea is dropped).",
- "after_warp": 120,
+ "note": "OWNER-GATED: do not run without the owner's go. Character z-fight A/B (owner report, build 951c84b8: parts of moving characters still fight; earlier puddles and Goomba textures). GC mechanism (read from src/driver/animdrv.c): the layers of a pose (eyes, mouths, limbs) are groups whose node translations differ by 0 to a few tenths of a unit; every group is drawn in tree order with GX_LEQUAL, z-update on (opaque, alpha test 0x80) or off (translucent, blend); no polygon offset and no projection bias (unlike map decals). Layers closer than one GC Z step (6e-8 of depth, 0.03 units at distance 700, near 1) tie and the later one wins. The PICA f24 vertex stage and depth map add 1e-8 to 4e-8 of noise per layer (emulated with tools/port3ds/zfight_emu.py: 14 percent of exactly coplanar adjacent layers end behind), so the tie breaks at random. Temporary switch zmode=1 with zbd=N (delta N*1e-8 of depth, default 3) draws the n-th shape of each pose n*delta nearer (animdrv.c animZBiasBegin: projection p5 += n*delta), so ties fall to the later layer as on the GC. Emulated failure of adjacent coplanar layers: delta 0: 14.4 percent, 3e-8: 0.5, 6e-8: 0. Azahar (f32): zbd=3 gives identical shots, zbd=8 differs in 54 of 291840 pixels. Configs: Z0 default; Z1 zbd=3; Z2 zbd=8; Z3 zbd=16. Mono only (stereo3d off). Shots: 6 frames, every 7th, from game frame 180 after the warp (scene gor_01cz has warprel: shot numbers count game frames after the map= warp, shots/00182.ppm ...; without warprel they count from the boot and show the black logo frames), collected from shots/. Decider: the owner's eye (Goombella, Mario, Goombas and NPCs: no flicker between shots; no layer showing that should be hidden, e.g. an eye behind a head). Remove zmode, zbd, zlog2 and animZBiasBegin/End after the test (the winner becomes plain code, or the idea is dropped).",
+ "after_warp": 240,
  "defaults": {
   "timeout_s": 300,
   "poll_s": 5,
@@ -21,12 +21,14 @@
   "release": "build/3ds/game/ttyd.cia"
  },
  "vars": {},
- "extra_scenes": {},
+ "extra_scenes": {
+  "gor_01cz": "map=gor_01 story=30 warprel"
+ },
  "extra_configs": {
-  "Z0": "vsync=0 shots=7 shotmax=6",
-  "Z1": "vsync=0 zmode=1 zbd=3 shots=7 shotmax=6",
-  "Z2": "vsync=0 zmode=1 zbd=8 shots=7 shotmax=6",
-  "Z3": "vsync=0 zmode=1 zbd=16 shots=7 shotmax=6"
+  "Z0": "vsync=0 shots=7 shotfrom=180 shotmax=6",
+  "Z1": "vsync=0 zmode=1 zbd=3 shots=7 shotfrom=180 shotmax=6",
+  "Z2": "vsync=0 zmode=1 zbd=8 shots=7 shotfrom=180 shotmax=6",
+  "Z3": "vsync=0 zmode=1 zbd=16 shots=7 shotfrom=180 shotmax=6"
  },
  "steps": [
   {
@@ -34,7 +36,7 @@
    "phase": "N",
    "title": "charz: Goombas, NPCs and Mario in gor_01, zmode off / zbd 3 / 8 / 16, shots every 7 frames",
    "type": "baseline",
-   "scenes": "gor_01",
+   "scenes": "gor_01cz",
    "configs": [
     "Z0",
     "Z1",

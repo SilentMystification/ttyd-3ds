@@ -577,6 +577,9 @@ class Session(LiveMixin):
                 # Lost lines and no proof of a new boot (an old game build has no "args" line in its ping).
                 return result("no start", "boot line lost from the RAM log (fetched too late)")
             return result("no start", "no new boot line")
+        # the append-only crash.txt is judged from here on: the previous game's last lines ("exiting the process" is
+        # written after its crash.txt was fetched) must not count against this step
+        self.refresh_crash_baseline()
         # 3. run until the pattern, a crash line, a stall (hang) or the timeout
         until = e["until"]
         if boot_lost and until:
@@ -685,6 +688,17 @@ class Session(LiveMixin):
             if (adir / d).is_dir():
                 shutil.copytree(adir / d, self.out / "fetched" / d, dirs_exist_ok=True)
         return result(res, detail, rc=rc, text=text, crash=crash)
+
+    def refresh_crash_baseline(self):
+        """Re-read the console's append-only crash.txt as the baseline for this step. Called once this step's own boot
+        is proved: the game of the step before is dead by then, so whatever it wrote late (its crash screen, 'exiting
+        the process') is history. Only for a baseline that exists (no-supervisor sessions); a failed read keeps it."""
+        if getattr(self, "_crash_prev", None) is None:
+            return
+        try:
+            self._crash_prev = du.files_get(self.namespace(), "@/crash.txt").decode(errors="replace")
+        except (RuntimeError, OSError):
+            pass
 
     def wait_self_exit(self, s, e, tag, logf, text, res, detail):
         """A step with "self_exit": the trigger line is seen, now the game's OWN exit runs (hang wait, recovery wait,

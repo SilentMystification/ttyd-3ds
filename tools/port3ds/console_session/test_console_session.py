@@ -297,6 +297,39 @@ class VerdictAndRecoveryTests(unittest.TestCase):
         self.assertEqual(len(rec["attempts"]), 2)
         self.assertGreaterEqual(len(f.recoveries), 2, "between attempts and after the last")
 
+    def test_crash_baseline_is_refreshed_at_the_new_boot(self):
+        # the previous game writes "[CRASH] exiting the process" to crash.txt after the session fetched it; the next
+        # step must not judge that tail (charz_1207: Z1 failed on the tail of Z0)
+        with tempfile.TemporaryDirectory() as tmp:
+            sess = S.Session(make_args(tmp))
+            du = S.du
+            real = du.files_get
+            try:
+                sess._crash_prev = "[CRASH] old\n"
+                du.files_get = lambda ns, path: b"[CRASH] old\n[CRASH] exiting the process\n"
+                sess.namespace = lambda **k: None
+                sess.refresh_crash_baseline()
+                self.assertEqual(sess._crash_prev, "[CRASH] old\n[CRASH] exiting the process\n")
+                def boom(ns, path):
+                    raise OSError("down")
+                du.files_get = boom
+                sess.refresh_crash_baseline()  # a failed read keeps the baseline
+                self.assertTrue(sess._crash_prev.endswith("exiting the process\n"))
+                sess._crash_prev = None  # no baseline (supervisor session): untouched
+                sess.refresh_crash_baseline()
+                self.assertIsNone(sess._crash_prev)
+            finally:
+                du.files_get = real
+
+    def test_charz_shots_count_from_the_warp(self):
+        doc = json.loads((Path(__file__).parent / "charz.json").read_text())
+        step = doc["steps"][0]
+        scene = doc["extra_scenes"][step["scenes"]]
+        self.assertIn("warprel", scene)
+        for c in step["configs"]:
+            self.assertIn("shotfrom=", doc["extra_configs"][c])
+        self.assertGreaterEqual(doc["after_warp"], 180 + 7 * 6)
+
     def test_expected_crash_step_passes(self):
         f = self.sess(lambda i, n, sw, tag: ("crash", boot(tag) + "[W] no more resets\n[CRASH] gpu\n", 0))
         rec = f.do_run({"id": "B3", "switches": "x", "until": "no more resets", "expect": ["no more resets"],

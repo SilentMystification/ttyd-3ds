@@ -67,6 +67,8 @@ export XDG_CONFIG_HOME="$out/cfg"
 export QT_QPA_PLATFORM=offscreen
 export CORGI_HEADLESS=1 CORGI_PAD=$pad CORGI_PAD_RELEASE=$release CORGI_MAX_SECONDS=$secs CORGI_MAX_FRAMES=$frames
 export CORGI_LOG_EVERY="${CORGI_LOG_EVERY:-300}"
+export CORGI_SHOT_DIR="${CORGI_SHOT_DIR:-$out}"   # PPM of both screens at every log tick and at the end (stay in build/, may show console info)
+export CORGI_MCU_FREE="${CORGI_MCU_FREE:-$repo/build/corgibench/mcu_free.bin}"   # MCU free RAM (Luma config lives there); first run primes it (Luma shows its config menu once)
 
 echo "running: ${secs}s (or ${frames} frames), button=$button, out=$out"
 set +e

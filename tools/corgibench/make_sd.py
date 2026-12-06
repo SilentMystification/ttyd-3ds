@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--boot-firm", help="Luma boot.firm (default: $LUMA_BUILD/boot.firm, build/luma-watchdog/boot.firm)")
     ap.add_argument("--payload", help="ARM9 payload .firm (default: $LUMA_BUILD/x_ctrdk.firm)")
     ap.add_argument("--payload-name", default="x_ctrdk.firm", help="name under luma/payloads/ (default x_ctrdk.firm)")
+    ap.add_argument("--only-boot-firm", action="store_true", help="image with /boot.firm only (diagnosis)")
     ap.add_argument("--no-payload", action="store_true", help="do not install a payload (baseline boot)")
     ap.add_argument("--luma-config", help="luma/config.ini to use (e.g. a copy from the console SD card)")
     ap.add_argument("--probe-flag", default="dry",
@@ -128,7 +129,11 @@ def main():
 
     fs = Fat32(a.out, writable=True)
     rd = lambda p: open(p, "rb").read()
-    fs.write_file("/boot.firm", rd(boot))
+    if a.only_boot_firm:
+        fs.write_file("/boot.firm", rd(boot))
+        fs.close()
+        print("SD image (boot.firm only):", a.out)
+        return
     fs.mkdir_p("/luma/payloads")
     fs.mkdir_p("/luma/ctrdk/modules")
     cfg = rd(a.luma_config) if a.luma_config else MINIMAL_CONFIG.encode()
@@ -143,6 +148,7 @@ def main():
     for nv in a.ctrdk_flag:
         name, _, text = nv.partition("=")
         fs.write_file("/luma/ctrdk/" + name, (text + "\n").encode())
+    fs.write_file("/boot.firm", rd(boot))
     fs.close()
 
     print("SD image: %s (%d MB)" % (a.out, a.size_mb))

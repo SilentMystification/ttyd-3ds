@@ -1,0 +1,235 @@
+diff --git a/src/core/arm9/emmc.cpp b/src/core/arm9/emmc.cpp
+index 77e09a9..e4f8664 100644
+--- a/src/core/arm9/emmc.cpp
++++ b/src/core/arm9/emmc.cpp
+@@ -149,6 +149,8 @@ uint16_t EMMC::read16(uint32_t addr)
+     {
+         case 0x10006002:
+             reg = port_select;
++            if (sd.is_open())
++                reg |= 0x400; //boot9 SD device select requires bit 10 of 0x10006002 (SD card present); see docs/ARM9_CORGI_BENCH.md section 9
+             break;
+         case 0x1000600A:
+             reg = data_blocks;
+@@ -557,6 +559,7 @@ void EMMC::data_ready()
+     if (sd_data32.rd32rdy_irq_enable)
+         set_istat(ISTAT_RXRDY);
+     dma9->set_ndma_req(NDMA_AES2);
++    dma9->set_ndma_req(NDMA_MMC1); //plain SDIO1 -> RAM NDMA (startup mode 6), as used by the boot9strap stage 2 SD reader
+ }
+ 
+ void EMMC::write_ready()
+diff --git a/src/core/emulator.cpp b/src/core/emulator.cpp
+index 922ed37..3713c00 100644
+--- a/src/core/emulator.cpp
++++ b/src/core/emulator.cpp
+@@ -145,6 +145,8 @@ void Emulator::reset(bool cold_boot)
+     else
+         cdma.set_send_interrupt([this] (int chan) {mpcore_pmr.assert_hw_irq(0x38 + chan);});
+ 
++    pdn_gpu_cnt = 1;
++    sdmmcctl = 0;
+     sysprot9 = 0;
+     sysprot11 = 0;
+ 
+@@ -446,7 +448,7 @@ uint8_t Emulator::arm9_read8(uint32_t addr)
+         case 0x10010014:
+             return 0;
+         case 0x10141200:
+-            return 1;
++            return pdn_gpu_cnt & 0xFF;
+     }
+ 
+     EmuException::die("[ARM9] Invalid read8 $%08X\n", addr);
+@@ -487,7 +489,7 @@ uint16_t Emulator::arm9_read16(uint32_t addr)
+         case 0x1000000C:
+             return config_cardselect; //card select
+         case 0x10000020:
+-            return 0;
++            return sdmmcctl; //CFG9_SDMMCCTL
+         case 0x10000FFC:
+             return 0;
+         case 0x10008004:
+@@ -582,7 +584,7 @@ uint32_t Emulator::arm9_read32(uint32_t addr)
+         case 0x10140FFC:
+             return 0x5 | (is_n3ds << 1);
+         case 0x10141200:
+-            return 0; //GPU power config
++            return pdn_gpu_cnt; //PDN_GPU_CNT (3dbrew PDN_Registers); boot11 leaves it at 1
+         case 0x10146000:
+             return HID_PAD;
+     }
+@@ -744,6 +746,7 @@ void Emulator::arm9_write16(uint32_t addr, uint16_t value)
+         case 0x10000014:
+             return;
+         case 0x10000020:
++            sdmmcctl = value;
+             return;
+         case 0x10008004:
+             pxi.write_cnt9(value);
+@@ -861,6 +864,7 @@ void Emulator::arm9_write32(uint32_t addr, uint32_t value)
+     {
+         case 0x10000020:
+             printf("[ARM9] Set SDMMCCTL: $%08X\n", value);
++            sdmmcctl = value;
+             return;
+         case 0x10001000:
+             int9.write_ie(value);
+@@ -1068,7 +1072,7 @@ uint32_t Emulator::arm11_read32(int core, uint32_t addr)
+         case 0x1014110C:
+             return 1; //WiFi related?
+         case 0x10141200:
+-            return 0; //GPU power config
++            return pdn_gpu_cnt; //PDN_GPU_CNT (3dbrew PDN_Registers); boot11 leaves it at 1
+         case 0x10146000:
+             return HID_PAD;
+         case 0x10163000:
+@@ -1396,6 +1400,7 @@ void Emulator::arm11_write32(int core, uint32_t addr, uint32_t value)
+         case 0x1014110C:
+             return;
+         case 0x10141200:
++            pdn_gpu_cnt = value;
+             return;
+         case 0x10163000:
+             pxi.write_sync11(value);
+diff --git a/src/core/emulator.hpp b/src/core/emulator.hpp
+index 0ef8197..abef862 100644
+--- a/src/core/emulator.hpp
++++ b/src/core/emulator.hpp
+@@ -36,6 +36,8 @@ class Emulator
+         uint8_t boot9_locked[1024 * 64], boot11_locked[1024 * 64];
+ 
+         bool is_n3ds;
++        uint32_t pdn_gpu_cnt;
++        uint32_t sdmmcctl;
+         int core_count;
+         uint32_t clock_ctrl;
+         uint32_t boot_overlay_addr;
+diff --git a/src/core/i2c.cpp b/src/core/i2c.cpp
+index 3be18b8..c8f5390 100644
+--- a/src/core/i2c.cpp
++++ b/src/core/i2c.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++#include <cstdio>
+ #include <cstring>
+ #include <cstdio>
+ #include <ctime>
+@@ -25,6 +27,18 @@ void I2C::reset()
+     memset(mcu_int_mask, 0, sizeof(mcu_int_mask));
+     memset(mcu_int_pending, 0, sizeof(mcu_int_pending));
+     memset(mcu_7f_buf, 0, sizeof(mcu_7f_buf));
++    memset(mcu_free, 0, sizeof(mcu_free));
++    mcu_free_idx = 0;
++    mcu_free_sel = false;
++    if (const char* fn = getenv("CORGI_MCU_FREE"))
++    {
++        if (FILE* f = fopen(fn, "rb"))
++        {
++            size_t n = fread(mcu_free, 1, sizeof(mcu_free), f);
++            (void)n;
++            fclose(f);
++        }
++    }
+ 
+     //Extra button states - 0 means the object is held/active
+     //Bit 0 - Power button
+@@ -276,6 +290,11 @@ uint8_t I2C::read_mcu(uint8_t reg_id)
+         case 0x0F:
+             return 0x02; //bit 1 = shell state
+         case 0x61:
++            if (mcu_free_sel)
++            {
++                devices[1][0x4A].cur_reg--;
++                return (mcu_free_idx < (int)sizeof(mcu_free)) ? mcu_free[mcu_free_idx++] : 0;
++            }
+             return 1; //WiFi disabled
+         default:
+             printf("[I2C_MCU] Unrecognized read register $%02X\n", reg_id);
+@@ -306,6 +325,17 @@ void I2C::write_mcu(uint8_t reg_id, uint8_t value)
+             if (value & 0x4)
+                 EmuException::reboot();
+             break;
++        case 0x60:
++            mcu_free_idx = value % sizeof(mcu_free);
++            mcu_free_sel = true;
++            break;
++        case 0x61:
++            //Data window: the pointer stays on 0x61 and the free-RAM index advances (like 0x7F)
++            if (mcu_free_idx < (int)sizeof(mcu_free))
++                mcu_free[mcu_free_idx++] = value;
++            devices[1][0x4A].cur_reg--;
++            mcu_free_save();
++            break;
+         case 0x22:
+             for (int i = 0; i < 6; i++)
+             {
+@@ -319,6 +349,18 @@ void I2C::write_mcu(uint8_t reg_id, uint8_t value)
+     }
+ }
+ 
++void I2C::mcu_free_save()
++{
++    if (const char* fn = getenv("CORGI_MCU_FREE"))
++    {
++        if (FILE* f = fopen(fn, "wb"))
++        {
++            fwrite(mcu_free, 1, sizeof(mcu_free), f);
++            fclose(f);
++        }
++    }
++}
++
+ void I2C::power_button()
+ {
+     if (!power_pressed)
+diff --git a/src/core/i2c.hpp b/src/core/i2c.hpp
+index a282cdc..baa9b8f 100644
+--- a/src/core/i2c.hpp
++++ b/src/core/i2c.hpp
+@@ -40,6 +40,10 @@ class I2C
+         int mcu_counter;
+         int mcu_7f_pos;
+         uint8_t mcu_7f_buf[0x13];
++        uint8_t mcu_free[200]; //MCU free-access RAM (regs 0x60 index, 0x61 data), kept in CORGI_MCU_FREE file when set
++        int mcu_free_idx;
++        bool mcu_free_sel;
++        void mcu_free_save();
+ 
+         uint8_t mcu_int_pending[4];
+         uint8_t mcu_int_mask[4];
+diff --git a/src/qt/emuthread.cpp b/src/qt/emuthread.cpp
+index 28acdc3..fc9c383 100644
+--- a/src/qt/emuthread.cpp
++++ b/src/qt/emuthread.cpp
+@@ -143,4 +143,30 @@ void EmuThread::log_and_flush(const char* tag)
+ {
+     e.log_arm9(tag);
+     e.flush_storage();
++    //Bench: CORGI_SHOT_DIR=<dir> writes both screens as raw PPM (240 wide, 400/320 high, rotated like the LCD panel)
++    if (const char* dir = getenv("CORGI_SHOT_DIR"))
++    {
++        {
++            //non-zero word count per 0x10000 block of VRAM (0x18300000..0x18500000)
++            for (uint32_t b = 0x18300000; b < 0x18500000; b += 0x10000)
++            {
++                uint32_t nz = 0;
++                for (uint32_t a = b; a < b + 0x10000; a += 4)
++                    if (e.arm11_read32(0, a))
++                        nz++;
++                if (nz)
++                    printf("[CORGI] shot %s: VRAM $%08X: %u non-zero words\n", tag, b, nz);
++            }
++        }
++        for (int i = 0; i < 2; i++)
++        {
++            uint8_t* buf = i ? e.get_bottom_buffer() : e.get_top_buffer();
++            int h = i ? 320 : 400;
++            std::string name = std::string(dir) + (i ? "/bottom_" : "/top_") + tag + ".ppm";
++            std::ofstream f(name, std::ofstream::binary);
++            f << "P6\n240 " << h << "\n255\n";
++            for (int p = 0; p < 240 * h; p++)
++                f.write((char*)&buf[p * 4], 3);
++        }
++    }
+ }

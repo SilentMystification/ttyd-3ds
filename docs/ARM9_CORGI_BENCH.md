@@ -43,6 +43,7 @@ commit and applies these patches. The patches are derived from Corgi3DS and so a
 | `0001-cmake-drop-unused-Qt5Multimedia.patch` | Qt5Multimedia is linked but never used. Removing it lets the build run without root (the package `libqt5multimedia5-dev` is not installed here). |
 | `0002-headless-bench-env-pad-frames-flush-log.patch` | Environment switches: `CORGI_PAD` (hex mask of buttons held from reset; bit 0 A, 1 B, 2 Select, 3 Start, 4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L, 10 X, 11 Y), `CORGI_PAD_RELEASE` (frame to release them), `CORGI_MAX_SECONDS` / `CORGI_MAX_FRAMES` (stop, flush the SD image, exit 0), `CORGI_LOG_EVERY` (every n frames print ARM9 PC, mode, IRQ counts), `CORGI_HEADLESS` (no message boxes: boot errors exit 4, fatal emulation errors print the CPU state and exit 3). New method `Interrupt9::print_counts` (per-IRQ assert counts and IE/IF). |
 | `0003-arm11-bootrom-mirror-ffff0000-and-jp-trace.patch` | Maps the boot11 ROM array also at ARM11 physical `0xFFFF0000` (64 KB, swapped to the locked copy at lockout, like the two other mappings). Env switch `CORGI_TRACE_JP=1`: log the first 40 jumps of ARM11 core 0 that leave the boot ROM (address, lr, r0, sp, CPSR, banked SVC/IRQ sp). See section 8. |
+| `0004-sd-boot-fixes-mcu-free-ram-screenshot.patch` | `PDN_GPU_CNT` (`0x10141200`) as a stored register (reset 1); `0x10006002` bit 10 = SD present; `NDMA_MMC1` request on SD data ready; `CFG9_SDMMCCTL` stored; MCU free RAM (regs `0x60`/`0x61`, file `CORGI_MCU_FREE`); `CORGI_SHOT_DIR` writes both screens as PPM at every log tick and at the end. See section 8.3. |
 
 Build flags (in `build_corgi.sh`, no source change): `-include cstdint -w` (the 2020 code misses `<cstdint>` and fails on GCC 13+) and
 `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` (the old `CMakeLists.txt` fails on CMake 4).
@@ -190,23 +191,44 @@ Patch 0003 maps the boot11 ROM array at `0xFFFF0000` for every ARM11 core, and s
 Limit: Corgi3DS ROM arrays are plain RAM, so the push at `0xFFFFFFF8` really stores into the locked copy (upper half, zeros) and the pop reads it back.
 Whether the console's mirror keeps written data is not confirmed from a source here. The B9S source needs it to (or needs a stale sp_sys that is not 0). The bench accepts this model.
 
-### 8.3 How far step 0 boots now
+### 8.3 Second round (patch 0004): from "idle in Luma" to NATIVE_FIRM
+
+The first round ended with the ARM9 idling in Luma. A PPM dump of both screens (patch 0004, `CORGI_SHOT_DIR`, set by `run.sh` to the run folder; the images stay in `build/`, they may show console data) found four separate emulation faults, fixed in this order:
+
+| # | Symptom | Cause (evidence) | Fix in patch 0004 |
+|---|---|---|---|
+| 1 | Both screens black, although Luma ran and VRAM held pixels | Luma's `ARESCREENSINITIALIZED` is `(PDN_GPU_CNT & 0xFF) != 1` (`arm9/source/screen.h` of the fork). Corgi returned 0 for `0x10141200` on ARM9 reads, so Luma believed the screens were set up and only updated the brightness; the ARM11 `INIT_SCREENS` never ran and the LCD init flag (`0x10202014`) stayed 0. | `PDN_GPU_CNT` is now a stored register, reset value 1 (boot11 writes `0x10000` then `1`, seen in the trace); ARM11 writes update it, ARM9/ARM11 reads return it. 3dbrew PDN_Registers lists `0x10141200` as the GPU power control. |
+| 2 | Luma 13.5 booted "from CTRNAND via B9S", not from the SD image (`boot.firm` on the SD was ignored) | boot9strap stage 2 calls the boot9 ROM function `initdevice(0x200)` (SD, ids in `unprotboot9_sdmmc.h`). A trace (`CORGI_TRACE_A9`, removed again) showed the ROM select-device code reading `0x10006002` and testing **bit 10**; Corgi never sets it, so the call returns an error without any SD command and B9S falls back to the NAND copy. | Read of `0x10006002` returns `port | 0x400` while an SD image is mounted (bit 10 = SD card present: inferred from the ROM's use, no public doc found; UNVERIFIED on hardware). |
+| 3 | After fix 2, B9S hung in its first SD sector read | B9S reads the SD with NDMA startup mode 6 (SDIO1; `NDMA_STARTUP_SDIO1` in boot9strap `ndma.h`). Corgi's `EMMC::data_ready` raised only the AES2/dev-to-dev request (used by the NAND to AES chain), never `NDMA_MMC1`. | `data_ready` also raises `NDMA_MMC1`. Luma's own driver reads the FIFO by CPU, so it never needed it. |
+| 4 | Luma showed its configuration menu on every boot, even with the generated minimal `config.ini` | `readConfig` (`arm9/source/config.c`) keeps part of the config in MCU "free registers": it writes `0x60 = 200 - sizeof(CfgDataMcu)` and reads/writes `0x61` (auto-advancing data window) and checks a checksum. Corgi returned the constant 1 for reg `0x61`, so the checksum failed, `readConfig` returned false and Luma opened the menu (`shouldLoadConfigMenu`, `main.c`). | MCU free RAM (200 bytes) emulated: reg `0x60` sets the index, reg `0x61` reads/writes and advances it; the I2C register pointer stays on `0x61` (same trick as reg `0x7F`). `CORGI_MCU_FREE=<file>` keeps the 200 bytes between runs (`run.sh` default `build/corgibench/mcu_free.bin`). Like on a new console, the FIRST run after the file is missing still shows the menu once (Luma writes a valid block at that moment); every later run skips it. Luma's own upgrade code writes the block, nothing is pre-filled. |
+
+Also in 0004: `CFG9_SDMMCCTL` (`0x10000020`) is now a stored register (it read 0 before; not needed for the result, kept because boot9strap writes it with 16-bit stores) and `make_sd.py --only-boot-firm` (diagnosis image; it also writes `boot.firm` last).
+
+### 8.4 How far step 0 boots now
+
+Command: `make_sd.py --no-payload --probe-flag none`, one priming run, then `run.sh -s 1200 -b none` (`CORGI_LOG_EVERY=300`).
 
 | Item | Result |
 |---|---|
-| Emulated frames reached | 2493 in a 900 s run (339 in 120 s, 906 in 300 s). No emulation error, no abort. |
-| Boot9 | Runs, SD and NAND found, FIRM loaded, boot9strap FIRM entered (ARM9 `0x08000500`, ARM11 `0x1FF80200`). |
-| B9S stage 2 ARM11 | Runs, initialises the screen registers (`[GPU] Set screenfill`, framebuffer addresses `0x18300000`). |
-| Luma (boot.firm from the SD image) | Loaded: ARM9 PC is in `0x08006000..0x0801FFFF` (Luma ARM9 range) and in ITCM code at `0x01FF8xxx`. 9 SD reads, 80 NAND reads, then no more storage access. |
-| NATIVE_FIRM | NOT reached. No firmlaunch seen in 900 s, no further NAND/SD read after the first ~25 frames. The ARM9 polls the MCU over I2C (device `0x4A`, registers `0x0F`, `0x10`) in a steady loop. Pressing START (`-b start -r 400`) changed nothing. |
+| Emulated frames | 1892 in 1200 s (about 1.6 frames per second, 25 times slower than the console). No emulation error. |
+| boot9, B9S stage 2 | Run. B9S now loads `boot.firm` from the SD image (about 180 SD sector reads, no NAND fallback). |
+| Luma | The fork, banner "Luma3DS v13.5-ctrdk-wd-modified", "Booted from SD via B9S". No config menu after the priming run. |
+| NATIVE_FIRM | **Reached.** Kernel11 runs (about 5900 SVCs on the second ARM11 core in the 1200 s run), Kernel9 and the Process9 side run, 4166+ eMMC/SD interrupts from NAND file reads. The loader log lines `Jumping to PID4[pxi]`, `PID0[fs]`, `PID1[loader]`, `PID2[pm]`, `PID3[sm]` and `PID5[rosalina]` appear (Luma's loader hook, one per started process). |
+| HOME | **Not reached.** `ns`, `gsp`, `hid` and the other processes of the system start list did not appear in the 1892 frames; both screens are still black (no GSP). At 1.6 frames per second the normal boot (several thousand frames) needs more than the 20 minutes spent. This is a speed limit, not a proven fault. |
+| ARM9 `Data abort at vaddr $00000000` | 61 times in the 1892 frames, repeating about once per 30000 log lines, boot continues. Not analysed (Kernel9/Process9 probing a null pointer?). |
 
-### 8.4 Next blocker (not solved)
+### 8.5 Next blocker and next steps
 
-Luma stops (or idles) before it boots NATIVE_FIRM. The reason is unknown: the bench has no screen output, so a Luma message or the config menu cannot be seen.
-Candidates, cheapest check first:
+1. Run longer (1 h or more) with `CORGI_LOG_EVERY=1000` and watch for the `Jumping to PID` lines of `ns` and `gsp`, then for non-black screens in `top_periodic.ppm`. To run faster: nothing cheap; Corgi is an interpreter.
+2. If a hang appears, compare with the process list of the console (`PID` numbers above are the ones the loader hook prints).
+3. The `Data abort at vaddr 0` events should be matched against Kernel9 source/behaviour before blaming the emulator.
 
-1. Add a PPM dump of the top/bottom framebuffer at the end of the run (listed in section 6 as a possible patch). It shows the Luma screen at once.
-2. Luma `config.ini` version mismatch (the owner's file against the Luma build in the SD image): the config menu waits for input; MINIMAL_CONFIG in `make_sd.py` is the control (run without `--luma-config`).
-3. MCU model: the ARM9 reads `0x4A` reg `0x10` (pending interrupts) in a loop. Corgi3DS I2C MCU may return a value Luma does not accept (power button state, pending flags).
+The emulator log holds values derived from the owner's console files (the boot ROM prints AES key generation lines). Do not publish or paste `emu.log`. The PPM files can show console data (system settings text); keep them in `build/`.
 
-The emulator log holds values derived from the owner's console files (the boot ROM prints AES key generation lines). Do not publish or paste `emu.log`.
+## 9. Summary of the bench-relevant hardware behaviour found
+
+- ARM11 `0xFFFF0000` boot ROM mirror: 3dbrew Memory_layout (ARM11 physical map).
+- `PDN_GPU_CNT` `0x10141200` reset value 1, tested by Luma `screen.h`.
+- `0x10006002` bit 10 must read 1 for the boot9 SD select (inferred, not documented).
+- NDMA startup mode 6 = SDIO1 (boot9strap `ndma.h`).
+- MCU regs `0x60`/`0x61` = free RAM index/data window as used by Luma `config.c` (`readConfigMcu`, `writeConfigMcu`).

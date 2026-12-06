@@ -39,33 +39,13 @@ EventWork* evtGetWork(void) {
 }
 
 #ifdef TARGET_PORT
-/* Switch evtdc (Debug mode, TEMPORARY A/B; docs/PORT_3DS_SWITCHES.md). An event entry is 432 bytes and a pool has 256
- * of them (110 KB), so every pass over a pool (make_pri_table each frame, evtCheckID / evtGetPtrID / evtDeleteID, the
- * brother searches, the free slot search) read the flags of all 256 slots, one cache line each, and the priority sort
- * read two entry lines per compare. s_act keeps one bit per slot that is in use (set where EVENT_ACTIVE is set, cleared
- * where it is cleared and when a pool is wiped), so the passes visit only the active slots.
- * 0: off (every pass reads the flags of all slots, as before).
- * 1: passes use the mask, and the priority sort works on a compact local copy of the priorities.
- * 2: 1, and evtmgrMain prefetches (PLD) the lines of the entries two places ahead and the script of the next one.
- * 3: 2, and every mask answer and every run order is checked against the original scans (a mismatch logs
- *    [EVTDC] MISMATCH and the original answer is used).
+/* An event entry is 432 bytes and a pool has 256 of them (110 KB), so every pass over a pool (make_pri_table each frame,
+ * evtCheckID / evtGetPtrID / evtDeleteID, the brother searches, the free slot search) read the flags of all 256 slots, one
+ * cache line each, and the priority sort read two entry lines per compare. s_act keeps one bit per slot that is in use
+ * (set where EVENT_ACTIVE is set, cleared where it is cleared and when a pool is wiped), so the passes visit only the
+ * active slots, and the priority sort works on a compact local copy of the priorities.
  * Same slots in the same order with the same float operations: game state stays identical. */
 static u32 s_act[2][8];
-static int s_dc = -1;
-static u32 s_dcBad;
-
-static int evtdcMode(void) {
-    if (s_dc < 0) {
-        s_dc = plat_debug() ? plat_switch_int("evtdc", 0) : 0;
-        if (s_dc < 0 || s_dc > 3) {
-            s_dc = 0;
-        }
-        if (s_dc) {
-            PLOG_I("[EVTDC] on: mode %d (1 mask + compact sort, 2 + prefetch, 3 + verify)", s_dc);
-        }
-    }
-    return s_dc;
-}
 
 /* the pool an entry lives in */
 static inline int evtPoolOfEntry(const EventEntry* e) {
@@ -92,76 +72,34 @@ static void evtActReset(const EventWork* wp) {
     memset(s_act[wp == &work[1]], 0, sizeof(s_act[0]));
 }
 
-/* the original scan: the first slot at or after from whose flags say active (count when none) */
-static int evtNextActiveScan(const EventWork* wp, int from) {
-    for (; from < wp->count; from++) {
-        if (wp->entries[from].flags & EVENT_ACTIVE) {
-            return from;
-        }
-    }
-    return wp->count;
-}
-
 static int evtNextActive(const EventWork* wp, int from) {
-    int mode = evtdcMode();
-    int p, w, r;
+    int p, w;
 
-    if (mode == 0) {
-        return evtNextActiveScan(wp, from);
-    }
     p = wp == &work[1];
-    r = wp->count;
     for (w = from >> 5; w < 8; w++) {
         u32 m = s_act[p][w];
         if (w == (from >> 5)) {
             m &= ~0u << (from & 31);
         }
         if (m) {
-            r = (w << 5) + (31 - __builtin_clz(m & (0u - m)));
-            break;
+            return (w << 5) + (31 - __builtin_clz(m & (0u - m)));
         }
     }
-    if (mode == 3) {
-        int ref = evtNextActiveScan(wp, from);
-        if (ref != r) {
-            if (s_dcBad++ < 8) {
-                PLOG_E("[EVTDC] MISMATCH next active from %d: mask %d scan %d", from, r, ref);
-            }
-            return ref;
-        }
-    }
-    return r;
+    return wp->count;
 }
 
 /* the first free slot (count when the pool is full) */
 static int evtFindFree(const EventWork* wp) {
-    int mode = evtdcMode();
     int p = wp == &work[1];
-    int w, i, r = wp->count;
+    int w;
 
-    if (mode != 0) {
-        for (w = 0; w < 8; w++) {
-            u32 m = ~s_act[p][w];
-            if (m) {
-                r = (w << 5) + (31 - __builtin_clz(m & (0u - m)));
-                break;
-            }
+    for (w = 0; w < 8; w++) {
+        u32 m = ~s_act[p][w];
+        if (m) {
+            return (w << 5) + (31 - __builtin_clz(m & (0u - m)));
         }
     }
-    if (mode == 0 || mode == 3) {
-        for (i = 0; i < wp->count; i++) {
-            if (!(wp->entries[i].flags & EVENT_ACTIVE)) {
-                break;
-            }
-        }
-        if (mode == 3 && i != r) {
-            if (s_dcBad++ < 8) {
-                PLOG_E("[EVTDC] MISMATCH free slot: mask %d scan %d", r, i);
-            }
-        }
-        r = i;
-    }
-    return r;
+    return wp->count;
 }
 #else
 static inline void evtActSet(const EventEntry* e) { (void)e; }
@@ -189,17 +127,7 @@ static int evtFindFree(const EventWork* wp) {
 #endif
 
 #ifdef TARGET_PORT
-/* the lines evtmgrMain and the first commands of a script read: flags, eventId and timescale, nextCommand, LW 0 to 15 */
-static inline void evtPrefetchEntry(const EventEntry* e) {
-    const char* b = (const char*)e;
-    __builtin_prefetch(b);
-    __builtin_prefetch(b + 0x15C);
-    __builtin_prefetch(b + 0x168);
-    __builtin_prefetch(b + 0x9C);
-    __builtin_prefetch(b + 0xBC);
-}
-
-/* evtdc 1 and up: the run order from the mask, with the priorities copied into a local array during the scan, so the
+/* The run order from the mask, with the priorities copied into a local array during the scan, so the
  * sort touches no entry. The exchange sort is the original one (same compares, same swaps): the same order results. */
 static void make_pri_table_fast(void) {
     EventWork* wp = evtGetWork();
@@ -253,18 +181,8 @@ static void make_pri_table(void) {
     s32 priEntryCount;
     s32 n, i, j;
 #ifdef TARGET_PORT
-    s32 refTbl[256], refId[256], refNum = 0;
-    int dc = evtdcMode();
-
-    if (dc >= 1) {
-        make_pri_table_fast();
-        if (dc < 3) {
-            return;
-        }
-        refNum = priTblNum;
-        memcpy(refTbl, priTbl, refNum * sizeof(s32));
-        memcpy(refId, priIDTbl, refNum * sizeof(s32));
-    }
+    make_pri_table_fast();
+    return;
 #endif
 
     priEntryCount = 0;
@@ -292,14 +210,6 @@ static void make_pri_table(void) {
             }
         }
     }
-#ifdef TARGET_PORT
-    if (dc == 3 && (refNum != priTblNum || memcmp(refTbl, priTbl, refNum * sizeof(s32)) != 0 ||
-                    memcmp(refId, priIDTbl, refNum * sizeof(s32)) != 0)) {
-        if (s_dcBad++ < 8) {
-            PLOG_E("[EVTDC] MISMATCH run order: fast %d entries, scan %d", refNum, priTblNum);
-        }
-    }
-#endif
 }
 #pragma dont_inline reset
 
@@ -692,9 +602,6 @@ void evtmgrMain(void) {
     int i, ret;
     s32* entryNum;
     s32* eventId;
-#ifdef TARGET_PORT
-    int dcPf;
-#endif
 
     runMainF = TRUE; // we're in evtmgrMain
 
@@ -715,27 +622,7 @@ void evtmgrMain(void) {
 
     entryNum = priTbl;
     eventId = priIDTbl;
-#ifdef TARGET_PORT
-    dcPf = evtdcMode() >= 2;
-    if (dcPf) {
-        // prime: the lines each run reads first, of the first two entries
-        for (i = 0; i < 2 && i < priTblNum; i++) {
-            evtPrefetchEntry(&wp->entries[priTbl[i]]);
-        }
-    }
-#endif
     for (i = 0; i < priTblNum; i++) {
-#ifdef TARGET_PORT
-        if (dcPf) {
-            // two entries ahead: its lines; one ahead: the script words it will read
-            if (i + 2 < priTblNum) {
-                evtPrefetchEntry(&wp->entries[priTbl[i + 2]]);
-            }
-            if (i + 1 < priTblNum) {
-                __builtin_prefetch(wp->entries[priTbl[i + 1]].nextCommand);
-            }
-        }
-#endif
         entry = &wp->entries[*entryNum];
         if ((entry->flags & EVENT_ACTIVE) && (entry->eventId == *eventId)) {
             if (!(entry->flags & (0x80 | EVENT_WAITING_ON_CHILD | EVENT_STOPPED))) {
@@ -774,9 +661,6 @@ void evtmgrMain(void) {
         eventId++;
     }
     runMainF = FALSE;
-#ifdef TARGET_PORT
-    evtcmdCensusTick();
-#endif
 }
 
 /**

@@ -5,7 +5,6 @@
 #include "port3ds/widescreen.h"
 #include "port3ds/gamepar.h"
 #include "plat/plat.h"
-const void* port_anim_pose_addr(s32 poseId); /* animdrv.c, prefetch only */
 #endif
 #include "driver/mobjdrv.h"
 #include "driver/mapdrv.h"
@@ -345,36 +344,19 @@ static MapObjectWork work[MAX_MOBJ_WORK];
 #define mobjGetWorkFlag(flag) (flag ? &work[1] : &work[0])
 
 #ifdef TARGET_PORT
-/* Switch mobjdc (Debug mode, TEMPORARY A/B; docs/PORT_3DS_SWITCHES.md): the map object tables are 16 / 8 / 128 slots of
- * 572 bytes (18 lines of 32 B), so a pass over a table reads one flags word per slot, a cache line each, and then 8 to
- * 10 lines per used slot. s_used keeps one bit per slot that may be in use: a bit is set by mobjEntry (the only place
- * that sets MOBJ_FLAG_USED) and cleared by the resets and by mobjMain when it finds the slot unused, so a clear bit
- * always means "not used" and the loops skip such a slot without touching it. 0: off (every loop as before). 1: loops
- * skip the slots with a clear bit. 2: 1, and mobjMain first prefetches (PLD) the lines it reads of every used slot and
- * of its pose, so the line fills overlap. No game state is read or written differently: the same slots run in the
- * same order with the same float operations. */
+/* The map object tables are 16 / 8 / 128 slots of 572 bytes (18 lines of 32 B), so a pass over a table reads one flags
+ * word per slot, a cache line each, and then 8 to 10 lines per used slot. s_used keeps one bit per slot that may be in use:
+ * a bit is set by mobjEntry (the only place that sets MOBJ_FLAG_USED) and cleared by the resets and by mobjMain when it
+ * finds the slot unused, so a clear bit always means "not used" and the loops skip such a slot without touching it. No
+ * game state is read or written differently: the same slots run in the same order with the same float operations. */
 static u32 s_used[MAX_MOBJ_WORK][4];
-static int s_dc = -1;
-
-static int mobjdcMode(void) {
-    if (s_dc < 0) {
-        s_dc = plat_debug() ? plat_switch_int("mobjdc", 0) : 0;
-        if (s_dc < 0 || s_dc > 2) {
-            s_dc = 0;
-        }
-        if (s_dc) {
-            PLOG_I("[MOBJDC] on: mode %d (1 skip clear slots, 2 skip + prefetch)", s_dc);
-        }
-    }
-    return s_dc;
-}
 
 static inline int mobjSlotMayBeUsed(const MapObjectWork* w, s32 i) {
     return (s_used[w - work][i >> 5] >> (i & 31)) & 1u;
 }
 
-/* 1 when slot i of table w is known unused: the caller skips it without reading the entry (mode 0: never) */
-#define MOBJ_DC_SKIP(w, i) (s_dc > 0 && !mobjSlotMayBeUsed((w), (i)))
+/* 1 when slot i of table w is known unused: the caller skips it without reading the entry */
+#define MOBJ_DC_SKIP(w, i) (!mobjSlotMayBeUsed((w), (i)))
 #else
 #define MOBJ_DC_SKIP(w, i) 0
 #endif
@@ -768,7 +750,6 @@ void mobjMain(void) {
     f32 nz, ny, nx, dist, hz, hy, hx;
 #ifdef TARGET_PORT
     MapObjectWork* dcw;
-    int dc;
 #endif
 
     {
@@ -779,32 +760,6 @@ void mobjMain(void) {
     entry = wp->entries;
 #ifdef TARGET_PORT
     dcw = (MapObjectWork*)wp;
-    dc = mobjdcMode();
-    if (dc >= 2) {
-        // prefetch pass: every possibly used slot's flags, matrix/position block and tail lines, then its pose
-        for (i = 0; i < count; i++) {
-            if (mobjSlotMayBeUsed(dcw, i)) {
-                const char* e = (const char*)(entry + i);
-                __builtin_prefetch(e);
-                __builtin_prefetch(e + 0x20);
-                __builtin_prefetch(e + 0x40);
-                __builtin_prefetch(e + 0x60);
-                __builtin_prefetch(e + 0x80);
-                __builtin_prefetch(e + 0x1A0);
-                __builtin_prefetch(e + 0x1C0);
-                __builtin_prefetch(e + 0x1E0);
-            }
-        }
-        for (i = 0; i < count; i++) {
-            if (mobjSlotMayBeUsed(dcw, i) && (entry[i].flags & MOBJ_FLAG_USED)) {
-                const char* pz = (const char*)port_anim_pose_addr(entry[i].poseId);
-                s32 k2;
-                for (k2 = 0; k2 < 0x100; k2 += 32) {
-                    __builtin_prefetch(pz + k2);
-                }
-            }
-        }
-    }
 #endif
     mario = marioGetPtr();
     party = partyGetPtr(marioGetPartyId());
@@ -855,21 +810,19 @@ void mobjMain(void) {
 
     for (i = 0; i < count; i++, entry++) {
 #ifdef TARGET_PORT
-        if (dc > 0) {
-            if (s_used[dcw - work][i >> 5] == 0) {
-                // a whole word of clear bits: skip its slots (entry advances with i)
-                s32 skip = 31 - (i & 31);
-                i += skip;
-                entry += skip;
-                continue;
-            }
-            if (!mobjSlotMayBeUsed(dcw, i)) {
-                continue;
-            }
-            if (!(entry->flags & MOBJ_FLAG_USED)) {
-                s_used[dcw - work][i >> 5] &= ~(1u << (i & 31));
-                continue;
-            }
+        if (s_used[dcw - work][i >> 5] == 0) {
+            // a whole word of clear bits: skip its slots (entry advances with i)
+            s32 skip = 31 - (i & 31);
+            i += skip;
+            entry += skip;
+            continue;
+        }
+        if (!mobjSlotMayBeUsed(dcw, i)) {
+            continue;
+        }
+        if (!(entry->flags & MOBJ_FLAG_USED)) {
+            s_used[dcw - work][i >> 5] &= ~(1u << (i & 31));
+            continue;
         }
 #endif
         if (!(entry->flags & MOBJ_FLAG_USED)) {

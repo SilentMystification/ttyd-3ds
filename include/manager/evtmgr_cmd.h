@@ -12,7 +12,3 @@ EvtWord evtSetValue(EventEntry* entry, EvtWord index, EvtWord value);
 f32 evtGetFloat(EventEntry* entry, EvtWord index);
 f32 evtSetFloat(EventEntry* entry, EvtWord index, f32 value);
 
-#ifdef TARGET_PORT
-// Switch evtcmd census (Debug mode): called once per evtmgrMain; logs the counts every 300 calls when evtcmd=4.
-void evtcmdCensusTick(void);
-#endif

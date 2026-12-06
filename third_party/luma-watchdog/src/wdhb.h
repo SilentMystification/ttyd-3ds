@@ -140,4 +140,19 @@ static inline u32 wdParseWd(const char *s, u32 len)
     return sec;
 }
 
+/* Patch 0010: the word "led" (any case) in the flag file asks for the timer 3 LED probe. Without it the probe never touches timer 3 or IRQ 11
+   (arm boot 1: Kernel9 uses timer 3 with the same control word, the probe swallowed its IRQs and the game did not start). */
+static inline u32 wdParseLed(const char *s, u32 len)
+{
+    u32 i = 0, led = 0;
+    while(i < len)
+    {
+        while(i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == 0)) i++;
+        u32 st = i;
+        while(i < len && !(s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == 0)) i++;
+        if(i - st == 3 && (s[st] | 0x20) == 'l' && (s[st + 1] | 0x20) == 'e' && (s[st + 2] | 0x20) == 'd') led = 1;
+    }
+    return led;
+}
+
 #endif

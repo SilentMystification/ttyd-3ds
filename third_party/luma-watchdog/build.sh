@@ -112,7 +112,7 @@ if [ $((16#$itcm_end)) -ge $((16#01ffa800)) ]; then
     echo "build.sh: ITCM image overlaps the ITCM stack (__itcm_end__ >= 0x01FFA800)" >&2
     exit 1
 fi
-itcm_syms="wdprobeIrqC wdprobeIrqStub wdprobeTramp ledPattern armed gaveUp ledState idlePolls ticksSinceWrite ledEnabled ctrdkTab ctrdkTick ctrdkIdleC ctrdkIdleStub ctrdkIdleTramp ctrdkMcuWrite ctrdkMcuReboot ctrdkFlushAll"
+itcm_syms="wdprobeIrqC wdprobeIrqStub wdprobeTramp ledPattern armed gaveUp ledState idlePolls ticksSinceWrite ledEnabled p3On wdLimit ctrdkTab ctrdkTick ctrdkIdleC ctrdkIdleStub ctrdkIdleTramp ctrdkMcuWrite ctrdkMcuReboot ctrdkFlushAll"
 for sym in $itcm_syms; do
     a=$(awk -v s="$sym" '$3 == s {print $1}' "$out/arm9.nm")
     if [ -z "$a" ] || [ $((16#$a)) -lt $((16#01ff8000)) ] || [ $((16#$a)) -ge $((16#01ffa800)) ]; then

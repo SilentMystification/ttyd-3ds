@@ -611,3 +611,51 @@ If the snapshot also survived in ITCM, a second block `A0 live: snapshot found i
 Payload `x_ctrdk.firm` (`third_party/luma-watchdog/build.sh`, rc 0, both host self-tests pass): sha256 `a41e18137b9a4fd7efcb1d297c06ae604f4ae78dd9ae3ce7029bb3f285370058`.
 Game dev build (`tools/port3ds/build.sh --dev`, rc 0, build #1380): `ttyd.cia` sha256 `6679147fef8dba615ba8c6e989451163cee50a193e24a8eaae32945b8fcc85c8`.
 ITCM: the payload image ends at `0x01FF9D40` (it was `0x01FF9940`). The `perf` slot moved from `0x01FF9A00` to `0x01FF9E00` to make room (192 bytes gap). Free ITCM below the snapshot: `0x01FFA500-0x01FFA6FF` (512 bytes). The section 7.3 table shows the old numbers.
+
+## 9. Arm boot 1 (2026-12-06): game did not start
+
+Payload under test: patches 0001-0009, flag file text `arm wd`, N3DS. Labels: **PROVEN** = from a log, a cited source line or a host test. **INFERRED** = our reasoning.
+
+### 9.1 What happened (PROVEN, from `watchdog_probe.log` and `loader.log` of that boot)
+
+- Luma started the payload; the HOME menu came up; starting the game did nothing; the notification LED changed colour and blinked (the LED probe on timer 3 ran); no reboot; power-off was needed.
+- Log: `flag word 'wd'`, `probe mode: ARM`, hook site `K9 0x08007B84` original `0xE5A05004`, `site ... now 0xE5805004`, `b site->0x01FF9260: OUT OF RANGE`, handler `0x08007700` (`E24EE004 E1A0D000 E14F0000 E200001F ...`), plan and installed trampoline `0x01FF9260` -> `0x08007708`, `heartbeat watchdog ON: trip after 20 s (1309140 timer 2 ticks)`.
+- `loader.log`: both modules dry, `IRQ hook INSTALLED`, no module loaded.
+- The arm log has no `A0 ...` survey lines: `patchK9A0Survey` returns at its first line when `armMode` is set (`if(!wantProbe || armMode) return 0;`, dry runs only). That was by design and is changed below.
+
+### 9.2 The word at `0x08007B84` is not our change (PROVEN)
+
+- Decode of the logged words (ARM, by hand): `0x08007B54 E1200072` bkpt #2; `E92D0030` push {r4,r5}; `E59F1058` ldr r1,[pc,#0x58] (literal `0x08007BBC`); `E3A00302` mov r0,#0x08000000; `E5801018 / E5801010 / E5801020 / E5801028 / E5801000` str r1,[r0,#0x18 / 0x10 / 0x20 / 0x28 / 0]; `E59F5050` ldr r5,[pc,#0x50] (literal `0x08007BD0`); `E5801008` str r1,[r0,#8]; `E1801C40` orr r1,r0,r0,asr #24; `E5A05004` **str r5,[r0,#4]!**. This is Kernel9 filling the ARM9 vector table at `0x08000000` with branch veneers: IRQ handler address at `0x08000004`.
+- The site now holds `E5805004` (`str r5,[r0,#4]`, writeback gone). That is Luma v13.5 `patchArm9ExceptionHandlersInstall` (`arm9/source/patches.c` lines 540-571, pinned a50bf165): for every `str rD,[r0,#imm](!)` between `str r1,[r0]` and `mov r1,#0x40` it tracks r0 from `0x08000000` itself, turns the kept stores (`0x08000004` IRQ and `0x08000014` SVC) into absolute `str rD,[r0,#addr&0xFFF]` and `nop`s the rest. Because Luma replaces every store of that range with an absolute one, the dropped writeback is accounted for by Luma's own arithmetic. It runs on every Luma boot with exception handlers; the dry boots 1 and 2 logged the same `now 0xE5805004`. Our hook does not write this word (patch 0002 text: "the store site is not modified now"; the selftest line `Luma-normalised: r0 stays 0x08000000 (Luma rewrites every kept store this way)`).
+- Not proven here: what Kernel9 does with r0 after `mov r1,#0x40` (no Kernel9 image is in the repo). Stock Luma users run the same rewrite, so it is not the cause. The log wording `site ... now` was misleading; it now says "this is LUMA's own stock rewrite".
+
+### 9.3 Cause: the timer 3 LED probe (PROVEN code facts, INFERRED link to the stall)
+
+- PROVEN (boot 2 log, section 5.1): timer 3 held `0xC3` (F/1024, IRQ on) at payload time. No armed probe had ever run before boot 2 (boots 1 and 2 were `dry`; Luma's own chrono writes `0x80`/`0x84`, section 5.2 item 3). So `0xC3` was written by Horizon (Kernel9 or an earlier session), not by our probe. Timers 0 and 1 held `0xC1` (F/64, IRQ), timer 2 was stopped.
+- PROVEN (code, patch 0002/0005 `wdprobeIrqC`): the probe programs timer 3 with exactly `0xC3`, sets IE bit 11, and from then on treats timer 3 as its own as long as CNT matches `0xC3` and IE bit 11 is set; it then clears IF bit 11 and returns "fully handled" when no other enabled IF bit is set. When Kernel9 later writes `0xC3` itself (the value it used before), that check cannot see the difference: the probe keeps consuming IRQ 11, so Kernel9 never gets its timer 3 IRQ.
+- INFERRED: Kernel9/Process9 use timer 3 IRQs for timeouts. The HOME menu runs without them; launching a title needs Process9 and loader calls that wait on timers, so the launch stalls. The LED kept blinking because the probe's own handler kept running. Evidence for: the stall began with the probe, timer 3 was used by Horizon with the same control word. Evidence against: none found. Not proven: no Kernel9 image is available to count references to `0x1000300C`; the `A0 timers` count lines never ran on the console (dry boot 2 predates patch 0007).
+- Timer 2 (patch 0009) was a second hazard of the same kind: it enabled IE bit 10 and consumed IF bit 10. IRQ id 10 for timer 2 was INFERRED, and an IRQ source that Kernel9 might own is the wrong thing to consume. Timer 2 was stopped at payload time, which is the only evidence that it was free.
+- IRQ return rules audited: the probe returned "handled" using a stale IF read taken before it cleared its own bit; fixed to re-read `IF & IE` (a pending Kernel9 bit now always reaches Kernel9). The stub restores all registers and `lr`, and forwards to the displaced words in the trampoline unchanged when it returns 0 (read of `wdprobe_asm.s`). No other IF bit is cleared anywhere.
+
+### 9.4 Fix (patch 0010, `wdhb.h`, `build.sh`)
+
+1. **`led` flag word.** The LED probe (timer 3, IE bit 11, IF bit 11) runs only with the word `led` in the flag file (`arm led`) or for an `on` module (its tick needs timer 3). `arm` and `arm wd` never write timer 3, IE or IF for it. The hook still runs its trampoline and the PXI/timer-2 reader. Parser: `wdParseLed` in `src/wdhb.h`, host-tested.
+2. **Timer 2 without IRQ.** The heartbeat time base uses timer 2 with control `0x83` (run, F/1024, no IRQ). IE and IF are never written for it, no IRQ is consumed, `hook returns 0` for it. The hook already ran on every Kernel9 IRQ; the time is the sum of 16 bit differences, exact if the hook runs at least once per 1.0 s, slow (a late trip, never an early one) otherwise. Kernel9 has IRQs from timers 0 and 1 (IRQ bits set at payload time) and PXI; the real rate is INFERRED and shows in the `A0 wd ... hook time` line. If another owner reprograms timer 2 (control no longer `0x83`) the reader stops with `fail` 2.
+3. **Log lines in arm mode.** Before the hook is installed the log now has `A0 timers (arm mode, payload time, read only): control ... x4`, `A0 timers: Kernel9 literal words ...` (counts and addresses), and `A0 IRQ: IE ... IF ...`; the first hook run snapshots the timer words at Kernel9 run time (existing `A0 live` lines on the next boot). A line `wdprobe: timer 3 probe: ON/OFF` states the mode.
+4. The `site now` line says it is Luma's stock rewrite. README updated (flag words, patch 0010). `build.sh` also checks that `p3On` and `wdLimit` live in ITCM.
+
+Build: `third_party/luma-watchdog/build.sh` rc 0; `wdprobe_selftest` PASS (0 failures), `wdhb_selftest` 61 checks 0 failed, `ctrdk_selftest` 1059 checks 0 failures; ITCM payload ends `0x01FF9C80` (perf slot `0x01FF9E00`, 384 bytes gap). `x_ctrdk.firm` sha256 `0de58ed271280b0f0853949fe64d291829af86280c38160b05700451be0d2855`.
+
+### 9.5 Next console step (one session, two short boots)
+
+Needs `build/luma-watchdog/x_ctrdk.firm` (sha above) at `@sd/luma/payloads/x_ctrdk.firm`. Same preparation as section 8.3 steps 0-1 (modules `off`). Power off completely between boots; hold X at power on.
+
+- **Boot A: hook alone.** Flag file text `arm` (no `led`, no `wd`). Start the game from HOME and let it reach a map for a few seconds, then quit normally. Power off, read `@sd/luma/watchdog_probe.log`.
+  - Expected lines: `flag file found ... probe mode: ARM`, `A0 timers (arm mode ...): control 0x00C1 0x00C1 0x0000 0x00C3` (if it differs, send it), `A0 timers: Kernel9 literal words ...`, `hook installed`, `wdprobe: timer 3 probe: OFF`.
+  - Game starts: the cause is the timer 3 probe (the hook, the trampoline and Luma's rewrite are harmless). Continue with boot B in the same session.
+  - Game does not start: the stall is NOT only timer 3. The hook entry itself is the next suspect (INFERRED risk, not checked: the stub pushes 7 words on the IRQ stack `sp_irq` before Kernel9's own entry code runs; the entry words are `sub lr,lr,#4`, `mov sp,r0` which suggests Kernel9 sets `sp` itself, so `sp_irq` may not be a valid stack). Send both logs; the next change would be a private ITCM stack in the stub.
+- **Boot B: watchdog.** Flag file text `arm wd`. Do the trip session of section 8.3 (steps 4-8). Extra expected lines: `wdprobe: heartbeat watchdog ON ... timer 2 (no IRQ, only read) is the time base`; game starts; later `A0 wd: ... timer 2 start failure code 0 ... hook time <t>`.
+  - `hook time` far below the real run time (for example 10 s hook time after 60 s): the hook is entered rarely, the time runs slow; send the line, the trip arrives late.
+  - `timer 2 start failure code 1` or `2`: timer 2 is in use; the watchdog switched itself off; send the line.
+  - Game does not start in B but did in A: timer 2 is used by Kernel9 or the extra reads are not harmless; send the logs.
+- The LED blink is not needed. Use `arm led` only as a separate later test, never together with the game start before boots A and B passed.

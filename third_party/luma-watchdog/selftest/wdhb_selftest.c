@@ -184,6 +184,10 @@ static void testParse(void)
     CHECK(wdParseWd("arm", 3) == 0 && wdParseWd("", 0) == 0 && wdParseWd("dry", 3) == 0, "plain arm, empty, dry: no watchdog");
     CHECK(wdParseWd("arm  \t wd10\r\n", 13) == 10, "white space");
     CHECK(wdParseWd("wdog", 4) == 0 && wdParseWd("wdd", 3) == 0, "other words with the prefix wd");
+    CHECK(wdParseLed("arm wd led", 10) == 1 && wdParseLed("LED arm", 7) == 1 && wdParseLed("arm\tLed\n", 9) == 1, "word led, any case");
+    CHECK(wdParseLed("arm wd", 6) == 0 && wdParseLed("arm", 3) == 0 && wdParseLed("", 0) == 0 && wdParseLed("dry", 3) == 0, "no led word: no LED probe (default)");
+    CHECK(wdParseLed("arm leds", 8) == 0 && wdParseLed("arm le", 6) == 0 && wdParseLed("arm xled", 8) == 0 && wdParseLed("armled", 6) == 0, "other words with led inside");
+    CHECK(wdParseWd("arm wd led", 10) == 20 && wdParseWd("arm led wd30", 12) == 30, "led does not disturb wd parsing");
 }
 
 static void testRecord(void)

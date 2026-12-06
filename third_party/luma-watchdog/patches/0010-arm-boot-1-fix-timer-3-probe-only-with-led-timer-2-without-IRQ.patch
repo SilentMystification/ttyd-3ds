@@ -1,0 +1,211 @@
+ctrdk-wd patch 0010: arm boot 1 fix (the game did not start, 2026-12-06).
+
+1. The timer 3 probe (LED blink, IRQ 11) only runs with the flag word "led" (or for an "on" module tick). Without it timer 3,
+   its IE bit and its IF bit are never written. Timer 3 held 0xC3 (F/1024, IRQ) at payload time in boot 2, before any armed
+   probe had ever run: Horizon/Kernel9 uses it, and the probe's ownership check cannot tell its own 0xC3 from Kernel9's.
+2. The heartbeat time base (timer 2) runs without IRQ: CNT 0x83, IE and IF are never written, no IRQ is consumed.
+3. The probe's "handled" result re-reads IF & IE.
+4. Arm mode logs the timer control words, the Kernel9 timer literal counts and IE/IF before anything is armed.
+5. The log line for the 0x08007B84 word says it is Luma's own rewrite.
+
+diff --git a/arm9/linker.ld b/arm9/linker.ld
+--- a/arm9/linker.ld
++++ b/arm9/linker.ld
+@@ -73,7 +73,7 @@
+         chainloader.o(.bss* COMMON)
+         i2c.o(.bss* COMMON)
+         arm9_exception_handlers.o(.bss* COMMON)
+-        wdprobe.o(.bss.ledPattern .bss.armed .bss.gaveUp .bss.ledState .bss.idlePolls .bss.ticksSinceWrite .bss.ledEnabled .bss.wdLimit)
++        wdprobe.o(.bss.ledPattern .bss.armed .bss.gaveUp .bss.ledState .bss.idlePolls .bss.ticksSinceWrite .bss.ledEnabled .bss.wdLimit .bss.p3On)
+         ctrdk_disp.o(.bss* COMMON)
+         . = ALIGN(32);
+         PROVIDE (__itcm_end__ = ABSOLUTE(.));
+diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
+--- a/arm9/source/wdprobe.c
++++ b/arm9/source/wdprobe.c
+@@ -84,14 +84,13 @@
+ #define TIMER3_CNT_RUN   (0x80u | 0x40u | 0x3u) /* enable, IRQ, F/1024 */
+ #define TIMER3_CNT_MASK  (0x80u | 0x40u | 0x4u | 0x3u) /* enable, IRQ, count-up, prescaler */
+ 
+-/* ctrdk-wd patch 0009: heartbeat watchdog ("arm wd"). Timer 2 is the time base and the 1 Hz IRQ source: A0 boot 2 showed timers 0, 1 and 3
+-   with their IRQ bits set at payload time and timer 2 stopped (docs/ARM9_A0_RESULTS_20261205.md 5.1), so timer 3 (the LED probe) may belong
+-   to Kernel9 and cannot be relied on. IRQ id 10 = timer 2 is INFERRED from the documented sequence (id 11 = timer 3, used above). */
++/* ctrdk-wd patch 0009/0010: heartbeat watchdog ("arm wd"). Timer 2 is the time base: A0 boot 2 showed timers 0, 1 and 3 with their IRQ bits
++   set at payload time and timer 2 stopped (docs/ARM9_A0_RESULTS_20261205.md 5.1). Patch 0010 (arm boot 1: the game did not start): timer 2
++   runs WITHOUT its IRQ enable bit, IE and IF are never written for it, so Kernel9 never loses an interrupt to it. */
+ #define REG_TIMER2_VAL   (*(vu16 *)0x10003008)
+ #define REG_TIMER2_CNT   (*(vu16 *)0x1000300A)
+-#define IRQ_TIMER2       (1u << 10)
+-#define TIMER2_CNT_RUN   (0x80u | 0x40u | 0x3u)        /* enable, IRQ on overflow, F/1024: overflow every 65536 / 65456.6 Hz = 1.0012 s */
+-#define TIMER2_CNT_MASK  (0x80u | 0x40u | 0x4u | 0x3u)
++#define TIMER2_CNT_RUN   (0x80u | 0x3u)                /* enable, NO IRQ, F/1024: the 16 bit counter wraps every 65536 / 65456.6 Hz = 1.0012 s */
++#define TIMER2_CNT_MASK  (0x80u | 0x40u | 0x4u | 0x3u) /* enable, IRQ, count-up, prescaler: any other value means somebody else owns timer 2 */
+ 
+ #define MCU_REGS         ((vu8 *)0x10144000)    /* ARM9 I2C bus 2: data at +0, control at +1 (see i2c.c) */
+ #define MCU_REG_LED      0x2D
+@@ -105,6 +104,7 @@
+ //ITCM state (wdprobe.o .bss/.data). volatile: no memset call may be generated, ITCM code must not call out of ITCM
+ static volatile u8 ledPattern[100];
+ static u32 armed, gaveUp, ledState, idlePolls, ticksSinceWrite, ledEnabled;   //ledEnabled: set at patch time (probe armed)
++static u32 p3On;       //ctrdk-wd patch 0010: set at patch time; 1 = the timer 3 probe (LED, module tick) may run. 0 = timer 3 is never touched
+ static u32 wdLimit;     //ctrdk-wd patch 0009: heartbeat trip time in timer 2 ticks, set at patch time; 0 = watchdog off
+ 
+ extern CtrdkItcmTab ctrdkTab;
+@@ -162,35 +162,32 @@
+     l->magic = WD_LIVE_MAGIC;       //last: a half-written snapshot is never valid
+ }
+ 
+-/* Heartbeat watchdog (patch 0009). Runs on EVERY hook entry (every Kernel9 IRQ) when wdLimit is set, because it needs no IRQ of its own:
+-   the time is the sum of timer 2 elapsed ticks (16 bit, F/1024), which is exact as long as the hook runs at least once per 1.0 s; timer 2
+-   overflow IRQs give that rate (1 Hz) and every other Kernel9 IRQ adds entries. If entries are ever rarer than 1 per second the time runs slow,
+-   so a trip comes late, never early (INFERRED from the 16 bit difference). The byte is the PXI_SYNC byte that the ARM11 sends (wdhb.h).
++/* Heartbeat watchdog (patch 0009, time base changed by patch 0010). Runs on EVERY hook entry (every Kernel9 IRQ) when wdLimit is set.
++   The time is the sum of timer 2 elapsed ticks (16 bit, F/1024, no IRQ), exact as long as the hook runs at least once per 1.0 s. The entries
++   are the IRQs that Kernel9 itself gets (timers 0 and 1 had their IRQ bit set at payload time, PXI, ...); this code adds no IRQ. If entries are
++   ever rarer than 1 per second the time runs slow, so a trip comes late, never early (INFERRED from the 16 bit difference). The byte is the PXI_SYNC byte that the ARM11 sends (wdhb.h).
+    On a trip: trip record to FCRAM, D-cache clean (boot ROM helper 0xFFFF0830, as Luma's exception handler line 108), MCU reboot (reg 0x20 bit 2).
+-   Returns 1 when the timer 2 IRQ was consumed here. Always inlined: ITCM code may not call out of ITCM except the two helpers. */
++   Never consumes an IRQ (returns 0 always). Always inlined: ITCM code may not call out of ITCM except the two helpers. */
+ static inline __attribute__((always_inline)) u32 wdWatch(void)
+ {
+     WdWd *w = &((WdLive *)WD_LIVE_ADDR)->wd;
+     volatile WdLive *l = WD_LIVE;
+-    u32 own = 0;
+-
+     if(w->fail) return 0;
+ 
+     if(!w->started)
+     {
+-        //Timer 2 busy, or its IRQ already enabled, by someone else: do not touch it
+-        if((REG_TIMER2_CNT & 0x80) || (REG_IRQ_IE & IRQ_TIMER2)) { w->fail = 1; return 0; }
++        //Timer 2 busy by someone else: do not touch it. IE is never written here, and its timer 2 bit is not looked at
++        if(REG_TIMER2_CNT & 0x80) { w->fail = 1; return 0; }
+         REG_TIMER2_CNT = 0;
+         REG_TIMER2_VAL = 0;
+         REG_TIMER2_CNT = TIMER2_CNT_RUN;
+-        REG_IRQ_IE |= IRQ_TIMER2;
+         w->lastV = 0;
+         w->now = 0;
+         w->started = 1;
+         return 0;
+     }
+ 
+-    if(w->hb.state != WDHB_TRIPPED && ((REG_TIMER2_CNT & TIMER2_CNT_MASK) != TIMER2_CNT_RUN || !(REG_IRQ_IE & IRQ_TIMER2)))
++    if(w->hb.state != WDHB_TRIPPED && ((REG_TIMER2_CNT & TIMER2_CNT_MASK) != TIMER2_CNT_RUN))
+     {
+         w->fail = 2;
+         return 0;
+@@ -199,11 +196,6 @@
+     u32 v = REG_TIMER2_VAL;
+     w->now += (v - w->lastV) & 0xFFFFu;
+     w->lastV = v;
+-    if(REG_IRQ_IF & IRQ_TIMER2)
+-    {
+-        REG_IRQ_IF = IRQ_TIMER2;
+-        own = 1;
+-    }
+ 
+     u32 px = REG_PXI_SYNC;
+     if(px != l->pxiLast) { l->pxiLast = px; l->pxiChanges++; }     //the old PXI_SYNC change counter, kept
+@@ -243,7 +235,7 @@
+         ctrdkFlushAll();        //clean the D-cache and drain the write buffer: the record must be in FCRAM before the reset
+         ctrdkMcuReboot();       //returns only if the three I2C tries failed; the next 1 s tick tries again
+     }
+-    return own;
++    return 0;
+ }
+ 
+ /* The LED probe on timer 3 (patch 0002 / 0005), unchanged. Returns what wdprobeIrqC returned before patch 0009. */
+@@ -311,7 +303,7 @@
+ 
+     if(ctrdkTab.state != CTRDK_ST_OFF) ctrdkTick();     //ctrdk-loader: module tick() dispatcher
+ 
+-    return (pending & ~IRQ_TIMER3 & REG_IRQ_IE) == 0 ? 1 : 0;
++    return (REG_IRQ_IF & REG_IRQ_IE) == 0 ? 1 : 0;      //fresh read: "handled" only if no enabled IF bit is set now
+ }
+ 
+ /* Called from wdprobeIrqStub with IRQs masked. Returns 1 if no other IRQ source is pending
+@@ -320,15 +312,14 @@
+ {
+     if(WD_LIVE->magic != WD_LIVE_MAGIC) wdLiveCapture(WD_LIVE);
+ 
+-    u32 own = wdLimit != 0 ? wdWatch() : 0;         //plain "arm": own stays 0 and the result is the old one
+-    u32 r = wdProbe3();
+-    if(!own) return r;
+-    return (REG_IRQ_IF & REG_IRQ_IE) == 0 ? 1 : 0;   //timer 2 IRQ consumed here: Kernel9 must not see an empty IRQ
++    if(wdLimit != 0) wdWatch();     //reads only (timer 2 VAL, PXI_SYNC): no IF bit is cleared, Kernel9 always sees its IRQ
++    if(!p3On) return 0;             //patch 0010: the timer 3 probe only with the word "led" (or an "on" module): otherwise timer 3 is never written
++    return wdProbe3();
+ }
+ 
+ /* ---- patch time (not ITCM) ---- */
+ 
+-static bool wantProbe, armMode, wantHook, probeArm;
++static bool wantProbe, armMode, wantHook, probeArm, probeLed;   //probeLed (patch 0010): the flag file has the word "led"
+ static u32 wdSecs;          //ctrdk-wd patch 0009: heartbeat watchdog trip time in seconds from the flag file ("wd" or "wdNN"), 0 = off
+ bool ctrdkIrqInstalled;
+ static u32 *hookSite;       //in the Kernel9 image, located before Luma's rewrite
+@@ -380,6 +371,7 @@
+     armMode = false;
+     wantHook = false;
+     probeArm = false;
++    probeLed = false;
+     wdSecs = 0;
+     ctrdkIrqInstalled = false;
+     hookSite = NULL;
+@@ -407,6 +399,7 @@
+         flagBuf[flagLen] = 0;
+         probeArm = wdParseMode(flagBuf, flagLen) != 0;
+         wdSecs = wdParseWd(flagBuf, flagLen);
++        probeLed = wdParseLed(flagBuf, flagLen) != 0;
+         if(wdSecs != 0) WDLOG("wdprobe: flag word 'wd': heartbeat watchdog requested, trip time %lu s (needs the word 'arm' as well)\n", wdSecs);
+         WDLOG("wdprobe: flag file found, %lu bytes, probe mode: %s\n", flagLen,
+               probeArm ? "ARM (the hook will be installed)" : "DRY RUN (log only, nothing is patched)");
+@@ -500,7 +493,7 @@
+ 
+     //After Luma's rewrite the kept store is exactly "str rD, [r0, #4]" (Luma drops the writeback of every kept store)
+     WdMemOp st = wdDecodeMemOp(*off);
+-    WDLOG("wdprobe: site K9 0x%08lX now 0x%08lX: str r%lu, [r%lu, #%c%lu]%s\n", here, *off, st.rd, st.rn, st.up ? '+' : '-', st.imm, st.wb ? "!" : "");
++    WDLOG("wdprobe: site K9 0x%08lX now 0x%08lX: str r%lu, [r%lu, #%c%lu]%s (this is LUMA's own stock rewrite, patchArm9ExceptionHandlersInstall, patches.c lines 540-571, it runs on every Luma boot; our hook does not change this word)\n", here, *off, st.rd, st.rn, st.up ? '+' : '-', st.imm, st.wb ? "!" : "");
+     if(!st.valid || st.load || st.byte || !st.immForm || !st.pre || !st.up || st.wb || st.rn != 0 || st.imm != 4 || st.rd == 0 || st.rd >= 12)
+     {
+         WDLOG("wdprobe: NOT installed (unexpected store at the site)\n");
+@@ -561,6 +554,18 @@
+         return 0;
+     }
+ 
++    {   //patch 0010: the timer lines of the dry survey, also in arm mode (read only, before the hook can arm anything)
++        const u32 *kimg = (const u32 *)pos;
++        u32 kn = size / 4, kh[8];
++        u32 nK = wdFindWordRange(kimg, kn, 0x10003000u, 0x10003010u, kh, 8);
++        WDLOG("A0 timers (arm mode, payload time, read only): control 0x%04X 0x%04X 0x%04X 0x%04X (timers 0-3; bit 7 run, bit 6 IRQ, bit 2 count-up, bits 0-1 prescaler)\n",
++              *(vu16 *)0x10003002, *(vu16 *)0x10003006, *(vu16 *)0x1000300A, *(vu16 *)0x1000300E);
++        WDLOG("A0 timers: Kernel9 literal words 0x10003000-0x1000300F: %lu, timer 3 block 0x1000300C: %lu, timer 2 block 0x10003008: %lu\n", nK,
++              wdFindWordRange(kimg, kn, 0x1000300Cu, 0x10003010u, NULL, 0), wdFindWordRange(kimg, kn, 0x10003008u, 0x1000300Cu, NULL, 0));
++        for(u32 k = 0; k < nK && k < 8; k++) WDLOG("A0 timers:   Kernel9 +0x%lX = 0x%08lX\n", 4 * kh[k], kimg[kh[k]]);
++        WDLOG("A0 IRQ: IE now (payload time) 0x%08lX, IF 0x%08lX\n", *(vu32 *)0x10001000, *(vu32 *)0x10001004);
++    }
++
+     rc = wdInstallAtHandler((u32 *)pos, kernel9Address, size, handler, wdprobeTramp, (u32)wdprobeTramp, (u32)wdprobeIrqStub, &info);
+     if(rc != 0)
+     {
+@@ -569,7 +574,9 @@
+         return 0;
+     }
+ 
+-    ledEnabled = probeArm ? 1 : 0;      //the LED blink belongs to the probe flag, not to the modules
++    ledEnabled = (probeArm && probeLed) ? 1 : 0;        //patch 0010: the LED blink needs the word "led" in the flag file
++    p3On = (ledEnabled || ctrdkLoaderWantsArm()) ? 1 : 0;   //timer 3 is only touched for the LED or for an "on" module (tick dispatcher)
++    WDLOG("wdprobe: timer 3 probe: %s\n", p3On ? (ledEnabled ? "ON (word 'led'): the probe owns timer 3 and IRQ 11; Kernel9 may use them too (arm boot 1 stalled the game)" : "ON for an 'on' module tick") : "OFF: timer 3 and IRQ 11 are never touched (no 'led' word)");
+     ctrdkIrqInstalled = true;
+ 
+     {   //ctrdk-wd patch 0009
+@@ -582,7 +589,7 @@
+             else
+             {
+                 wdLimit = wdSecs * WDHB_UNITS_PER_S;
+-                WDLOG("wdprobe: heartbeat watchdog ON: trip after %lu s (%lu timer 2 ticks) without a change of the PXI_SYNC byte, once armed; timer 2 is the time base; trip record at FCRAM 0x%08lX\n",
++                WDLOG("wdprobe: heartbeat watchdog ON: trip after %lu s (%lu timer 2 ticks) without a change of the PXI_SYNC byte, once armed; timer 2 (no IRQ, only read) is the time base; trip record at FCRAM 0x%08lX\n",
+                       wdSecs, wdLimit, (u32)WD_TRIP_ADDR);
+             }
+         }

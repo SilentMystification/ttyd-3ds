@@ -1,0 +1,227 @@
+diff --git a/src/core/arm9/emmc.cpp b/src/core/arm9/emmc.cpp
+index b35cb7d..77e09a9 100644
+--- a/src/core/arm9/emmc.cpp
++++ b/src/core/arm9/emmc.cpp
+@@ -109,6 +109,14 @@ bool EMMC::parse_essentials(uint8_t *otp)
+     return false;
+ }
+ 
++void EMMC::flush_storage()
++{
++    if (sd.is_open())
++        sd.flush();
++    if (nand.is_open())
++        nand.flush();
++}
++
+ bool EMMC::is_n3ds()
+ {
+     //Read the partition crypt types at 0x118-0x120. If one of them is 0x3, this is a New3DS NAND.
+diff --git a/src/core/arm9/emmc.hpp b/src/core/arm9/emmc.hpp
+index 634fd90..72dc792 100644
+--- a/src/core/arm9/emmc.hpp
++++ b/src/core/arm9/emmc.hpp
+@@ -95,6 +95,7 @@ class EMMC
+         bool mount_sd(std::string file_name);
+         bool parse_essentials(uint8_t* otp);
+         bool is_n3ds();
++        void flush_storage();
+         void reset();
+ 
+         uint16_t read16(uint32_t addr);
+diff --git a/src/core/arm9/interrupt9.cpp b/src/core/arm9/interrupt9.cpp
+index 8616025..77a71af 100644
+--- a/src/core/arm9/interrupt9.cpp
++++ b/src/core/arm9/interrupt9.cpp
+@@ -4,6 +4,8 @@
+ 
+ Interrupt9::Interrupt9(ARM_CPU* arm9) : arm9(arm9)
+ {
++    for (int i = 0; i < 32; i++)
++        irq_count[i] = 0;
+ 
+ }
+ 
+@@ -35,6 +37,17 @@ void Interrupt9::write_if(uint32_t value)
+ void Interrupt9::assert_irq(int id)
+ {
+     printf("[Int9] Assert IRQ: %d\n", id);
++    irq_count[id & 31]++;
+     IF |= 1 << id;
+     arm9->set_int_signal(IE & IF);
+ }
++
++void Interrupt9::print_counts()
++{
++    for (int i = 0; i < 32; i++)
++    {
++        if (irq_count[i])
++            printf("[CORGI] ARM9 IRQ %d asserted %u times\n", i, irq_count[i]);
++    }
++    printf("[CORGI] ARM9 IE=$%08X IF=$%08X\n", IE, IF);
++}
+diff --git a/src/core/arm9/interrupt9.hpp b/src/core/arm9/interrupt9.hpp
+index 3f366fa..dbf7f37 100644
+--- a/src/core/arm9/interrupt9.hpp
++++ b/src/core/arm9/interrupt9.hpp
+@@ -9,6 +9,7 @@ class Interrupt9
+     private:
+         ARM_CPU* arm9;
+         uint32_t IE, IF;
++        uint32_t irq_count[32];
+     public:
+         Interrupt9(ARM_CPU* arm9);
+ 
+@@ -18,6 +19,7 @@ class Interrupt9
+         void write_if(uint32_t value);
+ 
+         void assert_irq(int id);
++        void print_counts();
+ };
+ 
+ #endif // INTERRUPT9_HPP
+diff --git a/src/core/emulator.cpp b/src/core/emulator.cpp
+index a69029b..8b6fbe3 100644
+--- a/src/core/emulator.cpp
++++ b/src/core/emulator.cpp
+@@ -1452,3 +1452,17 @@ void Emulator::home_button(bool pressed)
+ {
+     i2c.home_button(pressed);
+ }
++
++//Corgi bench additions (see tools/corgibench/patches)
++void Emulator::flush_storage()
++{
++    emmc.flush_storage();
++}
++
++void Emulator::log_arm9(const char* tag)
++{
++    printf("[CORGI] %s frame %d ARM9 PC=$%08X CPSR_mode=$%02X halted=%d\n", tag, frames,
++           arm9.get_PC(), (unsigned)arm9.get_CPSR()->mode, arm9.is_halted() ? 1 : 0);
++    int9.print_counts();
++    fflush(stdout);
++}
+diff --git a/src/core/emulator.hpp b/src/core/emulator.hpp
+index 01be471..0ef8197 100644
+--- a/src/core/emulator.hpp
++++ b/src/core/emulator.hpp
+@@ -128,6 +128,8 @@ class Emulator
+         uint8_t* get_top_buffer();
+         uint8_t* get_bottom_buffer();
+         void set_pad(uint16_t pad);
++        void flush_storage();
++        void log_arm9(const char* tag);
+ 
+         void set_touchscreen(uint16_t x, uint16_t y);
+         void clear_touchscreen();
+diff --git a/src/qt/emuthread.cpp b/src/qt/emuthread.cpp
+index 38f0511..28acdc3 100644
+--- a/src/qt/emuthread.cpp
++++ b/src/qt/emuthread.cpp
+@@ -137,3 +137,10 @@ void EmuThread::pass_frame_settings(FrameSettings *f)
+ 
+     has_frame_settings = true;
+ }
++
++//Corgi bench: called from the UI thread while the emulation thread waits for the next frame.
++void EmuThread::log_and_flush(const char* tag)
++{
++    e.log_arm9(tag);
++    e.flush_storage();
++}
+diff --git a/src/qt/emuthread.hpp b/src/qt/emuthread.hpp
+index 4c8f31b..3d623b7 100644
+--- a/src/qt/emuthread.hpp
++++ b/src/qt/emuthread.hpp
+@@ -34,6 +34,7 @@ class EmuThread : public QThread
+         EmuThread();
+ 
+         bool boot_emulator(QString cart_path);
++        void log_and_flush(const char* tag);
+     protected:
+         void run() override;
+     signals:
+diff --git a/src/qt/emuwindow.cpp b/src/qt/emuwindow.cpp
+index 71a7e39..a68f0ca 100644
+--- a/src/qt/emuwindow.cpp
++++ b/src/qt/emuwindow.cpp
+@@ -10,6 +10,9 @@
+ #include <QMessageBox>
+ #include "emuwindow.hpp"
+ #include "settings.hpp"
++#include <chrono>
++#include <cstdlib>
++#include <cstdio>
+ 
+ EmuWindow::EmuWindow()
+ {
+@@ -23,6 +26,10 @@ EmuWindow::EmuWindow()
+     running = true;
+     frame_settings.touchscreen_pressed = false;
+     frame_settings.pad_state = 0;
++    //Corgi bench: CORGI_PAD = hex mask of buttons held from the start (bit 0 A, 1 B, 2 Select, 3 Start,
++    //4 Right, 5 Left, 6 Up, 7 Down, 8 R, 9 L, 10 X, 11 Y).
++    if (const char* pad = getenv("CORGI_PAD"))
++        frame_settings.pad_state = (uint16_t)strtoul(pad, nullptr, 16);
+ 
+     settings_window = new SettingsWindow;
+ 
+@@ -258,6 +265,30 @@ void EmuWindow::frame_complete(uint8_t *top_screen, uint8_t *bottom_screen, floa
+ {
+     draw(top_screen, bottom_screen);
+ 
++    //Corgi bench: CORGI_PAD_RELEASE = frame to release the held buttons, CORGI_LOG_EVERY = frames between
++    //ARM9 state lines, CORGI_MAX_FRAMES / CORGI_MAX_SECONDS = stop after that many frames or wall-clock
++    //seconds (flushes the SD image, exit code 0).
++    static int nframes = 0;
++    static const long release_at = getenv("CORGI_PAD_RELEASE") ? atol(getenv("CORGI_PAD_RELEASE")) : 0;
++    static const long log_every = getenv("CORGI_LOG_EVERY") ? atol(getenv("CORGI_LOG_EVERY")) : 0;
++    static const long max_frames = getenv("CORGI_MAX_FRAMES") ? atol(getenv("CORGI_MAX_FRAMES")) : 0;
++    static const long max_seconds = getenv("CORGI_MAX_SECONDS") ? atol(getenv("CORGI_MAX_SECONDS")) : 0;
++    static const auto start_time = std::chrono::steady_clock::now();
++    nframes++;
++    bool time_up = max_seconds > 0 &&
++        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start_time).count() >= max_seconds;
++    if (release_at > 0 && nframes == release_at)
++        frame_settings.pad_state = 0;
++    if (log_every > 0 && nframes % log_every == 0)
++        emuthread.log_and_flush("periodic");
++    if ((max_frames > 0 && nframes >= max_frames) || time_up)
++    {
++        emuthread.log_and_flush("final");
++        printf("[CORGI] stop after %d frames\n", nframes);
++        fflush(stdout);
++        _Exit(0);
++    }
++
+     emuthread.pass_frame_settings(&frame_settings);
+ 
+     past_frametimes[frametime_index] = msec;
+@@ -274,6 +305,12 @@ void EmuWindow::frame_complete(uint8_t *top_screen, uint8_t *bottom_screen, floa
+ 
+ void EmuWindow::display_boot_error(QString message)
+ {
++    if (getenv("CORGI_HEADLESS"))
++    {
++        printf("[CORGI] boot error: %s\n", message.toStdString().c_str());
++        fflush(stdout);
++        _Exit(4);
++    }
+     set_boot_options_enabled(true);
+ 
+     QMessageBox msgBox;
+@@ -286,6 +323,13 @@ void EmuWindow::display_boot_error(QString message)
+ 
+ void EmuWindow::display_emu_error(QString message)
+ {
++    if (getenv("CORGI_HEADLESS"))
++    {
++        printf("[CORGI] emulation error: %s\n", message.toStdString().c_str());
++        emuthread.log_and_flush("error");
++        fflush(stdout);
++        _Exit(3);
++    }
+     set_boot_options_enabled(true);
+ 
+     QMessageBox msgBox;

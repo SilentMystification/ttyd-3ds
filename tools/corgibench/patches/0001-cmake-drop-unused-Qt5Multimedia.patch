@@ -1,0 +1,19 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7672e55..8ac98a7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -12,7 +12,7 @@ add_compile_options(-Wall -Wextra)
+ set(CMAKE_CXX_FLAGS_RELEASE "-O2 -DNDEBUG")
+ 
+ # find Qt
+-find_package(Qt5 REQUIRED COMPONENTS Core Gui Multimedia Widgets)
++find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets)
+ 
+ set(SOURCES
+     src/qt/main.cpp
+@@ -109,4 +109,4 @@ set(HEADERS
+ )
+ 
+ add_executable(${PROJECT} ${SOURCES} ${HEADERS} ${MOC})
+-target_link_libraries(${PROJECT} Qt5::Core Qt5::Gui Qt5::Multimedia Qt5::Widgets gmpxx gmp)
++target_link_libraries(${PROJECT} Qt5::Core Qt5::Gui Qt5::Widgets gmpxx gmp)

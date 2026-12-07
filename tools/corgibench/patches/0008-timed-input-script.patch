@@ -1,0 +1,58 @@
+--- a/src/qt/emuwindow.cpp
++++ b/src/qt/emuwindow.cpp
+@@ -1,3 +1,6 @@
++#include <vector>
++#include <string>
++#include <cstdio>
+ #include <QAction>
+ #include <QFileDialog>
+ #include <QImage>
+@@ -279,6 +282,48 @@
+         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start_time).count() >= max_seconds;
+     if (release_at > 0 && nframes == release_at)
+         frame_settings.pad_state = 0;
++    //Corgi bench: CORGI_INPUT_SCRIPT = "frame:padhex[:x:y],..." timed input. From the given frame on the pad mask
++    //padhex is held (hex, same bits as CORGI_PAD) and, if x:y (pixels of the 320x240 bottom screen) are given, the
++    //touchscreen is pressed there; a later entry replaces the state ("200:0" releases everything).
++    {
++        struct InputStep { long frame; unsigned pad; bool touch; unsigned x, y; };
++        static std::vector<InputStep> steps;
++        static bool parsed = false;
++        if (!parsed)
++        {
++            parsed = true;
++            if (const char* sc = getenv("CORGI_INPUT_SCRIPT"))
++            {
++                std::string str(sc);
++                size_t pos = 0;
++                while (pos < str.size())
++                {
++                    size_t end = str.find(',', pos);
++                    if (end == std::string::npos) end = str.size();
++                    InputStep st = {0, 0, false, 0, 0};
++                    unsigned f = 0, pd = 0, x = 0, y = 0;
++                    int n = sscanf(str.substr(pos, end - pos).c_str(), "%u:%x:%u:%u", &f, &pd, &x, &y);
++                    if (n >= 2)
++                    {
++                        st.frame = f; st.pad = pd;
++                        if (n >= 4) { st.touch = true; st.x = x; st.y = y; }
++                        steps.push_back(st);
++                    }
++                    pos = end + 1;
++                }
++            }
++        }
++        for (const InputStep& st : steps)
++            if (st.frame == nframes)
++            {
++                frame_settings.pad_state = (uint16_t)st.pad;
++                frame_settings.touchscreen_pressed = st.touch;
++                frame_settings.touchscreen_x = st.x;
++                frame_settings.touchscreen_y = st.y;
++                printf("[CORGI] input at frame %d: pad %03X touch %d (%u,%u)\n", nframes, st.pad, st.touch, st.x, st.y);
++                fflush(stdout);
++            }
++    }
+     if (log_every > 0 && nframes % log_every == 0)
+         emuthread.log_and_flush("periodic");
+     if ((max_frames > 0 && nframes >= max_frames) || time_up)

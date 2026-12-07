@@ -1,0 +1,49 @@
+--- a/src/core/arm11/wifi.cpp
++++ b/src/core/arm11/wifi.cpp
+@@ -98,8 +98,22 @@
+     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+ };
+ 
++// Reading an empty mailbox FIFO is undefined for std::queue (it crashed the emulator while nwm polled);
++// real hardware returns 0 for an empty mailbox read. Count and report once.
++static int mbox_empty_reads = 0;
++static void mbox_empty()
++{
++    if (mbox_empty_reads++ < 5)
++        printf("[WiFi] read from an empty mailbox FIFO (returns 0)\n");
++}
++
+ uint8_t read8_mbox(std::queue<uint8_t>& mbox)
+ {
++    if (mbox.empty())
++    {
++        mbox_empty();
++        return 0;
++    }
+     uint8_t value = mbox.front();
+     mbox.pop();
+     return value;
+@@ -109,10 +123,7 @@
+ {
+     uint16_t value = 0;
+     for (int i = 0; i < 2; i++)
+-    {
+-        value |= mbox.front() << (i * 8);
+-        mbox.pop();
+-    }
++        value |= read8_mbox(mbox) << (i * 8);
+     return value;
+ }
+ 
+@@ -120,10 +131,7 @@
+ {
+     uint32_t value = 0;
+     for (int i = 0; i < 4; i++)
+-    {
+-        value |= mbox.front() << (i * 8);
+-        mbox.pop();
+-    }
++        value |= read8_mbox(mbox) << (i * 8);
+     return value;
+ }
+ 

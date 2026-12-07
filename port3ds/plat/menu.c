@@ -639,6 +639,15 @@ static void a_logsd(int dir) {
 static const char* const s_level_names[] = {"error", "warn", "info", "debug"};
 static void v_loglevel(char* o, int n) { snprintf(o, (size_t)n, "< %s >", s_level_names[plat_log_level() & 3]); }
 static void a_loglevel(int dir) { plat_log_set_level((plat_log_level() + (dir < 0 ? 3 : 1)) % 4); }
+static void v_screenlog(char* o, int n) { snprintf(o, (size_t)n, "< %s >", s_level_names[plat_log_screen_level() & 3]); }
+static void a_screenlog(int dir) {
+    plat_log_set_screen_level((plat_log_screen_level() + (dir < 0 ? 3 : 1)) % 4);
+    plat_opt_set(PLAT_OPT_KEY_SCREENLOG, plat_log_screen_level());
+    plat_options_save();
+    if (plat_switch_has("screenlog")) {
+        plat_options_menu_status("Stored; the screenlog switch decides at the next start");
+    }
+}
 static void v_hudfull(char* o, int n) {
     snprintf(o, (size_t)n, "< %s >", opt_get_hud_mode() == PLAT_OPT_HUD_FULL ? "on" : "off");
 }
@@ -762,8 +771,11 @@ static const PlatSysRow k_settings_rows[] = {
      v_debug, a_debug},
 };
 static const PlatSysRow k_debug_rows[] = {
-    {"Log level", "What latest.log and the bottom screen log keep: error, warn, info or debug.", v_loglevel,
+    {"Log level", "What latest.log and the live log keep: error, warn, info or debug.", v_loglevel,
      a_loglevel},
+    {"Screen log level",
+     "What the bottom screen log shows (default warn): error, warn, info or debug. The log files and live log keep the Log level.",
+     v_screenlog, a_screenlog},
     {"Log to SD card",
      "Writes latest.log on the card (default off). The log always goes to RAM and the live log; the PC reads the RAM "
      "log over devupdate. A crash writes crash.txt and crashlog.txt either way. Applies at the next start.",

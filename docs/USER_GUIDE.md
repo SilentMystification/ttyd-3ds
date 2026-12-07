@@ -112,6 +112,7 @@ a note such as **Debug mode applies after Reboot Game**.
 | Warp | (see below) | go to any map of any area; see "Warp and Battles" |
 | Battles | (see below) | start a battle of the area you are in, bosses too; see "Warp and Battles" |
 | Debug | Log level | error, warn, info or debug: what the log keeps |
+| Debug | Screen log level | error, warn, info or debug: what the bottom screen log shows (default warn) |
 | Debug | HUD full stats | on: the HUD's full view (frame times, heap, VRAM, QTM); off: FPS only. The same setting as Bottom screen HUD |
 | Debug | Dev server | on or off: the update server for unattended access from a PC (`libs/ctr-devkit/devupdate/devupdate.py`, TCP port 5050). Kept in `options.txt` at once, so a HOME Menu start of the CIA has it too. While it runs the status row shows the console's IP address and port; a change applies after **Reboot Game** |
 | Debug | Luma module | the ctr-devkit supervisor: not installed, installed or running. **A** installs it from `sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia` (put there with `devupdate.py files put`), or removes it; the status row shows the result. The boot switch `svinstall` does the same install without anyone at the console |

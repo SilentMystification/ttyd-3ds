@@ -66,6 +66,7 @@ typedef struct {
     u16 len;
     u8 kind;
     u8 has_float; /* the arguments hold a double: not rendered at a crash (float printing can allocate) */
+    u8 level;     /* PLAT_LOG_*: the bottom screen shows the line only up to s_screen */
     char text[SLOT_TEXT];
 } Slot;
 
@@ -73,6 +74,7 @@ static Slot* s_slots; /* placed with PLAT_PLACE_LOG once memplace is up */
 static u32 s_head, s_tail, s_seq;
 static u32 s_dropped, s_drop_total;
 static int s_level = PLAT_LOG_INFO; /* the chosen level (loglevel=, the Select menu) */
+static int s_screen = PLAT_LOG_WARN; /* the bottom screen's own level (screenlog=, the Debug tab); the log keeps s_level */
 static int s_max = PLAT_LOG_INFO;   /* the level in force: -1 in retail mode, nothing is formatted */
 static int s_off;                   /* booted in retail mode without retailkeep=log: no file, queue or writer */
 static int s_log_fd = -1;
@@ -125,6 +127,8 @@ void plat_log_set_level(int level) {
         s_max = s_level;
     }
 }
+int plat_log_screen_level(void) { return s_screen; }
+void plat_log_set_screen_level(int level) { s_screen = level < 0 ? 0 : level > 3 ? 3 : level; }
 void plat_log_retail_now(int on) { s_max = on || s_off ? -1 : s_level; }
 static void (*s_line_hook)(const char* line);
 void plat_log_set_line_hook(void (*fn)(const char* line)) { s_line_hook = fn; }
@@ -324,6 +328,15 @@ void plat_log_init(int live) {
                 : PLAT_LOG_INFO;
     }
     s_max = s_level;
+    s_screen = plat_opt_get(PLAT_OPT_KEY_SCREENLOG, PLAT_LOG_WARN);
+    if (plat_switch_value("screenlog", lv, sizeof(lv))) {
+        s_screen = lv[0] >= '0' && lv[0] <= '3' ? lv[0] - '0'
+                 : lv[0] == 'e' ? PLAT_LOG_ERROR
+                 : lv[0] == 'w' ? PLAT_LOG_WARN
+                 : lv[0] == 'd' ? PLAT_LOG_DEBUG
+                 : PLAT_LOG_INFO;
+    }
+    s_screen = s_screen < 0 ? 0 : s_screen > 3 ? 3 : s_screen;
 
     if (!live) {
         return;
@@ -362,7 +375,7 @@ void plat_log_init(int live) {
 
 /* Before the writer: write the line now (boot lines, and every line after a
  * crash). */
-static void direct_write(const char* line, int n, const char* body, size_t bl) {
+static void direct_write(const char* line, int n, const char* body, size_t bl, int level) {
     if (s_line_hook != NULL) {
         s_line_hook(body);
     }
@@ -374,7 +387,7 @@ static void direct_write(const char* line, int n, const char* body, size_t bl) {
         close(s_client);
         s_client = -1;
     }
-    if (plat_console_trylock()) {
+    if (level <= s_screen && plat_console_trylock()) {
         console_write(body, bl);
         plat_console_unlock();
     }
@@ -451,7 +464,7 @@ void plat_vlog(int level, const char* fmt, va_list ap) {
         char line[SLOT_TEXT + 16];
         int n = snprintf(line, sizeof(line), "#%lu %s", (unsigned long)__atomic_fetch_add(&s_seq, 1, __ATOMIC_RELAXED), body);
         if (n > 0) {
-            direct_write(line, n < (int)sizeof(line) ? n : (int)sizeof(line) - 1, body, bl);
+            direct_write(line, n < (int)sizeof(line) ? n : (int)sizeof(line) - 1, body, bl, level);
         }
         return;
     }
@@ -495,6 +508,7 @@ void plat_vlog(int level, const char* fmt, va_list ap) {
         sl->len = (u16)n;
         sl->kind = 0;
     }
+    sl->level = (u8)level;
     __atomic_store_n(&sl->state, 1, __ATOMIC_RELEASE);
     u32 t = __atomic_load_n(&s_tail, __ATOMIC_RELAXED);
     if (h == t || h - t == SLOTS / 8) {
@@ -594,6 +608,9 @@ static void out_batch(const char* lines, int n, const char* bodies, int bn) {
     if (__atomic_load_n(&s_head, __ATOMIC_RELAXED) - __atomic_load_n(&s_tail, __ATOMIC_RELAXED) > 128) {
         return;
     }
+    if (bn <= 0) {
+        return; /* nothing at the screen's level in this batch */
+    }
     /* After a crash the console lock may belong to the dead thread. */
     if (__atomic_load_n(&s_crashed, __ATOMIC_ACQUIRE) ? plat_console_trylock() : (plat_console_lock(), 1)) {
         console_write(bodies, (size_t)bn);
@@ -644,15 +661,17 @@ static void drain_locked(void) {
         }
         const char* sp = memchr(text, ' ', (size_t)n);
         int skip = sp ? (int)(sp - text) + 1 : 0;
-        if (ln + n > (int)sizeof(lb) || bn + n - skip > (int)sizeof(bb)) {
+        if (ln + n > (int)sizeof(lb) || bn + n - skip > (int)sizeof(bb)) { /* bb never gets more than lb */
             out_batch(lb, ln, bb, bn);
             ln = bn = 0;
             report_drops();
         }
         memcpy(lb + ln, text, (size_t)n);
         ln += n;
-        memcpy(bb + bn, text + skip, (size_t)(n - skip));
-        bn += n - skip;
+        if (sl->level <= s_screen) { /* below the screen level: no console copy */
+            memcpy(bb + bn, text + skip, (size_t)(n - skip));
+            bn += n - skip;
+        }
         if (s_line_hook != NULL) {
             s_line_hook(text + skip); /* NUL-terminated */
         }

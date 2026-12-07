@@ -249,8 +249,7 @@ static inline HitEntry* hdcNext(s32* pi, const Vec* e, f32 reach) {
 
 
 #ifdef TARGET_PORT
-/* Switch hitent (default 0; 1 = entry-level reject, 2 = verify: the entry-level skip is taken and every triangle it skips is also
-   run through the per-triangle test, differences counted). Needs hitfast. Read once.
+/* Entry-level reject for the collision rays of hitfast (the former switch hitent, plain code since 2026-12-07).
    A horizontal or straight-down/up ray of hitfast tests each triangle's box. Here the boxes of one entry are summed
    at build time in two classes (HitSum): F = floor-like (|nq y| >= 13), O = the rest. For one ray a whole class is skipped
    when the per-triangle test of hitfast would reject every triangle of it:
@@ -262,25 +261,11 @@ static inline HitEntry* hdcNext(s32* pi, const Vec* e, f32 reach) {
      separated as well) and the guard holds for every distinct (nq x, nq z) of the class (dir y = 0, so only those enter the dot).
    The skipped triangles are those hitfast would skip, so the answer equals hitfast's. Every union test has 0.01 slack (float
    error of the tests is below 0.002 for coordinates under 1e4). The index lists keep the triangle order. */
-static s32 s_hitent = -1;
-static u32 s_he_rays, s_he_skipF, s_he_skipO, s_he_differ;
-static s32 hitentMode(void) {
-    if (s_hitent < 0) {
-        s32 m = plat_switch_int("hitent", 0);
-        s_hitent = (m < 0 || m > 2) ? 0 : m;
-        if (s_hitent != 0) {
-            PLOG_I("hitent=%d: collision rays skip whole classes of an entry's triangles%s", (int)s_hitent,
-                   s_hitent == 2 ? " (verify: skipped triangles are also tested, differences counted)" : "");
-        }
-    }
-    return s_hitent;
-}
-
 #define HE_SLACK 0.01f
 
 static HitSum* hitSumAlloc(s32 numVectors) {
     HitSum* h;
-    if (hitentMode() == 0 || hitfastMode() == 0 || numVectors <= 0) {
+    if (hitfastMode() == 0 || numVectors <= 0) {
         return NULL;
     }
     h = (HitSum*)malloc(sizeof(HitSum) + (size_t)numVectors * sizeof(u32));
@@ -416,30 +401,6 @@ static inline u32 he_skip_ud(const HitSum* h, const Vec* p, f32 ylo, f32 yhi) {
         return 1;
     }
     return 0;
-}
-
-/* hitent=2: the triangles of the skipped classes through hitfast's own per-triangle test; a triangle it would not reject is a
-   difference. */
-static void he_verify(const HitEntry* en, u32 skip, int ud, const HfRay* hf, const Vec* p, f32 ylo, f32 yhi) {
-    const HitSum* h = en->sum;
-    u32 q, c;
-    for (c = 0; c < 2; c++) {
-        const u32* l = c == 0 ? h->fl : h->ol;
-        u32 n = c == 0 ? h->nf : h->no;
-        if (!(skip & (1u << c))) {
-            continue;
-        }
-        for (q = 0; q < n; q++) {
-            BOOL miss = ud ? hf_miss_ud(&en->boxes[l[q]], p, ylo, yhi) : hf_miss_xz(&en->boxes[l[q]], hf);
-            if (!miss) {
-                s_he_differ++;
-                if (s_he_differ <= 8) {
-                    PLOG_W("hitent verify: class %u triangle %u of entry %p not rejected by the per-triangle test", (unsigned)c,
-                           (unsigned)l[q], (const void*)en);
-                }
-            }
-        }
-    }
 }
 #endif
 
@@ -1594,7 +1555,6 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
     BOOL hfLim = FALSE;
     BOOL dcOk = FALSE;
     s32 di = -1;
-    s32 hent = fast ? hitentMode() : 0;
     s32 t, cnt;
     const u32* lst;
 #endif
@@ -1670,14 +1630,8 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
 #ifdef TARGET_PORT
                     cnt = entry->vectorCount;
                     lst = NULL;
-                    if (hent != 0 && bx != NULL && hfLim && entry->sum != NULL) {
+                    if (bx != NULL && hfLim && entry->sum != NULL) {
                         u32 sk = he_skip_xz(entry->sum, &hf);
-                        s_he_rays++;
-                        if (hent == 2 && sk != 0) {
-                            he_verify(entry, sk, 0, &hf, NULL, 0.0f, 0.0f);
-                        }
-                        s_he_skipF += sk & 1;
-                        s_he_skipO += sk >> 1;
                         if (sk == 3) {
                             cnt = 0;
                         } else if (sk == 1) {
@@ -1740,16 +1694,11 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
 #ifdef TARGET_PORT
                         cnt = entry->vectorCount;
                         lst = NULL;
-                        if (hent != 0 && bx != NULL && entry->sum != NULL) {
+                        if (bx != NULL && entry->sum != NULL) {
                             f32 ylo_ = hfLim ? query->targetPos.y - hf.ha.y * 2.0f : -1.0e30f;
                             f32 yhi_ = query->targetPos.y;
                             u32 sk = he_skip_ud(entry->sum, &query->targetPos, ylo_, yhi_);
-                            s_he_rays++;
                             if (sk != 0) {
-                                if (hent == 2) {
-                                    he_verify(entry, 1, 1, &hf, &query->targetPos, ylo_, yhi_);
-                                }
-                                s_he_skipF++;
                                 lst = entry->sum->ol;
                                 cnt = (s32)entry->sum->no;
                             }
@@ -1806,16 +1755,11 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
 #ifdef TARGET_PORT
                         cnt = entry->vectorCount;
                         lst = NULL;
-                        if (hent != 0 && bx != NULL && entry->sum != NULL) {
+                        if (bx != NULL && entry->sum != NULL) {
                             f32 ylo_ = query->targetPos.y;
                             f32 yhi_ = hfLim ? query->targetPos.y + hf.ha.y * 2.0f : 1.0e30f;
                             u32 sk = he_skip_ud(entry->sum, &query->targetPos, ylo_, yhi_);
-                            s_he_rays++;
                             if (sk != 0) {
-                                if (hent == 2) {
-                                    he_verify(entry, 1, 1, &hf, &query->targetPos, ylo_, yhi_);
-                                }
-                                s_he_skipF++;
                                 lst = entry->sum->ol;
                                 cnt = (s32)entry->sum->no;
                             }
@@ -1912,14 +1856,6 @@ static HitEntry* hitCheckVecFilter_run(HitCheckQuery* query, HitFilterCallback c
     HitCheckQuery qa;
     HitEntry *ra, *rb;
     if (mode != 2) {
-        if (hitentMode() != 0 && mode == 1) {
-            static u32 s_he_calls;
-            if ((++s_he_calls & 0x3FFF) == 0) {
-                PLOG_I("[HITENT] %lu rays, entry checks %lu, F class skipped %lu, O class skipped %lu, verify differ %lu",
-                       (unsigned long)s_he_calls, (unsigned long)s_he_rays, (unsigned long)s_he_skipF,
-                       (unsigned long)s_he_skipO, (unsigned long)s_he_differ);
-            }
-        }
         return hitCheckVecFilter_impl(query, callback, mode);
     }
     qa = *query;

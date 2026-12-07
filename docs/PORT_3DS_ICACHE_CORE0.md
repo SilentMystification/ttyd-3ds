@@ -615,7 +615,7 @@ console confirms a gain: batch the fog setup arguments (`GXSetFog` computes from
 check `m.cullfog` 0.42 ms), and offload C2/C3/C4 to `plat_job_pfor_dyn` workers (they are pure: no GX, heap or OS call; the `mapdispjob`
 pattern), which would remove them from core 0 completely. Console manifest: `tools/port3ds/console_session/mapphase.json`.
 
-## 15. pik_00 against gor_01, and the collision rays (switch `hitent`, 2026-12-07, temporary)
+## 15. pik_00 against gor_01, and the collision rays (entry-level class skip, former switch `hitent`, 2026-12-07, now plain code)
 
 Data: console build #1417 (gpsub), `GPSUB_I.pik_00.GA` (imiss, stall_ibuf) and `GPSUB_D.pik_00.GB` (drmiss, dwmiss), last 120-frame window,
 `gameprofsub=6` (sub rows scaled by 6, rows exclusive), seed=1. Frame 34.3 ms in the sub run (the marks cost about 1.2 ms). Mario stands
@@ -640,7 +640,7 @@ GX-layer state hand-off (a redesign item, not a local fix). The collision rays a
 cycles, so a ray is about 22 000 cycles (931 us per call of 32 rays: 29 us a ray). The triangles of an entry far from the segment are walked
 one by one although the whole entry is out of reach.
 
-**`hitent` (default 0; 1 = on; 2 = verify; needs `hitfast`).** `hitSumBuild` (end of `hitCalcVtxPosition`, also for moving entries) sums the boxes of
+**The class skip (was switch `hitent`; active whenever `hitfast` is on).** `hitSumBuild` (end of `hitCalcVtxPosition`, also for moving entries) sums the boxes of
 each entry in two classes, F (floor-like: normal y at least 13/127) and O (the rest): union box and index lists in triangle order, and the
 distinct (nx, nz) of the O normals (up to 8). A ray skips a class when hitfast's own per-triangle test would reject every triangle of it:
 straight-down/up ray: F skipped when the point is outside the union box in x or z or the height range misses (`hf_miss_ud`; O is never rejected
@@ -655,9 +655,10 @@ gor_01 15.6 -> 15.4 (-0.2). Azahar does not model the box reads (3 box lines per
 (the rows show drmiss 4 to 10 per Kcyc in the ray rows). Entry checks 355 000 in the first 800 frames of pik_00 walking: F class skipped 93 %,
 O class skipped 22 %. **Verify:** `hitent=2` (every skipped triangle also through the per-triangle test): differ 0 in 32 768 rays (pik_00,
 walking); `hitfast=2 hitent=1` (original against fast): differ 0 in 45 056 rays. **Identity:** `determ_ab.py` hitent 0 against 1, shots 185 to 190:
-pik_00, gor_01 and the walk scene (gor_01, Mario walking): 6 of 6 identical each. Console manifest: `tools/port3ds/console_session/pikprof.json` (off/on twice,
-standing and walking, verify). The switch is removed after the console test (switch lifecycle): if it wins, the class skip becomes plain code in
-`hitCheckVecFilter_impl`; if not, delete `HitSum`, `hitSumBuild`, `he_*` and the loop changes.
+pik_00, gor_01 and the walk scene (gor_01, Mario walking): 6 of 6 identical each. **Console result (2026-12-07, pikprof):** pik_00 frame 29.3 -> 28.6 / 28.5 ms (core 0 -0.7 ms), pik_00 walking 28.7 -> 27.9 / 28.2 ms,
+gor_01 neutral; verify mode (`hitent=2`) PASS on both scenes, no mismatch. The switch won and is now plain code: the class skip is always on in
+`hitCheckVecFilter_impl` when `hitfast` is on. The `hitent` switch, its verify mode (`he_verify`) and the `he_*` counters are removed
+(`HitSum` and `hitSumBuild` stay, they are the data of the skip). The manifest `pikprof.json` is deleted.
 
 Not changed (next candidates from the table): `m.n_apply` (state delta words with a mark per changed word; a per-class precomputed word list
 would need the gxsplit decoder to take whole-delta marks), and the O-class skip rate (22 %: most walls have more than 8 distinct normals or fail the

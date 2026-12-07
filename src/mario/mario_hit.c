@@ -416,6 +416,69 @@ static inline HitEntry* marioHitCheckVecInl(Vec* pos, Vec* dir, Vec* outPos, Vec
     return hit;
 }
 
+#ifdef TARGET_PORT
+/* Switch hitbatch (TEMPORARY, docs/PORT_3DS_ICACHE_CORE0.md "hitbatch"): the filter marioHitCheckVecInl passes for Mario's state now,
+   and the registration of a call's rays with hitdrv.c (hitBatchBegin) for one shared gather. */
+static HitFilterCallback marioHitCbNow(void) {
+    if (marioGetPtr()->currMotionId == MARIO_MOTION_VIVIAN) {
+        return chkfilterVecVivian;
+    }
+    if (marioGetPtr()->flags & MARIO_FLAG_TUBE_MODE) {
+        return chkfilterVecRoll;
+    }
+    return chkfilterVec;
+}
+
+/* marioChkWallAround: the 2 * n rays of one pass (heights hi and lo, n directions from angle a0 in steps), each of length half */
+static void wallBatchBegin(const Vec* hi, const Vec* lo, f32 a0, f32 step, s32 n, f32 half) {
+    Vec rp[16], rd[16];
+    f32 rl[16];
+    f32 s, c, a = a0;
+    s32 i;
+    if (hitBatchMode() == 0 || n > 8) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        sincosf(&s, &c, a);
+        rp[2 * i] = *hi;
+        rp[2 * i + 1] = *lo;
+        rd[2 * i] = rd[2 * i + 1] = (Vec){s, 0.0f, c};
+        rl[2 * i] = rl[2 * i + 1] = half;
+        a += step;
+    }
+    hitBatchBegin(rp, rd, rl, 2 * n, marioHitCbNow());
+}
+
+/* searchFrontWall: its three groups of count rays (straight ahead for range, then 45 degrees to either side for half) */
+static void sfwBatchBegin(const Vec* pos, const f32* heights, s32 count, f32 s, f32 c, f32 dz, f32 range, f32 half) {
+    Vec rp[12], rd[12];
+    f32 rl[12];
+    f32 s2, c2;
+    s32 i, g;
+    if (hitBatchMode() == 0 || count > 4) {
+        return;
+    }
+    for (g = 0; g < 3; g++) {
+        Vec d;
+        f32 l = half;
+        if (g == 0) {
+            d = (Vec){s, 0.0f, c};
+            l = range;
+        } else {
+            sincosf(&s2, &c2, g == 1 ? dz + 45.0f : dz - 45.0f);
+            d = (Vec){s2, 0.0f, c2};
+        }
+        for (i = 0; i < count; i++) {
+            rp[g * count + i] = *pos;
+            rp[g * count + i].y = pos->y + heights[i];
+            rd[g * count + i] = d;
+            rl[g * count + i] = l;
+        }
+    }
+    hitBatchBegin(rp, rd, rl, 3 * count, marioHitCbNow());
+}
+#endif
+
 /**
  * Out-of-line marioHitCheckVecInl for the plane, slit and tube motions,
  * Bowser (koopa_hit.c) and partners (party_hit.c).
@@ -2809,6 +2872,9 @@ static HitEntry* searchFrontWall(Vec* pos, f32* h, f32 dx, f32 dz, f32 w) {
     bestDist = range;
     p = *pos;
     dir = (Vec){s, 0.0f, c};
+#ifdef TARGET_PORT
+    sfwBatchBegin(pos, heights, count, s, c, dz, range, half);
+#endif
     for (i = 0; i < count; i++) {
         p.y = pos->y + heights[i];
         dist = range;
@@ -2858,6 +2924,9 @@ static HitEntry* searchFrontWall(Vec* pos, f32* h, f32 dx, f32 dz, f32 w) {
             hit2 = marioHitCheckVecInl(&p, &(Vec){s2, 0.0f, c2}, NULL, NULL, &dist);
         }
     }
+#ifdef TARGET_PORT
+    hitBatchEnd();
+#endif
     if (best) {
         if (!hit2) {
             *h = dist;
@@ -3217,6 +3286,9 @@ BOOL marioChkWallAround(Vec* pos, s32 mode, f32 unused, f32 dir, f32 w, f32 h) {
     a = dir;
     wallBase(pos, &hi, &lo, h, &half, w);
     acc = (Vec){0.0f, 0.0f, 0.0f};
+#ifdef TARGET_PORT
+    wallBatchBegin(&hi, &lo, a, step, n, half);
+#endif
     for (i = 0; i < n; i++) {
         sincosf(&s, &c, a);
         d2 = d1 = half;
@@ -3246,6 +3318,9 @@ BOOL marioChkWallAround(Vec* pos, s32 mode, f32 unused, f32 dir, f32 w, f32 h) {
         }
         a += step;
     }
+#ifdef TARGET_PORT
+    hitBatchEnd();
+#endif
     if (!hitAny) {
         return hitAny;
     }
@@ -3273,6 +3348,9 @@ BOOL marioChkWallAround(Vec* pos, s32 mode, f32 unused, f32 dir, f32 w, f32 h) {
     a2 = dir;
     wallBase(pos, &hi, &lo, h, &half, w);
     acc = (Vec){0.0f, 0.0f, 0.0f};
+#ifdef TARGET_PORT
+    wallBatchBegin(&hi, &lo, a2, step, n, half);
+#endif
     for (i = 0; i < n; i++) {
         sincosf(&s, &c, a2);
         d2 = d1 = half;
@@ -3302,6 +3380,9 @@ BOOL marioChkWallAround(Vec* pos, s32 mode, f32 unused, f32 dir, f32 w, f32 h) {
         }
         a2 += step;
     }
+#ifdef TARGET_PORT
+    hitBatchEnd();
+#endif
     if (!hitAny) {
         return TRUE;
     }

@@ -694,3 +694,42 @@ Azahar does not model the cache, and the ALU part is only about 0.1 ms per frame
 verify). Decision rule: keep (make plain code) if `m.n_apply` + `m.b_prev` drop by 0.3 ms or more in a `gameprofsub=6` run or busy drops;
 else remove the switch, `gx_ret_prefetch` and `gx_dlcache_prefetch`. Next if it wins: a compact delta (4 bytes per word for full-mask words, 7
 lines instead of 13) and interning identical deltas (fewer lines in the working set); both need the gxsplit readers of `GxRetState.d` changed.
+
+## 17. hitbatch (switch `hitbatch`, 2026-12-07, temporary, Debug mode only)
+
+**Problem.** Mario's wall rays are compute bound (few data misses). Console rows: gor_01 `marioChkWallAround` 0.71 ms + `searchFrontWall`
+0.21 ms a frame; pik_00 1.86 + 0.51 ms before the hitent change (section 15, now plain code). `marioChkWallAround` casts 2 passes x 16 short
+horizontal rays (2 heights x 8 directions; 2 directions when `kpaGetStageViewType() == 0`); `searchFrontWall` up to 3 x count (2 to 4) rays.
+All rays of one call start within a few units of each other and are 5 to 20 units long, yet each ray walks the entry list again and tests
+the box of every triangle of every entry its sphere reaches (about 320 triangles a ray after hitfast and the class skip).
+
+**Change.** `hitBatchBegin` (`src/driver/hitdrv.c`) is called before the rays of one pass (`wallBatchBegin`, `sfwBatchBegin` in
+`src/mario/mario_hit.c`, with the filter `marioHitCbNow()` that `marioHitCheckVecInl` would choose). It walks the active entries once, in the
+same order as `hitCheckVecFilter_impl` (the flat sphere array `s_dc` when valid, else `nextActive`), with one bounding sphere of the union box of
+all segments (a reject by it implies the per-ray sphere reject). For each entry that the filter accepts (the filters are pure) it keeps the
+triangles whose hitfast box (`HitBox`, grown by `HF_E`) meets the union box (grown by 0.1), in triangle order; the entry's `HitSum` class unions
+skip a class or the whole entry first. Scratch: 48 entries, 2048 triangle indices (u16), 32 rays; overflow leaves the batch off for the call
+(the per-ray path runs). The rays are registered (position, direction, distance, filter). `hitCheckVecFilter_run` matches a call by those
+bytes and runs `hbRay`: the same sphere test per kept entry (`PSVECDistance`), the same per-triangle `hf_miss_xz`, the same `checkTriVec_xz` and
+the same `minDist < 0 || minDist > targetDistance` first-closest rule, over the kept triangles in original order. A dropped triangle lies outside
+the box of every segment, so the exact test (a hit point on the segment, inside the triangle, float error under 1e-3) cannot accept it; so each
+ray returns the entry, distance, point and normal of the full walk. A ray that matches nothing (other distance, other filter, nothing registered) goes the old way.
+Rays of `searchFrontWall` that are not cast (a group that breaks early) only widen the union. `hitBatchEnd` after the rays. No new loop besides
+this one gather; no divide, double or syscall in the loops (the per-ray setup divide is the one `hitCheckVecFilter_impl` already does).
+
+**Debug off.** `hitBatchMode()` is read once (`plat_switch_int`, default 0); with 0 the mario calls return at once and `s_hb.on` stays FALSE
+(one load per ray in `hitCheckVecFilter_run`).
+
+**Verify (`hitbatch=2`).** On every registered ray the original path (`hitCheckVecFilter_impl(.., 0)`) runs on the query and `hbRay` on a copy;
+hit flag, entry, distance, point and normal are compared bitwise; the original's answer is used. Logs `hitbatch verify: mismatch ray N (orig
+batch)` (first 8) and `[HITBATCH] verify: rays, mismatch, overflow` every 16384 rays.
+
+**Evidence.** Compile checks only (dev and release builds). No Azahar or console run yet: manifest `tools/port3ds/console_session/hitbatch.json`
+(HB_VER verify standing and walking, HB_FPS off/on twice, HB_WALK off/on twice with the pikprof walking padscript; dev CIA
+`build/3ds/game-dev/ttyd.cia`, after_warp 120, 4 windows, seed=1, vsync=0). Owner-gated.
+
+**Estimate.** The gather costs one pass over about 320 triangle boxes (6 compares each) in place of 16 passes; per ray the kept list is a few
+dozen triangles. Expected core-0 change: gor_01 -0.4 to -0.6 ms, pik_00 -0.8 to -1.0 ms (marioChkWallAround + searchFrontWall).
+
+**Decision rule.** Keep (plain code, remove the switch and `hitBatchMode`/mode 2 verify) if core-0 busy drops 0.3 ms or more on pik_00 and does not
+rise on gor_01, with 0 mismatches; else remove the switch, `hitBatchBegin`, `hbRay`, `hbFind`, `wallBatchBegin`, `sfwBatchBegin` and the manifest.

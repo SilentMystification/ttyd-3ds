@@ -133,6 +133,12 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback);
 HitEntry* hitCheckFilter(HitFilterCallback callback, f32* hitX, f32* hitY, f32* hitZ, f32* distance, f32* hitNX,
                          f32* hitNY, f32* hitNZ, f32 x, f32 y, f32 z, f32 nx, f32 ny, f32 nz);
 BOOL hitCheckVecHitObjXZ(HitCheckQuery* query, HitEntry* entry);
+#ifdef TARGET_PORT
+/* Port only (switch hitbatch, temporary): one entry/triangle gather for the rays of one call, see hitdrv.c. */
+s32 hitBatchMode(void);
+void hitBatchBegin(const Vec* pos, const Vec* dir, const f32* dist, s32 n, HitFilterCallback cb);
+void hitBatchEnd(void);
+#endif
 HitEntry* hitCheckAttr(s32 user0, f32* hitX, f32* hitY, f32* hitZ, f32* distance, f32* hitNX, f32* hitNY, f32* hitNZ,
                        f32 x, f32 y, f32 z, f32 nx, f32 ny, f32 nz);
 HitEntry* hitCheckSphereFilter(HitFilterCallback callback, f32 x, f32 y, f32 z, f32 distance);

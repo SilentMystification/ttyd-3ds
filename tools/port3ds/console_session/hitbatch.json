@@ -1,0 +1,112 @@
+{
+ "format": 1,
+ "note": "hitbatch: temporary switch (Debug only; src/driver/hitdrv.c hitBatchBegin, src/mario/mario_hit.c wallBatchBegin/sfwBatchBegin, docs/PORT_3DS_ICACHE_CORE0.md section 'hitbatch'). marioChkWallAround (2 passes x 16 rays) and searchFrontWall (up to 12 rays) gather once, for all rays of the call, the triangles whose box meets the union of the rays' boxes, then test each ray against that list only (same exact test, same first-closest rule). hitbatch=1 batch, hitbatch=2 verify (both paths on every ray, 'hitbatch verify: mismatch' lines and '[HITBATCH] verify' totals). Steps: HB_VER (verify, standing and walking), HB_FPS (off/on twice, standing), HB_WALK (off/on twice, Mario walking). Decision rule: keep (plain code) if core-0 busy drops >= 0.3 ms on pik_00 and does not rise on gor_01, with 0 mismatches; else remove the switch (switch lifecycle). Dev CIA: tools/port3ds/build.sh --dev . -DTTYD_DISC_ART=ON, then build/3ds/game-dev/ttyd.cia. OWNER-GATED: do not run without the owner's go. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {
+  "gor_01w": "map=gor_01 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50",
+  "pik_00w": "map=pik_00 story=30 warprel padscript=wait*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50,cr*50,cl*50"
+ },
+ "extra_configs": {
+  "HB0": "vsync=0 gxthreadstats=60 seed=1",
+  "HB1": "vsync=0 gxthreadstats=60 seed=1 hitbatch=1",
+  "HB0B": "vsync=0 gxthreadstats=60 seed=1",
+  "HB1B": "vsync=0 gxthreadstats=60 seed=1 hitbatch=1",
+  "HBV": "vsync=0 gxthreadstats=60 seed=1 hitbatch=2"
+ },
+ "steps": [
+  {
+   "id": "HB_VER",
+   "phase": "N",
+   "title": "hitbatch=2 verify, standing and walking, 4 windows",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "pik_00,gor_01,pik_00w,gor_01w",
+   "configs": [
+    "HBV"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "hitbatch verify: mismatch"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "HB_FPS",
+   "phase": "N",
+   "title": "hitbatch off/on twice, standing, 4 windows",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "pik_00,gor_01",
+   "configs": [
+    "HB0",
+    "HB1",
+    "HB0B",
+    "HB1B"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "HB_WALK",
+   "phase": "N",
+   "title": "hitbatch off/on twice, Mario walking, 4 windows",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "pik_00w,gor_01w",
+   "configs": [
+    "HB0",
+    "HB1",
+    "HB0B",
+    "HB1B"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

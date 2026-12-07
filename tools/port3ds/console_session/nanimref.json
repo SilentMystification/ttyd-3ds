@@ -1,0 +1,83 @@
+{
+ "format": 1,
+ "note": "nanimref: temporary switch (Debug only; port3ds/game/gx/gx_nobj.c split_draw_ref, docs/PORT_3DS_ICACHE_CORE0.md section 17). a.draw on gor_01 is about 2.1 ms per frame (62 read and 18 write misses per draw, 203 draws): each nanim draw copies the baked mesh's tuples and indices into the split ring and scans/copies the array spans (about 75 KB of events per frame). nanimref=1: the event carries the mesh pointer; the words side reads tuples, indices and arrays in place (float-scratch draws stay on the copy path; mesh free fences). nanimref=2: verify, span hashes at the draw and at the decode ('nanimref verify: mismatch' must not appear; 'nanimref window:' line has the totals). Refused (0) with gxnofence=1. DECISION RULE: keep (plain code, delete the switch and the copy path) if core-0 busy drops 0.3 ms or more on BOTH gor_01 and pik_00, core-2 busy (gxthread split busy) does not rise, and verify shows 0 mismatches; else remove the switch (switch lifecycle). Dev CIA: tools/port3ds/build.sh --dev . -DTTYD_DISC_ART=ON then build/3ds/game-dev/ttyd.cia (one CIA serves all configs). OWNER-GATED: do not run without the owner's go. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "N0": "vsync=0 gxthreadstats=60 seed=1",
+  "N1": "vsync=0 gxthreadstats=60 seed=1 nanimref=1",
+  "N0b": "vsync=0 gxthreadstats=60 seed=1",
+  "N1b": "vsync=0 gxthreadstats=60 seed=1 nanimref=1",
+  "NRV": "vsync=0 gxthreadstats=60 seed=1 nanimref=2"
+ },
+ "steps": [
+  {
+   "id": "NR_VER",
+   "phase": "N",
+   "title": "nanimref=2 verify, 4 windows (dev CIA)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "NRV"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 300,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "nanimref verify: mismatch",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "NR_FPS",
+   "phase": "N",
+   "title": "nanimref: off/on twice, 4 windows (dev CIA)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "N0",
+    "N1",
+    "N0b",
+    "N1b"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

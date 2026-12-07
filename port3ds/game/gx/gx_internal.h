@@ -967,6 +967,10 @@ int gx_split_verts(u8 prim, const GxVertex* v, u32 n); /* gx_draw_vertices as an
  * sl (esz bytes per slot, the index in the low 16 bits), as span records at out (at most max words): attr, byte offset of
  * the first element, bytes, then the bytes. Returns the words written, 0: none indexed, ~0u: over max. */
 u32 gx_imm_spans(u8 fmt, const void* sl, u32 esz, u32 n, u32* out, u32 max);
+struct NobjRange;
+/* nanimref=2: a hash of the array spans a baked mesh reads (bake-time ranges), game side (words 0) or words side (1) */
+u32 gx_imm_span_hash(const struct NobjRange* rng, u8 fmt, int words);
+int gx_split_nofence(void); /* gxnofence is on */
 u32 gx_imm_spans_any(void); /* the vertex description has an indexed position, normal, colour 0 or coordinate */
 /* gxsplit: the words side's CPU path of an immediate primitive the shader path refused (GXI_CPU), from its slots */
 void gx_imm_cpu_w(u8 prim, u8 fmt, const PPCWGPipe* sl, u32 n, int old);

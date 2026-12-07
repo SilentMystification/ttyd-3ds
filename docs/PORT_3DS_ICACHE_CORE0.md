@@ -694,3 +694,21 @@ Azahar does not model the cache, and the ALU part is only about 0.1 ms per frame
 verify). Decision rule: keep (make plain code) if `m.n_apply` + `m.b_prev` drop by 0.3 ms or more in a `gameprofsub=6` run or busy drops;
 else remove the switch, `gx_ret_prefetch` and `gx_dlcache_prefetch`. Next if it wins: a compact delta (4 bytes per word for full-mask words, 7
 lines instead of 13) and interning identical deltas (fewer lines in the working set); both need the gxsplit readers of `GxRetState.d` changed.
+
+## 17. `a.draw` on gor_01: the nanim draw event by reference (switch `nanimref`, 2026-12-07, temporary)
+
+**Evidence.** Console gor_01, row `a.draw`: about 2.1 ms per frame of real core-0 time, data bound (62 read misses and 18 write misses per draw), 203 draws per frame. Each nanim draw in `split_draw` (`port3ds/game/gx/gx_nobj.c`) copied the baked mesh's tuples (`ns * 2` bytes) and indices (`nidx * 2` bytes) into the split ring and ran `gx_imm_spans` (`gx_pipe.c`), which scans every tuple for the minimum and maximum index of each indexed slot and copies each vertex-array span into the event. That is most of the about 75 KB of call events per frame. Two things make the copies unneeded: the baked mesh never changes after the bake, and the game's vertex arrays cannot change before the decode (the GameCube GPU also read indexed arrays after the draw call). Precedent: `gxsplitref` (events carry a pointer, a fence on free) and `w_nanim_ref` (the words side already reads a mesh in place for a mesh too large for an event).
+
+**Design.**
+- Bake (`gx_nobj_bake.c`, `nobj_bake_mesh`): one pass over the unique tuples fills `NobjMesh.rng[slot]` (`NobjRange`: lowest and highest index value of the slot, whole and low byte for u8 arrays). The span of an attribute is then `lo * stride` to `(hi - lo) * stride + element size`, computed per draw from the range without reading the tuples.
+- Draw (`gx_nobj.c`, `split_draw_ref`): the event is 5 words: mesh pointer, format, ident, span hash, check flag (`w_nanim_r`). It calls `gx_split_call_open` as before (the state event with the array bases comes first), so the words side's `array_base` and `array_stride` are those of the draw. `w_nanim_ref` then reads `m->tuples`, `m->idx` and the arrays in place. No `gx_split_span_apply`: the arrays are read where they are.
+- Float scratch: `nobj_draw_ex(..., NOBJ_DF_SCRATCH)` (`animdrv.c`, `wp->useFloatScratch != 0`) stays on the copy path (the scratch is rewritten between draws).
+- Free: `nobj_free_mesh` calls `nobj_free_hook`, set by `nr_mode` to `gx_split_fence(GXF_RELEASE)`. A rebake frees the old mesh through the same call.
+- Refusals: Debug mode off reads 0 (no new work); `gxnofence=1` (the decode may run after the arrays change) and a missing decode thread log once and fall back to 0.
+- Mode 2: the game side hashes the spans at the draw (`gx_imm_span_hash`, game view), the words side at the decode (words view); a difference logs `nanimref verify: mismatch ...` (first 8) and counts. Per-window line `nanimref window: ... verify checks N mismatches M` (from `gx_nobj_log`).
+
+**Estimate.** Core 0: no memcpy of about 75 KB per frame, no tuple scan, no array-span copy: about 0.5 to 1.0 ms of the 2.1 ms. Core 2: the decode reads the tuples and arrays in place instead of from the ring (the same bytes, once, from the heap rather than the ring): minus 0.1 to 0.3 ms (the ring read misses go away; the ring writes of core 0 no longer evict lines core 2 reads). Not measured.
+
+**Risks.** (1) A game array rewritten between the draw and the decode (a job writing the pose arrays for a later pose while the event is pending): mode 2 shows it as mismatches; the fallback is the copy path for that source. (2) The words side reads the game's heap on core 2: the lines are cold on core 2's L1 either way. (3) Ring events carry less, so the ring is emptied by the words side faster; ring-full waits can only fall.
+
+**Test.** `tools/port3ds/console_session/nanimref.json` (step `NR_VER`: nanimref=2 on gor_01 and pik_00; step `NR_FPS`: N0, N1, N0b, N1b on both). Decision rule: keep (plain code, the switch and the copy path deleted) if core-0 busy drops 0.3 ms or more on both maps, core-2 busy (gxthread split busy) does not rise, and verify shows 0 mismatches; else remove the switch.

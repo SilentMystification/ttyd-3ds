@@ -23,6 +23,7 @@
 
 #include "gx_bigmem.h"
 #include "gx_internal.h"
+#include "gx_nobj_bake.h"
 #include "gx_nspr_run.h"
 #include "plat/memstable.h"
 #include "plat/plat.h"
@@ -873,6 +874,33 @@ u32 gx_imm_spans(u8 fmt, const void* sl, u32 esz, u32 n, u32* out, u32 max) {
         w += nw;
     }
     return w;
+}
+
+/* nanimref=2 (Debug): a hash of the array spans a baked mesh reads (from the bake-time ranges: no pass over the tuples).
+ * words 0: the game side's view (gx), 1: the words side's (gx_wp, as gx_imm_plan picks it). Game side at the draw, words
+ * side at the decode: equal unless a game array changed in between. */
+u32 gx_imm_span_hash(const struct NobjRange* rng, u8 fmt, int words) {
+    imm_layout_c();
+    const GxState* g = words ? gx_wp : &gx;
+    ImmPlan* pl = words && gx_wp != &gx ? imm_plan_get(gx_wp, fmt, 1) : imm_plan_get(&gx, fmt, 0);
+    u32 h = 2166136261u;
+    for (u32 k = 0; k < pl->ns; k++) {
+        const u8 a = pl->idx_attr[k];
+        if (a == 0xFF) {
+            continue;
+        }
+        const ImmStep* st = &pl->st[k];
+        const NobjRange* r = &rng[st->so];
+        const u32 lo = st->idx16 ? r->lo16 : r->lo8, hi = st->idx16 ? r->hi16 : r->hi8;
+        const u32 stride = g->array_stride[a];
+        const u32 bytes = (hi - lo) * stride + step_elem(st);
+        const u8* p = g->array_base[a] + lo * stride;
+        h = (h ^ a) * 16777619u;
+        for (u32 i = 0; i < bytes; i++) {
+            h = (h ^ p[i]) * 16777619u;
+        }
+    }
+    return h;
 }
 
 /* counters (the gxthreadstats gximmdirect line) */

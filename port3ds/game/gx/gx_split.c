@@ -2232,6 +2232,8 @@ static int s_upk_due;     /* gxnofence: the previous frame's upkeep is due (its 
 static u32 s_pend_pos;
 static u32 s_cd_wr;       /* the write index just after the last COPYDISP event (gxnofence) */
 
+int gx_split_nofence(void) { return s_nofence; }
+
 void gx_split_copy_disp(GXBool clear, const void* caller) {
     state_event(1);
     if (gx_split_thr && s_nofence && s_upk_due) {

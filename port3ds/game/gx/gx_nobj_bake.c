@@ -141,11 +141,30 @@ NobjMesh* nobj_bake_mesh(uint8_t prim, const uint16_t* tuples, uint32_t slots, c
     m->src_verts = total;
     m->tuples = uniq;
     m->idx = idx;
+    for (uint32_t s = 0; s < NOBJ_MAX_SLOTS; s++) {
+        m->rng[s] = (NobjRange){0xFFFFu, 0, 0xFFFFu, 0};
+    }
+    for (uint32_t v = 0; v < nu; v++) {
+        const uint16_t* t = uniq + (size_t)v * slots;
+        for (uint32_t s = 0; s < slots; s++) {
+            NobjRange* r = &m->rng[s];
+            const uint16_t x = t[s], b = x & 0xFFu;
+            r->lo16 = x < r->lo16 ? x : r->lo16;
+            r->hi16 = x > r->hi16 ? x : r->hi16;
+            r->lo8 = b < r->lo8 ? b : r->lo8;
+            r->hi8 = b > r->hi8 ? b : r->hi8;
+        }
+    }
     return m;
 }
 
+void (*nobj_free_hook)(void);
+
 void nobj_free_mesh(NobjMesh* m) {
     if (m != NULL) {
+        if (nobj_free_hook != NULL) {
+            nobj_free_hook();
+        }
         free(m->tuples);
         free(m->idx);
         free(m);

@@ -146,11 +146,88 @@ static u32 w_nanim_ref(const u32* a) {
                    (const void*)a[2]);
 }
 
+/* nanimref (TEMPORARY, Debug only): the draw event carries the mesh pointer, the words side reads the baked tuples,
+ * indices and the game's arrays in place (no copy, no span scan). 1: by reference; 2: also verify (a hash of the array
+ * spans at the draw against one at the decode). Falls back to 0 with gxnofence=1 or without the decode thread. */
+static int s_nr = -1;
+static u32 s_nr_ref, s_nr_copy;       /* game side, since the last log: draws by reference / by copy (scratch arrays) */
+static u32 s_nr_chk, s_nr_bad;        /* words side (atomic): verify comparisons and mismatches (totals) */
+
+static void nr_free_fence(void) { gx_split_fence(GXF_RELEASE); /* events may still read the freed mesh */ }
+
+static int nr_mode(void) {
+    if (s_nr < 0) {
+        s_nr = 0;
+        if (plat_debug()) {
+            int v = plat_switch_int("nanimref", 0);
+            v = v < 0 || v > 2 ? 0 : v;
+            if (v != 0 && gx_split_nofence()) {
+                PLOG_W("nanimref=%d: refused (gxnofence=1: events may be decoded after the arrays change); 0", v);
+                v = 0;
+            } else if (v != 0 && !gx_split_thr) {
+                PLOG_W("nanimref=%d: refused (needs the decode thread, gxsplit=1); 0", v);
+                v = 0;
+            }
+            if (v != 0) {
+                nobj_free_hook = nr_free_fence;
+                PLOG_I("nanimref=%d: nanim draw events carry the mesh pointer%s", v, v == 2 ? " (verify: span hashes)" : "");
+            }
+            s_nr = v;
+        }
+    }
+    return s_nr;
+}
+
+/* the event of nanimref: mesh, format, ident, span hash and its flag (mode 2) */
+static u32 w_nanim_r(const u32* a) {
+    if (a[4] != 0) {
+        const NobjMesh* m = (const NobjMesh*)a[0];
+        const u32 h = gx_imm_span_hash(m->rng, (u8)a[1], 1);
+        __atomic_fetch_add(&s_nr_chk, 1u, __ATOMIC_RELAXED);
+        if (h != a[3] && __atomic_fetch_add(&s_nr_bad, 1u, __ATOMIC_RELAXED) < 8u) {
+            PLOG_E("nanimref verify: mismatch mesh %p fmt %lu hash game %08lx words %08lx (frame %lu)", (const void*)m,
+                   (unsigned long)a[1], (unsigned long)a[3], (unsigned long)h, (unsigned long)gx_perf_frame_no());
+        }
+    }
+    return w_nanim_ref(a); /* the same arguments: mesh, format, ident */
+}
+
+static int split_draw_ref(const NobjMesh* m, uint8_t vtxfmt, const void* ident, int mode) {
+    gx_batch_flush(); /* gx_draw_indexed_fl's first step */
+    u32* a = gx_split_call_open(w_nanim_r, 5u, 0);
+    if (a == NULL) {
+        if (gx_split_thr) {
+            const u32 r[3] = {(u32)m, vtxfmt, (u32)ident};
+            gx_split_sync(w_nanim_ref, r, 3, 0);
+            return GXI_DONE;
+        }
+        return -1;
+    }
+    a[0] = (u32)m;
+    a[1] = vtxfmt;
+    a[2] = (u32)ident;
+    a[3] = 0;
+    a[4] = 0;
+    if (mode == 2 && gx_imm_spans_any()) {
+        a[3] = gx_imm_span_hash(m->rng, vtxfmt, 0);
+        a[4] = 1;
+    }
+    gx_split_call_close(5u);
+    s_nr_ref++;
+    return GXI_DONE;
+}
+
 /* gxsplit: the mesh as an event. The GxVertex-path answer (GXI_OLD) comes from the game side's own flags: the caller
  * draws through GX at once, as without gxsplit; every other answer is the words side's (GXI_DONE here: no wait). */
-static int split_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
+static int split_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident, unsigned flags) {
     if (gx_draw_indexed_old_g()) {
         return GXI_OLD;
+    }
+    if (s_nr != 0) { /* nr_mode() ran in nobj_draw_ex: 0 is the common case, one load */
+        if ((flags & NOBJ_DF_SCRATCH) == 0) {
+            return split_draw_ref(m, vtxfmt, ident, s_nr);
+        }
+        s_nr_copy++;
     }
     const u32 ns = m->nverts * m->slots, tw = (ns + 1u) / 2u, iw = (m->nidx + 1u) / 2u;
     const u32 spmax = gx_imm_spans_any() ? GX_SPLIT_SPAN_MAX_W : 0u;
@@ -193,7 +270,9 @@ static int split_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
     return GXI_DONE;
 }
 
-int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
+int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) { return nobj_draw_ex(m, vtxfmt, ident, 0u); }
+
+int nobj_draw_ex(const NobjMesh* m, uint8_t vtxfmt, const void* ident, unsigned flags) {
     if (!gx_pipe_native_begin(ident)) {
         s_ns.fb[NOBJ_F_PIPE]++;
         return 0;
@@ -206,7 +285,13 @@ int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident) {
         }
     }
     u32 why;
-    int k = gx_split_game() ? split_draw(m, vtxfmt, ident) : -1;
+    int k = -1;
+    if (gx_split_game()) {
+        if (s_nr < 0) {
+            nr_mode(); /* the switch, once */
+        }
+        k = split_draw(m, vtxfmt, ident, flags);
+    }
     if (k < 0) {
         const uint64_t pc_t0 = PC_T();
         const PPCWGPipe* pc_sl = widen(m->tuples, m->nverts * m->slots, s_exp);
@@ -310,6 +395,14 @@ void gx_nobj_log(u32 frames) {
         return;
     }
     const u32 f = frames;
+    if (s_nr > 0) {
+        PLOG_I("nanimref window: mode %d, per frame %lu draws by reference, %lu by copy (float scratch); verify checks %lu "
+               "mismatches %lu (totals)",
+               s_nr, (unsigned long)(s_nr_ref / f), (unsigned long)(s_nr_copy / f),
+               (unsigned long)__atomic_load_n(&s_nr_chk, __ATOMIC_RELAXED),
+               (unsigned long)__atomic_load_n(&s_nr_bad, __ATOMIC_RELAXED));
+        s_nr_ref = s_nr_copy = 0;
+    }
     if (gx_split_mode != 0) {
         PLOG_I("nobj gxsplit: %lu meshes drawn on the CPU path by the words side (total)", (unsigned long)s_wcpu);
     }

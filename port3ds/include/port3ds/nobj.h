@@ -32,6 +32,10 @@ int nobj_available(void);
 /* Draws mesh m with the current GX state and arrays, vertex format `vtxfmt`. `ident` names the draw for the
  * route (the same pointer every frame). 1: drawn (or nothing to draw); 0: the caller draws it through GX. */
 int nobj_draw(const NobjMesh* m, uint8_t vtxfmt, const void* ident);
+/* nobj_draw with flags. NOBJ_DF_SCRATCH: the game's vertex arrays are a scratch it rewrites between draws (the float
+ * scratch), so a draw event must carry copies (nanimref keeps these on the copy path). */
+#define NOBJ_DF_SCRATCH 1u
+int nobj_draw_ex(const NobjMesh* m, uint8_t vtxfmt, const void* ident, unsigned flags);
 /* Verify (a client's mode 2): m's triangles and the GX path's triangles of the same primitives (`tuples`, `counts`
  * as given to the bake, built from the game's data now), both converted from the current arrays through the
  * immediate path's conversion, compared vertex by vertex in triangle order. Nothing is drawn (the caller then draws

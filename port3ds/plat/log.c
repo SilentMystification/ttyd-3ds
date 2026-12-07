@@ -108,11 +108,8 @@ static u32 s_c_deferred, s_c_fallback, s_fb_logged;
 static u32 s_c_lines, s_c_bytes, s_c_wakes, s_c_sends, s_c_sent_bytes, s_c_writes, s_c_accepts;
 /* Where the writer's busy time goes (the wall time of one wake is mostly waiting, not CPU: accept is a soc IPC call that
  * queues behind the update server's poll on the same soc session): the accept calls' ticks and the longest one, the drain's
- * ticks. And the core 1 probe (switch c1probe=1): a thread of the writer's own priority that only reads the tick counter;
- * what it did not get is time that higher-priority threads (ours, the system's) used on core 1 (or the app's CPU limit). */
+ * ticks. */
 static u64 s_c_accept_ticks, s_c_accept_max, s_c_drain_ticks;
-static u64 s_c1_run_ticks, s_c1_gap_ticks, s_c1_gap_max;
-static int s_c1_probe_on;
 
 static char s_console_pending[4096];
 static unsigned s_console_pending_n;
@@ -545,10 +542,6 @@ int plat_log_cost_take(PlatLogCost* c) {
     c->accept_us = (u32)(__atomic_exchange_n(&s_c_accept_ticks, 0, __ATOMIC_RELAXED) / us);
     c->accept_max_us = (u32)(__atomic_exchange_n(&s_c_accept_max, 0, __ATOMIC_RELAXED) / us);
     c->drain_us = (u32)(__atomic_exchange_n(&s_c_drain_ticks, 0, __ATOMIC_RELAXED) / us);
-    c->probe_on = (u32)s_c1_probe_on;
-    c->probe_run_us = (u32)(__atomic_exchange_n(&s_c1_run_ticks, 0, __ATOMIC_RELAXED) / us);
-    c->probe_gap_us = (u32)(__atomic_exchange_n(&s_c1_gap_ticks, 0, __ATOMIC_RELAXED) / us);
-    c->probe_gap_max_us = (u32)(__atomic_exchange_n(&s_c1_gap_max, 0, __ATOMIC_RELAXED) / us);
     return 1;
 }
 
@@ -671,30 +664,6 @@ static void drain_locked(void) {
     report_drops();
 }
 
-/* Switch c1probe=1 (Debug mode, with the cost counters): reads the tick counter in a loop at the writer's priority on
- * core 1. A step between two reads of more than 30 us was a time the thread was not running (a higher-priority thread, the
- * system, the app's CPU limit, or the writer at the same priority); the sum of those steps over the window is printed with
- * the dbgcost line. It uses the idle time of core 1, so a run with it is a measurement, not a performance run. */
-static void c1probe_main(void* arg) {
-    (void)arg;
-    plat_thread_register("c1probe", 8 * 1024);
-    const u64 gap_min = 30ull * (PLAT_TICKS_PER_SEC / 1000000u);
-    u64 last = svcGetSystemTick();
-    while (!__atomic_load_n(&s_writer_stop, __ATOMIC_ACQUIRE)) {
-        u64 now = svcGetSystemTick();
-        u64 d = now - last;
-        last = now;
-        if (d > gap_min) {
-            __atomic_fetch_add(&s_c1_gap_ticks, d, __ATOMIC_RELAXED);
-            if (d > __atomic_load_n(&s_c1_gap_max, __ATOMIC_RELAXED)) {
-                __atomic_store_n(&s_c1_gap_max, d, __ATOMIC_RELAXED);
-            }
-        } else {
-            __atomic_fetch_add(&s_c1_run_ticks, d, __ATOMIC_RELAXED);
-        }
-    }
-}
-
 static void writer_main(void* arg) {
     (void)arg;
     plat_crash_install_thread();
@@ -775,10 +744,6 @@ void plat_log_start_writer(void) {
     }
     __atomic_store_n(&s_writer_on, 1, __ATOMIC_RELEASE);
     PLOG_I("log: writer thread on core 1");
-    if (s_cost_on && plat_switch_has("c1probe")) {
-        s_c1_probe_on = threadCreate(c1probe_main, NULL, 8 * 1024, 0x3F, 1, false) != NULL;
-        PLOG_I("c1probe: core 1 probe thread %s (a measurement: it takes the idle time of core 1)", s_c1_probe_on ? "on" : "refused");
-    }
 }
 
 /* Exit controller, E8 start, before the jobs: from now no plat_vlog call blocks on I/O (card, socket, console). Lines

@@ -223,7 +223,6 @@ typedef struct {
     uint32_t deferred;        /* lines whose formatting moved to the writer thread */
     uint32_t call_time_lines; /* lines formatted on the calling thread (a format the writer cannot replay) */
     uint32_t accept_us, accept_max_us, drain_us;                       /* writer: time in accept (total, longest) and in the drain */
-    uint32_t probe_on, probe_run_us, probe_gap_us, probe_gap_max_us;    /* switch c1probe=1: core 1 time the probe ran / did not get */
 } PlatLogCost;
 int plat_log_cost_take(PlatLogCost* c); /* 0 when the cost counters are off */
 typedef struct { uint32_t n, late, avg_us, max_us; } PlatWake; /* late: more than 1 ms after the vblank thread's tick */

@@ -3047,9 +3047,6 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
             return TRUE;
         }
     }
-    if (gx_mapapply > 0 && obj->joints->partCount > 1) {
-        gx_ret_prefetch(&no->parts[1], no->parts[0].st, &no->parts[0].mesh, NULL);
-    }
     for (i = 0; i < obj->joints->partCount; i++) {
         NmPart* p = &no->parts[i];
         MapFileMesh* mesh = obj->joints->parts[i].mesh;
@@ -3062,11 +3059,6 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
         BOOL haveLights = FALSE;
         int r = why != GX_RET_R_NONE ? why : p->reason;
         mc_x[MCX_PARTS] += mc_act;
-        if (gx_mapapply > 0) {
-            const s32 np = obj->joints->partCount; // switch mapapply: the next parts' records come in during this part's work
-            gx_ret_prefetch(i + 2 < np ? (const void*)&no->parts[i + 2] : NULL, i + 1 < np ? no->parts[i + 1].st : NULL,
-                            i + 1 < np ? &no->parts[i + 1].mesh : NULL, &p->mesh);
-        }
         if (r == GX_RET_R_NONE) {
             ctx = gx_ret_ctx(); // the state around the part, before its own calls
             MC_LAP(MC_CTX);

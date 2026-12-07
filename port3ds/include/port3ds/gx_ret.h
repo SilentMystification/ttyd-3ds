@@ -68,9 +68,6 @@ int gx_ret_bake_mesh(GxRetArena* a, GxRetMesh* m, const void* const* lists, cons
 /* Per item: GX_RET_R_NONE when the native path may run now, else the reason (count it with gx_ret_count). */
 int gx_ret_why_not(void);
 void gx_ret_apply(const GxRetState* s);
-extern int gx_mapapply;
-void gx_ret_prefetch(const void* part2, const GxRetState* s, const GxRetMesh* mn, const GxRetMesh* mc); /* switch mapapply: PLD */
-void gx_ret_mapapply_log(void);
 /* The delta's words (gx_ret_delta.h layout: nw words), the dirty classes and GX_RET_FX_* bumps it makes when it changes a word
  * (gxsplit's gx macro applies it to both sides' state itself). */
 const uint32_t* gx_ret_state_delta(const GxRetState* s, uint32_t* nw, uint32_t* dirty, uint32_t* fx);

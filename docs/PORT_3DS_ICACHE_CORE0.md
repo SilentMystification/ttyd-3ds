@@ -664,7 +664,7 @@ Not changed (next candidates from the table): `m.n_apply` (state delta words wit
 would need the gxsplit decoder to take whole-delta marks), and the O-class skip rate (22 %: most walls have more than 8 distinct normals or fail the
 guard; a per-entry coarse grid of the O triangles would raise it).
 
-## 16. `m.n_apply` and `m.b_prev` on pik_00 (switch `mapapply`, 2026-12-07, temporary)
+## 16. `m.n_apply` and `m.b_prev` on pik_00 (switch `mapapply`, 2026-12-07, REMOVED: neutral on the console)
 
 **Rows.** `m.n_apply` is `gx_ret_apply(p->st)` in `nmapDrawParts` (`src/driver/mapdrv.c`): the part's baked state delta is compared with
 `gx` word by word and stored when it differs, one `gx_mark_word` call (indirect, via `ret_mark`) per changed word. `m.b_prev` is the head of
@@ -678,22 +678,15 @@ arrays and its Batch record and member table are each touched once per frame, 27
 since the last frame (drmiss 8.5 per Kcyc matches). `m.b_prev` reads the same kind of cold records (Batch, members, mesh arrays) after the
 close. gor_01 has fewer words changed and a smaller working set, hence 0.64 ms against 1.97.
 
-**Change (`mapapply=1`):** (1) the marks of one 32-word group are collected in a register and written with one `gx_wm` OR and one summary
-bit (no indirect call per word); (2) `gx_ret_prefetch`, called per part, issues PLD for the NmPart of part i+2, and for part i+1 its delta
-(first 6 lines), mesh `lists` and `sizes` arrays and Batch record, and for the current part the Batch member table (its Batch line came in the
-call before). PLD does not fault and does not wait; ARM11 has no stream prefetcher. State, marks, dirty bits, versions and emitted GX words
-are the same by construction. `mapapply=0` is the old code path.
+**Change that was tried (`mapapply=1`):** (1) the marks of one 32-word group collected in a register and written with one `gx_wm` OR; (2) PLD per part
+(`gx_ret_prefetch`, `gx_dlcache_prefetch`) of the next parts' NmPart, delta, mesh arrays, Batch record and member table. Azahar: identical shots,
+verify mode `=2` 0 differences, core-0 busy neutral (Azahar has no cache).
 
-**Verify (`mapapply=2`):** per apply, the new way on the state, the state and all marks/dirty/versions saved, the state restored, the old way
-run, both results compared (`mapapply verify: differ` logged, first 8); the old result stays. Azahar, seed=1, 420 frames: pik_00 115 787 checks
-and gor_01 60 610 checks, differ 0.
+**Console result (2026-12-07, vsync=0 seed=1, `mapapply.json`): NEUTRAL.** gor_01 frame MA0 23.7 / 23.6 ms against MA1 23.6 / 23.6 ms, core 0 21.8 against
+21.9 / 21.8 ms; pik_00 frame MA0 29.4 / 29.4 ms against MA1 29.4 / 29.5 ms.
 
-**Azahar (`gx_perf_ab.py`, windows 121..241, 2 runs per cell):** core-0 busy pik_00 20.7 -> 20.7 ms, gor_01 16.2 -> 16.3 ms (neutral). Expected:
-Azahar does not model the cache, and the ALU part is only about 0.1 ms per frame. The gain is data-miss hiding and exists only on the console.
-**Identity:** `determ_ab.py` mapapply 0 against 1, shots 185..190: pik_00 6 of 6, gor_01 6 of 6 identical. Console manifest `tools/port3ds/console_session/mapapply.json` (off/on twice,
-verify). Decision rule: keep (make plain code) if `m.n_apply` + `m.b_prev` drop by 0.3 ms or more in a `gameprofsub=6` run or busy drops;
-else remove the switch, `gx_ret_prefetch` and `gx_dlcache_prefetch`. Next if it wins: a compact delta (4 bytes per word for full-mask words, 7
-lines instead of 13) and interning identical deltas (fewer lines in the working set); both need the gxsplit readers of `GxRetState.d` changed.
+**Removed (owner rule: a neutral switch is deleted completely).** The switch, `gx_mapapply`, the batched mark path, the verify mode, the counters
+and the log line, `gx_ret_prefetch`, `gx_dlcache_prefetch`, the mapdrv.c calls and `mapapply.json` are deleted (branch `marm`). The original path is unchanged.
 
 ## 17. `a.draw` on gor_01: the nanim draw event by reference (switch `nanimref`, 2026-12-07, temporary)
 

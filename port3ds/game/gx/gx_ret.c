@@ -173,13 +173,6 @@ int gx_ret_init(void) {
                 gx_nmapfast = 0;
             }
             plat_gpu_set_fast(gx_nmapfast != 0);
-            gx_mapapply = plat_switch_int("mapapply", 0);
-            if (gx_mapapply < 0 || gx_mapapply > 2) {
-                gx_mapapply = 0;
-            }
-            if (gx_mapapply != 0) {
-                PLOG_I("mapapply=%d (temporary switch)", gx_mapapply);
-            }
             s_cls_ok = gx_cls_on();
             PLOG_I("nmap=%d: retained map parts%s, arena budget %lu KB, class records %s%s", m, m == 2 ? " (verify)" : "",
                    (unsigned long)(s_budget >> 10), s_cls_ok ? "on" : "off (needs gxdirty=1 and gxfogcache)", gx_ret_cov == 2 ? ", nmapcov=2" : gx_ret_cov ? ", nmapcov" : "");
@@ -339,186 +332,23 @@ const uint32_t* gx_ret_state_delta(const GxRetState* s, uint32_t* nw, uint32_t* 
     return s->d;
 }
 
-/* ---- Switch mapapply (Debug mode, TEMPORARY; docs/PORT_3DS_ICACHE_CORE0.md section 16) ----
- * 0: the old apply (gxrd_apply_m: one indirect call and one mark RMW per changed word). 1: the same compare and store, the marks of
- * a group of 32 words gathered in a register and written once (gx_wm word, summary bit), and the next part's delta lines
- * requested with PLD (gx_ret_prefetch). 2: verify: the new apply and the old one on the same state; the state, the marks, the
- * dirty bits and the versions are compared (mismatches logged); the old result stays. */
-int gx_mapapply; /* 0 off, 1 on, 2 verify (set in gx_ret_init) */
-#define s_mapapply gx_mapapply
-static u32 s_ma_checks, s_ma_diff, s_ma_words, s_ma_chg, s_ma_calls;
-static u8* s_ma_a;
-static u8* s_ma_b;
-
-static inline u32 apply_gather(const GxRetState* s) {
-    u32* st = (u32*)&gx;
-    const u32* d = s->d;
-    const u32* e = d + s->nw;
-    u32 ch = 0, cur = ~0u, acc = 0;
-    while (d < e) {
-        u32 h = *d++;
-        u32 w = h >> 16;
-        for (u32 c = h & 0xFFFFu; c != 0; c--, w++, d += 2) {
-            u32 o = st[w], n = (o & ~d[0]) | d[1];
-            if (n != o) {
-                st[w] = n;
-                ch++;
-                if ((w >> 5) != cur) {
-                    if (acc != 0) {
-                        gx_wm[cur] |= acc;
-                        gx_wsum_set(cur);
-                    }
-                    cur = w >> 5;
-                    acc = 0;
-                }
-                acc |= 1u << (w & 31u);
-            }
-        }
-    }
-    if (acc != 0) {
-        gx_wm[cur] |= acc;
-        gx_wsum_set(cur);
-    }
-    return ch;
-}
-
-static inline u32 apply_old(const GxRetState* s) { return gxrd_apply_m((u32*)&gx, s->d, s->nw, ret_mark); }
-
-static void apply_after(const GxRetState* s) {
-    gx.version++;
-    gx_dirty |= s->dirty;
-    if (s->fx & FX_VTX) {
-        gx_vtx_version++;
-    }
-    if (s->fx & FX_XF) {
-        gx_xf_version++;
-    }
-    if (s->fx & FX_VDESC) {
-        gx_vdesc_ver++;
-    }
-    s_st.applied++;
-}
-
-typedef struct {
-    u32 wm[GX_WM_WORDS], wsum[2], dirty, vtx, xf;
-    u64 vdesc;
-} MaSave;
-
-static void ma_save(MaSave* m) {
-    memset(m, 0, sizeof(*m));
-    memcpy(m->wm, gx_wm, sizeof(m->wm));
-    memcpy(m->wsum, gx_wsum, sizeof(m->wsum));
-    m->dirty = gx_dirty;
-    m->vtx = gx_vtx_version;
-    m->xf = gx_xf_version;
-    m->vdesc = gx_vdesc_ver;
-}
-
-static void ma_restore(const MaSave* m) {
-    memcpy(gx_wm, m->wm, sizeof(m->wm));
-    memcpy(gx_wsum, m->wsum, sizeof(m->wsum));
-    gx_dirty = m->dirty;
-    gx_vtx_version = m->vtx;
-    gx_xf_version = m->xf;
-    gx_vdesc_ver = m->vdesc;
-}
-
-/* the new way's result, then the state put back and the old way's result; compared; the old one stays */
-static u32 ma_verify(const GxRetState* s) {
-    MaSave before, after_new, after_old;
-    if (s_ma_a == NULL) {
-        s_ma_a = malloc(GXS_BYTES * 2u);
-        if (s_ma_a == NULL) {
-            return apply_old(s);
-        }
-        s_ma_b = s_ma_a + GXS_BYTES;
-    }
-    memcpy(s_ma_a, &gx, GXS_BYTES);
-    ma_save(&before);
-    u32 chn = apply_gather(s) != 0;
-    if (chn) {
-        apply_after(s);
-        s_st.applied--;
-    }
-    ma_save(&after_new);
-    memcpy(s_ma_b, &gx, GXS_BYTES);
-    memcpy(&gx, s_ma_a, GXS_BYTES);
-    ma_restore(&before);
-    u32 cho = apply_old(s) != 0;
-    if (cho) {
-        apply_after(s);
-        s_st.applied--;
-    }
-    ma_save(&after_old);
-    s_ma_checks++;
-    const int dst = memcmp(&gx, s_ma_b, GXS_BYTES) != 0;
-    const int dmk = memcmp(after_new.wm, after_old.wm, sizeof(after_new.wm)) != 0 || memcmp(after_new.wsum, after_old.wsum, 8) != 0;
-    const int dvr = after_new.dirty != after_old.dirty || after_new.vtx != after_old.vtx || after_new.xf != after_old.xf ||
-                    after_new.vdesc != after_old.vdesc;
-    if (chn != cho || dst || dmk || dvr) {
-        if (s_ma_diff++ < 8) {
-            PLOG_E("mapapply verify: differ (words %lu, changed new %lu old %lu, state %d, marks %d, dirty/versions %d)",
-                   (unsigned long)s->nw, (unsigned long)chn, (unsigned long)cho, dst, dmk, dvr);
-        }
-    }
-    return cho;
-}
-
-/* The records the part after the next one reads (part2: its NmPart), and the next part's delta, mesh arrays and batch lines;
- * the current part's batch tables (its Batch lines came in with the last call). PLD does not fault and does not wait. */
-void gx_ret_prefetch(const void* part2, const GxRetState* s, const GxRetMesh* mn, const GxRetMesh* mc) {
-    if (s_mapapply <= 0) {
-        return;
-    }
-    if (part2 != NULL) {
-        __builtin_prefetch(part2);
-        __builtin_prefetch((const char*)part2 + 32);
-        __builtin_prefetch((const char*)part2 + 64);
-    }
-    if (s != NULL) {
-        const char* p = (const char*)s;
-        u32 n = (u32)sizeof(GxRetState) + s->nw * 4u;
-        n = n > 192u ? 192u : n; /* the first six lines; the loop's own loads follow */
-        for (u32 o = 0; o < n; o += 32u) {
-            __builtin_prefetch(p + o);
-        }
-    }
-    if (mn != NULL) {
-        __builtin_prefetch(mn->lists);
-        __builtin_prefetch(mn->sizes);
-        gx_dlcache_prefetch(mn->tok, 0);
-    }
-    if (mc != NULL) {
-        gx_dlcache_prefetch(mc->tok, 1);
-    }
-}
-
-void gx_ret_mapapply_log(void) {
-    if (s_mapapply > 0) {
-        PLOG_I("mapapply=%d: %lu applies, %lu delta words, %lu changed; verify checks %lu differ %lu", s_mapapply,
-               (unsigned long)s_ma_calls, (unsigned long)s_ma_words, (unsigned long)s_ma_chg, (unsigned long)s_ma_checks,
-               (unsigned long)s_ma_diff);
-        s_ma_calls = s_ma_words = s_ma_chg = 0;
-    }
-}
-
 void gx_ret_apply(const GxRetState* s) {
     if (gx_prim_is_open()) {
         gx_end_open_primitive(__builtin_return_address(0)); /* as the first setter would */
     }
-    u32 ch;
-    if (s_mapapply == 0) {
-        ch = apply_old(s);
-    } else if (s_mapapply == 2) {
-        ch = ma_verify(s);
-    } else {
-        ch = apply_gather(s);
-        s_ma_words += s->nw;
-        s_ma_chg += ch;
-    }
-    s_ma_calls++;
-    if (ch) {
-        apply_after(s);
+    if (gxrd_apply_m((u32*)&gx, s->d, s->nw, ret_mark)) {
+        gx.version++;
+        gx_dirty |= s->dirty;
+        if (s->fx & FX_VTX) {
+            gx_vtx_version++;
+        }
+        if (s->fx & FX_XF) {
+            gx_xf_version++;
+        }
+        if (s->fx & FX_VDESC) {
+            gx_vdesc_ver++;
+        }
+        s_st.applied++;
     } else {
         s_st.unchanged++;
     }
@@ -884,6 +714,30 @@ static u32 slot_bake(void (*fn)(void*), void* arg, u32* dirty, u32* fx) {
     return nw;
 }
 
+typedef struct {
+    u32 wm[GX_WM_WORDS], wsum[2], dirty, vtx, xf;
+    u64 vdesc;
+} MaSave;
+
+static void ma_save(MaSave* m) {
+    memset(m, 0, sizeof(*m));
+    memcpy(m->wm, gx_wm, sizeof(m->wm));
+    memcpy(m->wsum, gx_wsum, sizeof(m->wsum));
+    m->dirty = gx_dirty;
+    m->vtx = gx_vtx_version;
+    m->xf = gx_xf_version;
+    m->vdesc = gx_vdesc_ver;
+}
+
+static void ma_restore(const MaSave* m) {
+    memcpy(gx_wm, m->wm, sizeof(m->wm));
+    memcpy(gx_wsum, m->wsum, sizeof(m->wsum));
+    gx_dirty = m->dirty;
+    gx_vtx_version = m->vtx;
+    gx_xf_version = m->xf;
+    gx_vdesc_ver = m->vdesc;
+}
+
 /* verify: the delta's result against the setters' result from the same state; the setters' result stays */
 static __attribute__((noinline, cold)) void slot_verify(const GxRetState* st, void (*fn)(void*), void* arg, u32 tag) {
     if (gx_prim_is_open()) {
@@ -1058,7 +912,6 @@ void gx_ret_log(u32 frames) {
     if (gx_ret_mode <= 0) {
         return;
     }
-    gx_ret_mapapply_log();
     slot_log(frames); /* nanimmat (TEMPORARY) */
     PLOG_I("nmap %lu frames: native %lu | gx: dlrec %lu bbox %lu bake %lu kind %lu dyn %lu key %lu churn %lu "
            "format %lu verify %lu | bakes %lu (dependent %lu room %lu draw %lu empty %lu) applied %lu unchanged %lu | "

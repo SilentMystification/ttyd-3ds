@@ -128,6 +128,11 @@ emulator; its cost and depth settings are not yet measured and tuned on a real c
 The build needs Linux (or Windows with `tools/port3ds/build.ps1`), Docker and Python 3. Docker builds the pinned
 devkitARM image on first use. No disc image is needed to build.
 
+The ctr-devkit (crash handler, updater, supervisor) is a git submodule at `libs/ctr-devkit`. Clone with
+`git clone --recurse-submodules <url>`, or in an existing clone run `git submodule update --init`. A `git worktree`
+(and every agent worktree) starts with the folder empty: run `git submodule update --init libs/ctr-devkit` in it
+before the first build (`build.sh` stops with this hint if the folder is empty). See `docs/CTR_DEVKIT.md`.
+
 ```sh
 tools/port3ds/build.sh                   # North America (G8ME01): build/3ds/game/ttyd.cia and ttyd.3dsx
 tools/port3ds/build.sh . -DREGION=JP     # Japan (G8MJ01): build/3ds/game_jp/

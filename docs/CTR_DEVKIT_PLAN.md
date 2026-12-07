@@ -2,7 +2,7 @@
 
 Status: planned 2026-11-22. Owner's decisions:
 - MIT licence.
-- Built in this repository as a self-contained folder (`libs/ctr-devkit/`) and moved to its own repository once proven.
+- Built in this repository as a self-contained folder (`libs/ctr-devkit/`) and moved to its own repository once proven. **Done 2026-12-08:** the kit is its own repository (https://github.com/SilentMystification/ctr-devkit, MIT, history kept) and `libs/ctr-devkit` is a git submodule of it. Changes to the kit are committed and pushed in the kit repository, then the submodule pointer is committed here. How this repository uses it: `docs/CTR_DEVKIT.md`.
 - libctru only: no dependency on TTYD or on the port's `plat/` layer.
 
 One small family of modules that work alone or together. An app links only the modules it wants.

@@ -9,7 +9,7 @@
 #
 # project is a directory under port3ds/ ("probe" builds port3ds/probe; the
 # default "." builds the game in port3ds/), or a path from the repository
-# root ("libs/ctr-devkit" builds the ctr-devkit examples). Output goes to
+# root ("libs/ctr-devkit", the submodule, builds the ctr-devkit examples). Output goes to
 # build/3ds/<last path component>/.
 #
 # --dev (or TTYD_DEV=1) configures a separate build directory (build/3ds/<name>-dev)
@@ -99,6 +99,15 @@ if [ "$nocia" = 1 ] && [ -f "$repo/$out/ttyd.cia" ]; then
 fi
 
 [ -f "$repo/$src/CMakeLists.txt" ] || { echo "build.sh: no CMakeLists.txt in $src" >&2; exit 2; }
+# libs/ctr-devkit is a git submodule (https://github.com/SilentMystification/ctr-devkit): the game and the kit
+# projects need it checked out. An agent worktree starts without it.
+case "$src" in
+    port3ds/game | port3ds/. | port3ds/ | libs/ctr-devkit*)
+        [ -f "$repo/libs/ctr-devkit/CMakeLists.txt" ] || {
+            echo "build.sh: libs/ctr-devkit is empty. Run: git -C \"$repo\" submodule update --init libs/ctr-devkit" >&2
+            exit 2
+        } ;;
+esac
 
 dockerfile="$repo/tools/port3ds/docker/Dockerfile"
 tag="ttyd3ds-build:$(sha256sum "$dockerfile" | cut -c1-12)"

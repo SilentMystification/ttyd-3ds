@@ -694,3 +694,92 @@ Azahar does not model the cache, and the ALU part is only about 0.1 ms per frame
 verify). Decision rule: keep (make plain code) if `m.n_apply` + `m.b_prev` drop by 0.3 ms or more in a `gameprofsub=6` run or busy drops;
 else remove the switch, `gx_ret_prefetch` and `gx_dlcache_prefetch`. Next if it wins: a compact delta (4 bytes per word for full-mask words, 7
 lines instead of 13) and interning identical deltas (fewer lines in the working set); both need the gxsplit readers of `GxRetState.d` changed.
+
+## 17. nanimmat
+
+Switch `nanimmat` (Debug mode only, default 0, TEMPORARY; 2026-12-07, branch `nanimmat`). Code: src/driver/animdrv.c `nanimMatDraw`,
+`nanimMatSetters`, `nanimMatEnv` (renderProc's draw loop calls `nanimMatDraw` after `GPL(GPS_A_SETUP)`), src/driver/mapdrv.c
+`mapNanimMatEnv`, `mapNanimMatTevPure`, port3ds/game/gx/gx_ret.c "Slots" (`gx_ret_slot_run`, `slot_miss`, `slot_bake`, `slot_verify`,
+`slot_log`), port3ds/game/gx/gx_memo.c `gx_memo_swap`. Manifest: tools/port3ds/console_session/nanimmat.json. Not run (compile only).
+
+**Evidence.** Console gor_01 2026-12-07 (sub rows corrected): a.tex 1.2, a.light 0.8, a.tev 0.4, a.layout 0.4, a.blend 0.35, a.paper 0.1
+ms per frame, about 3.3 ms for 203 shape draws (about 16 us per draw). pik_00 shows 300 to 440 I-stall cycles per Kcyc on these rows: the
+four setters are large switch-heavy functions (mapSetMaterialTev alone is about 2 900 instructions, plus the GX setter bodies) and do not
+stay in the 16 KB I-cache between draws. The npcmemo texture memo copies the cold TEXHeader and CLUTHeader into its key at every draw and
+searches 4 ways linearly; it skips 51 of 197 calls. The map path (nmap) already replaces its setters with a baked delta applied by
+`gx_ret_apply` at about 2.5 us per part.
+
+**Design.** One path per draw (no second pass). Per (NanimFile, draw index) one `GxRetSlot` (`NanimFile.mslot`, made with the file's mesh
+table, freed with it: animPoseFileRelease, or a new file in the slot) that points at a stored entry: the key and a `GxRetState` delta of
+the four material steps (light, texture, blend with fog, TEV). At a draw, `nanimMatDraw` builds the key (7 + 6 per texture words, no
+divide, no double, no syscall) and `gx_ret_slot_run` compares it with the slot's key:
+- hit: `gx_ret_apply` (the nmap apply: compare-and-store per delta word, marks, one version bump and the delta's dirty bits when a word
+  changed);
+- miss: the four steps baked as nmap bakes a part (`slot_bake`: the two scratch runs on pattern states A and B, `gxrd_build`, a byte
+  written with two different results refuses the bake; npcmemo held off with `gx_memo_swap(0)` so the memo neither compares against nor
+  snapshots the scratch states), the entry stored in the pool and the delta applied. The bake leaves the state as before (restored,
+  version forward), so applying the delta is the setters' result;
+- 2 (verify): the delta applied, the state and all marks/dirty/versions saved and restored, the original calls run on the real state (their
+  result stays), compared: GxState bytes except `version`; dirty bits the calls set that the delta does not set; a version, vertex, XF or
+  vertex-description bump the calls made and the delta did not; a word that changed and the delta did not mark (gxsplit). Logged as
+  `nanimmat verify: mismatch item <file<<16|draw>: ...` (16 at most); the `nanimmat frame N:` line (gxthreadstats=N) gives per-frame
+  stored/hit/baked, the fallback counts by reason, churn-off and fail-off counts, pool use and resets and the window's verify totals.
+
+Memory: a fixed pool (`nanimmatkb`, default 256 KB, one malloc at the first draw). Bump allocation; when an entry does not fit the pool is
+emptied whole and an epoch makes every slot's entry stale (they bake again on their next draw). A slot points at its newest entry; a
+changed key leaves the old one unused until the pool is emptied.
+
+Gameprof: with nanimmat=1 the key and the apply are counted in `a.tex`; `a.light`, `a.blend`, `a.tev` read 0 for stored draws. A
+fallback draw's key work is counted in its `a.light`.
+
+**Key fields and why each is needed** (everything the four steps read in the cases taken):
+| word | read by | why |
+|---|---|---|
+| `materialFlag` | blend (colour/alpha, no-blend bits), TEV (stage set, no-colour-stage, special flags) | pose field, changes at run time (highlight, alpha flags) |
+| `materialColor` | blend (`MAPOBJ_FLAG_COLOR_ALPHA` scale) | pose colour, fades |
+| `materialColor2` | blend (`.r` is the material alpha) | pose colour 2 |
+| `materialLightFlag` | light (unlit branch: NO_VTX_COLOR selects the channel sources and material colour) | pose field |
+| `drawMode << 8 + texCount` | TEV (stage combine), texture (loop count) | file data; kept so a reused slot can never take another draw's delta |
+| texture palette pointer | texture (TEXGet: descriptor, TEXHeader, CLUTHeader, image and palette pointers) | the file's texture data; the header words npcmemo copied are file data under this pointer, constant while the NanimFile lives (the texture file is freed only when its last animation file is released, which frees the NanimFile) |
+| environment id | blend, fog, light | `mapNanimMatEnv` words, looked up once per renderProc call in a 4-entry table (ids never reused): map entries[0] blend/blend2/colour flags and colours (blend), the CAMERA_3D test, the map fog flag, type, start, end, colour and the camera near/far (fog; zero when the fog function does not run), the character ambient light's colour and presence (light, unlit) |
+| per texture: `texBindIdx` | texture (binding = entry bindId + texBindIdx, so the texture id, type and wrap) | texture animation (eyes, mouths) |
+| per texture: `transS transT scaleS scaleT rotate` | texture (texture matrix and its texgen) | texture animation (scroll, scale, rotate) |
+
+File data that is not keyed (constant per NanimFile): the draw's `texDataIds`, the pose data's `texData` (bindId, wrapFlags), `texBinds`
+and `texBindCount`, the TEX descriptors. The modeling matrix is read only by lit channels and the special TEV flags, which fall back.
+
+**Fallbacks** (the original calls, counted per reason in the `nanimmat frame` line):
+- `paper`: type flags (paper poses, the texture change after the setters) or the texture overlay flag. Paper-turn poses (`PERA`, 173 of 219
+  draws on gor_01 in the npaper count) are not a fallback: the flag changes only the modeling matrix, which the keyed cases do not read.
+- `data`: pose data other than the base data (the NanimFile is the base file's).
+- `tex`: more than 2 textures (as npcmemo) or a binding out of range (the original prints its error).
+- `lit`: a lit channel: paper, paper-craft or paper-no-ambient light flags, or the character flag while character lights exist
+  (`lightCheckCharaLight`): the light objects, their positions, the camera matrix and `g_modeling_mtx` are inputs (mapSetMaterialLight
+  ~5328).
+- `tev`: `mapNanimMatTevPure` false: the shadow, projected texture, highlight, charge-shine and TEV-callback flags (matrices, shadows,
+  `retraceCount`, callbacks) or draw modes 8 and 9 with a texture (retrace colour, the queen scroll's static state).
+- `file`: no NanimFile or slot table (out of memory).
+- slot's own: `off` (the draw's own key words changed 4 times in a row: animated textures, colour fades; the draw then takes the
+  original calls for 240 draws and is tried again; or a bake refused twice: for the file's life), `recording` (a display list is
+  recorded), `refused` (this bake refused). The environment id is a "soft" key word: a map fade or fog change makes every draw miss and
+  bake again while it lasts, but does not count toward the churn (else one fade would turn every draw off).
+Shares: not measured yet (no emulator run in this change). Read them from the `nanimmat frame` line of NM_VER (gor_01, pik_00, battle).
+Expected: most of the 203 gor_01 draws stored; `lit` decides the rest on maps with character lights (`lightCheckCharaLight` is true for
+any enabled character light, the ambient one too, so such a map sends every character-flag pose to `lit`).
+
+**Risks.**
+- The delta's dirty bits are the union of what the setters can set (the bake's union), so a hit that changes any word marks more dirty
+  classes than the setters would have; the back end then compares more state at the draw (on the words side under gxsplit=1). Correct
+  (superset), but it moves some cost. The verify checks only that no needed bit is missing.
+- Key completeness rests on the reading of the four functions above; verify (NM_VER) is the proof. A missing input shows as a mismatch.
+- A texture file reloaded at the same address with other content while the animation file stays loaded would keep a stale delta; the
+  release order (texture freed with its last animation file) rules this out today.
+- A miss costs a bake (two runs on 2 x GxState scratch copies plus the delta build over the whole GxState) and a batch flush; churning
+  draws stop after 4 key changes (240 draws on the original calls, then tried again). During a map fade every draw bakes once per
+  frame (the environment id changes): slower than the original calls for those frames.
+
+**Estimate.** The four covered rows are 2.75 ms on gor_01 (a.tex 1.2 + a.light 0.8 + a.tev 0.4 + a.blend 0.35). A stored draw costs the
+key (about 20 word loads from the pose and anim entries) plus one `gx_ret_apply` (about 2.5 us per part on the map path, shared code that
+the map loop keeps warm). At 70 to 90 % coverage: saved 1.9 to 2.5 ms, cost 0.4 to 0.5 ms, net **-1.2 to -2.0 ms** core-0 busy on
+gor_01; pik_00 similar per draw. Decision rule (NM_FPS): keep if core-0 busy drops 0.5 ms or more on gor_01 and pik_00 with 0 verify
+mismatches (NM_VER); else remove the switch and the slot code.

@@ -5063,6 +5063,57 @@ void mapSetMaterialFog(void) {
     }
 }
 
+#ifdef TARGET_PORT
+static inline u32 nanimMatC2U(GXColor c) {
+    return (u32)c.r << 24 | (u32)c.g << 16 | (u32)c.b << 8 | c.a;
+}
+
+/**
+ * Switch nanimmat (animdrv.c, Debug mode, TEMPORARY; docs/PORT_3DS_ICACHE_CORE0.md "nanimmat"): the environment words of
+ * a character draw's material setters, everything they read beside the pose's own fields and the draw's file data:
+ *   mapSetMaterialLastStageBlend: the map's blend, blend 2 and colour flags and colours (entries[0]);
+ *   mapSetMaterialFog (run only when the current camera is CAMERA_3D): that test, the map's fog flag, type, start, end
+ *     and colour and the camera's near and far (zero when the fog function does not run or the fog is off);
+ *   mapSetMaterialLight, unlit case: the character ambient light's colour (or none).
+ * *charaLit: lightCheckCharaLight() (a lit character channel reads the light objects and the modeling matrix: not
+ * keyed, the caller's fallback). Returns MAP_NANIMMAT_ENVW.
+ */
+u32 mapNanimMatEnv(u32* e, s32* charaLit) {
+    MapWork* wp = mapGetWork();
+    const MapEntry* m = &wp->entries[0];
+    CameraEntry* cur = camGetCurPtr();
+    LightEntry* amb = lightGetCharaAmbient();
+    const u32 fl = (u32)m->flags & (MAPENT_FLAG_BLEND | MAPENT_FLAG_BLEND2 | MAPENT_FLAG_COLOR | MAPENT_FLAG_FOG);
+    const u32 cam3d = cur == camGetPtr(CAMERA_3D);
+    u32 n = 0;
+    e[n++] = fl | cam3d << 16;
+    e[n++] = nanimMatC2U(m->blend);
+    e[n++] = nanimMatC2U(m->blend2);
+    e[n++] = nanimMatC2U(m->color);
+    if (cam3d && (fl & MAPENT_FLAG_FOG)) {
+        e[n++] = (u32)m->fogType;
+        memcpy(&e[n++], &m->fogStart, 4);
+        memcpy(&e[n++], &m->fogEnd, 4);
+        memcpy(&e[n++], &cur->near, 4);
+        memcpy(&e[n++], &cur->far, 4);
+        e[n++] = nanimMatC2U(m->fogColor);
+    } else {
+        for (u32 i = 0; i < 6; i++) {
+            e[n++] = 0;
+        }
+    }
+    e[n++] = amb != NULL ? nanimMatC2U(amb->color) : 0x000000FFu;
+    e[n++] = amb != NULL;
+    *charaLit = lightCheckCharaLight();
+    return n;
+}
+
+/** nanimmat: mapSetMaterialTev's stages depend on (texCount, drawMode, flags) alone (npcmemo's test). */
+BOOL mapNanimMatTevPure(s32 texCount, s32 drawMode, s32 flags) {
+    return !(flags & PORT_TEV_SPECIAL_FLAGS) && !(texCount > 0 && (drawMode == 8 || drawMode == 9));
+}
+#endif
+
 /** As mapSetMaterialFog for a map object, which can opt out of the fog with flag 0x80000. */
 static inline void mapSetObjFog(MapObject* obj) {
     CameraEntry* camera = camGetCurPtr();

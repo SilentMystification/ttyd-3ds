@@ -107,4 +107,32 @@ void gx_ret_vclasses(uint32_t tag);
 
 void gx_ret_log(uint32_t frames);
 
+/* Slots (switch nanimmat, Debug mode, TEMPORARY; docs/PORT_3DS_ICACHE_CORE0.md "nanimmat"): one stored state delta per
+ * item for a run of setters whose result is a pure function of a caller-made key. The caller keeps one GxRetSlot per item
+ * (zeroed storage is empty) and builds the key from every input the setters read; a run it cannot key it does not give
+ * here (its own fallback, counted with gx_ret_slot_note).
+ *   gx_ret_slot_run: key equal to the slot's stored key: the stored delta is applied (gx_ret_apply). Else fn(arg) is baked
+ *     (the two scratch runs of gx_ret_bake_state, npcmemo held off), the delta stored with the key in a fixed pool (full:
+ *     the pool is emptied, every slot made empty by an epoch) and applied. verify != 0: the delta is applied, the state
+ *     put back, fn(arg) runs on the real state (its result stays) and the two results are compared: the state bytes but
+ *     the version, the dirty bits fn set, the version bumps fn made, the marks of the changed words; a difference is
+ *     logged "<name> verify: mismatch ..." (16 at most) and counted. Returns 0 when nothing ran (the caller makes its own
+ *     calls): a display list records, the item's own key words (those not in `soft`, bit i: word i) changed
+ *     GX_RET_SLOT_CHURN times in a row (then GX_RET_SLOT_BACKOFF runs on the caller's path, then tried again), or its
+ *     bake was refused twice (the caller's path until the slot is zeroed). Words in `soft` (shared inputs such as an
+ *     environment id: a fade changes every item's key for a while) miss and bake but do not count toward the churn.
+ * Needs nmap (the bake's buffers); gx_ret_slot_init returns 0 without it. Game thread only. */
+typedef struct {
+    uint32_t epoch;
+    void* ent;
+    uint8_t miss, fail, off, pad; /* off 1: churn (pad: runs left), 2: refused */
+} GxRetSlot;
+#define GX_RET_SLOT_CHURN 4
+#define GX_RET_SLOT_BACKOFF 240
+#define GX_RET_SLOT_KEYW 32
+int gx_ret_slot_init(const char* name, const char* const* reasons, uint32_t nreasons, uint32_t pool_kb);
+int gx_ret_slot_run(GxRetSlot* s, const uint32_t* key, uint32_t nk, uint32_t soft, void (*fn)(void*), void* arg, int verify,
+                    uint32_t tag);
+void gx_ret_slot_note(uint32_t reason); /* the caller's fallback reason (< 8), counted for the window's line */
+
 #endif

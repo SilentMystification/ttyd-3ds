@@ -15,6 +15,7 @@
  * the GX state while the context id stands.
  *
  * Game thread only; gxthread=0 (gxone implies it), so `gx` is the only GX state. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,6 +25,7 @@
 #include "plat/gpu.h"
 #include "plat/plat.h"
 #include "port3ds/gx_ret.h"
+#include "port3ds/gxmemo.h"
 #include "port3ds/plist.h"
 
 int gx_ret_mode = -1;
@@ -788,6 +790,268 @@ void gx_ret_vmesh(GxRetMesh* m) {
     m->tok = t;
 }
 
+/* ---- Slots (switch nanimmat, Debug mode, TEMPORARY; port3ds/gx_ret.h, docs/PORT_3DS_ICACHE_CORE0.md "nanimmat") ----
+ * A fixed pool (malloc once, bump allocation, emptied whole when full: the epoch makes every slot's entry stale). An
+ * entry is the key, then the delta (GxRetState); a slot points at its newest entry, an older one stays unused until
+ * the pool is emptied. */
+typedef struct {
+    GxRetState* st;
+    u32 nk;
+    u32 key[];
+} SlotEnt;
+
+static u8* s_sp;
+static u32 s_sp_cap, s_sp_used, s_sp_epoch = 1;
+static u8* s_sv_a; /* verify: the state before the item */
+static u8* s_sv_b; /* verify: the delta's result */
+static const char* s_sl_name;
+static const char* const* s_sl_rn;
+static u32 s_sl_nr;
+static struct {
+    u32 hit, bake, refused, churned, failed, skip_off, skip_rec, resets, vchecks, vmis, rsn[8];
+} s_sl;
+static u32 s_sl_vlogged, s_sl_deplogged;
+
+int gx_ret_slot_init(const char* name, const char* const* reasons, u32 nreasons, u32 pool_kb) {
+    if (s_sp != NULL) {
+        return 1;
+    }
+    if (gx_ret_on() == 0 || s_save == NULL || s_post_a == NULL || s_dtmp == NULL) {
+        PLOG_W("%s: off (needs nmap)", name);
+        return 0;
+    }
+    s_sp_cap = (pool_kb < 16u ? 16u : pool_kb) * 1024u;
+    s_sp = malloc(s_sp_cap);
+    s_sv_a = malloc(GXS_BYTES * 2u);
+    if (s_sp == NULL || s_sv_a == NULL) {
+        free(s_sp);
+        free(s_sv_a);
+        s_sp = s_sv_a = NULL;
+        PLOG_W("%s: off (no memory for the %lu KB pool)", name, (unsigned long)(s_sp_cap >> 10));
+        return 0;
+    }
+    s_sv_b = s_sv_a + GXS_BYTES;
+    s_sl_name = name;
+    s_sl_rn = reasons;
+    s_sl_nr = nreasons < 8u ? nreasons : 8u;
+    return 1;
+}
+
+void gx_ret_slot_note(u32 reason) { s_sl.rsn[reason & 7u]++; }
+
+static void* sp_alloc(u32 bytes) {
+    bytes = (bytes + 3u) & ~3u;
+    if (s_sp_used + bytes > s_sp_cap) {
+        return NULL;
+    }
+    void* p = s_sp + s_sp_used;
+    s_sp_used += bytes;
+    return p;
+}
+
+/* gx_ret_bake_state's two scratch runs without an arena and without nmap's counts; the delta in s_dtmp. Returns its
+ * words, or ~0u when refused (the state, the dirty bits and the version restored as there). */
+static u32 slot_bake(void (*fn)(void*), void* arg, u32* dirty, u32* fx) {
+    gx_nspr_flush();
+    if (gx_prim_is_open()) {
+        gx_end_open_primitive(__builtin_return_address(0)); /* as the first setter would */
+    }
+    gx_batch_flush();
+    memcpy(s_save, &gx, GXS_BYTES);
+    const u32 dirty0 = gx_dirty;
+    *dirty = 0;
+    *fx = 0;
+    s_bake_fail = 0;
+    const int mm = gx_memo_swap(0); /* npcmemo must not look at (or keep) the scratch states */
+    bake_run(GXRD_PAT_A, fn, arg, dirty, fx);
+    memcpy(s_post_a, &gx, GXS_BYTES);
+    bake_run(GXRD_PAT_B, fn, arg, dirty, fx);
+    gx_memo_swap(mm);
+    int why = 0;
+    u32 dep = 0;
+    const u32 nw = s_bake_fail ? 0 : gxrd_build(s_post_a, (const u8*)&gx, GXS_BYTES, s_skip, s_dtmp, DTMP_WORDS, &why, &dep);
+    const u32 ver = gx.version;
+    memcpy(&gx, s_save, GXS_BYTES);
+    gx.version = ver + 1; /* forward only */
+    gx_dirty = dirty0;
+    if (s_bake_fail || why != 0) {
+        if (why == 1 && s_sl_deplogged++ < 8) {
+            PLOG_W("%s: bake refused, byte %lu of the GX state depends on state the calls do not write", s_sl_name,
+                   (unsigned long)dep);
+        }
+        return ~0u;
+    }
+    return nw;
+}
+
+/* verify: the delta's result against the setters' result from the same state; the setters' result stays */
+static __attribute__((noinline, cold)) void slot_verify(const GxRetState* st, void (*fn)(void*), void* arg, u32 tag) {
+    if (gx_prim_is_open()) {
+        gx_end_open_primitive(__builtin_return_address(0));
+    }
+    MaSave before, dl, gs;
+    memcpy(s_sv_a, &gx, GXS_BYTES);
+    ma_save(&before);
+    const u32 v0 = gx.version;
+    gx_ret_apply(st);
+    ma_save(&dl);
+    memcpy(s_sv_b, &gx, GXS_BYTES);
+    const u32 vd = gx.version;
+    memcpy(&gx, s_sv_a, GXS_BYTES);
+    ma_restore(&before);
+    fn(arg);
+    ma_save(&gs);
+    const u32 vg = gx.version;
+    s_sl.vchecks++;
+    const u32 vb = (u32)offsetof(GxState, version), ve = vb + (u32)sizeof(gx.version);
+    const u8* g = (const u8*)&gx;
+    u32 bad = ~0u;
+    for (u32 i = 0; i < GXS_BYTES; i++) {
+        if (g[i] != s_sv_b[i] && (i < vb || i >= ve)) {
+            bad = i;
+            break;
+        }
+    }
+    const u32 dmiss = gs.dirty & ~dl.dirty; /* the delta's dirty bits are a superset (the bake's union) */
+    const u32 ver = ((vg != v0 && vd == v0) ? 1u : 0u) | ((gs.vtx != before.vtx && dl.vtx == before.vtx) ? 2u : 0u) |
+                    ((gs.xf != before.xf && dl.xf == before.xf) ? 4u : 0u) |
+                    ((gs.vdesc != before.vdesc && dl.vdesc == before.vdesc) ? 8u : 0u);
+    u32 unmarked = ~0u;
+    {
+        const u32* a = (const u32*)(const void*)s_sv_a;
+        const u32* b = (const u32*)(const void*)&gx;
+        for (u32 w = 0; w < GXS_BYTES / 4u; w++) {
+            if (a[w] != b[w] && (w * 4u + 3u < vb || w * 4u >= ve) && !(dl.wm[w >> 5] & (1u << (w & 31u)))) {
+                unmarked = w;
+                break;
+            }
+        }
+    }
+    if (bad != ~0u || dmiss != 0 || ver != 0 || unmarked != ~0u) {
+        s_sl.vmis++;
+        if (s_sl_vlogged++ < 16) {
+            PLOG_E("%s verify: mismatch item %08lx: state byte %ld (delta %02x setters %02x), dirty missing %lx, versions %lx, "
+                   "unmarked word %ld",
+                   s_sl_name, (unsigned long)tag, bad == ~0u ? -1L : (long)bad, bad == ~0u ? 0u : (unsigned)s_sv_b[bad],
+                   bad == ~0u ? 0u : (unsigned)g[bad], (unsigned long)dmiss, (unsigned long)ver,
+                   unmarked == ~0u ? -1L : (long)unmarked);
+        }
+    }
+}
+
+static __attribute__((noinline, cold)) int slot_miss(GxRetSlot* s, const u32* key, u32 nk, u32 soft, void (*fn)(void*),
+                                                     void* arg, int verify, u32 tag) {
+    if (nk > GX_RET_SLOT_KEYW) {
+        s->off = 2;
+        s_sl.failed++;
+        return 0;
+    }
+    const SlotEnt* old = s->epoch == s_sp_epoch ? (const SlotEnt*)s->ent : NULL;
+    if (old != NULL) {
+        u32 hard = old->nk != nk;
+        for (u32 i = 0; i < nk && !hard; i++) {
+            hard |= ((soft >> i) & 1u) ? 0u : (old->key[i] ^ key[i]);
+        }
+        /* only the item's own words count (a fade of the shared words changes every item's key for a while) */
+        if (hard != 0 && ++s->miss >= GX_RET_SLOT_CHURN) {
+            s->off = 1; /* the key changes at every draw: a bake per draw costs more than the setters */
+            s->pad = GX_RET_SLOT_BACKOFF;
+            s_sl.churned++;
+            return 0;
+        }
+    }
+    u32 dirty, fx;
+    const u32 nw = slot_bake(fn, arg, &dirty, &fx);
+    const u32 eb = ((u32)sizeof(SlotEnt) + nk * 4u + 3u) & ~3u;
+    const u32 sb = (u32)sizeof(GxRetState) + (nw == ~0u ? 0u : nw) * 4u;
+    if (nw == ~0u || eb + sb > s_sp_cap) {
+        s_sl.refused++;
+        if (++s->fail >= 2) {
+            s->off = 2;
+            s_sl.failed++;
+        }
+        return 0; /* the state is as before the bake: the caller's calls run */
+    }
+    if (s_sp_used + eb + sb > s_sp_cap) {
+        s_sp_used = 0; /* full: emptied whole; every slot's entry is stale from here */
+        s_sp_epoch++;
+        s_sl.resets++;
+    }
+    SlotEnt* e = sp_alloc(eb);
+    GxRetState* st = sp_alloc(sb);
+    st->nw = nw;
+    st->ctx = gxrd_touches(s_dtmp, nw, s_ctxsel);
+    st->dirty = dirty;
+    st->fx = fx;
+    memcpy(st->d, s_dtmp, nw * 4u);
+    e->st = st;
+    e->nk = nk;
+    memcpy(e->key, key, nk * 4u);
+    s->ent = e;
+    s->epoch = s_sp_epoch;
+    s_sl.bake++;
+    if (verify) {
+        slot_verify(st, fn, arg, tag);
+    } else {
+        gx_ret_apply(st);
+    }
+    return 1;
+}
+
+int gx_ret_slot_run(GxRetSlot* s, const u32* key, u32 nk, u32 soft, void (*fn)(void*), void* arg, int verify, u32 tag) {
+    if (__builtin_expect(s->off != 0, 0)) {
+        if (s->off == 1 && --s->pad == 0) {
+            s->off = 0; /* churn back-off over: tried again */
+            s->miss = 0;
+        } else {
+            s_sl.skip_off++;
+            return 0;
+        }
+    }
+    if (__builtin_expect(gx_dl_recording(), 0)) {
+        s_sl.skip_rec++;
+        return 0;
+    }
+    const SlotEnt* e = s->epoch == s_sp_epoch ? (const SlotEnt*)s->ent : NULL;
+    if (e != NULL && e->nk == nk) {
+        u32 d = 0;
+        for (u32 i = 0; i < nk; i++) {
+            d |= e->key[i] ^ key[i];
+        }
+        if (d == 0) {
+            s->miss = 0;
+            s_sl.hit++;
+            if (__builtin_expect(verify, 0)) {
+                slot_verify(e->st, fn, arg, tag);
+            } else {
+                gx_ret_apply(e->st);
+            }
+            return 1;
+        }
+    }
+    return slot_miss(s, key, nk, soft, fn, arg, verify, tag);
+}
+
+static void slot_log(u32 frames) {
+    if (s_sp == NULL || frames == 0) {
+        return;
+    }
+    char rs[160];
+    int n = 0;
+    rs[0] = 0;
+    for (u32 r = 0; r < s_sl_nr && n >= 0 && n < (int)sizeof(rs); r++) {
+        n += snprintf(rs + n, sizeof(rs) - (size_t)n, " %s %lu", s_sl_rn[r], (unsigned long)(s_sl.rsn[r] / frames));
+    }
+    PLOG_I("%s frame %lu: per frame stored %lu (hit %lu, baked %lu) | own path: off %lu, recording %lu, refused %lu | "
+           "fallback%s | new churn-off %lu fail-off %lu | pool %lu/%lu KB, resets %lu | verify checks %lu mismatch %lu (window)",
+           s_sl_name, (unsigned long)gx_perf_frame_no(), (unsigned long)((s_sl.hit + s_sl.bake) / frames),
+           (unsigned long)(s_sl.hit / frames), (unsigned long)(s_sl.bake / frames), (unsigned long)(s_sl.skip_off / frames),
+           (unsigned long)(s_sl.skip_rec / frames), (unsigned long)(s_sl.refused / frames), rs, (unsigned long)s_sl.churned,
+           (unsigned long)s_sl.failed, (unsigned long)(s_sp_used >> 10), (unsigned long)(s_sp_cap >> 10),
+           (unsigned long)s_sl.resets, (unsigned long)s_sl.vchecks, (unsigned long)s_sl.vmis);
+    memset(&s_sl, 0, sizeof(s_sl));
+}
+
 /* ---- Log (gxthreadstats=N) ---- */
 
 void gx_ret_log(u32 frames) {
@@ -795,6 +1059,7 @@ void gx_ret_log(u32 frames) {
         return;
     }
     gx_ret_mapapply_log();
+    slot_log(frames); /* nanimmat (TEMPORARY) */
     PLOG_I("nmap %lu frames: native %lu | gx: dlrec %lu bbox %lu bake %lu kind %lu dyn %lu key %lu churn %lu "
            "format %lu verify %lu | bakes %lu (dependent %lu room %lu draw %lu empty %lu) applied %lu unchanged %lu | "
            "mesh hit %lu learn %lu miss %lu | arena %lu KB",

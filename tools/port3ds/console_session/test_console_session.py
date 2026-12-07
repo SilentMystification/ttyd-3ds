@@ -574,6 +574,15 @@ class NoSupervisorTests(unittest.TestCase):
         self.assertNotIn("reboot", [c[0] for c in s.cmds])
         self.assertIn("RUN DONE", (Path(rec["dir"]) / "latest.log").read_text())
 
+    def test_gameprof_window_header_proves_the_boot(self):
+        # gameprof repeats " hwb=TAG" in every window header: a ring that lost the boot line still shows the new run
+        tag = "GPSUB_I.gor_01.GA-1"
+        win = ("[log: 134051 bytes lost]\n#940 [GAMEPROF]  sysDummyDraw us 127 in camDraw\n"
+               "#990 [GAMEPROF] 120 frames: frame 33000 us, 804.000 cycles/us [imiss stall_ibuf] hwb=" + tag + "\n")
+        self.assertIsNotNone(re.search(S.tag_line_rx(tag), win))
+        self.assertIsNone(re.search(S.tag_line_rx("GPSUB_I.gor_01.GA-2"), win))
+        self.assertIsNone(re.search(S.tag_line_rx(tag), win.replace(" hwb=" + tag, "")))
+
     def test_lost_boot_line_and_old_process_is_no_start(self):
         s = self.sess(lambda tag: "oldproc")
         rec = s.do_run({**self.steps[3], "timeout_s": 60})

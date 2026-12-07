@@ -50,6 +50,10 @@ _Static_assert(GP_N < 256, "gameprof scope ids are u8");
 #define GP_TOP 56 /* rows per log */
 
 int port_gp_on = -1;
+/* " hwb=TAG" (the console session's run tag, switch hwb=) or empty. The RAM log is a 128 KB ring: a gor_01 run pushes the
+ * boot line out before the PC's first fetch, and the session then found no start. Every window header carries the tag, so
+ * any window in the ring proves the new boot (session.py tag_line_rx). */
+static char s_hwb[72];
 
 typedef struct {
     s64 c;     /* cycles x 1000 (the charge cost is a fraction of a cycle) */
@@ -344,6 +348,11 @@ int port_gp_probe(void) {
         s_sub_n = sn < 0 ? 0u : (sn > 64 ? 64u : (u32)sn);
     }
     s_tl_game = (const void*)&s_tl_mark;
+    if (plat_switch_value("hwb", s_hwb + 5, sizeof(s_hwb) - 5) && s_hwb[5] != '\0') {
+        memcpy(s_hwb, " hwb=", 5);
+    } else {
+        s_hwb[0] = '\0';
+    }
     PLOG_I("[GAMEPROF] probe: counters next (gameprofev), then the calibration");
     s_pmu = plat_pmu_prof_open("gameprofev", &s_ev0, &s_ev1);
     if (!s_pmu) {
@@ -441,11 +450,11 @@ static void log_window(void) {
     if (tot <= 0) {
         tot = 1;
     }
-    PLOG_I("[GAMEPROF] %lu frames: frame %lu us, %lu.%03lu cycles/us, %lu charges/frame (max %lu), dropped/frame cb %lu gt2 %lu sub %lu depth %lu, sub regions/frame %lu taken %lu [%s %s]",
+    PLOG_I("[GAMEPROF] %lu frames: frame %lu us, %lu.%03lu cycles/us, %lu charges/frame (max %lu), dropped/frame cb %lu gt2 %lu sub %lu depth %lu, sub regions/frame %lu taken %lu [%s %s]%s",
            (unsigned long)f, (unsigned long)(wall_us / f), (unsigned long)(cpus / 1000u), (unsigned long)(cpus % 1000u),
            (unsigned long)(s_reads_win / f), (unsigned long)s_reads_max, (unsigned long)(s_drop2 / f),
            (unsigned long)(s_drop3 / f), (unsigned long)(s_drop4 / f), (unsigned long)(s_dropdepth / f),
-           (unsigned long)(s_sub_regions / f), (unsigned long)(s_sub_taken / f), s_ev0, s_ev1);
+           (unsigned long)(s_sub_regions / f), (unsigned long)(s_sub_taken / f), s_ev0, s_ev1, s_hwb);
     u8 done[GP_N];
     memset(done, 0, sizeof(done));
     s64 shown = 0;

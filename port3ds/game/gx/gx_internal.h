@@ -867,6 +867,7 @@ void gx_ret_w_cls(void* cls);
 void gx_ret_w_after(int touched);
 /* span records (gx_imm_spans) in force for the decoding draw: the words side's array bases point into them */
 void gx_split_span_apply(const u32* sp, u32 nw);
+void gx_dlcache_prefetch(u32 tok, int what); /* switch mapapply (gx_dlcache.c) */
 void gx_split_span_restore(void);
 #define GX_SPLIT_SPAN_MAX_W 8192u /* span words of one event; more: the direct route */
 static inline int gx_split_game(void) { return __builtin_expect(gx_split_mode != 0, 0) && !gx_split_dec; }

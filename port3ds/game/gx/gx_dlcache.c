@@ -2203,6 +2203,24 @@ static int bat_is_lists(const Batch* b, const void* const* lists, const u32* siz
     return 1;
 }
 
+/* Switch mapapply: PLD of a batch's record (what = 0: the Batch lines) or of its tables (what = 1: members and draws). */
+void gx_dlcache_prefetch(u32 tok, int what) {
+    if (tok == 0 || tok > BAT_SLOTS) {
+        return;
+    }
+    const char* b = (const char*)B(tok);
+    if (what == 0) {
+        for (u32 o = 0; o < (u32)sizeof(Batch); o += 32u) {
+            __builtin_prefetch(b + o);
+        }
+    } else {
+        const char* t = (const char*)((const Batch*)b)->blob;
+        for (u32 o = 0; o < 96u; o += 32u) {
+            __builtin_prefetch(t + o);
+        }
+    }
+}
+
 u32 gx_dlcache_open_tok(const void* const* lists, const u32* sizes, u32 n) {
     const Batch* b = s_act;
     if (b == NULL || s_act_pos != n || !bat_is_lists(b, lists, sizes, n)) {

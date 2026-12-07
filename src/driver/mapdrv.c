@@ -16,6 +16,7 @@
 #define MC_LAP(b) mc_lap(b)
 extern s32 entry_n;           // dispdrv.c: dispEntry calls so far this frame (gamecnt, mapdispjob)
 extern struct DispEntry* pDispWork; // dispdrv.c: this frame's dispEntry records (mapdispjob=2 compares them)
+static void portMapJobQuiesce(void); // mapjob: the job must not read objects that are freed or moved
 static void nmapStale(s32 group); // nmap (before _mapDispMapObj)
 static void nmapFreeAll(void);
 #endif
@@ -1155,6 +1156,7 @@ void mapUnLoad(void) {
 
 #ifdef TARGET_PORT
     plat_job_pfor_quiesce(); // mapdispjob: no worker may still read the objects freed here
+    portMapJobQuiesce();     // mapjob: nor the job
     nmapFreeAll(); // nmap: the retained parts of the objects freed here
 #endif
 #if VERSION >= VERSION_JP
@@ -1319,6 +1321,7 @@ void bmapUnLoad(void) {
 
 #ifdef TARGET_PORT
     plat_job_pfor_quiesce(); // mapdispjob: no worker may still read the objects freed here
+    portMapJobQuiesce();     // mapjob: nor the job
     nmapFreeAll(); // nmap: the retained parts of the objects freed here
 #endif
 #if VERSION >= VERSION_JP
@@ -1485,6 +1488,7 @@ void bmapLoad(const char* map, const char* map2) {
 #endif
 #ifdef TARGET_PORT
     plat_job_pfor_quiesce(); // mapdispjob: no worker may still read the field map moved to ARAM here
+    portMapJobQuiesce();     // mapjob: nor the job
 #endif
     activeGroup = 0;
     wp = mapGetWork();
@@ -2911,6 +2915,475 @@ static unsigned nmapObjOutside(const MapObject* obj, Mtx mtx) {
     return gx_cull_box_outside((const float(*)[4])mtx, proj, bmin, bmax, port_wide_scale());
 }
 
+/* ---- mapjob (Debug switch, TEMPORARY A/B; docs/PORT_3DS_ICACHE_CORE0.md section 19) ------------------------------------
+ * The pure compute steps of the per-object map draw run on a job worker while core 0 goes on: at the end of mapDisp (the
+ * dispEntry list of the frame is complete) core 0 snapshots the camera views, projections and the object list and hands ONE
+ * job to plat_job_submit. The job walks every object once (matrix = view x model, normal matrix, side-plane box test,
+ * non-identity texture matrices) and publishes progress with one release store per object. A dispDraw callback uses an
+ * entry only when (1) the job has passed that object (acquire load; else it computes inline and counts a wait), and
+ * (2) its inputs equal the job's copies bit for bit (model matrix, camera view, projection, material transform; else the
+ * game's own code runs). So the GX calls and their arguments are the same bits in the same order. The job reads live game
+ * memory only into locals, then computes from the locals, so a torn read can only fail a guard, never give a wrong use.
+ * No GX, heap, OS or log call in the job (core 0 sizes the tables from the previous frame's high-water marks).
+ * The lookup (nmapObj) stays in the callback: it reads state that builds in earlier callbacks change.
+ * mapjob=2: every used entry is also computed the old way in the callback and compared (mismatch log, totals). */
+typedef struct {
+    MapTexXform x; // the inputs of the matrix
+    f32 m[12];
+} MphTex;
+typedef f32 MphM[12];
+static struct {
+    MapWork* wp;
+    u32 n0, n, gen, cap;
+    u32 pcap, tcap;
+    u32* sgen;   // per slot: batch id
+    u32* sidx;   // per slot: index in list (the job has passed it when sidx < done)
+    u8* scam;    // camera id of the batch
+    u8* sflag;   // MPH_F_*
+    u8* sout;    // gx_cull bits
+    f32 (*sworld)[12];
+    f32 (*smtx)[12];
+    f32 (*snrm)[12];
+    u32* spart0; // first part record (valid with MPH_F_TEX)
+    u16* spcnt;
+    u32* pmask; // per part: samplers with a pooled matrix
+    u32* pbase; // per part: first pool entry
+    MphTex* pool;
+    u32 npart, npool;  // job-owned while it runs
+    u32 needpart;      // job: parts seen (sizes pmask/pbase next frame)
+    u32 ovf;           // job: a texture pool overflowed
+    volatile u32 done; // objects the job has finished (release store by the job)
+    u32* list;         // slots of this batch
+    MapObject** lobj;
+    u32 nlist;
+    f32 ws;
+    u8 camok[CAMERA_MAX];
+    f32 view[CAMERA_MAX][12];
+    f32 proj[CAMERA_MAX][7];
+} mph;
+#define MPH_F_MTX 1  // smtx (and the world copy) valid
+#define MPH_F_NRM 2  // snrm valid
+#define MPH_F_CULL 8 // sout valid
+#define MPH_F_TEX 16 // texture matrices of the parts valid
+static void mapSetTextureMatrixP(MapMaterial* mat, u32 mask, const MphTex* pool);
+static int s_mph_core = 1; // mapjobcore: 1 worker 1 (core 1, needs jobw1=1; else worker 0), 2 worker 0 (core 2)
+static int s_mph = -1; // 0 off, 1 on, 2 on + compare with the inline code
+static PlatJob s_mph_job;
+static struct {
+    u32 batches, objs, mtx, cull, tex, texinl, gfail, pfail, waits, mism;
+} mphst;
+static u32 mphLogged;
+
+static inline int mphOn(void) {
+    if (__builtin_expect(s_mph < 0, 0)) {
+        s_mph = plat_debug() ? plat_switch_int("mapjob", 0) : 0;
+        s_mph_core = plat_switch_int("mapjobcore", 1);
+        if (s_mph != 0) {
+            PLOG_I("mapjob=%d (mapjobcore=%d): map matrix, cull and texture matrices computed by a job worker per frame%s", s_mph, s_mph_core,
+                   s_mph == 2 ? ", compared with the inline code" : "");
+        }
+    }
+    return s_mph;
+}
+
+/** The job has finished (no worker reads the objects or the tables); the results stay valid for this frame. */
+static void mphJoin(void) {
+    if (s_mph_job != 0) {
+        plat_job_join(s_mph_job);
+        s_mph_job = 0;
+    }
+}
+
+/** Before map objects are freed or moved: the job must not still read them, and the batch ends. */
+static void portMapJobQuiesce(void) {
+    mphJoin();
+    mph.wp = NULL;
+}
+
+static inline int mphSame12(const f32* a, const f32* b) {
+    const u32* x = (const u32*)a;
+    const u32* y = (const u32*)b;
+    return ((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3]) | (x[4] ^ y[4]) | (x[5] ^ y[5]) | (x[6] ^ y[6]) |
+            (x[7] ^ y[7]) | (x[8] ^ y[8]) | (x[9] ^ y[9]) | (x[10] ^ y[10]) | (x[11] ^ y[11])) == 0;
+}
+
+static __attribute__((noinline, cold)) void mphMismatch(const char* what, u32 slot) {
+    mphst.mism++;
+    if (mphLogged < 20) {
+        mphLogged++;
+        PLOG_W("mapjob verify: mismatch %s at slot %lu", what, (unsigned long)slot);
+    }
+}
+
+static int mphGrow(u32 n) {
+    u32 cap;
+    if (n <= mph.cap) {
+        return 1;
+    }
+    cap = mph.cap ? mph.cap : 1024;
+    while (cap < n) {
+        cap <<= 1;
+    }
+#define MPH_RE(p, T)                         \
+    do {                                     \
+        T* q_ = realloc(p, cap * sizeof(T)); \
+        if (q_ == NULL)                      \
+            return 0;                        \
+        p = q_;                              \
+    } while (0)
+    MPH_RE(mph.sgen, u32);
+    MPH_RE(mph.sidx, u32);
+    MPH_RE(mph.scam, u8);
+    MPH_RE(mph.sflag, u8);
+    MPH_RE(mph.sout, u8);
+    MPH_RE(mph.sworld, MphM);
+    MPH_RE(mph.smtx, MphM);
+    MPH_RE(mph.snrm, MphM);
+    MPH_RE(mph.spart0, u32);
+    MPH_RE(mph.spcnt, u16);
+    MPH_RE(mph.list, u32);
+    MPH_RE(mph.lobj, MapObject*);
+#undef MPH_RE
+    // a slot never filled has gen 0; batches count from 1
+    memset(mph.sgen + mph.cap, 0, (cap - mph.cap) * sizeof(u32));
+    mph.cap = cap;
+    return 1;
+}
+
+/** The part and pool tables for this batch, from the previous batch's high-water marks (core 0, job not running). */
+static void mphGrowTex(void) {
+    if (mph.pcap == 0 || mph.needpart > mph.pcap) {
+        u32 cap = mph.pcap ? mph.pcap : 4096;
+        u32* a;
+        u32* b;
+        while (cap < mph.needpart) {
+            cap <<= 1;
+        }
+        if (cap != mph.pcap) {
+            a = realloc(mph.pmask, cap * sizeof(u32));
+            b = a != NULL ? realloc(mph.pbase, cap * sizeof(u32)) : NULL;
+            if (a != NULL) {
+                mph.pmask = a;
+            }
+            if (b != NULL) {
+                mph.pbase = b;
+                mph.pcap = cap;
+            } else if (a != NULL) {
+                mph.pcap = 0; // pmask grew, pbase did not: the texture part is off until the next try
+            }
+        }
+    }
+    if (mph.tcap == 0 || mph.ovf) {
+        u32 cap = mph.tcap ? mph.tcap * 2 : 1024;
+        MphTex* p = realloc(mph.pool, cap * sizeof(MphTex));
+        if (p != NULL) {
+            mph.pool = p;
+            mph.tcap = cap;
+        }
+        mph.ovf = 0;
+    }
+}
+
+/** The object's slot, or ~0. */
+static inline u32 mphSlot(const MapWork* wp, const MapObject* obj) {
+    u32 g = (u32)obj->groupIndex;
+    u32 idx, lim;
+    if (wp != mph.wp || g > 1) {
+        return ~0u;
+    }
+    idx = (u32)(obj - wp->entries[g].objects);
+    lim = g ? mph.n - mph.n0 : mph.n0;
+    return idx < lim ? (g ? mph.n0 : 0) + idx : ~0u;
+}
+
+static void mphProj(const CameraEntry* c, f32* p) { // what GXSetProjection stores
+    p[0] = (f32)c->projType;
+    p[1] = c->projection[0][0];
+    p[3] = c->projection[1][1];
+    p[5] = c->projection[2][2];
+    p[6] = c->projection[2][3];
+    if (c->projType == GX_PERSPECTIVE) {
+        p[2] = c->projection[0][2];
+        p[4] = c->projection[1][2];
+    } else {
+        p[2] = c->projection[0][3];
+        p[4] = c->projection[1][3];
+    }
+}
+
+static void mphAdd(CameraId cam, MapObject* obj, int recurse) {
+    u32 s = mphSlot(mph.wp, obj);
+    if (s != ~0u && mph.sgen[s] != mph.gen && (u32)cam < CAMERA_MAX) {
+        mph.sgen[s] = mph.gen;
+        mph.sflag[s] = 0;
+        mph.scam[s] = (u8)cam;
+        mph.sidx[s] = mph.nlist;
+        mph.list[mph.nlist] = s;
+        mph.lobj[mph.nlist] = obj;
+        mph.nlist++;
+    }
+    if (recurse) {
+        if (obj->child) {
+            mphAdd(cam, obj->child, 1);
+        }
+        if ((obj->flags & MAPOBJ_FLAG_IN_GROUP) && obj->next) {
+            mphAdd(cam, obj->next, 1);
+        }
+    }
+}
+
+/* The texture matrix of one transform, as mapSetTextureMatrix builds it (that function calls this). 0: the transform is not
+ * the identity but builds no matrix (the game's code then keeps the matrix of the previous sampler): *mtx not written. */
+static int mapTexXformMtx(const MapTexXform* xf, Mtx mtx) {
+    Mtx tmpMtx, transMtx, rotMtx, scaleMtx;
+    const f32 sx = xf->sx, rot = -xf->rot, sy = xf->sy, ty = -xf->ty, tx = xf->tx;
+    if (rot) {
+        const f32 cx = 0.5f * xf->cx * xf->sx;
+        const f32 cy = (1.0f - 0.5f * xf->cy) * xf->sy;
+        MTXTrans(mtx, cx, cy, 0.0f);
+        MTXRotRad(rotMtx, 'z', MTXDegToRad(rot));
+        MTXTrans(tmpMtx, -cx, -cy, 0.0f);
+        MTXConcat(mtx, rotMtx, rotMtx);
+        MTXConcat(rotMtx, tmpMtx, rotMtx);
+    }
+    if (sx || sy) {
+        MTXScale(scaleMtx, sx, sy, 1.0f);
+    }
+    if (tx || ty) {
+        MTXTrans(transMtx, tx, ty, 0.0f);
+    }
+    if (rot) {
+        if (sx || sy) {
+            MTXConcat(rotMtx, scaleMtx, mtx);
+            if (tx || ty) {
+                MTXConcat(mtx, transMtx, mtx);
+            }
+        } else if (tx || ty) {
+            MTXConcat(rotMtx, transMtx, mtx);
+        } else {
+            MTXCopy(rotMtx, mtx);
+        }
+    } else if (sx || sy) {
+        if (tx || ty) {
+            MTXConcat(scaleMtx, transMtx, mtx);
+        } else {
+            MTXCopy(scaleMtx, mtx);
+        }
+    } else if (tx || ty) {
+        MTXCopy(transMtx, mtx);
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static inline int mphTexIdentity(const MapTexXform* x) {
+    return 1.0f == x->sx && 1.0f == x->sy && 0.0f == x->tx && 0.0f == -x->ty && 0.0f == -x->rot;
+}
+
+/** The job (worker thread, or core 0 when it joins a job the worker has not started). Pure: reads game memory into locals,
+ * writes only the mph tables; no GX, heap, OS or log call. */
+static __attribute__((noinline)) void mphJob(void* arg) {
+    const f32 ws = mph.ws;
+    const u32 n = mph.nlist;
+    u32 i, p;
+    (void)arg;
+    for (i = 0; i < n; i++) {
+        const u32 s = mph.list[i];
+        const MapObject* obj = mph.lobj[i];
+        const u32 cam = mph.scam[s];
+        const MapFileJoint* j = obj->joints;
+        u32 fl = 0;
+        if (mph.camok[cam]) {
+            Mtx w;
+            memcpy(w, obj->modelWorldMtx, 48);
+            memcpy(mph.sworld[s], w, 48);
+            PSMTXConcat((f32(*)[4])mph.view[cam], (f32(*)[4])w, (f32(*)[4])mph.smtx[s]);
+            fl |= MPH_F_MTX;
+            if (!(obj->flags & MAPOBJ_FLAG_DISPLAY_LIST)) {
+                PSMTXInvXpose((f32(*)[4])mph.smtx[s], (f32(*)[4])mph.snrm[s]);
+                fl |= MPH_F_NRM;
+            }
+            if (j != NULL) {
+                float bmin[3], bmax[3];
+                bmin[0] = j->bboxMin.x;
+                bmin[1] = j->bboxMin.y;
+                bmin[2] = j->bboxMin.z;
+                bmax[0] = j->bboxMax.x;
+                bmax[1] = j->bboxMax.y;
+                bmax[2] = j->bboxMax.z;
+                mph.sout[s] = (u8)gx_cull_box_outside((const float(*)[4])mph.smtx[s], mph.proj[cam], bmin, bmax, ws);
+                fl |= MPH_F_CULL;
+            }
+        }
+        if (j != NULL && mph.pcap != 0 && mph.tcap != 0) {
+            const u32 pc = (u32)j->partCount;
+            const u32 np0 = mph.npart;
+            const u32 nq0 = mph.npool;
+            int ok = 1;
+            mph.needpart += pc;
+            if (np0 + pc <= mph.pcap) {
+                mph.spart0[s] = np0;
+                mph.spcnt[s] = (u16)pc;
+                for (p = 0; p < pc && ok; p++) {
+                    const MapMaterial* mat = j->parts[p].material;
+                    u32 mask = 0;
+                    s32 k;
+                    mph.pbase[np0 + p] = mph.npool;
+                    for (k = mat->samplerCount - 1; k >= 0; k--) {
+                        MapTexXform xf = mat->xforms[k]; // local copy: the matrix and its guard copy are one value
+                        Mtx m;
+                        if (mphTexIdentity(&xf)) {
+                            continue;
+                        }
+                        if (mph.npool >= mph.tcap) {
+                            mph.ovf = 1;
+                            ok = 0;
+                            break;
+                        }
+                        if (mapTexXformMtx(&xf, m)) {
+                            mph.pool[mph.npool].x = xf;
+                            memcpy(mph.pool[mph.npool].m, m, 48);
+                            mph.npool++;
+                            mask |= 1u << k;
+                        }
+                    }
+                    mph.pmask[np0 + p] = mask;
+                }
+                if (ok) {
+                    mph.npart = np0 + pc;
+                    fl |= MPH_F_TEX;
+                } else {
+                    mph.npool = nq0; // no room: this object's texture matrices run inline
+                }
+            }
+        }
+        mph.sflag[s] = (u8)fl;
+        __atomic_store_n(&mph.done, i + 1, __ATOMIC_RELEASE); // the results of object i are visible to a reader that sees this
+    }
+}
+
+/** End of mapDisp: snapshot the objects of the entries queued since n0e and hand the job to a worker. */
+static void portMapJobDispatch(MapWork* wp, s32 n0e) {
+    s32 count, i;
+    u32 n0, n, c;
+    if (!mphOn()) {
+        return;
+    }
+    mphJoin(); // the previous frame's job (normally long done)
+    count = wp->entries[0].count;
+    if (count < 0 || count > 2) {
+        mph.wp = NULL;
+        return;
+    }
+    n0 = count > 0 && wp->entries[0].numJoints > 0 ? (u32)wp->entries[0].numJoints : 0;
+    n = n0 + (count > 1 && wp->entries[1].numJoints > 0 ? (u32)wp->entries[1].numJoints : 0);
+    if (n == 0 || !mphGrow(n)) {
+        mph.wp = NULL;
+        return;
+    }
+    mphGrowTex();
+    mph.wp = wp;
+    mph.n0 = n0;
+    mph.n = n;
+    mph.gen++;
+    mph.nlist = 0;
+    mph.npart = 0;
+    mph.npool = 0;
+    mph.needpart = 0;
+    mph.ws = port_wide_scale();
+    __atomic_store_n(&mph.done, 0, __ATOMIC_RELAXED);
+    for (c = 0; c < CAMERA_MAX; c++) {
+        CameraEntry* ce = camGetPtr((CameraId)c);
+        mph.camok[c] = ce != NULL;
+        if (ce != NULL) {
+            memcpy(mph.view[c], ce->view, 48);
+            mphProj(ce, mph.proj[c]);
+        }
+    }
+    for (i = n0e; i < entry_n; i++) {
+        const DispEntry* d = &pDispWork[i];
+        if (d->callback == (DispCallback)mapDispMapObj || d->callback == (DispCallback)mapDispMapObj_off) {
+            mphAdd(d->cameraId, (MapObject*)d->param, 0);
+        } else if (d->callback == (DispCallback)mapDispMapGrp || d->callback == (DispCallback)mapDispMapGrp_off) {
+            mphAdd(d->cameraId, (MapObject*)d->param, 1);
+        }
+    }
+    mphst.batches++;
+    mphst.objs += mph.nlist;
+    if (mph.nlist != 0) {
+        s_mph_job = s_mph_core == 2 ? plat_job_submit(mphJob, NULL) : plat_job_submit_w1(mphJob, NULL); // one handoff per frame
+    }
+}
+
+/** A callback's slot when the job has passed the object and its matrix inputs equal the job's (bit for bit), else ~0. */
+static inline u32 mphFind(CameraId cam, const MapObject* obj, const CameraEntry* camera) {
+    const MapWork* wp = mapGetWork();
+    const u32 s = mphSlot(wp, obj);
+    if (s == ~0u || mph.sgen[s] != mph.gen || mph.scam[s] != (u8)cam) {
+        return ~0u;
+    }
+    if (mph.sidx[s] >= __atomic_load_n(&mph.done, __ATOMIC_ACQUIRE)) {
+        mphst.waits++; // not ready: computed inline (core 0 never stalls on the worker)
+        return ~0u;
+    }
+    if (!(mph.sflag[s] & MPH_F_MTX)) {
+        return ~0u;
+    }
+    if (!mphSame12(mph.sworld[s], (const f32*)obj->modelWorldMtx) || !mphSame12(mph.view[cam], (const f32*)camera->view)) {
+        mphst.gfail++;
+        return ~0u;
+    }
+    return s;
+}
+
+static __attribute__((noinline)) void mphVerifyMtx(u32 s, const MapObject* obj, const CameraEntry* camera) {
+    Mtx m, n;
+    PSMTXConcat((f32(*)[4])camera->view, (f32(*)[4])obj->modelWorldMtx, m);
+    if (memcmp(m, mph.smtx[s], 48) != 0) {
+        mphMismatch("mtx", s);
+    }
+    if (!(obj->flags & MAPOBJ_FLAG_DISPLAY_LIST) && (mph.sflag[s] & MPH_F_NRM)) {
+        PSMTXInvXpose(m, n);
+        if (memcmp(n, mph.snrm[s], 48) != 0) {
+            mphMismatch("nrm", s);
+        }
+    }
+}
+
+/** The side-plane outcome from the batch (cull bits and the projection guard), or -1: compute it. */
+static inline int mphOutside(u32 s, Mtx mtx, MapObject* obj) {
+    f32 pr[7];
+    int r;
+    if (s == ~0u || !(mph.sflag[s] & MPH_F_CULL)) {
+        return -1;
+    }
+    GXGetProjectionv(pr);
+    if (memcmp(pr, mph.proj[mph.scam[s]], sizeof(pr)) != 0) {
+        mphst.pfail++;
+        return -1;
+    }
+    mphst.cull++;
+    r = (mph.sout[s] & 0x0Fu) != 0;
+    if (s_mph == 2 && r != ((nmapObjOutside(obj, mtx) & 0x0Fu) != 0)) {
+        mphMismatch("cull", s);
+    }
+    return r;
+}
+
+void portMapJobFrame(u32 frame) {
+    static u32 s_last;
+    if (s_mph <= 0 || frame % 120 != 0 || mphst.batches == s_last) {
+        return;
+    }
+    s_last = mphst.batches;
+    PLOG_I("[MAPJOB] frame %lu: %lu batches, %lu objects, used: mtx %lu cull %lu tex %lu (inline %lu), not ready %lu, guard fail "
+           "matrix %lu proj %lu, mismatches %lu (verify %s)",
+           (unsigned long)frame, (unsigned long)mphst.batches, (unsigned long)mphst.objs, (unsigned long)mphst.mtx,
+           (unsigned long)mphst.cull, (unsigned long)mphst.tex, (unsigned long)mphst.texinl, (unsigned long)mphst.waits,
+           (unsigned long)mphst.gfail, (unsigned long)mphst.pfail, (unsigned long)mphst.mism, s_mph == 2 ? "on" : "off");
+}
+
 static void nmapCullCount(MapObject* obj, Mtx mtx, NmObj* no) {
     unsigned m;
     u32 parts = 0, bytes = 0, i;
@@ -3018,7 +3491,7 @@ static __attribute__((noinline, cold)) void nmapPartRebake(MapObject* obj, NmPar
  * _mapDispMapObj's part loop under nmap: each part native or by its GX path (the same calls as the loop).
  * FALSE: nmap has no record for the object (the caller's loop draws it).
  */
-static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
+static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx, u32 ph) {
     NmObj* no = nmapObj(obj);
     BOOL dl = (obj->flags & MAPOBJ_FLAG_DISPLAY_LIST) != 0;
     int why = gx_ret_why_not();
@@ -3031,7 +3504,11 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
     if (nmCullStat > 0 && why == GX_RET_R_NONE) {
         nmapCullCount(obj, mtx, no);
     }
-    const BOOL outside = why == GX_RET_R_NONE && (nmapObjOutside(obj, mtx) & 0x0Fu) != 0;
+    int outb = why == GX_RET_R_NONE ? mphOutside(ph, mtx, obj) : 0;
+    if (outb < 0) {
+        outb = (nmapObjOutside(obj, mtx) & 0x0Fu) != 0;
+    }
+    const BOOL outside = outb != 0;
     GPL(GPS_M_CULL); // gameprof sub-scope: nmapCullCount + nmapObjOutside
     if (outside) {
         // fully outside the left/right/bottom/top planes of the (widened) view volume: no pixel; a part that would run
@@ -3063,7 +3540,11 @@ static __attribute__((noinline)) BOOL nmapDrawParts(MapObject* obj, Mtx mtx) {
             ctx = gx_ret_ctx(); // the state around the part, before its own calls
             MC_LAP(MC_CTX);
         }
-        mapSetTextureMatrix(mat);
+        if (ph != ~0u && (mph.sflag[ph] & MPH_F_TEX) && mph.spcnt[ph] == (u16)obj->joints->partCount) {
+            mapSetTextureMatrixP(mat, mph.pmask[mph.spart0[ph] + (u32)i], &mph.pool[mph.pbase[mph.spart0[ph] + (u32)i]]);
+        } else {
+            mapSetTextureMatrix(mat);
+        }
         GPL(GPS_M_TEXMTX);
         mapSetMaterialLastStageBlend(obj->flags, obj->color, mat->blendColor);
         MC_LAP(MC_PSETUP); // (gameprof: the blend setter only)
@@ -3152,6 +3633,7 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
     void* material;
 #ifdef TARGET_PORT
     const int gps_o = port_gp_on > 0 ? port_gp_sub_begin(2) : 0; // gameprof sub-scopes: the MC_LAP points end the segments
+    u32 ph = ~0u; // mapjob: the object's slot in the batch tables
     MC_LAP(MC_GLUE);
     mc_x[MCX_OBJ] += mc_act;
 #endif
@@ -3245,10 +3727,28 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
         GXSetZCompLoc((GXBool)0);
     }
 
-    PSMTXConcat(camera->view, obj->modelWorldMtx, mtx);
+#ifdef TARGET_PORT
+    if (mphOn() && (ph = mphFind(cam, obj, camera)) != ~0u) { // mapjob: the job's matrices (inputs equal bit for bit)
+        memcpy(mtx, mph.smtx[ph], sizeof(Mtx));
+        mphst.mtx++;
+        if (s_mph == 2) {
+            mphVerifyMtx(ph, obj, camera);
+        }
+    } else
+#endif
+    {
+        PSMTXConcat(camera->view, obj->modelWorldMtx, mtx);
+    }
     GXLoadPosMtxImm(mtx, 0);
     if (!(obj->flags & MAPOBJ_FLAG_DISPLAY_LIST)) {
-        PSMTXInvXpose(mtx, nrm);
+#ifdef TARGET_PORT
+        if (ph != ~0u && (mph.sflag[ph] & MPH_F_NRM)) {
+            memcpy(nrm, mph.snrm[ph], sizeof(Mtx));
+        } else
+#endif
+        {
+            PSMTXInvXpose(mtx, nrm);
+        }
         GXLoadNrmMtxImm(nrm, 0);
     }
     GXSetCurrentMtx(0);
@@ -3268,7 +3768,7 @@ static void _mapDispMapObj(CameraId cam, MapObject* obj) {
     if (!(obj->flags & MAPOBJ_FLAG_IN_GROUP) ||
         (!(obj->flags & MAPOBJ_FLAG_DISABLE) && !((obj->flags & MAPOBJ_FLAG_HIDE) && !(obj->flags & MAPOBJ_FLAG_OFFSCREEN)) && !((obj->flags & MAPOBJ_FLAG_COLOR_ALPHA) && obj->color.a == 0))) {
 #ifdef TARGET_PORT
-        if (gx_ret_on() && nmapDrawParts(obj, mtx)) {
+        if (gx_ret_on() && nmapDrawParts(obj, mtx, ph)) {
             // nmap: every part drawn, native or by its GX path
         } else
 #endif
@@ -4114,6 +4614,7 @@ void mapDisp(void) {
         portMapDispCompare(wp, port_verify_n, port_verify_objs);
     }
 port_done:
+    portMapJobDispatch(wp, port_n0);
     nmapCullFrame();
     if (mc_on) {
         u32 walked = 0;
@@ -5124,6 +5625,51 @@ static inline void mapSetObjFog(MapObject* obj) {
  * with a texture matrix for the animated scroll,
  * scale and rotation (about the transform centre) when it is not the identity.
  */
+#ifdef TARGET_PORT
+static void mapSetTextureMatrix(MapMaterial* mat) {
+    mapSetTextureMatrixP(mat, 0, NULL);
+}
+
+/** mapSetTextureMatrix; mask/pool (mapjob): the samplers whose matrix the batch built from the same transform (a pooled
+ * matrix is used only when the transform still equals its copy bit for bit). */
+static void mapSetTextureMatrixP(MapMaterial* mat, u32 mask, const MphTex* pool) {
+    s32 j;
+    s32 k;
+    s32 i;
+    Mtx mtx;
+
+    j = 0;
+    k = 0;
+    for (i = mat->samplerCount - 1; i >= 0; j++, k++, i--) {
+        const MapTexXform* xf = &mat->xforms[i];
+        if (1.0f != xf->sx || 1.0f != xf->sy || 0.0f != xf->tx || 0.0f != -xf->ty || 0.0f != -xf->rot) {
+            if (mask & (1u << i)) {
+                const MphTex* pe = &pool[__builtin_popcount(mask >> (i + 1))];
+                if (memcmp(&pe->x, xf, sizeof(MapTexXform)) == 0) {
+                    memcpy(mtx, pe->m, sizeof(Mtx));
+                    mphst.tex++;
+                    if (s_mph == 2) {
+                        Mtx chk;
+                        if (!mapTexXformMtx(xf, chk) || memcmp(chk, mtx, sizeof(Mtx)) != 0) {
+                            mphMismatch("texmtx", (u32)i);
+                        }
+                    }
+                } else {
+                    mphst.gfail++;
+                    mapTexXformMtx(xf, mtx);
+                }
+            } else {
+                mphst.texinl++;
+                mapTexXformMtx(xf, mtx);
+            }
+            GXLoadTexMtxImm(mtx, texmtx_tbl[i], GX_MTX2x4);
+            GXSetTexCoordGen2((GXTexCoordID)j, GX_TG_MTX2x4, (GXTexGenSrc)(mat->samplerCount + 3 - k), texmtx_tbl[i], GX_FALSE, GX_PTIDENTITY);
+        } else {
+            GXSetTexCoordGen2((GXTexCoordID)j, GX_TG_MTX2x4, (GXTexGenSrc)(mat->samplerCount + 3 - k), GX_IDENTITY, GX_FALSE, GX_PTIDENTITY);
+        }
+    }
+}
+#else
 static void mapSetTextureMatrix(MapMaterial* mat) {
     s32 j;
     s32 k;
@@ -5183,6 +5729,7 @@ static void mapSetTextureMatrix(MapMaterial* mat) {
         }
     }
 }
+#endif
 
 /**
  * Sets up GX for drawing one part of a map object with material:

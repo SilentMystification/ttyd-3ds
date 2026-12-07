@@ -31,6 +31,8 @@ int plat_log_sd_on(void);            /* latest.log is written on the card (logsd
 /* DevUpdateConfig.virtual_read: the RAM log as "latest.log" while it is not on the card (plat/log.c) */
 size_t plat_log_virtual_read(const char* rel, uint64_t off, void* out, size_t cap, uint64_t* total, void* user);
 void plat_log_set_level(int level);
+int plat_log_screen_level(void);
+void plat_log_set_screen_level(int level); /* the bottom screen's own level; the log level is separate */
 int plat_retail_keeps(const char* name); /* retail mode: retailkeep= names it (or it is always read) */
 void plat_log_retail_now(int on);    /* retail mode switched in the Select menu: lines stop (1) or come back (0) at once */
 /* Every log line (no sequence number) goes to fn, one call at a time, on the thread that writes the log

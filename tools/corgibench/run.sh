@@ -59,7 +59,7 @@ mkdir -p "$out" "$data/work"
 
 # Work copies: the emulator opens NAND and SD read/write.
 echo "copying NAND to the work folder (reflink if the file system supports it) ..."
-cp --reflink=auto "$nand" "$data/work/nand.run"
+cp --reflink=auto "$nand" "$data/work/nand.run.$$"
 cp "$sd" "$out/sd_after.img"
 
 # Settings are written to XDG_CONFIG_HOME (paths only); keep them out of the home folder.
@@ -73,10 +73,10 @@ export CORGI_MCU_FREE="${CORGI_MCU_FREE:-$repo/build/corgibench/mcu_free.bin}"  
 echo "running: ${secs}s (or ${frames} frames), button=$button, out=$out"
 set +e
 timeout $((secs + 120)) "$exe" --boot9 "$data/boot9.bin" --boot11 "$data/boot11.bin" \
-    --nand "$data/work/nand.run" --sd "$out/sd_after.img" --autoload-nocart > "$out/emu.log" 2>&1
+    --nand "$data/work/nand.run.$$" --sd "$out/sd_after.img" --autoload-nocart > "$out/emu.log" 2>&1
 rc=$?
 set -e
-rm -f "$data/work/nand.run"
+rm -f "$data/work/nand.run.$$"
 rm -rf "$out/cfg"
 
 {

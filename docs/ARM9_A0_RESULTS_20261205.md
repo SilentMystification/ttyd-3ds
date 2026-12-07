@@ -659,3 +659,12 @@ Needs `build/luma-watchdog/x_ctrdk.firm` (sha above) at `@sd/luma/payloads/x_ctr
   - `timer 2 start failure code 1` or `2`: timer 2 is in use; the watchdog switched itself off; send the line.
   - Game does not start in B but did in A: timer 2 is used by Kernel9 or the extra reads are not harmless; send the logs.
 - The LED blink is not needed. Use `arm led` only as a separate later test, never together with the game start before boots A and B passed.
+
+## 10. Bench result for Boot A (2026-12-07, Corgi3DS, N3DS, not the console)
+
+Details and run table: `docs/ARM9_CORGI_BENCH.md` section 12. Payload: `x_ctrdk.firm` with patches 0001-0010 (the same file is `boot.firm`), owner NAND and Luma config, no console used. INFERRED = bench only, the bench has no real Kernel9 timer 3 behaviour proof.
+
+- Flag `arm`: `A0 timers (arm mode ...)` control `0x00C1 0x00C1 0x0000 0x00C3`, `hook installed: K9 IRQ handler 0x08007700`, `timer 3 probe: OFF`. HOME Menu reached on both screens (frame 1200), 39 processes, 0 ARM9 aborts, IRQ ids as in step 0 (id 11 absent).
+- Flag `arm wd5`: log `heartbeat watchdog ON`, no reboot and no trip in 2000 frames (no heartbeat writer in the bench).
+- Flag `arm led`: `timer 3 probe: ON`, IRQ 11 asserted 30 to 33 times. The bench did NOT reproduce "starting a game does nothing": in step 0 as well as in `arm led` the launch script did not start an application, so the comparison is empty.
+- App launch: the launch of System Settings started only in the `arm` runs (process `mset` at frame 793), then both screens stayed black. Cause not found; step 0 did not launch with the same script. So the bench shows neither that patch 0010 fixes the console bug nor that it breaks anything at HOME level. Next: section 12.6 of the bench document.

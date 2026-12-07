@@ -307,3 +307,60 @@ Step 0 command as in section 8, `run.sh -s 1800 -b none` with the PGO binary. Th
 ### 11.7 Follow-up run after the WMI change
 
 Run `home2` (PGO binary rebuilt with the WMI change, `-s 900`): no emulation error and no ARM9 abort; the emulator reached frame 877 and then ended with exit code 139 (segmentation fault) while the WiFi model (nwm firmware path, AR6014 SDIO mailbox emulation in `src/core/arm11/wifi.cpp`) was in a long `Read FIFO16` sequence. WMI commands `$00`, `$01`, `$52` were received and ignored (5, 2 and 4 times). So the HOME Menu boot is unblocked; the next blocker is the WiFi mailbox/WMI model (unknown commands plus an invalid memory access in a mailbox read). Suggested next step: build a `-g` binary, run to frame 877 with `CORGI_LOG_EVERY` low, get the faulting line from a core dump or gdb, and fix the mailbox read bound; or stub the SDIO WiFi device (reply "no device") so nwm stops probing. Also the exit path loses the buffered `emu.log` tail on a crash (stdout is fully buffered).
+
+## 12. WiFi fix, payload runs, app launch (2026-12-07; patches 0007, 0008)
+
+### 12.1 Status in short (read this first)
+
+| Item | State |
+|---|---|
+| WiFi segfault at frame 877 | FIXED by patch 0007 (see 12.2). Step 0 `run.sh -s 1500 -b none` (run `s0f`): exit 0, 2886 frames, 0 ARM9 aborts, 39 processes, HOME Menu on both screens at the end, no segfault. |
+| Run 1 (payload dry) | PASSED (12.4). |
+| Run 2 (flag `arm`, Boot A) | HOOK and HOME PASSED without input (HOME on both screens at frame 1200, hook installed, `timer 3 probe: OFF`, 0 aborts). With the launch script the Settings app process started but both screens stayed black (12.5). Not understood, see 12.6. |
+| Run 3 (`arm wd5`) | Booted like step 0 to frame 2000 (no reboot, no trip, watchdog "ON" in the log only). Launch script: same result as step 0. |
+| Run 4 (app launch) | NOT concluded. The launch did not start in step 0 (2 of 2 runs, two input scripts), it started with `arm` (2 of 2 runs). `arm led` did not reproduce the console bug in the bench (12.5). |
+| New nwm error | After the launch script, three of five runs show the ErrDisp screen of process `nwm` (error code 0xf9606c02, address 0x00109466) on the bottom screen at frame 2000 (WiFi activity ends at frame 1486). Not seen in the no-input run to frame 2886. The WiFi model is still incomplete. |
+
+### 12.2 Patch 0007: empty mailbox read (WiFi segfault)
+
+`src/core/arm11/wifi.cpp` `read8_mbox`/`read16_mbox`/`read32_mbox` called `std::queue::front()` and `pop()` on an empty mailbox FIFO (undefined behaviour). The WiFi FIFO read path (`sdio_read_f1`, address `< 0x100` or `0x800-0xFFF`) is driven by nwm polling, so the crash showed up in a long `Read FIFO16` sequence. The fix returns 0 for a read of an empty FIFO and prints `[WiFi] read from an empty mailbox FIFO (returns 0)` (first 5 times). The line appears 5 times in every run, so the cause was confirmed by behaviour (no `-g` build or core dump was made). 0 is what the code in the loop expected for an unfilled FIFO; real hardware behaviour for an empty mailbox read is not documented here (UNVERIFIED). The "WiFi device not present" route was not needed for step 0 and was not tried.
+
+### 12.3 Patch 0008: timed input script, and run.sh
+
+`CORGI_INPUT_SCRIPT="frame:padhex[:x:y],..."`. From the given frame (counted by `frame_complete`) the pad mask is held; with `x:y` the touch screen is pressed at that pixel of the 320x240 bottom screen; a later entry replaces the state (`800:0` releases). Every change logs `[CORGI] input at frame N: ...`. `run.sh`: the NAND work copy name has the shell PID now, so several runs can go in parallel.
+
+PPM to PNG for viewing: `convert x.ppm -rotate -90 x.png` gives the upright 320x240 / 400x240 picture. Screen shots stay in `build/`.
+
+### 12.4 Findings about the payload chain
+
+- `boot.firm` IS our fork (the same file as `x_ctrdk.firm`), so the first Luma writes `watchdog_probe.log` (dry or armed) with no payload button. Run 1 equals: `--probe-flag dry`, `run.sh -b none`: `watchdog_probe.log` has `probe mode: DRY RUN`, plan lines and `A0` survey lines, 39 processes at frame 271 to 455, same IRQ ids as step 0.
+- **Holding X for the whole run is a boot loop.** With `-b x` (no `-r`) the ARM9 restarted every 10 frames (691 restarts in 7300 frames, no process ever started, no probe log). Releasing X at frame 5 (`-b x -r 5`) boots normally and writes the same probe log. On the console the owner holds X only until Luma starts: use `-r 5` in the bench. Whether the second-stage Luma payload was really chained in the `-r 5` run was not checked (the logs of both are identical).
+- Luma with the generated minimal `config.ini` (774 bytes) fails the step-0 boot with `[VFP] Vector mode unimplemented!` at frame 282, deterministic. Always pass `--luma-config ~/3ds-private/config.ini` to `make_sd.py` (7231 bytes), as sections 8 to 11 did.
+
+### 12.5 Boot A on the bench
+
+Flag `arm` (patch 0010): `watchdog_probe.log` has `A0 timers (arm mode, payload time, read only): control 0x00C1 0x00C1 0x0000 0x00C3`, `A0 IRQ: IE ... 0x00010300`, `timer 3 probe: OFF ... never touched`, `hook installed: K9 IRQ handler 0x08007700`. Flag `arm wd5` adds `heartbeat watchdog ON: trip after 5 s` and the bench never reboots (no heartbeat writer, the reader never arms). Flag `arm led`: `timer 3 probe: ON`; ARM9 IRQ 11 asserted 30 to 33 times (0 without `led`).
+
+Runs with the script `CORGI_INPUT_SCRIPT="700:20,712:0,750:1,760:0,810:1,820:0"` (Left, A, A on the Settings icon of the HOME grid):
+
+| Run | Frames | Processes | Top / bottom screen at the end |
+|---|---|---|---|
+| step 0 (`in0_2000`, `in0b_2000`) | 2000 | 39 (no `mset`) | top: HOME banner "System Settings", bottom: HOME grid with Settings selected (`in0b`); `in0` bottom: nwm ErrDisp |
+| step 0 touch script `700:20,712:0,750:1,760:0,800:0:220:228,815:0` (`t0_1100`) | 1100 | 39 | same as `in0b` |
+| `arm` (`in_arm_2000`, `arm_in_1100`, `arm_in_1400`, `tarm_1400`) | 900 / 1100 / 1400 / 2000 | 40: `mset` starts at frame 793 | frame 900: "NINTENDO 3DS" boot logo on top, black bottom; later frames: both screens black |
+| `arm` without input (`arm_noin_1200`) | 1200 | 39 | HOME on both screens (coins 300, icons) |
+| `arm led` (`in_led_2000`) | 2000 | 39 | as step 0, nwm ErrDisp on the bottom |
+| `arm wd5` (`in_wd_2000`) | 2000 | 39 | as step 0, nwm ErrDisp on the bottom |
+| step 0 without input (`s0f`) | 2886 | 39 | HOME on both screens |
+
+ARM9 IRQ counts (step 0, 2886 frames): 0: 333, 1: 1011, 8: 4, 9: 349, 10: 707, 12: 3660, 13: 2, 14: 1, 15: 14, 16: 9744, 22: 164, 28: 40. The `arm` run had the same ids (11 absent) and, at frame 2000, 164, 510, 4, 320, 469, 3142, 2, 1, 14, 8720, 164, 43.
+
+### 12.6 What is open (next agent)
+
+1. The launch is not reproducible in step 0: A on the selected icon shows the `Manual / Open` bar, the second A did not start the app (step 0), but did in the `arm` runs. Probably the HOME state at the time of the press differs (the arm runs are slower, 40 vs 39 processes), not the payload. Find a robust launch first: press at several later frames, or touch `Open` after waiting for the bar (frame 760 shows it), and log the HOME menu `ns`/`loader` calls. A launch that works in step 0 is the base for Run 4.
+2. `arm`: after the launch the screens are black. Compare with a step-0 launch that works (item 1) before blaming the hook. This may be the Settings app waiting for nwm.
+3. nwm ErrDisp 0xf9606c02: the WiFi model needs more commands, or the SDIO WiFi must answer "no device" (cite 3dbrew NWM / Luma). Not tried.
+4. Commands (all from the repo root, `CORGI_EXE=$PWD/build/corgi3ds/bgen/Corgi3DS`, PGO binary rebuilt with 0007 and 0008 in place):
+   `python3 tools/corgibench/make_sd.py --probe-flag arm --luma-config ~/3ds-private/config.ini --out build/corgibench/sd_arm.img`
+   `CORGI_INPUT_SCRIPT="..." tools/corgibench/run.sh -s 1500 -f 1400 -b none -i build/corgibench/sd_arm.img -o build/corgibench/out/NAME`
+   Log files get 2 to 11 GB (GPU command lines): delete `emu.log` after reading, and read it with a streaming script, not `grep` on the whole file at once.

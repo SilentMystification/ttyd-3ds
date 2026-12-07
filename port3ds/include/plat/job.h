@@ -67,6 +67,9 @@ int plat_job_init(int core, int priority);
 int plat_job_enabled(void);
 
 PlatJob plat_job_submit(PlatJobFn fn, void* arg);
+/* Like plat_job_submit, but worker 1 (core 1, switch jobw1=1) takes the job, so worker 0 (core 2) stays free; with no
+ * worker 1 it is plat_job_submit. Join as usual (a joiner still steals a job that has not started). */
+PlatJob plat_job_submit_w1(PlatJobFn fn, void* arg);
 void plat_job_join(PlatJob job);
 /* Joins n jobs: first runs every one the worker has not started, then waits
  * for the rest. Better than joining one by one. */

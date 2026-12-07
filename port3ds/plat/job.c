@@ -43,6 +43,7 @@ typedef struct {
     uint32_t state;
     uint32_t seq;
     uint32_t fpscr;
+    uint32_t aff; /* the worker that takes it (0, or 1 with plat_job_submit_w1); a joiner may steal either */
     PlatJobFn fn;
     void* arg;
 } Slot;
@@ -217,12 +218,12 @@ static void worker_entry(void* p) {
                 continue;
             }
         }
-        if (wi == 0 && ring_pending(seq)) {
+        if (ring_pending(seq)) {
             Slot* sl = &s_ring[seq % RING];
             seq = seq_after(seq);
             /* A job already stolen (or a slot already reused by a later job, which the walk reaches
-             * anyway) fails the claim. */
-            if (claim(sl)) {
+             * anyway) fails the claim. A job for the other worker is left to it. */
+            if (load_acq(&sl->aff) == (uint32_t)wi && claim(sl)) {
                 uint64_t t0 = svcGetSystemTick();
                 run_claimed(sl, 1);
                 count64(&s_stats.worker_ticks, svcGetSystemTick() - t0);
@@ -238,7 +239,7 @@ static void worker_entry(void* p) {
         uint64_t t0 = svcGetSystemTick();
         int found = 0;
         while (svcGetSystemTick() - t0 < s_spin_ticks) {
-            if ((load_sc(&s_batch_live) && load_acq(&s_batch.next) < s_batch.nchunks) || (wi == 0 && ring_pending(seq)) ||
+            if ((load_sc(&s_batch_live) && load_acq(&s_batch.next) < s_batch.nchunks) || ring_pending(seq) ||
                 load_acq(&w->probe_req)) {
                 found = 1;
                 break;
@@ -248,7 +249,7 @@ static void worker_entry(void* p) {
             continue;
         }
         store_sc(&w->sleeping, 1);
-        if (load_sc(&s_quit) || (load_sc(&s_batch_live) && load_acq(&s_batch.next) < s_batch.nchunks) || (wi == 0 && ring_pending(seq)) ||
+        if (load_sc(&s_quit) || (load_sc(&s_batch_live) && load_acq(&s_batch.next) < s_batch.nchunks) || ring_pending(seq) ||
             load_acq(&w->probe_req)) {
             store_sc(&w->sleeping, 0);
             continue;
@@ -392,7 +393,7 @@ static void maybe_log(void) {
     s_logged = now;
 }
 
-PlatJob plat_job_submit(PlatJobFn fn, void* arg) {
+static PlatJob submit_aff(PlatJobFn fn, void* arg, uint32_t aff) {
     ensure_init();
     maybe_log();
     if (s_enabled) {
@@ -403,13 +404,14 @@ PlatJob plat_job_submit(PlatJobFn fn, void* arg) {
             sl->seq = seq;
             sl->fn = fn;
             sl->arg = arg;
+            store_rel(&sl->aff, aff);
             sl->fpscr = fpscr_get();
             store_rel(&sl->state, S_QUEUED);
             s_next = seq_after(seq);
             store_sc(&s_head, s_next);
             LightLock_Unlock(&s_submit_lock);
             count32(&s_stats.queued);
-            wake(&s_w[0]);
+            wake(&s_w[aff]);
             return seq;
         }
         LightLock_Unlock(&s_submit_lock); /* that slot's job is not joined yet: the ring is full */
@@ -417,6 +419,13 @@ PlatJob plat_job_submit(PlatJobFn fn, void* arg) {
     count32(&s_stats.inline_);
     fn(arg);
     return DONE_HANDLE;
+}
+
+PlatJob plat_job_submit(PlatJobFn fn, void* arg) { return submit_aff(fn, arg, 0); }
+
+PlatJob plat_job_submit_w1(PlatJobFn fn, void* arg) {
+    ensure_init();
+    return submit_aff(fn, arg, s_nworkers >= 2 ? 1u : 0u);
 }
 
 static Slot* slot_of(PlatJob job) {

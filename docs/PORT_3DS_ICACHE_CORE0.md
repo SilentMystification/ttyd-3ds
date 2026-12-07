@@ -772,8 +772,7 @@ code, so the GX calls and their arguments are the same bits in the same order. `
 `mapdispjob` quiesces (`mapUnLoad`, two other free/move sites) so no worker reads freed objects. `nmapObj` (m.lookup) stays in the callback: it
 reads state that builds in earlier callbacks change; with `mapphase` it needed the same guard, and its row is mostly checks.
 
-**Worker.** A ring job runs on worker 0 (core 2 by default; `jobcore` moves it); if the worker has not started it, the join on core 0 runs it
-there (the old +0.9 ms case, visible as `not ready` and worker stats). `jobw1=1` (core 1) serves only batches; a ring job does not use it.
+**Worker.** Core 2 is full (gxback busy 15.8 to 16.5 ms of 16.7 on gor_01), so the job runs on worker 1 (core 1): `plat_job_submit_w1` (`port3ds/plat/job.c`) is a ring job with `Slot.aff = 1`; each worker walks the ring and takes only its own slots, a joiner still steals any. It needs `jobw1=1` (the manifest sets it); without worker 1 it is `plat_job_submit`. Sub-switch `mapjobcore=2` runs it on worker 0 (core 2) as before. If the worker has not started the job, the join on core 0 runs it there (the old +0.9 ms case, visible as `not ready`).
 
 **Verify (`mapjob=2`).** Every used entry is also computed the old way in the callback and compared bitwise: matrix, normal matrix, cull outcome,
 texture matrix. Logs `mapjob verify: mismatch <what> at slot N` (first 20) and `[MAPJOB] frame N: ... mismatches X` every 120 frames.

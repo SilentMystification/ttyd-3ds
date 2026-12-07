@@ -2966,6 +2966,7 @@ static struct {
 #define MPH_F_CULL 8 // sout valid
 #define MPH_F_TEX 16 // texture matrices of the parts valid
 static void mapSetTextureMatrixP(MapMaterial* mat, u32 mask, const MphTex* pool);
+static int s_mph_core = 1; // mapjobcore: 1 worker 1 (core 1, needs jobw1=1; else worker 0), 2 worker 0 (core 2)
 static int s_mph = -1; // 0 off, 1 on, 2 on + compare with the inline code
 static PlatJob s_mph_job;
 static struct {
@@ -2976,8 +2977,9 @@ static u32 mphLogged;
 static inline int mphOn(void) {
     if (__builtin_expect(s_mph < 0, 0)) {
         s_mph = plat_debug() ? plat_switch_int("mapjob", 0) : 0;
+        s_mph_core = plat_switch_int("mapjobcore", 1);
         if (s_mph != 0) {
-            PLOG_I("mapjob=%d: map matrix, cull and texture matrices computed by a job worker per frame%s", s_mph,
+            PLOG_I("mapjob=%d (mapjobcore=%d): map matrix, cull and texture matrices computed by a job worker per frame%s", s_mph, s_mph_core,
                    s_mph == 2 ? ", compared with the inline code" : "");
         }
     }
@@ -3310,7 +3312,7 @@ static void portMapJobDispatch(MapWork* wp, s32 n0e) {
     mphst.batches++;
     mphst.objs += mph.nlist;
     if (mph.nlist != 0) {
-        s_mph_job = plat_job_submit(mphJob, NULL); // one handoff per frame
+        s_mph_job = s_mph_core == 2 ? plat_job_submit(mphJob, NULL) : plat_job_submit_w1(mphJob, NULL); // one handoff per frame
     }
 }
 

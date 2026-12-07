@@ -750,3 +750,41 @@ dozen triangles. Expected core-0 change: gor_01 -0.4 to -0.6 ms, pik_00 -0.8 to 
 
 **Decision rule.** Keep (plain code, remove the switch and `hitBatchMode`/mode 2 verify) if core-0 busy drops 0.3 ms or more on pik_00 and does not
 rise on gor_01, with 0 mismatches; else remove the switch, `hitBatchBegin`, `hbRay`, `hbFind`, `wallBatchBegin`, `sfwBatchBegin` and the manifest.
+
+## 19. mapjob (switch `mapjob`, 2026-12-07, temporary, Debug mode only)
+
+**Problem.** Console gor_01 (2026-12-07): the map callbacks cost about 5.1 ms a frame on core 0; of that `m.mtx` 0.4, `m.cull` 0.47, `m.lookup` 0.36,
+`m.cullfog` 0.32, `m.groupset` 0.49, `m.texmtx` 0.18 ms. Core 1 is idle (3.96 s of 4 s free). Section 14 (`mapphase`) ran the pure steps as
+separate loops on core 0 and lost 0.9 ms; it proposed to move them off core 0. This is that.
+
+**Change** (`src/driver/mapdrv.c`, block "mapjob", re-uses the verified compute split of `mapphase`: matrix, normal matrix, box test, texture matrices).
+`portMapJobDispatch` (end of `mapDisp`, where the dispEntry list is complete) joins the previous job, snapshots the camera views and
+projections (`mphProj`, as `GXSetProjection` stores them) and `port_wide_scale()`, lists the objects of the frame's map entries (`mphAdd`), and
+makes ONE `plat_job_submit(mphJob)` per frame. `mphJob` walks the list once; per object it copies the model matrix to a local, computes
+`PSMTXConcat(view, world)`, `PSMTXInvXpose` (not for display-list objects), `gx_cull_box_outside` (bbox copied to locals), and for each part the
+non-identity `MapTexXform` (copied to a local) through `mapTexXformMtx` into a pool; then one release store of `done = i + 1`. No GX, heap, OS or
+log call and no divide or double in the loop. Table capacity comes from the previous frame's high-water marks (`mphGrowTex`); an overflow leaves
+that object's texture matrices to the callback.
+Core 0 side: `mphFind` (in `_mapDispMapObj`) takes an object's entry only when `sidx < done` (acquire load; otherwise it computes inline and counts
+`not ready`, it never stalls on the worker) and the model matrix and camera view equal the job's copies bit for bit; `mphOutside` also compares the
+projection vector (a depth-bias object edits it); `mapSetTextureMatrixP` compares the transform with the pool copy. A failed guard runs the game's own
+code, so the GX calls and their arguments are the same bits in the same order. `portMapJobQuiesce` (joins the job, ends the batch) runs where
+`mapdispjob` quiesces (`mapUnLoad`, two other free/move sites) so no worker reads freed objects. `nmapObj` (m.lookup) stays in the callback: it
+reads state that builds in earlier callbacks change; with `mapphase` it needed the same guard, and its row is mostly checks.
+
+**Worker.** A ring job runs on worker 0 (core 2 by default; `jobcore` moves it); if the worker has not started it, the join on core 0 runs it
+there (the old +0.9 ms case, visible as `not ready` and worker stats). `jobw1=1` (core 1) serves only batches; a ring job does not use it.
+
+**Verify (`mapjob=2`).** Every used entry is also computed the old way in the callback and compared bitwise: matrix, normal matrix, cull outcome,
+texture matrix. Logs `mapjob verify: mismatch <what> at slot N` (first 20) and `[MAPJOB] frame N: ... mismatches X` every 120 frames.
+
+**Evidence.** Compile checks only (dev with `-DTTYD_DISC_ART=ON`, release). No Azahar, no console. Manifest
+`tools/port3ds/console_session/mapjob.json` (MJ_VER: mapjob=2 on gor_01, pik_00; MJ_FPS: J0/J1/J0b/J1b on both; dev CIA, after_warp 120, 4 windows,
+seed=1, vsync=0). Owner-gated.
+
+**Estimate.** Core 0 loses the compute of `m.mtx` (0.40), `m.cull` (0.47), `m.texmtx` (0.18) except the guards and copies (a 48 B copy and 12 word
+compares per object, 7 words for the projection): about 0.5 to 0.9 ms. Risk: worker 0 on core 2 may start late (priority 0x30, wake-up latency) and
+the early callbacks then run inline.
+
+**Decision rule.** Keep (plain code, remove the switch and mode 2 verify) if core-0 busy drops 0.4 ms or more on both gor_01 and pik_00, frame time
+does not rise and verify shows 0 mismatches; else remove the switch, `portMapJobDispatch`, `mphJob`, the guards and the manifest.

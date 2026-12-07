@@ -80,6 +80,7 @@ void port_nameidx_frame(u32 frame);
 
 /* ---- Step 3: mapDisp in phases (src/driver/mapdrv.c) ---- */
 void portMapDispJobFrame(u32 frame); /* [MAPDISPJOB] totals every 120 frames */
+void portMapJobFrame(u32 frame);   /* [MAPJOB] totals every 120 frames (switch mapjob) */
 void portSortJobFrame(u32 frame);    /* [SORTJOB] totals every 120 frames (src/system.c, step 4) */
 
 /* ---- Step 5: mapReCalcMatrix subtrees in parallel (src/driver/mapdrv.c) ---- */

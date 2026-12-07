@@ -1,0 +1,83 @@
+{
+ "format": 1,
+ "note": "mapjob: temporary switch (Debug only; src/driver/mapdrv.c portMapJobDispatch / mphJob, docs/PORT_3DS_ICACHE_CORE0.md section 'mapjob'). At the end of mapDisp one plat_job worker job computes per object the matrix (view x model) and normal matrix, the side-plane box test and the non-identity texture matrices; the dispDraw callbacks on core 0 use an entry when the job has passed that object and its inputs equal the job's copies bit for bit, else they compute inline (counted as 'not ready'). mapjob=1 on, mapjob=2 verify (both computed, 'mapjob verify: mismatch' lines and '[MAPJOB]' totals every 120 frames), 0 unchanged. Steps: MJ_VER (mapjob=2, gor_01 and pik_00), MJ_FPS (J0/J1/J0b/J1b on both maps). Decision rule: keep (plain code, remove the switch and mode 2) if core-0 busy drops >= 0.4 ms on both maps, frame time does not rise and verify shows 0 mismatches; else remove the switch (switch lifecycle). Dev CIA: tools/port3ds/build.sh --dev . -DTTYD_DISC_ART=ON, then build/3ds/game-dev/ttyd.cia. OWNER-GATED: do not run without the owner's go. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "J0": "vsync=0 gxthreadstats=60 seed=1",
+  "J1": "vsync=0 gxthreadstats=60 seed=1 mapjob=1",
+  "J0B": "vsync=0 gxthreadstats=60 seed=1",
+  "J1B": "vsync=0 gxthreadstats=60 seed=1 mapjob=1",
+  "JV": "vsync=0 gxthreadstats=60 seed=1 mapjob=2"
+ },
+ "steps": [
+  {
+   "id": "MJ_VER",
+   "phase": "N",
+   "title": "mapjob=2 verify, gor_01 and pik_00, 4 windows",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "JV"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 300,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck",
+    "mapjob verify: mismatch"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "MJ_FPS",
+   "phase": "N",
+   "title": "mapjob off/on twice, gor_01 and pik_00, 4 windows",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "J0",
+    "J1",
+    "J0B",
+    "J1B"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

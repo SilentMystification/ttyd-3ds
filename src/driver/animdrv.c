@@ -6905,6 +6905,7 @@ static inline AnimationPoseData* rpCurData(void) {
  * the offscreen and shadow cameras, sets the bake refuses, and the front end's own refusals (no gximmfl, bounding box
  * armed, not shader-eligible). */
 #include "port3ds/nobj.h"
+#include "port3ds/gx_ret.h"
 
 typedef struct {
     const FileEntry* handle; /* the file the meshes are for (with size and shape count) */
@@ -6913,6 +6914,7 @@ typedef struct {
     s32 ndraws;
     NobjMesh** mesh; /* per entry of data->draws: NULL not tried yet */
     u8* refused;     /* per entry: the bake refused it */
+    GxRetSlot* mslot; /* nanimmat (TEMPORARY): per entry, its material setters' stored delta (NULL: not made yet) */
 } NanimFile;
 
 static s32 s_nanim = -1;     /* the switch, read on first use (0 also when the native path is not available) */
@@ -6932,6 +6934,7 @@ static void nanimFreeFile(NanimFile* f) {
     }
     free(f->mesh);
     free(f->refused);
+    free(f->mslot);
     memset(f, 0, sizeof(*f));
 }
 
@@ -7147,6 +7150,160 @@ static BOOL nanimDraw(const AnimationPoseData* data, const AnimPoseShapeDraw* dr
     PC_N(r ? PCN_NATIVE : PCN_GXFALL, 1);
     return r;
 }
+
+/* Switch nanimmat (Debug mode, default 0, TEMPORARY; docs/PORT_3DS_ICACHE_CORE0.md "nanimmat"): renderProc's material
+ * steps of a shape draw (mapSetMaterialLight, animSetMaterial_Texture, mapSetMaterialLastStageBlend with
+ * mapSetMaterialFog, mapSetMaterialTev) as one stored GX state delta per (NanimFile, draw index) (gx_ret_slot_run, the
+ * nmap bake). The key holds every input those calls read in the cases taken here:
+ *   the pose's materialFlag, materialColor, materialColor2 and materialLightFlag;
+ *   the draw's drawMode and texCount (file data; kept for a reused slot);
+ *   the texture file's palette (the TEXHeader/CLUTHeader words npcmemo copied are file data under it: the NanimFile is
+ *     made again when the animation file changes, and its texture file is freed only with it);
+ *   per texture: the pose's texture-animation entry (bind index and the five floats);
+ *   an environment id (mapNanimMatEnv: map blend/colour, fog and camera, character ambient; looked up once per renderProc
+ *     call in a 4-entry table, so poses drawn with two cameras in one frame keep their deltas).
+ * Fallbacks (the original calls): paper poses (type flags, texture overlay), pose data other than the base data, more
+ * than 2 textures or a bad binding, a lit channel (paper lights, character lights present), TEV stages that read the
+ * modeling matrix, a shadow, the retrace count or a callback (mapNanimMatTevPure), and the slot's own refusals (churn,
+ * bake refused, display list recording). 1: applied; 2: verify (the calls run too and are compared). */
+enum { NMAT_R_PAPER, NMAT_R_DATA, NMAT_R_TEX, NMAT_R_LIT, NMAT_R_TEV, NMAT_R_FILE, NMAT_R_N };
+static const char* const s_nmat_rn[NMAT_R_N] = {"paper", "data", "tex", "lit", "tev", "file"};
+static s32 s_nmat = -1;  /* the switch (0 also when nmap is off); -1 until the first draw */
+static u32 s_nmat_envok; /* the environment of this renderProc call is looked up */
+static u32 s_nmat_envid;
+static s32 s_nmat_lit;
+static struct {
+    u32 w[MAP_NANIMMAT_ENVW];
+    u32 id;
+} s_nmat_envs[4];
+static u32 s_nmat_envn, s_nmat_envnext, s_nmat_envctr;
+
+static __attribute__((noinline, cold)) void nanimMatInit(void) {
+    s32 m = plat_debug() ? plat_switch_int("nanimmat", 0) : 0;
+    if (m < 0 || m > 2) {
+        m = 0;
+    }
+    if (m != 0 && !gx_ret_slot_init("nanimmat", s_nmat_rn, NMAT_R_N, (u32)plat_switch_int("nanimmatkb", 256))) {
+        m = 0;
+    }
+    if (m != 0) {
+        PLOG_I("nanimmat=%d (temporary switch): character material setters as stored state deltas%s", (int)m,
+               m == 2 ? " (verify: the setters run too and are compared)" : "");
+    }
+    s_nmat = m;
+}
+
+static __attribute__((noinline)) void nanimMatEnv(void) {
+    u32 e[MAP_NANIMMAT_ENVW];
+    mapNanimMatEnv(e, &s_nmat_lit);
+    s_nmat_envok = 1;
+    for (u32 i = 0; i < s_nmat_envn; i++) {
+        if (memcmp(s_nmat_envs[i].w, e, sizeof(e)) == 0) {
+            s_nmat_envid = s_nmat_envs[i].id;
+            return;
+        }
+    }
+    u32 slot = s_nmat_envn < 4u ? s_nmat_envn++ : (s_nmat_envnext++ & 3u);
+    memcpy(s_nmat_envs[slot].w, e, sizeof(e));
+    s_nmat_envs[slot].id = ++s_nmat_envctr; /* never reused: a replaced environment's deltas miss */
+    s_nmat_envid = s_nmat_envs[slot].id;
+}
+
+/* the calls of renderProc's material steps, as there (the bake's function and the verify's reference) */
+static void nanimMatSetters(void* arg) {
+    const AnimPoseShapeDraw* draw = (const AnimPoseShapeDraw*)arg;
+    Vec lp = {0.0f, 0.0f, 0.0f};
+    MTXMultVec(*g_modeling_mtx, &lp, &lp);
+    mapSetMaterialLight(wp->curPose->materialLightFlag, lp);
+    animSetMaterial_Texture(draw->texCount, (s32*)draw->texDataIds, wp->curPoseData->texData, wp->curPose->texAnimEntries,
+                            wp->curPoseData->texBindCount, wp->curPoseData->texBinds,
+                            &wp->textures[wp->files[wp->curPose->fileId].textureId]);
+    mapSetMaterialLastStageBlend(wp->curPose->materialFlag, wp->curPose->materialColor, wp->curPose->materialColor2);
+    if (camGetCurPtr() == camGetPtr(CAMERA_3D)) {
+        mapSetMaterialFog();
+    }
+    mapSetMaterialTev(draw->texCount, draw->drawMode, wp->curPose->materialFlag, *g_modeling_mtx);
+}
+
+static inline u32 nanimMatC2U(GXColor c) {
+    return (u32)c.r << 24 | (u32)c.g << 16 | (u32)c.b << 8 | c.a;
+}
+
+/* TRUE: the draw's material state is in place (the caller skips its steps); FALSE: the caller runs them. */
+static __attribute__((noinline)) BOOL nanimMatDraw(AnimPoseShapeDraw* draw) {
+    if (s_nmat < 0) {
+        nanimMatInit();
+    }
+    if (s_nmat == 0) {
+        return FALSE;
+    }
+    AnimationPose* pose = wp->curPose;
+    AnimationPoseData* data = wp->curPoseData;
+    const s32 tc = draw->texCount;
+    u32 r;
+    if ((u32)pose->typeFlags != 0 || (pose->flags & ANIM_POSE_FLAG_TEX_OVERLAY)) {
+        r = NMAT_R_PAPER;
+        goto fallback;
+    }
+    if (data != animPoseGetBaseData(pose)) {
+        r = NMAT_R_DATA;
+        goto fallback;
+    }
+    if ((u32)tc > 2u) {
+        r = NMAT_R_TEX;
+        goto fallback;
+    }
+    if (!s_nmat_envok) {
+        nanimMatEnv();
+    }
+    const s32 lf = pose->materialLightFlag;
+    const s32 mf = pose->materialFlag;
+    if ((lf & (ANIM_MATERIAL_LIGHT_PAPER | ANIM_MATERIAL_LIGHT_PAPER_CRAFT | ANIM_MATERIAL_LIGHT_PAPER_NO_AMB)) ||
+        ((lf & ANIM_MATERIAL_LIGHT_CHARA) && s_nmat_lit)) {
+        r = NMAT_R_LIT;
+        goto fallback;
+    }
+    if (!mapNanimMatTevPure(tc, draw->drawMode, mf)) {
+        r = NMAT_R_TEV;
+        goto fallback;
+    }
+    {
+        NanimFile* f = nanimFile(pose->fileId, data);
+        const s32 di = (s32)(draw - data->draws);
+        if (f == NULL || di < 0 || di >= f->ndraws ||
+            (f->mslot == NULL && (f->mslot = calloc((u32)f->ndraws, sizeof(GxRetSlot))) == NULL)) {
+            r = NMAT_R_FILE;
+            goto fallback;
+        }
+        const AnimationTextureFile* tf = &wp->textures[wp->files[pose->fileId].textureId];
+        u32 k[7 + 2 * 6];
+        u32 n = 0;
+        k[n++] = (u32)mf;
+        k[n++] = nanimMatC2U(pose->materialColor);
+        k[n++] = nanimMatC2U(pose->materialColor2);
+        k[n++] = (u32)lf;
+        k[n++] = (u32)draw->drawMode << 8 | (u32)tc;
+        k[n++] = (u32)(uintptr_t) * ((TEXPalette**)tf->handle->data);
+        k[n++] = s_nmat_envid; /* word 6: shared (soft): a fade changes it for every draw, not a churn */
+        for (s32 i = 0; i < tc; i++) {
+            const s32 id = draw->texDataIds[tc - i - 1];
+            const AnimTexMtx* anim = &pose->texAnimEntries[id];
+            const s32 bindId = data->texData[id].bindId + anim->texBindIdx;
+            if (bindId < 0 || bindId >= data->texBindCount) {
+                r = NMAT_R_TEX; /* the original prints its error */
+                goto fallback;
+            }
+            k[n++] = anim->texBindIdx;
+            memcpy(&k[n], &anim->transS, 5 * sizeof(f32)); /* transS transT scaleS scaleT rotate */
+            n += 5;
+        }
+        return gx_ret_slot_run(&f->mslot[di], k, n, 1u << 6, nanimMatSetters, draw, s_nmat == 2,
+                               (u32)pose->fileId << 16 | (u32)di);
+    }
+fallback:
+    gx_ret_slot_note(r);
+    return FALSE;
+}
 #endif
 /**
  * Draws shape shapeId of the current pose: points GX at the pose's evaluated vertex positions and normals
@@ -7294,6 +7451,9 @@ static void renderProc(s32 shapeId, s32 unused) {
             }
         }
 #endif
+#ifdef TARGET_PORT
+        s_nmat_envok = 0; /* nanimmat (TEMPORARY): the environment is looked up again for this call */
+#endif
 
         data = wp->curPoseData;
         shapes = data->shapes;
@@ -7350,6 +7510,11 @@ static void renderProc(s32 shapeId, s32 unused) {
                     PC_N(PCN_DRAWSMAT, 1);
 #endif
                     GPL(GPS_A_SETUP); // gameprof: cull mode, vertex pointers (first draw) or the previous draw's tail
+#ifdef TARGET_PORT
+                    if (s_nmat != 0 && nanimMatDraw(draw)) {
+                        GPL(GPS_A_TEX); // gameprof: nanimmat's key and stored-delta apply count as a.tex
+                    } else {
+#endif
                     lightPos = (Vec){0.0f, 0.0f, 0.0f};
                     {
                     PORT_PC_T0
@@ -7391,6 +7556,9 @@ static void renderProc(s32 shapeId, s32 unused) {
                     PORT_PC_ADD(PC_TEVT)
                     }
                     GPL(GPS_A_TEV);
+#ifdef TARGET_PORT
+                    }
+#endif
                 }
 #ifdef TARGET_PORT
                 PC_ADD(PC_RPMAT, pc_tmat);

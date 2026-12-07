@@ -1,0 +1,83 @@
+{
+ "format": 1,
+ "note": "nanimmat: temporary switch (Debug only; src/driver/animdrv.c nanimMatDraw, port3ds/game/gx/gx_ret.c gx_ret_slot_run, docs/PORT_3DS_ICACHE_CORE0.md section 'nanimmat'). The character material setters (a.light 0.8, a.tex 1.2, a.blend 0.35, a.tev 0.4 ms on gor_01 2026-12-07, I-stall bound) replaced by one stored GX state delta per (NanimFile, draw index), applied with gx_ret_apply. nanimmat=2: verify, the delta and the setters from the same state, state/dirty/versions/marks compared ('nanimmat verify: mismatch' must not appear; totals in the 'nanimmat frame' line). Decision rule: keep if core-0 busy drops >= 0.5 ms on both gor_01 and pik_00 with 0 mismatches; else remove the switch (switch lifecycle). Look at the 'nanimmat frame' line for the stored/fallback shares. Dev CIA: tools/port3ds/build.sh --dev . -DTTYD_DISC_ART=ON then build/3ds/game-dev/ttyd.cia (one CIA serves all configs). OWNER-GATED: do not run without the owner's go. Not run.",
+ "after_warp": 120,
+ "defaults": {
+  "timeout_s": 300,
+  "poll_s": 5,
+  "log_poll_s": 3,
+  "push_timeout_s": 120,
+  "start_timeout_s": 60,
+  "reboot_wait_s": 90,
+  "fallback_settle_s": 15,
+  "retries": 1,
+  "tag": true,
+  "fail_on": [
+   "\\[CRASH\\]"
+  ]
+ },
+ "cias": {
+  "dev": "build/3ds/game-dev/ttyd.cia"
+ },
+ "vars": {},
+ "extra_scenes": {},
+ "extra_configs": {
+  "M0": "vsync=0 gxthreadstats=60 seed=1",
+  "M1": "vsync=0 gxthreadstats=60 seed=1 nanimmat=1",
+  "M0b": "vsync=0 gxthreadstats=60 seed=1",
+  "M1b": "vsync=0 gxthreadstats=60 seed=1 nanimmat=1",
+  "MV": "vsync=0 gxthreadstats=60 seed=1 nanimmat=2"
+ },
+ "steps": [
+  {
+   "id": "NM_VER",
+   "phase": "N",
+   "title": "nanimmat=2 verify, 4 windows (gor_01, pik_00, battle)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00,battle",
+   "configs": [
+    "MV"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 450,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "nanimmat verify: mismatch",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  },
+  {
+   "id": "NM_FPS",
+   "phase": "N",
+   "title": "nanimmat: off/on twice, 4 windows (dev CIA)",
+   "type": "baseline",
+   "cia": "dev",
+   "scenes": "gor_01,pik_00",
+   "configs": [
+    "M0",
+    "M1",
+    "M0b",
+    "M1b"
+   ],
+   "windows": 4,
+   "timeout_s": 300,
+   "est_s": 600,
+   "fail_on": [
+    "\\[CRASH\\]",
+    "GPU hang|fence wait for seq",
+    "gxsplit: the decode thread is stuck"
+   ],
+   "collect_dirs": [
+    "gpuhang"
+   ],
+   "retries": 0
+  }
+ ]
+}

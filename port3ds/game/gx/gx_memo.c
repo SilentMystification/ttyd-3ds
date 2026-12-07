@@ -222,6 +222,17 @@ void gx_memo_live_set(int mode) {
     PLOG_I("npcmemo=%d (live)", s_mode);
 }
 
+/* Switch nanimmat (Debug, TEMPORARY; gx_ret.c slot bakes): the mode in force for the bake's two scratch runs. The bake
+ * sets 0 (the memo must not compare against or snapshot the scratch states) and puts the old mode back after. */
+int gx_memo_swap(int mode) {
+    if (s_mode < 0) {
+        memo_init();
+    }
+    const int old = s_mode;
+    s_mode = mode;
+    return old;
+}
+
 /* Nothing records and no primitive is open: a setter applies to `gx` at once. gxown's bit only adds its hook. */
 static inline int quiet(void) { return (gx_set_mode.w & ~(uintptr_t)GX_SET_MODE_OWN) == 0; }
 

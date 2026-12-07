@@ -437,6 +437,12 @@ typedef struct MapTevCallbackInfo {
 typedef void (*MapTevCallback)(MapTevCallbackInfo* info);
 void mapSetTevCallback(s32 index, MapTevCallback callback);
 void mapSetMaterialTev(s32 texCount, s32 drawMode, s32 flags, Mtx mtx);
+#ifdef TARGET_PORT
+// switch nanimmat (animdrv.c, Debug mode, TEMPORARY): the inputs of the material setters that are not the pose's own
+#define MAP_NANIMMAT_ENVW 12
+u32 mapNanimMatEnv(u32* env, s32* charaLit);
+BOOL mapNanimMatTevPure(s32 texCount, s32 drawMode, s32 flags);
+#endif
 
 MapObject* mapGetMapObj(const char* name);
 

@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "OWNER-GATED: do not run without the owner's go. efbscale (stage 11): resmode=0 (GC Native, 608x480 EFB) vs resmode=4 (Performance, 400x304 EFB) in gor_01, vsync=0, two windows each. The decider is the GPU ms of the gxthread line and the real fps. Not run.",
+ "note": "efbscale (stage 11): resmode=0 (GC Native, 608x480 EFB) vs resmode=4 (Performance, 400x304 EFB) in gor_01, vsync=0, 4 windows each, A/B twice, gor_01 and pik_00 (2026-12-07). The decider is the GPU ms of the gxthread line and the real fps. Not run.",
  "after_warp": 120,
  "defaults": {
   "timeout_s": 300,
@@ -23,22 +23,26 @@
  "vars": {},
  "extra_scenes": {},
  "extra_configs": {
-  "E0": "vsync=0",
-  "E4": "vsync=0 resmode=4"
+  "E0": "vsync=0 seed=1",
+  "E4": "vsync=0 seed=1 resmode=4",
+  "E0b": "vsync=0 seed=1",
+  "E4b": "vsync=0 seed=1 resmode=4"
  },
  "steps": [
   {
    "id": "EB4",
    "phase": "N",
-   "title": "efbscale: GC Native vs Performance (400x304) in gor_01, vsync=0",
+   "title": "efbscale: GC Native vs Performance (400x304), gor_01 and pik_00, vsync=0 seed=1, twice",
    "type": "baseline",
-   "scenes": "gor_01",
+   "scenes": "gor_01,pik_00",
    "configs": [
     "E0",
-    "E4"
+    "E4",
+    "E0b",
+    "E4b"
    ],
-   "windows": 2,
-   "timeout_s": 180,
+   "windows": 4,
+   "timeout_s": 240,
    "est_s": 45,
    "fail_on": [
     "\\[CRASH\\]",

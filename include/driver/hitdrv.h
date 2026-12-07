@@ -57,7 +57,7 @@ typedef struct HitBox {
     u32 pad2;
 } HitBox;
 
-/* Port only (switch hitent): the boxes of one entry in two classes, F = floor-like (|nq y| >= 13) and O = the rest, each with the union
+/* Port only (entry-level reject of hitfast): the boxes of one entry in two classes, F = floor-like (|nq y| >= 13) and O = the rest, each with the union
    of its boxes (lo = c - e, hi = c + e), and the index lists (ascending) of both classes. gp: the distinct (nq x, nq z) of the O boxes. */
 typedef struct HitSum {
     f32 flo[3], fhi[3];
@@ -121,7 +121,7 @@ struct HitEntry {
 #endif
 #ifdef TARGET_PORT
     HitBox* boxes; // port only: one HitBox per HitVector, or NULL (switch hitfast off, or out of memory)
-    struct HitSum* sum; // port only: the entry's summary of the boxes (switch hitent), or NULL
+    struct HitSum* sum; // port only: the entry's summary of the boxes (entry-level reject of hitfast), or NULL
 #endif
 };
 

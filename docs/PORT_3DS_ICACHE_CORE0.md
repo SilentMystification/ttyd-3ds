@@ -401,7 +401,9 @@ following event publishes them anyway.
   the A/B (switch lifecycle).
 - Verify (Azahar, dev build #1370, `determ_ab.py`, seed=1, shots 185..190 after the warp): `drawnext=0` against `drawnext=1`: gor_01 6/6 identical, pik_00 6/6 identical. `drawnext=2` not run in Azahar (the console manifest has it).
 
-## 13. Pose draw path in chunks, run phase by phase (switch `posephase`, 2026-12-07)
+## 13. Pose draw path in chunks, run phase by phase (switch `posephase`, 2026-12-07, removed)
+
+**Result: slower on the console, removed 2026-12-07.** Console run (posephase.json, 4 windows, vsync=0, seed=1): gor_01 P0 (original order) 23.5 / 23.4 ms against P1 (phase order) 23.8 / 23.7 ms; pik_00 P0 29.2 / 29.3 ms against P1 29.4 / 29.3 ms. `posephase=2` (verify) passed, so the phase order was correct but slower. **Lesson: the instruction overhead of phase order plus GX slot capture and replay (about 2 ms per frame in Azahar, 13.5) exceeded the I-cache gain.** The switch, `ppPose` and its helpers, `gx_slot.c`/`gx_slot.h`, the verify mode and `posephase.json` are deleted; the original shape-by-shape pose order is the only path. The text below stays as the record of the design.
 
 Owner goal: "remove all icache stalls if possible by restructuring what is where and when it gets called to keep loops and
 hot areas consolidated". Owner rule (2026-12-07): the 14 to 28 KB of the per-pose path is split into chunks that each
@@ -512,10 +514,7 @@ the job workers (`animprejob` already does the pose evaluation).
 
 ### 13.7 Console plan and decision rule
 
-`tools/port3ds/console_session/posephase.json` (owner-gated): PP_VER (verify, 3 windows), PP_FPS (P0/P1, twice, 4 windows
-each), PP_GP (gameprof imiss,stall_ibuf with the a.* sub rows, 6 windows = 3 gameprof windows), PP_GD (drmiss,dwmiss). P1 wins
-if fps rises on both scenes with the a.* I-stall falling; otherwise delete the switch, `ppPose` and `gx_slot.c` (switch
-lifecycle). Estimate before the console: -0.5 to +1.0 ms of core-0 time per frame (the original 0.8 to 1.2 ms estimate minus the 2 ms measured overhead plus recovered I-stall); the map result (slower) argues for the low end.
+Ran 2026-12-07 on the console; P1 lost (see the result at the top of this section). The manifest `posephase.json` and the code are deleted.
 
 ## 14. Map draw by phases: compute chunks batched at `mapDisp` (switch `mapphase`, 2026-12-07, removed)
 

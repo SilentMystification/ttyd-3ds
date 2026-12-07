@@ -1849,12 +1849,324 @@ HitEntry* hitCheckVecFilter(HitCheckQuery* query, HitFilterCallback callback) { 
 }
 #endif
 #ifdef TARGET_PORT
+/* Switch hitbatch (TEMPORARY, Debug mode only, docs/PORT_3DS_ICACHE_CORE0.md section "hitbatch"). Mario's wall checks cast 8 to 32
+   short horizontal rays from one spot (marioChkWallAround: two heights x up to 8 directions; searchFrontWall: up to 12). Each ray walks the
+   entry list and the triangle boxes of every entry it reaches. hitBatchBegin walks the entries once for all rays of the call
+   (the union of the segments' boxes, grown by 0.1), keeps per entry the triangles whose box (grown by HF_E) meets the union, in the
+   entry order and the triangle order, and registers the rays. A ray of the call that comes to hitCheckVecFilter with the same filter and the same
+   position, direction and distance is then tested against the kept lists only: the same sphere test per entry, the same per-triangle box
+   reject, the same exact test and tie rule, so its answer equals the walk of the whole list (a dropped triangle is out of every segment's
+   box, so the exact test rejects it). Any other ray, and any ray after an overflow of the scratch, takes the normal path.
+   1 = batch, 2 = verify (both paths on every registered ray, the original's answer is used, differences logged). */
+#define HB_RAYS 32
+#define HB_ENT 48
+#define HB_TRI 2048
+typedef struct HbEnt {
+    HitEntry* e;
+    u16 first, cnt;
+    u8 single;
+} HbEnt;
+static struct {
+    s32 mode; /* -1 unread */
+    BOOL on;
+    HitFilterCallback cb;
+    s32 nr, ne, nt, next;
+    Vec rp[HB_RAYS], rd[HB_RAYS];
+    f32 rdist[HB_RAYS];
+    HbEnt ent[HB_ENT];
+    u16 tri[HB_TRI];
+    u32 begins, ovfl, rays, differ, ents, tris;
+} s_hb = {-1};
+
+s32 hitBatchMode(void);
+void hitBatchBegin(const Vec* pos, const Vec* dir, const f32* dist, s32 n, HitFilterCallback cb);
+void hitBatchEnd(void);
+
+s32 hitBatchMode(void) {
+    if (s_hb.mode < 0) {
+        s32 m = plat_switch_int("hitbatch", 0);
+        s_hb.mode = (m < 0 || m > 2) ? 0 : m;
+        if (s_hb.mode != 0) {
+            PLOG_I("hitbatch=%d (temporary switch): Mario's wall rays share one entry/triangle gather%s", (int)s_hb.mode,
+                   s_hb.mode == 2 ? " (verify)" : "");
+        }
+    }
+    return s_hb.mode;
+}
+
+void hitBatchEnd(void) {
+    s_hb.on = FALSE;
+}
+
+void hitBatchBegin(const Vec* pos, const Vec* dir, const f32* dist, s32 n, HitFilterCallback cb) {
+    HitEntry* entry;
+    HitCheckQuery dq;
+    Vec lo, hi, ctr;
+    f32 R, ex, ey, ez;
+    s32 i, k, nr = 0, di = -1;
+    BOOL dcOk = FALSE;
+    const HitBox* bx;
+
+    s_hb.on = FALSE;
+    if (hitBatchMode() == 0 || n <= 0 || n > HB_RAYS) {
+        return;
+    }
+    lo = (Vec){1.0e30f, 1.0e30f, 1.0e30f};
+    hi = (Vec){-1.0e30f, -1.0e30f, -1.0e30f};
+    for (i = 0; i < n; i++) {
+        f32 d = dist[i];
+        f32 sq = dir[i].x * dir[i].x + dir[i].z * dir[i].z;
+        const f32* p = &pos[i].x;
+        const f32* dd = &dir[i].x;
+        /* horizontal, finite, non-negative length: the case hitfast's limited segment handles */
+        if (!(d >= 0.0f && d - d == 0.0f) || dir[i].y != 0.0f || !(sq > 0.0f && sq - sq == 0.0f) ||
+            !(p[0] - p[0] == 0.0f && p[1] - p[1] == 0.0f && p[2] - p[2] == 0.0f)) {
+            continue;
+        }
+        for (k = 0; k < 3; k++) {
+            f32 a = p[k], b = p[k] + dd[k] * d;
+            f32 l = a < b ? a : b;
+            f32 h = a < b ? b : a;
+            if (l < (&lo.x)[k]) {
+                (&lo.x)[k] = l;
+            }
+            if (h > (&hi.x)[k]) {
+                (&hi.x)[k] = h;
+            }
+        }
+        s_hb.rp[nr] = pos[i];
+        s_hb.rd[nr] = dir[i];
+        s_hb.rdist[nr] = d;
+        nr++;
+    }
+    if (nr == 0) {
+        return;
+    }
+    for (k = 0; k < 3; k++) {
+        (&lo.x)[k] -= 0.1f;
+        (&hi.x)[k] += 0.1f;
+    }
+    ctr.x = 0.5f * (lo.x + hi.x);
+    ctr.y = 0.5f * (lo.y + hi.y);
+    ctr.z = 0.5f * (lo.z + hi.z);
+    ex = 0.5f * (hi.x - lo.x);
+    ey = 0.5f * (hi.y - lo.y);
+    ez = 0.5f * (hi.z - lo.z);
+    R = sqrtf(ex * ex + ey * ey + ez * ez) + 0.1f;
+    memset(&dq, 0, sizeof(dq));
+    s_hb.nr = nr;
+    s_hb.ne = 0;
+    s_hb.nt = 0;
+    s_hb.next = 0;
+    s_hb.cb = cb;
+    s_hb.begins++;
+    entry = hitActiveListTop;
+    if (s_dc.valid) {
+        dcOk = TRUE;
+        if (s_dc.dirty) {
+            hdcRefresh();
+        }
+        entry = hdcNext(&di, &ctr, R);
+    } else {
+        for (; entry != NULL; entry = entry->nextActive) {
+            f32 r = R + entry->radius;
+            f32 dx = ctr.x - entry->centerWorld.x;
+            f32 dy = ctr.y - entry->centerWorld.y;
+            f32 dz = ctr.z - entry->centerWorld.z;
+            if (!(r >= 0.0f && dx * dx + dy * dy + dz * dz > r * r * 1.001f)) {
+                break;
+            }
+        }
+    }
+    while (entry != NULL) {
+        if (cb == NULL || cb(&dq, entry)) {
+            s32 vc = entry->vectorCount;
+            const u32* lst = NULL;
+            s32 cnt = vc;
+            u16 first = (u16)s_hb.nt;
+            s32 kept = 0;
+            bx = entry->boxes;
+            if (vc > 0xFFFF) {
+                s_hb.ovfl++;
+                return;
+            }
+            if (bx != NULL && entry->sum != NULL) {
+                const HitSum* sm = entry->sum;
+                BOOL fm = sm->nf == 0 || sm->flo[0] > hi.x || sm->fhi[0] < lo.x || sm->flo[1] > hi.y ||
+                          sm->fhi[1] < lo.y || sm->flo[2] > hi.z || sm->fhi[2] < lo.z;
+                BOOL om = sm->no == 0 || sm->olo[0] > hi.x || sm->ohi[0] < lo.x || sm->olo[1] > hi.y ||
+                          sm->ohi[1] < lo.y || sm->olo[2] > hi.z || sm->ohi[2] < lo.z;
+                if (fm && om) {
+                    cnt = 0;
+                } else if (fm) {
+                    lst = sm->ol;
+                    cnt = (s32)sm->no;
+                } else if (om) {
+                    lst = sm->fl;
+                    cnt = (s32)sm->nf;
+                }
+            }
+            for (i = 0; i < cnt; i++) {
+                s32 t = lst != NULL ? (s32)lst[i] : i;
+                if (bx != NULL) {
+                    const HitBox* b = &bx[t];
+                    if (b->c[0] - b->e[0] > hi.x || b->c[0] + b->e[0] < lo.x || b->c[1] - b->e[1] > hi.y ||
+                        b->c[1] + b->e[1] < lo.y || b->c[2] - b->e[2] > hi.z || b->c[2] + b->e[2] < lo.z) {
+                        continue;
+                    }
+                }
+                if (s_hb.nt >= HB_TRI) {
+                    s_hb.ovfl++;
+                    return;
+                }
+                s_hb.tri[s_hb.nt++] = (u16)t;
+                kept++;
+            }
+            if (kept > 0) {
+                if (s_hb.ne >= HB_ENT) {
+                    s_hb.ovfl++;
+                    return;
+                }
+                s_hb.ent[s_hb.ne].e = entry;
+                s_hb.ent[s_hb.ne].first = first;
+                s_hb.ent[s_hb.ne].cnt = (u16)kept;
+                s_hb.ent[s_hb.ne].single = entry->joint->drawMode->cullMode == 1;
+                s_hb.ne++;
+            }
+        }
+        if (dcOk) {
+            entry = hdcNext(&di, &ctr, R);
+        } else {
+            for (entry = entry->nextActive; entry != NULL; entry = entry->nextActive) {
+                f32 r = R + entry->radius;
+                f32 dx = ctr.x - entry->centerWorld.x;
+                f32 dy = ctr.y - entry->centerWorld.y;
+                f32 dz = ctr.z - entry->centerWorld.z;
+                if (!(r >= 0.0f && dx * dx + dy * dy + dz * dz > r * r * 1.001f)) {
+                    break;
+                }
+            }
+        }
+    }
+    s_hb.ents += (u32)s_hb.ne;
+    s_hb.tris += (u32)s_hb.nt;
+    s_hb.on = TRUE;
+}
+
+/* A registered ray against the kept lists: hitCheckVecFilter_impl's horizontal walk with hitfast's per-triangle reject. */
+static HitEntry* hbRay(HitCheckQuery* query) {
+    Vec position, hitNormalTmp, normal, endPos;
+    HitEntry* closest = NULL;
+    f32 distance = 0.0f, minDist = -1.0f, reach;
+    HfRay hf;
+    s32 e, t;
+    f32 dm, dy, dz, sc;
+
+    if (port_gamecnt_on()) {
+        port_cnt_hitvec();
+    }
+    reach = query->targetDistance * 0.5f;
+    PSVECScale(&query->targetDir, &endPos, reach);
+    PSVECAdd(&query->targetPos, &endPos, &endPos);
+    hf.m = endPos;
+    PSVECScale(&query->targetDir, &hf.hs, reach);
+    hf.ha.x = HF_ABS(hf.hs.x);
+    hf.ha.y = HF_ABS(hf.hs.y);
+    hf.ha.z = HF_ABS(hf.hs.z);
+    dm = query->targetDir.x < 0.0f ? -query->targetDir.x : query->targetDir.x;
+    dy = query->targetDir.y < 0.0f ? -query->targetDir.y : query->targetDir.y;
+    dz = query->targetDir.z < 0.0f ? -query->targetDir.z : query->targetDir.z;
+    dm = dy > dm ? dy : dm;
+    dm = dz > dm ? dz : dm;
+    sc = 4096.0f / dm;
+    hf.di[0] = (s32)(query->targetDir.x * sc);
+    hf.di[1] = (s32)(query->targetDir.y * sc);
+    hf.di[2] = (s32)(query->targetDir.z * sc);
+    hf.thr = (s32)(3.81f * sc * sqrtf(PSVECSquareMag(&query->targetDir))) + 16;
+    for (e = 0; e < s_hb.ne; e++) {
+        const HbEnt* he = &s_hb.ent[e];
+        HitEntry* en = he->e;
+        const HitBox* bx = en->boxes;
+        HitVector* vecs = en->vectors;
+        const u16* ti = &s_hb.tri[he->first];
+        if (PSVECDistance(&endPos, &en->centerWorld) > reach + en->radius) {
+            continue;
+        }
+        query->singleSided = he->single;
+        for (t = 0; t < he->cnt; t++) {
+            s32 i = ti[t];
+            HitVector* vec = vecs + i;
+            if (bx != NULL && hf_miss_xz(&bx[i], &hf)) {
+                continue;
+            }
+            if (query->singleSided == 0 || !(PSVECDotProduct(&vec->normal, &query->targetDir) >= 0.0f)) {
+                if (checkTriVec_xz(query, vec) && (minDist < 0.0f || minDist > query->targetDistance)) {
+                    minDist = query->targetDistance;
+                    closest = en;
+                    distance = minDist;
+                    position = query->hitPos;
+                    hitNormalTmp = query->hitNormal;
+                }
+            }
+        }
+    }
+    if (closest == NULL) {
+        return NULL;
+    }
+    PSVECNormalize(&hitNormalTmp, &normal);
+    query->targetDistance = distance;
+    query->hitPos = position;
+    query->hitNormal = normal;
+    return closest;
+}
+
+/* The index of the registered ray equal to query (position, direction, distance), or -1. */
+static s32 hbFind(const HitCheckQuery* q) {
+    s32 n = s_hb.nr, k, j = s_hb.next;
+    for (k = 0; k < n; k++, j++) {
+        if (j >= n) {
+            j = 0;
+        }
+        if (memcmp(&q->targetPos, &s_hb.rp[j], sizeof(Vec)) == 0 &&
+            memcmp(&q->targetDir, &s_hb.rd[j], sizeof(Vec)) == 0 &&
+            memcmp(&q->targetDistance, &s_hb.rdist[j], sizeof(f32)) == 0) {
+            s_hb.next = j + 1;
+            return j;
+        }
+    }
+    return -1;
+}
+#endif
+#ifdef TARGET_PORT
 /* hitfast=2: runs the original and the fast path on copies of the query and compares the answer (hit flag, entry,
    distance, hit position, normal, the whole query) byte for byte; the original's answer is the one the game gets. */
 static HitEntry* hitCheckVecFilter_run(HitCheckQuery* query, HitFilterCallback callback) {
     s32 mode = hitfastMode();
     HitCheckQuery qa;
     HitEntry *ra, *rb;
+    if (s_hb.on && callback == s_hb.cb && hbFind(query) >= 0) {
+        s_hb.rays++;
+        if (s_hb.mode == 2) {
+            HitCheckQuery qb = *query;
+            ra = hitCheckVecFilter_impl(query, callback, 0);
+            rb = hbRay(&qb);
+            if (ra != rb || (ra != NULL && (memcmp(&query->targetDistance, &qb.targetDistance, sizeof(f32)) != 0 ||
+                                            memcmp(&query->hitPos, &qb.hitPos, sizeof(Vec)) != 0 ||
+                                            memcmp(&query->hitNormal, &qb.hitNormal, sizeof(Vec)) != 0))) {
+                s_hb.differ++;
+                if (s_hb.differ <= 8) {
+                    PLOG_W("hitbatch verify: mismatch ray %lu (orig %p batch %p)", (unsigned long)s_hb.rays, (void*)ra,
+                           (void*)rb);
+                }
+            }
+            if ((s_hb.rays & 0x3FFF) == 0) {
+                PLOG_I("[HITBATCH] verify: %lu rays, mismatch %lu, overflow %lu", (unsigned long)s_hb.rays,
+                       (unsigned long)s_hb.differ, (unsigned long)s_hb.ovfl);
+            }
+            return ra;
+        }
+        return hbRay(query);
+    }
     if (mode != 2) {
         return hitCheckVecFilter_impl(query, callback, mode);
     }

@@ -461,7 +461,9 @@ class Session(LiveMixin):
         """The dev server's ping answer holds an "args" line: the launch switches of the running game. This
         attempt's hwb tag in it proves the new boot, whatever the RAM log kept."""
         rc, out = self.devupdate(["ping"], timeout=40)
-        return rc == 0 and any(l.startswith("args ") and f"hwb={tag}" in l.split() for l in out.splitlines())
+        # devupdate.py prints each line of the server's answer as "console: <line>"
+        lines = (l.removeprefix("console: ") for l in out.splitlines())
+        return rc == 0 and any(l.startswith("args ") and f"hwb={tag}" in l.split() for l in lines)
 
     def hang_baseline(self):
         """Remember the dumps already on the card at the session start, so runs fetch only new ones."""

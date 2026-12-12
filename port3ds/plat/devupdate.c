@@ -496,7 +496,7 @@ void plat_devupdate_init(void) {
     cfg.virtual_read = plat_log_virtual_read; /* latest.log from the RAM log buffer unless it is on the card (logsd) */
     cfg.store = &s_store;
     cfg.on_set = on_set;
-    cfg.allow_reboot = !plat_retail(); /* dev builds only (Debug mode on is implied: the server runs) */
+    cfg.no_reboot = plat_retail(); /* kit 39d33ec: reboot is on whenever the server runs; a retail build refuses it */
     cfg.on_reboot = on_reboot;
     int32_t rc = devupdate_start(&cfg);
     if (rc != 0) {

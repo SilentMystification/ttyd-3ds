@@ -1,0 +1,7 @@
+{
+  "ftp_game_dir": "/3ds/ttyd",
+  "ftp_dir": "/3ds/ttyd/queue",
+  "switch_file": "3ds/ttyd/debug3ds.txt",
+  "slot_name": "ttyd-azahar",
+  "slot_hook_dir": "tools/port3ds"
+}

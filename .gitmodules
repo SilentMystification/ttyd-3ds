@@ -1,0 +1,3 @@
+[submodule "libs/ctr-devkit"]
+	path = libs/ctr-devkit
+	url = https://github.com/SilentMystification/ctr-devkit

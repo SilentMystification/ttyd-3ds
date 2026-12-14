@@ -1,4 +1,4 @@
-/* Retained draw items as one ring event (stage 3 of docs/PORT_3DS_PICA_RENDER_DESIGN.md; switch plmap).
+/* Retained draw items as one ring event (stage 3 of docs/archive/PORT_3DS_PICA_RENDER_DESIGN.md; switch plmap).
  *
  * An item is a game object's retained record: the GX state delta its calls leave (gx_ret.h bake), its mesh (the
  * packed lists' batch) and its class records. The game drives it with `pl_draw`: one ring event ("EV_PL") that carries

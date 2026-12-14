@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the FAT32 SD image for the Corgi3DS bench (see docs/ARM9_CORGI_BENCH.md).
+"""Build the FAT32 SD image for the Corgi3DS bench (see docs/archive/ARM9_CORGI_BENCH.md).
 
 Layout written (nothing else, no installed titles, no Nintendo 3DS directory: HOME only):
     /boot.firm                          the Luma firmware (owner's Luma or our fork build)

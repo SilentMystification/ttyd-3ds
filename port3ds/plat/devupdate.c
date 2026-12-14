@@ -321,7 +321,7 @@ static void on_relaunch(void* user) {
     s_relaunch = 1;
     s_pause_req = 1; /* a game thread that has not paused yet stops at its next frame */
     crash_wd_hold(false);
-    /* The one exit controller does the rest (docs/PORT_3DS_EXIT_ROOTCAUSE.md): no deadline here, no crash guard, no
+    /* The one exit controller does the rest (docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md): no deadline here, no crash guard, no
      * wake of the game thread to run plat_quit. The title and arguments are the library's next target. */
     plat_exit_request(PLAT_EXIT_DEVUPDATE_RESTART, PLAT_EXIT_RESTART, PLAT_EXIT_T_DEVUPDATE, 0, NULL);
 }

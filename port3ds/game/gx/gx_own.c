@@ -1,4 +1,4 @@
-/* Switch gxown=N (measuring, default 0): the GX attribution census, docs/PORT_3DS_NATIVE_RENDER.md step 0.
+/* Switch gxown=N (measuring, default 0): the GX attribution census, docs/archive/PORT_3DS_NATIVE_RENDER.md step 0.
  *
  * Owner of a GX event: the dispDraw callback running (src/driver/dispdrv.c calls gx_own_enter/gx_own_leave around
  * each one; a 256-slot table keyed by the callback's address), else the GX call's return address (a 512-slot

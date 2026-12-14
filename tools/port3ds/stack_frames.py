@@ -7,7 +7,7 @@ For each function the frame is the sum of what its prologue takes: the registers
 every `sub sp, sp, #N` (or `sub sp, sp, rX` with rX loaded from a literal or a `mov`) in its first 24 instructions.
 A frame made later in the function (alloca, a variable-length array) is not seen. Functions with a frame of --min
 bytes or more are printed, largest first. Use it to find large stack arrays before they meet a small thread stack
-(docs/PORT_3DS_SANITY.md, "Thread stacks").
+(docs/archive/PORT_3DS_SANITY.md, "Thread stacks").
 
 Exit status 0 always (a report, not a gate).
 """

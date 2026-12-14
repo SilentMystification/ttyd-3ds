@@ -1,4 +1,4 @@
-/* GX macro: a repeated draw of three passes as one event (switch gxmacro, TEMPORARY; docs/PORT_3DS_CORESPLIT.md, S11).
+/* GX macro: a repeated draw of three passes as one event (switch gxmacro, TEMPORARY; docs/archive/PORT_3DS_CORESPLIT.md, S11).
  *
  * The game draws the same shape many times with the same sequence of GX state calls and list calls (TTYD's cylinder
  * shadows: three passes of about ten setters and three or four list calls each). A macro is that sequence made

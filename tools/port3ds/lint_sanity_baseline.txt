@@ -1,5 +1,5 @@
 # Accepted hits of tools/port3ds/lint_sanity.py: rule file function detail. Each was reviewed
-# (docs/PORT_3DS_SANITY.md). Regenerate with --update-baseline only after a review of the new hits.
+# (docs/archive/PORT_3DS_SANITY.md). Regenerate with --update-baseline only after a review of the new hits.
 smallstack libs/ctr-devkit/supervisor/client.c ctrdk_supervisor_heartbeat hb_main: 8192 bytes
 smallstack libs/ctr-devkit/supervisor/hb.c sv_hb_start hb_main: 8192 bytes
 stack port3ds/game/gx/gx_draw.c fog_ramp_tex tiled: 2048 bytes

@@ -1,5 +1,5 @@
 /* The GameCube's double sin/cos (MSL fdlibm with CodeWarrior's fused multiply-adds), bit for bit.
- * docs/PORT_3DS_SINCOS.md. Slow (double operations, software fused multiply-add): the reference and the
+ * docs/archive/PORT_3DS_SINCOS.md. Slow (double operations, software fused multiply-add): the reference and the
  * rare-case path of gc_sincosf.c. */
 #ifndef GC_FDLIBM_H
 #define GC_FDLIBM_H

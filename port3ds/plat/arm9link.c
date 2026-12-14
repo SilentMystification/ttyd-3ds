@@ -1,4 +1,4 @@
-/* The ARM9 coprocessor channel, game side (libs/ctr-devkit/arm9link; docs/ARM9_COPROCESSOR_DESIGN.md).
+/* The ARM9 coprocessor channel, game side (libs/ctr-devkit/arm9link; docs/archive/ARM9_COPROCESSOR_DESIGN.md).
  *
  * Switch arm9link=1: a development build in Debug mode allocates the control block at boot, the loops beat their
  * heartbeats, the game thread writes one frame record per frame, gpuown and the watchdog hold set the pause flag, and

@@ -19,7 +19,7 @@ This repository is a 100% matching C decompilation. The 3DS port compiles that s
   - **Stereo 3D:** the 3D slider is in scope. Budget the GPU for two eyes, with a cheaper quality profile allowed when the slider is up if needed.
   - **Regions:** the first release covers US, JP and PAL (50/60 Hz, all languages) together.
   - **Extras:** an in-game options menu (separate from the debug Select menu), Dolphin `.gci` save import, and a user README/guide (dumping your own disc, installing, controls).
-- **Portability (decision 2026-11-22).** The platform and SDK layers should be reusable for other GameCube decomps. See [GC3DS_LIBRARY_NOTE.md](GC3DS_LIBRARY_NOTE.md) for the later split into `libgc3ds`. Rules from now on:
+- **Portability (decision 2026-11-22).** The platform and SDK layers should be reusable for other GameCube decomps. See [GC3DS_LIBRARY_NOTE.md](archive/GC3DS_LIBRARY_NOTE.md) for the later split into `libgc3ds`. Rules from now on:
   - `port3ds/plat/` and the SDK implementations (`port3ds/game/os*.c`, `dvd.c`, `card.c`, `pad.c`, `vi.c`, `ar.c`, `ai.c`, `gx/`) contain no TTYD symbol, file name, map name or story knowledge. Anything game-specific is passed in through a hook, as the warp list is through `plat_set_map_list`.
   - Game-specific port code lives in clearly separate files (`port3ds/game/formats/`, `*_swap.c`, `disc_data.c`, `debug_dump.c`), or under `#ifdef TARGET_PORT` in `src/`.
   - GX effects the PICA can't do are handled by per-game overrides registered with the GX layer. The GX core itself only has generic paths and logged fallbacks.
@@ -302,7 +302,7 @@ How the port uses it:
 - A `qtm_alloc` arena owns the region.
 - Every placement is listed in one table, `port3ds/plat/memplace.c` (becoming the registration API in GC3DS_LIBRARY_NOTE.md), with a size budget. This gives one place to see what lives in QTM and to move it, and a boot-time check that the total fits.
 - Azahar does not model memory timing, so it shows that the placement works but not whether it helps. The final list is tuned in phase 8 from hardware profiles, using debug-switch A/B toggles that move one buffer to FCRAM for comparison. Those toggles are a measurement tool, not a shipping fallback.
-- The placement plan (what is in QTM today, the sampled hot data, the FCRAM traffic census, VRAM use and the console test list) is [PORT_3DS_QTM.md](PORT_3DS_QTM.md). Its finding so far: no concentrated hot CPU buffer exists, so the defaults stay as they are until the console benchmark says what QTM and VRAM are worth.
+- The placement plan (what is in QTM today, the sampled hot data, the FCRAM traffic census, VRAM use and the console test list) is [PORT_3DS_QTM.md](archive/PORT_3DS_QTM.md). Its finding so far: no concentrated hot CPU buffer exists, so the defaults stay as they are until the console benchmark says what QTM and VRAM are worth.
 
 ## 6. Game data: read from the disc image, decoded at load
 

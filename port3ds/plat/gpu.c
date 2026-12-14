@@ -296,7 +296,7 @@ static int s_hang_recover, s_hang_times = 1, s_hang_fired; /* switches gpuhangre
 static volatile int s_hang_test_stop; /* gpuhangtest: the render thread sits before C3D_FrameBegin; the PICA is idle */
 
 /* Threads inside gpu_fence_wait (gxsplit's stuck detector reads it: a decode thread in a fence wait is waiting for the GPU,
- * whose hang recovery below has its own bounds; docs/PORT_3DS_GXSPLIT_STALL.md). One add on entry and one on exit. */
+ * whose hang recovery below has its own bounds; docs/archive/PORT_3DS_GXSPLIT_STALL.md). One add on entry and one on exit. */
 static volatile u32 s_fence_waiters;
 /* The GPU is proven hung: a fence wait passed its 2 s timeout and still waits. Read by the devupdate "reboot" command to
  * choose between the normal bounded exit (healthy GPU) and the console reboot (dead GPU only). */
@@ -305,7 +305,7 @@ int plat_gpu_fence_waiting(void) { return __atomic_load_n(&s_fence_waiters, __AT
 
 static void gpu_fence_wait(u32 seq) {
     __atomic_fetch_add(&s_fence_waiters, 1u, __ATOMIC_RELAXED);
-    /* Bounds (docs/PORT_3DS_EXIT_ROOTCAUSE.md RC6, H4): after the exit closed the GPU the wait ends at once; in a render
+    /* Bounds (docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md RC6, H4): after the exit closed the GPU the wait ends at once; in a render
      * phase that is not a GPU wait the loop warns at 3 s and asks for a recovery exit at 10 s of OWNED time (HOME and
      * sleep do not count), instead of waiting for ever. */
     const u32 own0 = gpuown_owned_ms();
@@ -510,7 +510,7 @@ static struct {
     u32 frame;
 } s_stream_pending[STREAM_PENDING];
 static u32 s_stream_npending, s_stream_bytes;
-/* Guards s_stream_pending and s_stream_npending (docs/PORT_3DS_CORESPLIT.md "S3 audit"): the stream allocator is
+/* Guards s_stream_pending and s_stream_npending (docs/archive/PORT_3DS_CORESPLIT.md "S3 audit"): the stream allocator is
  * reached from the game thread and, under gxsplit, from the back-end thread. LightLock: an uncontended lock or
  * unlock is one exclusive load/store pair, no system call. The value 1 is what LightLock_Init sets (unlocked). */
 static LightLock s_stream_lock = 1;
@@ -597,12 +597,12 @@ static int s_immfl; /* switch gximmfl (GX native step 4; the gximmfl section aft
  * record whose start saw 3D on (stereo_maybe); a mono record then has no mark, no full state sent again after it,
  * no citro3d flush and no list split at it. 2: marks as 0, and counts what 1 would change (see oh_stereo_log). */
 static int s_gxstereo;
-/* switch gxonelist (stage 2, docs/PORT_3DS_PICA_RENDER_DESIGN.md): 1 a native frame is one command list (the runs of words
+/* switch gxonelist (stage 2, docs/archive/PORT_3DS_PICA_RENDER_DESIGN.md): 1 a native frame is one command list (the runs of words
  * are copied behind the block words; no list end between them; a framebuffer flush before a clear and before the present
  * after draws), 2 as 1 and the record is cut once in the middle (streaming: the first half goes to the GPU while the
  * recording side writes the second). Needs gxsubmit=1 and gxcall=0. */
 static int s_onelist;
-/* switch spgpu (SP frame structure, docs/PORT_3DS_GPUCOST.md "SP draw-less chunks and draw count"): 1 turns on, in the
+/* switch spgpu (SP frame structure, docs/archive/PORT_3DS_GPUCOST.md "SP draw-less chunks and draw count"): 1 turns on, in the
  * native frame, (a) a full-region clear of the EFB as a memory fill (GX_MemoryFill, no clear quad list), (b) buffer 0's
  * offset word alone when only the stream changes and the layout stays (no attribute-buffer block). 0 off. */
 static int s_spgpu;
@@ -2517,7 +2517,7 @@ static C3D_RenderTarget* s_screen;
 
 static C3D_Tex s_efb_tex;
 
-/* The EFB's memory is fixed for the whole run (docs/PORT_3DS_QTM.md, "VRAM table"): a colour zone in bank A and a depth
+/* The EFB's memory is fixed for the whole run (docs/archive/PORT_3DS_QTM.md, "VRAM table"): a colour zone in bank A and a depth
  * zone at the start of bank B, both as large as the footprint mode needs (GC Native, or GC Wide when it booted in it).
  * A resolution mode lays its EFB rows into the start of the zones (efb_bind); the rest of a zone is a texture arena
  * of the table (memplace.c), taken back when a larger mode comes (resmode_apply). The screen target sits behind the
@@ -5214,7 +5214,7 @@ static void oh_import(Record* r) {
     r->ncaps = 0;
 }
 
-/* ---- switch gxone: class blocks by id (GX native step 2, docs/PORT_3DS_GX_NATIVE.md) ----
+/* ---- switch gxone: class blocks by id (GX native step 2, docs/archive/PORT_3DS_GX_NATIVE.md) ----
  * The front end interns each state class (TEV with the fog mode and colour, the texture units, the pixel pipeline
  * with viewport and scissor) at its draw boundary and gives the ids with the state (plat_gpu_set_state_one). An id
  * owns a block of PICA words that the port's own encoders (pica_enc.c) build once from the class's state region,
@@ -5780,7 +5780,7 @@ static int one_init(void) {
     return 1;
 }
 
-/* ---- switch gxchunk: batch chunks and the frame list (GX native step 3, docs/PORT_3DS_GX_NATIVE.md) ----
+/* ---- switch gxchunk: batch chunks and the frame list (GX native step 3, docs/archive/PORT_3DS_GX_NATIVE.md) ----
  * Requires gxone=1 (so gxonehop=1: the game thread writes the shader path's words, the frame list).
  *  - Batch chunks: a gxbatch batch (a run of DRAWP draws under one vertex state) gets one chunk, built once by
  *    plat_gpu_chunk_build: per draw the attribute setup when it changes (the layout block's kept words), the four
@@ -5844,7 +5844,7 @@ static struct {
     u8 called[2];
 } s_ck;
 static VUnif s_ck_vu, s_ck_rvu; /* scratch rows: the chunk's, gxchunk=2's per-draw words */
-/* switch gxckheld (temporary A/B, docs/PORT_3DS_KSLOW.md): a copied chunk sends its head (the first draw's layout
+/* switch gxckheld (temporary A/B, docs/archive/PORT_3DS_KSLOW.md): a copied chunk sends its head (the first draw's layout
  * block, scale rows and cull word) only where oh_draw would. Counters: uses, layout blocks and cull words not sent,
  * head words not sent (the scale rows counted whole), scale rows that did go out (they changed). */
 static int s_ckheld;
@@ -5961,7 +5961,7 @@ static u32* ck_packet(u32* w, const u16* idx, u32 count) {
     return w + s_tpl_n;
 }
 
-/* ---- switch mapgpu: the map arena (docs/PORT_3DS_GPUCOST.md, "Native map GPU cost") ----
+/* ---- switch mapgpu: the map arena (docs/archive/PORT_3DS_GPUCOST.md, "Native map GPU cost") ----
  * A batch chunk's draws read their vertices and indices from the stream segments and the index pool (linear memory,
  * one ATTRIBBUFFER0_OFFSET per stream, one INDEXBUFFER_CONFIG per draw). With mapgpu=1 a chunk is built from copies
  * of what its draws read, in one arena: per draw the vertices its indices reach (a range) and the indices less the
@@ -6541,7 +6541,7 @@ int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t nd, uint32_t last, 
     return 1;
 }
 
-/* ---- switch gximmfl: immediate draws straight into the frame list (GX native step 4, docs/PORT_3DS_GX_NATIVE.md) ----
+/* ---- switch gximmfl: immediate draws straight into the frame list (GX native step 4, docs/archive/PORT_3DS_GX_NATIVE.md) ----
  * Needs gxchunk (so gxone=1, gxonehop=1, gxthread=0: the game thread writes the frame list). plat_gpu_imm_begin
  * gives the front end the place in the record's index arena for the draw's indices (it writes them there: nothing is
  * copied), after the light and uniform block (sent when their ids changed, as plat_gpu_vsh_light/const) and
@@ -10706,7 +10706,7 @@ static void gpu_abort(void) {
     GX_BindQueue(NULL);
 }
 
-/* ---- Exit: the GPU back to the system (docs/PORT_3DS_EXIT_ROOTCAUSE.md E3-E7) ----
+/* ---- Exit: the GPU back to the system (docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md E3-E7) ----
  * Every exit ends in the exit controller (plat/exitctl.c); these are its GPU steps, one function per state, each
  * bounded by the controller (a helper thread and a tick poll, never an interrupt or a timer that may not fire). The
  * functions named exitgpu_* are the only ones in this file that call a GPU or GSP teardown primitive (GSPGPU reset,
@@ -10898,7 +10898,7 @@ void plat_gpu_place_manifest(void) {
 
 int plat_vsh_stride_old; /* switch vstrideold, see gpu.h */
 
-/* ---- Run-time change of the resolution mode (Options "Resolution"; docs/PORT_3DS_QTM.md, "VRAM table") ----
+/* ---- Run-time change of the resolution mode (Options "Resolution"; docs/archive/PORT_3DS_QTM.md, "VRAM table") ----
  * The EFB sits in fixed zones of the VRAM table (efb_pack_create), so a mode change moves nothing but the rows of the
  * EFB inside them. Between two frames (the recording thread, at the end of plat_gpu_frame_end): the GPU is idle
  * (plat_gpu_sync); the mode's sizes are set (res_set); the table is built again and the texture tier gives back the
@@ -11275,7 +11275,7 @@ void plat_gpu_init(void) {
     if (s_call == 2) {
         s_chunk = 2; /* the verify: gxchunk=2's register-file compare, the calls expanded on the CPU */
     }
-    s_ckheld = plat_switch_int("gxckheld", 0) == 1 && s_chunk; /* temporary A/B (docs/PORT_3DS_KSLOW.md) */
+    s_ckheld = plat_switch_int("gxckheld", 0) == 1 && s_chunk; /* temporary A/B (docs/archive/PORT_3DS_KSLOW.md) */
     s_ma_wanted = plat_switch_int("mapgpu", 0) == 1 && s_chunk == 1 && s_one == 1;
     if (plat_switch_int("mapgpu", 0) != 0 && !s_ma_wanted) {
         PLOG_W("mapgpu: off (it needs gxone=1 and gxchunk=1)");

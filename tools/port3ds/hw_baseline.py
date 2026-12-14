@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hardware baseline for the 60 fps work (docs/PORT_3DS_60FPS.md, Step 2): the ten scenes of
+"""Hardware baseline for the 60 fps work (docs/archive/PORT_3DS_60FPS.md, Step 2): the ten scenes of
 PORT_3DS_GX_PERF.md under today's defaults (config D) or the A/B configs of the console runbook, in one owner session.
 
     N3DS_IP=192.168.8.221 tools/port3ds/hw_baseline.py --dry-run          # print the commands only
@@ -10,7 +10,7 @@ PORT_3DS_GX_PERF.md under today's defaults (config D) or the A/B configs of the 
 
 This script talks to the console only when it is run without --dry-run (the planner, with the owner's
 go). The game on the console must be the development CIA, already installed and running with the
-devupdate switch (docs/PORT_3DS_60FPS.md Step 2 has the exact order). For each scene and configuration:
+devupdate switch (docs/archive/PORT_3DS_60FPS.md Step 2 has the exact order). For each scene and configuration:
 
   1. `devupdate.py restart "<scene switches> <config> gxthreadstats=60 fastboot livelog hwb=<id>"`
   2. `run_hw.py --no-send` attaches to the live log (port 17492) until the log shows the boot line of
@@ -90,9 +90,9 @@ CONFIGS["E2"] = "efbpack=2"
 CONFIGS["VT"] = "gpuplace=1 vramtex=1 vramstats=60"
 CONFIGS["vshk120"] = "gxvshk=120"  # item 1.3: the stream hysteresis 90 frames later
 CONFIGS["EV2"] = "efbpack=2 gpuplace=1 vramtex=1 vramtexreserve=1024 vramstats=60"
-# core split S6 (docs/PORT_3DS_CORESPLIT.md, switch gxsplit): SP against B. B is the best native config (the "best" of
+# core split S6 (docs/archive/PORT_3DS_CORESPLIT.md, switch gxsplit): SP against B. B is the best native config (the "best" of
 # console_session/next.json); SP moves the GX words side to the gxback thread on core 2 (the split line: core-2 ms)
-# Stage 1 (docs/PORT_3DS_PICA_RENDER_DESIGN.md, 2026-12-03): SP is the default path, so SP is "" and B is SP without the
+# Stage 1 (docs/archive/PORT_3DS_PICA_RENDER_DESIGN.md, 2026-12-03): SP is the default path, so SP is "" and B is SP without the
 # gxsplit thread. Every config written above is relative to the old D path: it gets the internal switch gxpath=d below.
 _SP_FIRST = list(CONFIGS)
 CONFIGS["SP"] = ""

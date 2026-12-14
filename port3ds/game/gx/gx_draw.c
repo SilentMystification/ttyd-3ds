@@ -75,7 +75,7 @@ void gx_split_init(void) {
         PLOG_I("ablate=gxwords: the GX words side is left out (measurement run: the picture is empty)");
     }
     if (sc) {
-        PLOG_I("gxsplitcnt=1: draw-boundary counters (docs/PORT_3DS_CORESPLIT.md, S1)");
+        PLOG_I("gxsplitcnt=1: draw-boundary counters (docs/archive/PORT_3DS_CORESPLIT.md, S1)");
     }
 }
 
@@ -801,7 +801,7 @@ static GX_COLD void verify_dirty(u32 d) {
     memcpy(s_mat_vtx_a, ma, 2);
 }
 
-/* ---- switch gxone: interned class ids (GX native step 2, docs/PORT_3DS_GX_NATIVE.md) ----
+/* ---- switch gxone: interned class ids (GX native step 2, docs/archive/PORT_3DS_GX_NATIVE.md) ----
  * The setters mark the classes; at the draw boundary build_one looks each dirty class up by its GX bytes (full
  * key compare) and gets an id whose block of PICA words the back end built once (plat_gpu_one_block, the port's own
  * encoders); plat_gpu_set_state_one gets the ids and compares only them from there on.
@@ -1350,7 +1350,7 @@ typedef struct {
 
 /* gpufinite (temporary switch, default 1): CPU-path triangles with a vertex the PICA cannot take are not sent. The
  * GameCube draws nothing sensible for them; the PICA's clipper and rasterizer have no defined behaviour (a hang is
- * suspected, docs/PORT_3DS_GPU_RULES.md). Removed after its console A/B: the winner stays as plain code. */
+ * suspected, docs/archive/PORT_3DS_GPU_RULES.md). Removed after its console A/B: the winner stays as plain code. */
 static int s_finite_on = -1;
 static u32 s_nonfinite_tris, s_nonfinite_logged;
 static inline int pica_bad(f32 x) {
@@ -2328,7 +2328,7 @@ static int empty_target(void) {
            GXW.vp[3] == 0.0f;
 }
 
-/* ---- nmap stage 1b: class records (docs/PORT_3DS_NATIVE_RENDER.md, port3ds/game/gx/gx_ret.c) ----
+/* ---- nmap stage 1b: class records (docs/archive/PORT_3DS_NATIVE_RENDER.md, port3ds/game/gx/gx_ret.c) ----
  * A record is everything build_one leaves behind for one GX state: the kept PICA state (s_state without the fog LUT),
  * the three class ids and the TEV table bookkeeping, the texture units and the transform's flags. Taken once after a
  * build (gx_cls_capture), kept in a pool where equal records are one, and put in force again without looking at the

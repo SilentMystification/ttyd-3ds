@@ -1439,7 +1439,7 @@ static inline void shadowSetMatZero(void) {
 
 #ifdef TARGET_PORT
 /*
- * 3DS port (switch gxmacro, docs/PORT_3DS_CORESPLIT.md S11): the three passes of one shadow volume as one GX macro event.
+ * 3DS port (switch gxmacro, docs/archive/PORT_3DS_CORESPLIT.md S11): the three passes of one shadow volume as one GX macro event.
  * A volume's GX calls are three passes of constant state (the functions below, baked once) with three inputs (the
  * matrix, the TEV colour, the material colour of the last pass) and the list calls of its shape; which lists it calls
  * depends on the shadow (the variants). The first shadow of a variant in a loop is drawn the old way and recorded; the

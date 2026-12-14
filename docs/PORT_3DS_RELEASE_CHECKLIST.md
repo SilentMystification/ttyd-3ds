@@ -20,7 +20,7 @@ Azahar only), **open** (work remains), **blocked** (needs the owner or the conso
 
 ## 1. Original frame rate: 60 fps
 
-- **Status: open.** The definition of done is in [PORT_3DS_60FPS.md](PORT_3DS_60FPS.md), "Done when": the fps HUD at 60
+- **Status: open.** The definition of done is in [PORT_3DS_60FPS.md](archive/PORT_3DS_60FPS.md), "Done when": the fps HUD at 60
   in every scene of the map sweep, the story checkpoints and the battle gallery, on the console, stereo off.
 - **Evidence:** PORT_3DS_60FPS.md, "Where the remaining ms are" (Azahar, best configuration): game thread 25.4 ms
   (`gor_01`), 33.7 ms (`pik_00`), 24.4 ms (`usu_00`), 22.5 ms (battle) against the 16.7 ms budget; translator thread

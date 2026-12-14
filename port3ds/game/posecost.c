@@ -1,4 +1,4 @@
-/* Pose draw cost counters (switch posecnt=1, Debug mode only): docs/PORT_3DS_CORESPLIT.md, "Downstream of pose
+/* Pose draw cost counters (switch posecnt=1, Debug mode only): docs/archive/PORT_3DS_CORESPLIT.md, "Downstream of pose
  * evaluation". Game thread only (the pose draw runs on it; gximmfl implies gxthread=0). */
 #include <stdint.h>
 #include <string.h>

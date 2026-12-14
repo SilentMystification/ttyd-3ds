@@ -1,4 +1,4 @@
-/* Sprite runs (switch nspr, docs/PORT_3DS_NATIVE_RENDER.md, step 5): the platform-free part (host test:
+/* Sprite runs (switch nspr, docs/archive/PORT_3DS_NATIVE_RENDER.md, step 5): the platform-free part (host test:
  * tools/port3ds/nspr_test).
  *
  * A sprite is an immediate GX_QUADS primitive of 4 vertices (glyphs, icons, window pieces). Sprites that follow each

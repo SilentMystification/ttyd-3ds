@@ -1,4 +1,4 @@
-/* GPU ownership: the one state that says whether this process holds the GPU (docs/PORT_3DS_EXIT_ROOTCAUSE.md 10).
+/* GPU ownership: the one state that says whether this process holds the GPU (docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md 10).
  * OWNED: the app runs in the foreground with the GSP GPU right. RELEASED: suspended (HOME Menu, an applet, the power
  * menu). SLEEPING: the lid is closed (the GPU may be powered down). CLOSED: the exit gave the GPU back (gfxExit).
  * No hang detector, deadline or exit budget counts time that is not owned (owned_ms), and no GPU reset or GPU wait

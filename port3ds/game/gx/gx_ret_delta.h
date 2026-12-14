@@ -1,5 +1,5 @@
 /* Retained GX state deltas: the bytes a run of GX calls writes, as masked words (switch nmap,
- * docs/PORT_3DS_NATIVE_RENDER.md). Pure code on byte buffers: no GX, no libctru (host test in
+ * docs/archive/PORT_3DS_NATIVE_RENDER.md). Pure code on byte buffers: no GX, no libctru (host test in
  * tools/port3ds/gx_ret_test/).
  *
  * A bake runs the calls twice, on two scratch states filled with different patterns (A, B). A byte is written when

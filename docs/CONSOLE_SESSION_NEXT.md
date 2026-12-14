@@ -82,7 +82,7 @@ run ends at game frame 1201 (settle 1081, three 60-frame windows) or its 300 s t
 | EB | efbpack: D, E1, E2, VT, EV2 in gor_01 and battle | 10 | 18 min | `efbpack` row (winner 2 or 1: packed layout becomes plain code; 0: delete it), `efb608` row (delete with efbpack), item 3.1 |
 | VTB | vramtable: D, E2, vramtable with `vramstats=60 texstats=60`, retries 0 | 6 | 12 min | `vramtable` row (the table against E2) |
 | NS | nspr: D and `nspr=1` in the pause menu (scene `pause_hw`, defined in the manifest: pause at game frame 900, after the console warp) and in battle | 4 | 7 min | `nspr` row |
-| SC | sincosfast microbench: `calib calibonly=sincosf calibpmu`, rows `sincosf_newlib_pair` against `sincosf_port_pair` | 1 | 3 min | `sincosfast` row, first half (rule: `docs/PORT_3DS_SINCOS.md`) |
+| SC | sincosfast microbench: `calib calibonly=sincosf calibpmu`, rows `sincosf_newlib_pair` against `sincosf_port_pair` | 1 | 3 min | `sincosfast` row, first half (rule: `docs/archive/PORT_3DS_SINCOS.md`) |
 | SA | sincosfast A/B: D and `sincosfast=1` in gor_01 and battle | 4 | 7 min | `sincosfast` row, second half (only meaningful if SC wins) |
 | NM | nmap: K and K+`nmap=1` in gor_01 and pik_00. Never run on the console; retries 0 | 4 | 8 min | `nmap` row, item 5 |
 | NP | npcmemo: N and N+`npcmemo=1` in gor_01, pik_00, battle (N = `gxone=1 gxchunk=1 gximmfl=1 nmap=1 nanim=1 nspr=1 gxfifo=1`; never run on the console; retries 0) | 6 | 12 min | `npcmemo` row; also first console numbers of `nanim` and `nspr` in the N chain |

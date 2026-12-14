@@ -1,4 +1,4 @@
-/* Retained GX objects (switch nmap; port3ds/gx_ret.h, docs/PORT_3DS_NATIVE_RENDER.md).
+/* Retained GX objects (switch nmap; port3ds/gx_ret.h, docs/archive/PORT_3DS_NATIVE_RENDER.md).
  *
  * State: a function of GX calls runs twice on scratch states (gx_ret_delta.h); the bytes it writes become a delta
  * kept with the side effects the setters made (dirty classes, vertex/transform/description versions). Applying the

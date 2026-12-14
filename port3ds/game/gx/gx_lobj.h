@@ -1,6 +1,6 @@
 /* ListObj index (switch gxlobj, default 0): one table keyed by a display list's (address, size).
  *
- * docs/PORT_3DS_GX_NATIVE.md step 1. A display list is known by the same key in several places; with gxlobj
+ * docs/archive/PORT_3DS_GX_NATIVE.md step 1. A display list is known by the same key in several places; with gxlobj
  * one open-addressed index answers for all of them on its thread, and the per-module tables become what the
  * index points to (or are not probed when the index has the answer):
  *   - the cache (gx_dlcache.c): the index value is the first cache entry of the key; the entries of one

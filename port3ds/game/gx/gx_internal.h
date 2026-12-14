@@ -18,7 +18,7 @@
 #include "plat/gpu.h"
 #include "port3ds/gxown.h"
 
-/* ---- gx_own.c: switch gxown=N (the attribution census, docs/PORT_3DS_NATIVE_RENDER.md step 0; default 0) ----
+/* ---- gx_own.c: switch gxown=N (the attribution census, docs/archive/PORT_3DS_NATIVE_RENDER.md step 0; default 0) ----
  * Every hook is one load and a not-taken branch while off; on, a cold noinline call. The setters' hook rides on
  * their mode word: gxown sets bit GX_SET_MODE_OWN in gx_set_mode.w, so the REC macros leave their w == 0 fast
  * case for the full test (the same result: nothing records, no list, no primitive) and call gx_own_set there. */
@@ -216,7 +216,7 @@ typedef struct {
 } GxState;
 
 extern GxState gx;
-/* Core split S4 (switch gxsplit, gx_split.c; docs/PORT_3DS_CORESPLIT.md): the GX state the words side reads (PICA
+/* Core split S4 (switch gxsplit, gx_split.c; docs/archive/PORT_3DS_CORESPLIT.md): the GX state the words side reads (PICA
  * state build, uniform rows, route, immediate conversion, texture lookups). &gx, except while gx_split.c decodes an
  * event: then the words side's own copy gx_split_w, filled only from the event ring. gxsplit=1 (the decode thread):
  * gx_split_w for good (only the decode thread reads GXW). */
@@ -317,7 +317,7 @@ extern int gx_verts_stable; /* gxsplitref: the vertices the draw now passes live
 u32* gx_split_wd_slow(void);
 static inline u32* gx_wdp(void) { return __builtin_expect(gx_split_mode == 0, 1) ? &gx_dirty : gx_split_wd_slow(); }
 #define GXWD (*gx_wdp())
-/* Switch gxone (GX native step 2, docs/PORT_3DS_GX_NATIVE.md): 1 the dirty classes are interned by their GX bytes at
+/* Switch gxone (GX native step 2, docs/archive/PORT_3DS_GX_NATIVE.md): 1 the dirty classes are interned by their GX bytes at
  * the draw boundary and the back end gets their ids (plat_gpu_set_state_one); 2 as 1 plus the back end's and
  * gx_opt_dirty 2's checks. Implies gxonehop=1. */
 extern int gx_opt_one;
@@ -439,7 +439,7 @@ extern struct GxSetMode {
     uintptr_t fifo;
 } gx_set_mode;
 void gx_set_mode_update(void);
-/* Switch gxfifo (default 0; docs/PORT_3DS_GX_NATIVE.md, revised plan step 2): 1 FIFO-cheap setters, 2 verify. */
+/* Switch gxfifo (default 0; docs/archive/PORT_3DS_GX_NATIVE.md, revised plan step 2): 1 FIFO-cheap setters, 2 verify. */
 extern int gx_opt_fifo;
 void gx_fifo_log(u32 frames);
 void gx_frame_init(void); /* GXInit, game thread (the first call): the memory hooks, the switches of the stats */
@@ -783,7 +783,7 @@ void gx_draw_imm_shader(const GxVshImm* im, u32 n);
 void gx_draw_vertices_cpu(u8 prim, const GxVertex* v, u32 n); /* routed already: the CPU path */
 /* gx_pipe.c: the converter (vertex state g) */
 int gx_imm_convert(const GxState* g, u8 fmt, const PPCWGPipe* sl, u32 n, u8* out, u8 attr_slot[8]);
-/* ---- Switch gximmfl (GX native step 4, docs/PORT_3DS_GX_NATIVE.md; default 0; needs gxchunk) ----
+/* ---- Switch gximmfl (GX native step 4, docs/archive/PORT_3DS_GX_NATIVE.md; default 0; needs gxchunk) ----
  *   1: GXEnd routes an immediate primitive with the eligibility bits its classes carry (the vertex class's plan, the
  *      uniform block's parts), converts it into the ring chunk and writes the draw into the frame list in one pass
  *      (plat_gpu_imm_begin/end: uniform rows, class blocks whose ids changed, the packet; the triangle indices
@@ -798,7 +798,7 @@ void gx_imm_convert_plan(void* plan, const PPCWGPipe* sl, u32 n, u8* out, u8 att
 /* Retained objects (switch nanim, gx_nobj.c): a baked mesh drawn as one gximmfl draw (GXI_*), the pipe readied */
 int gx_draw_indexed_fl(u8 fmt, const PPCWGPipe* sl, u32 n, const u16* idx, u32 nidx, const void* ident, u32* why);
 int gx_pipe_native_begin(const void* ident);
-/* Core-split S1 (docs/PORT_3DS_CORESPLIT.md; Debug mode only, port3ds/game/gx/gx_draw.c): gx_split_dbg bit 0 is
+/* Core-split S1 (docs/archive/PORT_3DS_CORESPLIT.md; Debug mode only, port3ds/game/gx/gx_draw.c): gx_split_dbg bit 0 is
  * ablate=gxwords (the words side returns early at the draw boundary), bit 1 is gxsplitcnt=1 (the counters). */
 extern int gx_split_dbg;
 extern int port_abl_gxw;

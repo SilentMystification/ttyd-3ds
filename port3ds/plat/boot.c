@@ -129,7 +129,7 @@ int plat_is_dev_build(void) {
     return s_dev;
 }
 
-/* The ctr-devkit supervisor link (boot ensure, the heartbeat thread) is OPT-IN (incident 2026-12-03, docs/CTR_DEVKIT_PLAN.md
+/* The ctr-devkit supervisor link (boot ensure, the heartbeat thread) is OPT-IN (incident 2026-12-03, docs/archive/CTR_DEVKIT_PLAN.md
  * "Supervisor: boot safety"): it needs all of: the switch "supervisor" (or "svon"), Debug mode (the update server's
  * rule, see plat_devupdate_enabled), and no kill switch (sdmc:/3ds/ttyd/nosupervisor or sdmc:/3ds/ctrdk/nosupervisor).
  * Default: nothing. No ensure, no heartbeat thread, no pm:app, AM or srv lookup for the supervisor.
@@ -287,13 +287,13 @@ int plat_frame_poll(void) {
     plat_hangtest_frame(plat_wd_frames());  /* switch hangtest=CLASS:FRAME (Debug mode: makes a hang on purpose) */
     plat_exit_frame_check(); /* an exit by another thread is under way: this thread stops here (synced), never returns */
     if (supervisor_wanted()) {
-        /* ctr-devkit supervisor (docs/CTR_DEVKIT_PLAN.md "Supervisor"): stores two words; a client
+        /* ctr-devkit supervisor (docs/archive/CTR_DEVKIT_PLAN.md "Supervisor"): stores two words; a client
          * thread sends them once per second. A held watchdog (load, menu) is reported as loading. */
         static u32 s_sv_frame;
         /* svhbstop=N (Debug mode, a console test of the supervisor watchdog): N seconds after the first frame the game stops
          * calling the heartbeat. The game itself keeps running, so its own watchdogs stay quiet and only the supervisor
          * sees a frame value that does not move. The last value goes out with flags 0 (a "loading" flag would make the
-         * limit four times longer). docs/SUPERVISOR_PM_PANIC.md "Core 3 watchdog console test". */
+         * limit four times longer). docs/archive/SUPERVISOR_PM_PANIC.md "Core 3 watchdog console test". */
         static int s_hbstop_s = -1, s_hbstopped;
         static u64 s_hbstop_t0;
         if (s_hbstop_s < 0) {
@@ -403,7 +403,7 @@ void plat_crash_gpu_down(void) {
     }
 }
 
-/* The exit itself is plat/exitctl.c (docs/PORT_3DS_EXIT_ROOTCAUSE.md): plat_exit_request, plat_exit_now, the one
+/* The exit itself is plat/exitctl.c (docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md): plat_exit_request, plat_exit_now, the one
  * controller thread. plat_user_error and the boot screens end there too. */
 
 static void message_screen(const char* text) __attribute__((noreturn));
@@ -427,7 +427,7 @@ void plat_user_error(const char* fmt, ...) {
 }
 
 extern char __end__[];
-/* Measured 2026-11-27 (Azahar, release, pik_00/gor_01/usu_00/battle to frame 841, docs/PORT_3DS_GX_PERF.md "Heap
+/* Measured 2026-11-27 (Azahar, release, pik_00/gor_01/usu_00/battle to frame 841, docs/archive/PORT_3DS_GX_PERF.md "Heap
  * margin"): heap peak arena 57.5-59.3 MB with the default switches, 64.6-66.8 MB with C1, 67.8-71.7 MB with C3;
  * linear memory in use at most 22-26.6 MB (default), 28.2 MB (C3, pik_00). libctru gives the linear heap 32 MB. */
 #define REQUIRED_HEAP (64u << 20)
@@ -486,7 +486,7 @@ int main(int argc, char** argv) {
     int sv_action = plat_devupdate_enabled() &&
                     (plat_switch_has("svinstall") || plat_switch_has("svuninstall") || plat_switch_has("svclear"));
     if (supervisor_wanted() || sv_action) {
-        /* Boot safety (docs/CTR_DEVKIT_PLAN.md "Supervisor: boot safety"): a module loader cannot load
+        /* Boot safety (docs/archive/CTR_DEVKIT_PLAN.md "Supervisor: boot safety"): a module loader cannot load
          * stops the whole console, so every start is guarded by ctr-devkit (kill switch, a marker for a
          * start that never returned, a preflight). This app adds its own kill switch, nosupervisor in
          * its folder (sdmc:/3ds/ttyd/nosupervisor), and the switches:

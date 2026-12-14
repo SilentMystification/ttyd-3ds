@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Acceptance tests of the GX vertex-shader path (docs/PORT_3DS_GPU_OFFLOAD.md).
+"""Acceptance tests of the GX vertex-shader path (docs/archive/PORT_3DS_GPU_OFFLOAD.md).
 
 Runs a scene in Azahar (through run_azahar.py, one instance at a time) with
 the frame clear set to magenta, a burst of consecutive EFB shots and their

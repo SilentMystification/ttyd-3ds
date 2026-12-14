@@ -14,7 +14,7 @@ Each run is one run_azahar.py (one Azahar at a time, through its slot lock) with
 (from, to + 1] are averaged: frame, core-0 busy, fence wait and
 render ms (render minus its vblank wait), and with gxsplit=1 the decode thread's ms on core 2 (dec) and the game
 thread's sleeps in its waits (wait; `gxthread   split` line). Azahar's times are ratios between two
-runs of one build, not console times (docs/PORT_3DS_60FPS.md).
+runs of one build, not console times (docs/archive/PORT_3DS_60FPS.md).
 
 Windows are counted from the warp: the log line `warp: <map> ... at game frame W`
 (map= goes straight to the map since the direct boot, W about 170-250 in Azahar;
@@ -100,7 +100,7 @@ TEN = "gor_01,gon_02,aaa_00,tik_01,hei_01,jin_00,battle,eki_00,usu_00,pik_00"
 LINE = re.compile(r"gxthread (\d) frame (\d+): game us: frame (\d+) busy (\d+) fences (\d+) idle (\d+) \| "
                   r"(?:translator \d+ \(copydisp \d+\) )?render (\d+)")  # the translator field since the core split
 RENDER = re.compile(r"gxthread   render \(last frame\): (\d+) us, (\d+) of them")
-# gxsplit=1 (docs/PORT_3DS_CORESPLIT.md, S6): the line just after the gxthread line; busy = the decode thread on core 2
+# gxsplit=1 (docs/archive/PORT_3DS_CORESPLIT.md, S6): the line just after the gxthread line; busy = the decode thread on core 2
 SPLIT = re.compile(r"gxthread   split frame (\d+): busy (\d+)(?: spin \d+)? wait (\d+) syncs (\d+) fences (\d+) full (\d+) sleeps (\d+) "
                    r"events (\d+) kb (\d+)(?: fullus (\d+) refkb (\d+))?")
 WARP = re.compile(r"warp: \S+ [^\n]*\(switch\) at game frame (\d+)")

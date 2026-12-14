@@ -46,12 +46,12 @@ esac
 missing=0
 chk() { [ -f "$1" ] || { echo "MISSING: $1 ($2)" >&2; missing=1; }; }
 chk "$exe" "build Corgi3DS: tools/corgibench/build_corgi.sh"
-chk "$data/boot9.bin" "GodMode9 M:/boot9.bin, see docs/ARM9_CORGI_BENCH.md"
+chk "$data/boot9.bin" "GodMode9 M:/boot9.bin, see docs/archive/ARM9_CORGI_BENCH.md"
 chk "$data/boot11.bin" "GodMode9 M:/boot11.bin"
 chk "$nand" "GodMode9 SysNAND backup (NAND.bin with essential.exefs)"
 chk "$sd" "tools/corgibench/make_sd.py"
 if [ "$missing" = 1 ]; then
-    echo "Stopping: see the owner checklist in docs/ARM9_CORGI_BENCH.md (section 4)." >&2
+    echo "Stopping: see the owner checklist in docs/archive/ARM9_CORGI_BENCH.md (section 4)." >&2
     exit 2
 fi
 [ -n "$out" ] || out="$repo/build/corgibench/out/$(date +%Y%m%d-%H%M%S)"

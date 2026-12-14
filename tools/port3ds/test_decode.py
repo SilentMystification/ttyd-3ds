@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of the port's disc-format converters, on the host: docs/PORT_3DS_HOST_DECODE.md.
+"""Tests of the port's disc-format converters, on the host: docs/archive/PORT_3DS_HOST_DECODE.md.
 
     tools/port3ds/test_decode.py [--disc iso/game.iso] [--papercut ../paper-cut] [--full] [--keep DIR]
 

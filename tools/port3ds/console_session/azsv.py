@@ -4,7 +4,7 @@
     azsv.py --up-port 5060 --port 5061          # in front of an `azahar-session start --supervise` on 5060
 
 Azahar cannot run a system module beside the game (the real supervisor needs PM, NS and GSP; its F16 row in
-docs/CTR_DEVKIT_PLAN.md). The loop runner (`devupdate.py loop`) and session.py talk to the supervisor's protocol on
+docs/archive/CTR_DEVKIT_PLAN.md). The loop runner (`devupdate.py loop`) and session.py talk to the supervisor's protocol on
 --sv-port, so this process answers that protocol and turns it into what devupdate's own server (the game) can do:
 
   ping, status      built from the game's devupdate answer and its latest.log: game_state, heartbeat (counted from

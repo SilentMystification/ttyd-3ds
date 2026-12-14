@@ -14,7 +14,7 @@
  *     is kept so the writer never runs again, later lines go direct.
  * Every line starts with #<sequence>; a gap means lost lines.
  *
- * Sinks (docs/PORT_3DS_DEBUG_COST.md, "Log sinks"):
+ * Sinks (docs/archive/PORT_3DS_DEBUG_COST.md, "Log sinks"):
  *   - the RAM log buffer (128 KB ring, a monotonic byte count since boot): always, in Debug mode. It is the backlog for
  *     a live-log client that connects later, the file the PC reads over devupdate when latest.log is not on the card
  *     (plat_log_virtual_read), and the context kept at a crash;

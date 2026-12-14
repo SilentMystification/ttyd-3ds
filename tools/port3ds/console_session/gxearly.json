@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "DONE 2026-12-03 (gxearly_1203h: gxearly LOSER, deleted; gxsvcflush=1 WINNER, plain code: gor_01 34.0 -> 37.8 fps, pik_00 30.6 -> 32.9). OWNER-GATED: do not run without the owner's go. gxearly (docs/REF_MELEE_3DS.md idea 1 and 4): early GPU start (the record is cut at a draw's start every N KB of command words and queued while core 2 decodes on) and gxsvcflush=1 (svcFlushProcessDataCache for the per-frame cleans), in gor_01 and pik_00, vsync=0 gxthreadstats=60, two windows each: default, gxearly=32, gxearly=64, gxsvcflush=1. Deciders: the 'gxthread gpu idle per frame (native submit)' line (before the run, record late), core 2 busy, frame ms, real fps; the gxdirect line (cleans, gxearly cuts per frame). Not run.",
+ "note": "DONE 2026-12-03 (gxearly_1203h: gxearly LOSER, deleted; gxsvcflush=1 WINNER, plain code: gor_01 34.0 -> 37.8 fps, pik_00 30.6 -> 32.9). OWNER-GATED: do not run without the owner's go. gxearly (docs/archive/REF_MELEE_3DS.md idea 1 and 4): early GPU start (the record is cut at a draw's start every N KB of command words and queued while core 2 decodes on) and gxsvcflush=1 (svcFlushProcessDataCache for the per-frame cleans), in gor_01 and pik_00, vsync=0 gxthreadstats=60, two windows each: default, gxearly=32, gxearly=64, gxsvcflush=1. Deciders: the 'gxthread gpu idle per frame (native submit)' line (before the run, record late), core 2 busy, frame ms, real fps; the gxdirect line (cleans, gxearly cuts per frame). Not run.",
  "after_warp": 120,
  "defaults": {
   "timeout_s": 300,

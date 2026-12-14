@@ -1,4 +1,4 @@
-/* Retained objects (switch nanim; docs/PORT_3DS_NATIVE_RENDER.md): the mesh bake.
+/* Retained objects (switch nanim; docs/archive/PORT_3DS_NATIVE_RENDER.md): the mesh bake.
  *
  * Game-agnostic and platform-free (the host test tools/port3ds/nanim_test builds this file as it is): a set of GX
  * primitives given as their per-vertex index writes (the u16 values a GXBegin/GXEnd primitive sends through the

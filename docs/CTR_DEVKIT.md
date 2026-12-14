@@ -1,6 +1,6 @@
 # ctr-devkit in this repository
 
-The ctr-devkit (crash handler, network updater, supervisor, perf counters, GPU probe) is its own MIT repository, https://github.com/SilentMystification/ctr-devkit. Here it is a git submodule at `libs/ctr-devkit` (the same path as before the split). Its design is in `docs/CTR_DEVKIT_PLAN.md`; its manual is `libs/ctr-devkit/README.md`.
+The ctr-devkit (crash handler, network updater, supervisor, perf counters, GPU probe) is its own MIT repository, https://github.com/SilentMystification/ctr-devkit. Here it is a git submodule at `libs/ctr-devkit` (the same path as before the split). Its design is in `docs/archive/CTR_DEVKIT_PLAN.md`; its manual is `libs/ctr-devkit/README.md`.
 
 ## Setup
 
@@ -47,4 +47,4 @@ Other TTYD facts that the kit README used to state:
 - Supervisor kill switches: `sdmc:/3ds/ctrdk/nosupervisor` and `sdmc:/3ds/ttyd/nosupervisor`.
 - Azahar tests of the updater: `tools/port3ds/devupdate_azahar.py`. Azahar slots: `tools/port3ds/run_azahar.py` (via `slot_hook_dir`).
 - Builds: `tools/port3ds/build.sh libs/ctr-devkit` (examples, output `build/3ds/ctr-devkit/examples/*/`), `libs/ctr-devkit/supervisor`, `libs/ctr-devkit/qtmbench`, `libs/ctr-devkit/core3test`.
-- Design documents that the kit's source comments name (`docs/CTR_DEVKIT_PLAN.md`, `docs/ARM9_COPROCESSOR_DESIGN.md`, `docs/CORE3_TESTS.md`, `docs/PORT_3DS_EXIT_ROOTCAUSE.md`) are in this repository's `docs/`; they are not in the kit repository.
+- Design documents that the kit's source comments name (`docs/archive/CTR_DEVKIT_PLAN.md`, `docs/archive/ARM9_COPROCESSOR_DESIGN.md`, `docs/archive/CORE3_TESTS.md`, `docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md`) are in this repository's `docs/`; they are not in the kit repository.

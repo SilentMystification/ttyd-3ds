@@ -1,6 +1,6 @@
 /* Host self-test for src/wdhb.h and the trip record layout (GPLv3, part of the ctrdk-wd modification of Luma3DS, patch 0009).
    build.sh compiles and runs it before the Luma build; a failure stops the build.
-   It checks the heartbeat reader state machine of the ARM9 hard-hang watchdog (docs/ARM9_WATCHDOG_DESIGN.md 2.4 and 2.6):
+   It checks the heartbeat reader state machine of the ARM9 hard-hang watchdog (docs/archive/ARM9_WATCHDOG_DESIGN.md 2.4 and 2.6):
    arm, trip, disarm on 1, disarm on 0 after armed, no arm on a constant value, wrap of the writer values, time wrap. */
 #include <stdbool.h>
 #include <stddef.h>

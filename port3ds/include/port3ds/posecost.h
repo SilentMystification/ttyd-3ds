@@ -1,7 +1,7 @@
 #ifndef PORT3DS_POSECOST_H
 #define PORT3DS_POSECOST_H
 #include <stdint.h>
-/* ---- Pose draw cost (Debug mode only; port3ds/game/posecost.c; docs/PORT_3DS_CORESPLIT.md "Downstream of pose
+/* ---- Pose draw cost (Debug mode only; port3ds/game/posecost.c; docs/archive/PORT_3DS_CORESPLIT.md "Downstream of pose
  * evaluation") ----
  * Switch posecnt=1: per-frame call counts and tick sums for the blocks of the pose draw (animdrv.c
  * _animPoseDrawMtx, dispProc, renderProc, nanimDraw; gx_nobj.c, gx_draw.c gx_draw_indexed_fl), logged every 60 frames

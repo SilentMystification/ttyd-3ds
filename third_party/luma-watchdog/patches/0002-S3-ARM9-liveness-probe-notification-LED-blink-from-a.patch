@@ -103,7 +103,7 @@ index 0000000..c1209af
 +#include "wdprobe_arm.h"    //ctrdk-wd: pure instruction helpers, also compiled by the host self-test
 +
 +/*
-+    Design (docs/ARM9_WATCHDOG_DESIGN.md, stage 3):
++    Design (docs/archive/ARM9_WATCHDOG_DESIGN.md, stage 3):
 +    Kernel9 installs its IRQ handler by one store "str rD, [r0, #4]" (address 0x08000004). Luma's own
 +    arm9ExceptionHandlerAddressTable (arm9_exception_handlers_asm.s) shows the veneer layout: 8 bytes per
 +    veneer at 0x08000000, "ldr pc, [pc, #-4]" plus the handler address; index 0 is IRQ (the address word is at

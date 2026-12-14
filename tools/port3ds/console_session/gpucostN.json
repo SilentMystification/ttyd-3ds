@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "note": "OWNER-GATED: do not run without the owner's go. GPU cost of the native path against D (docs/PORT_3DS_GPUCOST.md). gor_01 only, 8 runs, 2 windows, after_warp 240. D vs K (gxone gxchunk) vs I (K + gximmfl) vs N (I + nmap nanim nspr gxfifo) at the default resolution: which switch adds the GPU ms. D vs N at resmode=2 (304x240): separates fill cost from the per-frame floor. D vs N with gpuprof=32: pass table per config. Read the gpu field of the gxthread line, the gpuprof lines, and the gxonehop/gxchunk/pace lines. Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/gpucostN.json --ip 192.168.8.221 --owner-go.",
+  "note": "OWNER-GATED: do not run without the owner's go. GPU cost of the native path against D (docs/archive/PORT_3DS_GPUCOST.md). gor_01 only, 8 runs, 2 windows, after_warp 240. D vs K (gxone gxchunk) vs I (K + gximmfl) vs N (I + nmap nanim nspr gxfifo) at the default resolution: which switch adds the GPU ms. D vs N at resmode=2 (304x240): separates fill cost from the per-frame floor. D vs N with gpuprof=32: pass table per config. Read the gpu field of the gxthread line, the gpuprof lines, and the gxonehop/gxchunk/pace lines. Driver: python3 tools/port3ds/console_session/session.py run --manifest tools/port3ds/console_session/gpucostN.json --ip 192.168.8.221 --owner-go.",
   "defaults": {
     "timeout_s": 300,
     "poll_s": 5,

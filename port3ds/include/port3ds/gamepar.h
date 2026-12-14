@@ -1,4 +1,4 @@
-/* Game-side counters, the name index and the parallel map draw pass (docs/PORT_3DS_GAMEPAR.md).
+/* Game-side counters, the name index and the parallel map draw pass (docs/archive/PORT_3DS_GAMEPAR.md).
  *
  * Step 0, switch gamecnt=N (port3ds/game/gamecnt.c): per-frame counts of the game's hot loops, logged as
  * [GAMECNT] lines every N game frames: map objects mapDisp walks and the dispEntry calls it makes, the name
@@ -166,7 +166,7 @@ extern const char* const port_gt_name2[GT2_NSLOT];
  * marioMove, dispDraw, ...), cb:<hex> (a dispDraw callback by address), cball (every dispDraw callback; the
  * per-entry GX state set-up stays), gxwords (the GX words side returns early at every draw boundary: PICA state build,
  * uniform rows, conversion, frame-list emission; the GX state machine, display-list batches and the route bookkeeping
- * run), poseeval (animPoseMain returns at once inside the camDraw window). docs/PORT_3DS_CORESPLIT.md, S1.
+ * run), poseeval (animPoseMain returns at once inside the camDraw window). docs/archive/PORT_3DS_CORESPLIT.md, S1.
  * Off: one load and branch per site. */
 extern int port_abl_gxw;
 extern int port_abl_nmapw; /* ablate=nmapw|nmapwc (S9 bound for prebuilt words per nmap part) */

@@ -143,7 +143,7 @@ static uint32_t owned_clock(void* u) {
 }
 
 /* Hang reports: the supervisor's debugger reads the threads' registers (ctr-devkit; dev builds with the
- * supervisor link only, docs/CTR_DEVKIT_PLAN.md "Debugger"). */
+ * supervisor link only, docs/archive/CTR_DEVKIT_PLAN.md "Debugger"). */
 static int remote_threads(CrashRemoteThread* out, int max, uint32_t* snap, void* u) {
     (void)u;
     if (!plat_supervisor_link()) {
@@ -290,7 +290,7 @@ void plat_crash_setup(void) {
     cfg.screen_wait_seconds = wait > 0 ? wait : -1;
     cfg.wrap_svcbreak = true;
     cfg.on_recovery = plat_devupdate_recovery_hook(); /* NULL without the devupdate switch */
-    /* Hang detection (all bounded; every hang ends in exitctl with a HANG reason, docs/PORT_3DS_EXIT_PATHS.md): no frame for
+    /* Hang detection (all bounded; every hang ends in exitctl with a HANG reason, docs/archive/PORT_3DS_EXIT_PATHS.md): no frame for
      * wdog s; fewer than slowframes frames in slowdog s (generous: 0.5 fps); no frame in the first bootdog s; the log writer
      * stuck for logdog s. A hang report waits hangwait s for START, recovery mode recoverywait s, a crash crashwait s. */
     cfg.slow_window_seconds = plat_switch_int("slowdog", 60);

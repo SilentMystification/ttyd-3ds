@@ -231,7 +231,7 @@ free after gor_01 -> pik_00; console crash lines: 6.2 and 8.8 MB free in total, 
 
 ### Item 5: core 0
 
-Follow `docs/PORT_3DS_NATIVE_RENDER.md` (steps 1-5) with these additions:
+Follow `docs/archive/PORT_3DS_NATIVE_RENDER.md` (steps 1-5) with these additions:
 - **5.1** Finish `nmap1b` (per-part class ids, the `nmap=2` batch-check differ), then `nmapjob`. Gate: `nmap=2` state
   and batch differ 0, `determ_ab.py --a K --b "K nmap=1"` identical, `gx_perf_ab.py` core-0 ms.
 - **5.2** After 0.5: set the per-scene core-0 target from the console "work" column, not from Azahar's busy.
@@ -1427,7 +1427,7 @@ Branch `npcsplit`. Question: with `npaper=1` the NPC draws are native, yet `cb_n
 1. Visibility: done before the callback (npcMain/dispEntry registers only visible NPCs). Not in the callback.
 2. `mtx_setup`: model matrix (billboard angle, scale, rotation, translation; 2 `angleABf`, up to 3 `MTXRotRad`). Runs in every mode.
 3. Dim colour and `npcLuigiPoseFlip` (cheap, mode 0).
-4. `animPoseMain`: pose evaluation. Done in the draw callback (mode 0), not in the update. Only drawing reads its output arrays (NPC game state does not), so it is movable; `animprejob=1` (docs/PORT_3DS_GAMEPAR.md, step 6) already runs it on worker 0 for a key hit.
+4. `animPoseMain`: pose evaluation. Done in the draw callback (mode 0), not in the update. Only drawing reads its output arrays (NPC game state does not), so it is movable; `animprejob=1` (docs/archive/PORT_3DS_GAMEPAR.md, step 6) already runs it on worker 0 for a key hit.
 5. `animPoseDrawMtx` -> `dispProc` -> per shape draw `renderProc`: node matrix push, matrix block (view concat, inverse-transpose, two GXLoad), material block (light, texture, blend and fog, TEV setters), vertex layout, then nanim (native) or the fan loops.
 
 **New Debug-only ablation keys** (`port3ds/game/ablate.c`; they act only inside `npcDisp`; game state is unchanged): `npc_pose` (no `animPoseMain`), `npc_mtx` (no `mtx_setup`, last matrix reused), `npc_rmtx` (renderProc matrix block, `pc_mtx` bit), `npc_mat` (material block, `pc_mat`), `npc_nat` (vertex emission, `pc_nat`), `npc_disp` (the whole `dispProc` walk; stages 2 to 4 still run).
@@ -1557,7 +1557,7 @@ per-vertex GPU work; branch `spvsd` compares the per-draw state.
 
 ## spvsd on the console: SP passes 30 fps (2026-12-03, build #1138)
 
-Cause of the SP-vs-D GPU gap (branch `spvsd`, docs/PORT_3DS_GPUCOST.md section 11): the VRAM/QTM texture tier ranks
+Cause of the SP-vs-D GPU gap (branch `spvsd`, docs/archive/PORT_3DS_GPUCOST.md section 11): the VRAM/QTM texture tier ranks
 textures by `C3D_TexBind`; the SP path writes texture blocks as register words and never called it, so on SP the tier
 promoted almost nothing and most textures stayed in FCRAM. `spvsd=1` counts the SP texture blocks as binds.
 
@@ -1761,7 +1761,7 @@ Builds gxcull_1203h and gxearly_1203h, `vsync=0`, last windows (fps / GPU ms / G
 | `gxcull=1` | gor_01 35.5 -> 39.6 fps, GPU 19.5 -> 16.9 ms; pik_00 30.8 -> 31.4 fps, GPU 21.2 -> 20.8 ms; no crash | WINNER, plain code (`cullstat` Debug counter kept) |
 | `gxsvcflush=1` | gor_01 34.0 -> 37.8 fps (idle before run 9.3 -> 6.8 ms); pik_00 30.6 -> 32.9 fps | WINNER, plain code |
 | `gxearly=32/64` | gor_01 16-20 / 23-28 fps, pik_00 19 / 24 fps; GPU busy 20 -> 24-30 ms | LOSER at every setting, deleted |
-| `cmdprobe2` (`gpuprobe probe=cmdlist`) | control draw OK; first CALL case `cb_size8` HANGS, GPU dead | `gxcall` not viable as built (docs/PORT_3DS_PICA_RENDER_DESIGN.md 2.7, stage 8) |
+| `cmdprobe2` (`gpuprobe probe=cmdlist`) | control draw OK; first CALL case `cb_size8` HANGS, GPU dead | `gxcall` not viable as built (docs/archive/PORT_3DS_PICA_RENDER_DESIGN.md 2.7, stage 8) |
 
 PMU on core 2 (c2prof_1203h, gor_01, with the profiler's own overhead): IPC 0.336; data-dependency stall cycles 32% of cycles;
 instruction-buffer stalls 8-10%; LSU-full 2%; D-cache read misses about 2-3.5 per Kcyc; I-cache misses about 3-4 per Kcyc;

@@ -26,10 +26,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 HDR = struct.Struct("<4sHHIIIIQ32s")
-CALIB_NAMES = re.findall(r"\| `([a-zA-Z0-9_]+)` \|", (ROOT / "docs/PORT_3DS_60FPS.md").read_text()
+CALIB_NAMES = re.findall(r"\| `([a-zA-Z0-9_]+)` \|", (ROOT / "docs/archive/PORT_3DS_60FPS.md").read_text()
                          .split("### 2a.")[1].split("### 2b.")[0])
 PROBE_CASES = re.findall(r"^\| ([a-z][a-z0-9_]*) \| ([a-z]+) \| [^|]* \| [^|]* \| (\d) \|",
-                         (ROOT / "docs/PORT_3DS_GPU_RULES.md").read_text(), re.M)
+                         (ROOT / "docs/archive/PORT_3DS_GPU_RULES.md").read_text(), re.M)
 
 
 class Game:

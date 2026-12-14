@@ -662,7 +662,7 @@ static void a_devserver(int dir) {
     plat_options_save(); /* now: the next start (a HOME Menu start too) reads it */
 }
 
-/* The ctr-devkit supervisor (docs/CTR_DEVKIT_PLAN.md "Supervisor"), the Luma module that restarts the game for
+/* The ctr-devkit supervisor (docs/archive/CTR_DEVKIT_PLAN.md "Supervisor"), the Luma module that restarts the game for
  * the PC: A installs (or updates) it from the CIA put in the queue folder with `devupdate.py files put`, or removes
  * it. The boot switch svinstall does the same install without the console (plat/boot.c). */
 #define SV_CIA "sdmc:/3ds/ttyd/queue/ctrdk-supervisor.cia"

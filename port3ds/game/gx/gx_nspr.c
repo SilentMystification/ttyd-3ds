@@ -1,4 +1,4 @@
-/* Sprite runs (switch nspr, docs/PORT_3DS_NATIVE_RENDER.md step 5): the switch, the counters, the verify and the
+/* Sprite runs (switch nspr, docs/archive/PORT_3DS_NATIVE_RENDER.md step 5): the switch, the counters, the verify and the
  * log. The run is in gx_pipe.c (GXEnd, nspr_add, nspr_flush); the rule is gx_nspr_run.h. Game thread only. */
 #include <stdlib.h>
 #include <string.h>

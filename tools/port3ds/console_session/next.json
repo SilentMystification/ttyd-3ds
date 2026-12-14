@@ -278,7 +278,7 @@
     {
       "id": "KH",
       "phase": "A",
-      "title": "gxckheld: D vs K vs K+gxckheld=1 in gor_01 and battle (chunk heads sent only where the GPU does not hold them; docs/PORT_3DS_KSLOW.md; never run on the console)",
+      "title": "gxckheld: D vs K vs K+gxckheld=1 in gor_01 and battle (chunk heads sent only where the GPU does not hold them; docs/archive/PORT_3DS_KSLOW.md; never run on the console)",
       "type": "baseline",
       "scenes": "gor_01,battle",
       "configs": [

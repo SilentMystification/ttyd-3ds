@@ -90,9 +90,9 @@ endif()
 if(NOT TTYD_WARNINGS)
     list(APPEND TTYD_C_FLAGS -w)
 else()
-    # The audit build also names the reads of locals that were never set (docs/PORT_3DS_SANITY.md, "Uninitialised
+    # The audit build also names the reads of locals that were never set (docs/archive/PORT_3DS_SANITY.md, "Uninitialised
     # locals": the partyChkGnd class). A local whose address goes to another function is not reported.
-    # Triage of the reports: docs/PORT_3DS_UNINIT.md.
+    # Triage of the reports: docs/archive/PORT_3DS_UNINIT.md.
     list(APPEND TTYD_C_FLAGS -Wuninitialized -Wmaybe-uninitialized)
 endif()
 set(TTYD_DEFINES
@@ -340,7 +340,7 @@ target_compile_definitions(ttyd_port_plat PRIVATE PORT3DS_PLAT_SIDE=1 PORT3DS_RE
 target_include_directories(ttyd_port_plat PRIVATE "${CMAKE_CURRENT_LIST_DIR}/include" "${TTYD_GEN_DIR}"
     "${TTYD_REPO_DIR}/libs/ctr-devkit/include")
 
-# Compiler A/B switches (docs/PORT_3DS_60FPS.md, "Step 1 results"); both on by default (pass =OFF for the plain -O2 build).
+# Compiler A/B switches (docs/archive/PORT_3DS_60FPS.md, "Step 1 results"); both on by default (pass =OFF for the plain -O2 build).
 #   TTYD_LTO:    link-time optimisation over the decomp's DOL code, MusyX and both port halves (the static
 #                RELs stay plain objects: tools/port3ds/rel_link.py links them with ld -r).
 #   TTYD_GX_O3:  -O3 on the GX front end (port3ds/game/gx/*.c) only.
@@ -369,7 +369,7 @@ if(TTYD_RETAIL)
 endif()
 
 #   TTYD_HOT_O3: -O3 on the game-logic translation units the gxnull profile ranks highest (collision, animation,
-#                map driver), flags only (docs/PORT_3DS_60FPS.md, "Game logic floor").
+#                map driver), flags only (docs/archive/PORT_3DS_60FPS.md, "Game logic floor").
 option(TTYD_HOT_O3 "-O3 on hitdrv, animdrv, mapdrv, mario_hit" ON)
 if(TTYD_HOT_O3)
     set_source_files_properties(
@@ -393,13 +393,13 @@ if(TTYD_LTO)
     target_link_options(ttyd PRIVATE -flto=auto -O2)
 endif()
 # libctru's linear and VRAM allocators have no lock and the port calls them from several threads: every entry point
-# goes through plat/heaplock.c (docs/PORT_3DS_SANITY.md, finding 1; tools/port3ds/lint_sanity.py checks this list).
+# goes through plat/heaplock.c (docs/archive/PORT_3DS_SANITY.md, finding 1; tools/port3ds/lint_sanity.py checks this list).
 # The linear heap statistics (plat/port_linstat.c, Debug-mode log lines, not in a retail build) hang on the same wraps.
 foreach(_fn linearAlloc linearMemAlign linearRealloc linearGetSize linearFree linearSpaceFree
             vramAlloc vramAllocAt vramMemAlign vramMemAlignAt vramRealloc vramGetSize vramFree vramSpaceFree)
     target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})
 endforeach()
-# libm call counter (plat/port_mathcount.c; docs/PORT_3DS_SINCOS.md): Debug-mode statistics, not in a retail build.
+# libm call counter (plat/port_mathcount.c; docs/archive/PORT_3DS_SINCOS.md): Debug-mode statistics, not in a retail build.
 if(NOT TTYD_RETAIL)
     foreach(_fn sin cos sinf cosf tan tanf atan atan2 atan2f acos asin hypot pow log sqrt PSMTXRotRad)
         target_link_options(ttyd PRIVATE -Wl,--wrap=${_fn})

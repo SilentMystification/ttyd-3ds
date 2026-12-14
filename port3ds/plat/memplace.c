@@ -407,7 +407,7 @@ void plat_memplace_init(void) {
         u8 prefs[3];
     } k_own[PLAT_PLACE_COUNT] = {
         [PLAT_PLACE_GX_RECORD] = {"gx record", 1u << 20, PLAT_PF_CPU_SHARED, {PLAT_TIER_QTM, PLAT_TIER_HEAP, PLAT_TIER_NONE}},
-        /* the log is cold: heap, so the QTM stays for data the GPU or several cores use (docs/PORT_3DS_QTM.md) */
+        /* the log is cold: heap, so the QTM stays for data the GPU or several cores use (docs/archive/PORT_3DS_QTM.md) */
         [PLAT_PLACE_LOG] = {"log", 320u << 10, PLAT_PF_CPU_SHARED, {PLAT_TIER_HEAP, PLAT_TIER_NONE, PLAT_TIER_NONE}},
         /* 2 x 192 K u16 indices. Linear: the GPU reads them. In QTM only by place=gx_index:qtm with qtmgpu. */
         [PLAT_PLACE_GX_INDEX] = {"gx index", 2u * (((PLAT_GPU_PADDED(384u << 10)) + 63u) & ~63u), PLAT_PF_GPU_READ,

@@ -169,7 +169,7 @@ static void fill_block(int16_t* out) {
 }
 
 /* ------------------------------------------------------------------------
- * NDSP voices (switch ndspvoices=1; see plat/audio.h and docs/PORT_3DS_AUDIO.md)
+ * NDSP voices (switch ndspvoices=1; see plat/audio.h and docs/archive/PORT_3DS_AUDIO.md)
  *
  * Channel 0 plays the software mix. Channels 1..23 play one sound voice each:
  * the DSP decodes its DSP-ADPCM sample from a copy in linear memory (the DSP

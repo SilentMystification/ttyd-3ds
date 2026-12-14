@@ -1,4 +1,4 @@
-/* Retained class records, the pure parts (switch nmap, stage 1b; docs/PORT_3DS_NATIVE_RENDER.md). No GX, no
+/* Retained class records, the pure parts (switch nmap, stage 1b; docs/archive/PORT_3DS_NATIVE_RENDER.md). No GX, no
  * libctru: host test in tools/port3ds/gx_ret_test/.
  *
  * Context table: the GX words an item's class state depends on and the item does not write (pixel engine, fog,

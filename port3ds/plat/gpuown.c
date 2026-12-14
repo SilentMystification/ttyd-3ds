@@ -1,4 +1,4 @@
-/* GPU ownership state and the owned clock (gpuown.h; docs/PORT_3DS_EXIT_ROOTCAUSE.md 10). One APT hook feeds it; the
+/* GPU ownership state and the owned clock (gpuown.h; docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md 10). One APT hook feeds it; the
  * live APT status (aptIsActive, a sleep flag) corrects it when the game thread has not run its hooks yet. */
 #include "ctrdk/supervisor.h"
 #include <3ds.h>

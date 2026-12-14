@@ -1,4 +1,4 @@
-/* GameCube-identical single-precision sine and cosine (docs/PORT_3DS_SINCOS.md).
+/* GameCube-identical single-precision sine and cosine (docs/archive/PORT_3DS_SINCOS.md).
  * gc_sinf(x) == (float)sin((double)x) and gc_cosf(x) == (float)cos((double)x) of the GameCube's MSL, for every
  * float x (NaN payloads aside), with no double operation except on a rare slow path (about 1 call in 10^5). */
 #ifndef GC_SINCOSF_H

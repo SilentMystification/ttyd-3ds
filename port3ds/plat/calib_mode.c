@@ -11,7 +11,7 @@
  *   calibpmu            a second pass with the ARM11 counters (ctrdk_perf: cycles, data-cache read misses,
  *                       instruction-cache misses per op) when the way in works; written to calib_pmu.txt
  *
- * The purpose: the ratio between Azahar and the console (docs/PORT_3DS_60FPS.md, Step 2). The same
+ * The purpose: the ratio between Azahar and the console (docs/archive/PORT_3DS_60FPS.md, Step 2). The same
  * binary and the same set run on both; the ratio per row says what Azahar's times mean on the console.
  *
  * Output: sdmc:/3ds/ttyd/calib.txt; from the PC:   devupdate.py files get @/calib.txt
@@ -194,7 +194,7 @@ static uint32_t k_cosf(const Bench* b, uint32_t n) {
     return (uint32_t)(acc * 100.0f);
 }
 /* sinf + cosf of one angle (newlib, two reductions) against port_sincosf (one reduction): the sincosfast A/B,
- * docs/PORT_3DS_SINCOS.md. "_pair" is the call pattern of PSMTXRotRad; x runs over a game-like range (0..2 pi),
+ * docs/archive/PORT_3DS_SINCOS.md. "_pair" is the call pattern of PSMTXRotRad; x runs over a game-like range (0..2 pi),
  * "_big" over 0..~3000 (the second reduction tier). Cycles per call: calibpmu, or ns x 804 MHz. */
 static uint32_t k_sincosf_newlib(const Bench* b, uint32_t n) {
     float x = s_fin[3], acc = 0;

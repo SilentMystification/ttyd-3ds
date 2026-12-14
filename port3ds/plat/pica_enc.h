@@ -1,4 +1,4 @@
-/* PICA200 command words for the three state classes (GX native step 2, switch gxone; docs/PORT_3DS_GX_NATIVE.md).
+/* PICA200 command words for the three state classes (GX native step 2, switch gxone; docs/archive/PORT_3DS_GX_NATIVE.md).
  *
  * The port's own encoders. Each writes the words citro3d 1.7.1's C3Di_UpdateContext emits for the class after the
  * renderer's setters (plat/gpu.c apply_tev, tex_prepare + tex_bind3, apply_pix with `det` set), read from the
@@ -73,7 +73,7 @@ uint32_t pica_enc_pix(uint32_t* out, const PicaPixIn* in, const PicaEncFixed* f)
 #define PICA_LIST_END_MAX 10u
 uint32_t pica_enc_list_end(uint32_t* out, uint32_t n_before, int fb_flush);
 
-/* Command-buffer calls (GX native step 5, switch gxcall; docs/PORT_3DS_GPU_RULES.md, cases cb_call*). The command
+/* Command-buffer calls (GX native step 5, switch gxcall; docs/archive/PORT_3DS_GPU_RULES.md, cases cb_call*). The command
  * processor fetches SIZEn * 8 bytes at physical ADDRn * 8 when CMDBUF_JUMPn is written; it has no return stack. A call
  * writes CMDBUF_SIZE1/ADDR1 (the chunk), CMDBUF_SIZE0/ADDR0 (the continuation: from the word after the call to the
  * end of the calling list) and CMDBUF_JUMP1, in the order of the gpuprobe cases; the chunk ends with CMDBUF_JUMP0.
@@ -105,7 +105,7 @@ int pica_ret_check(const uint32_t* w, uint32_t n);
 uint32_t pica_f24(float v);
 uint32_t pica_f31(float v);
 
-/* THE f32 -> f24 rule of the port (docs/PORT_3DS_FP24.md): truncate the mantissa from 23 to 16 bits (drop the low
+/* THE f32 -> f24 rule of the port (docs/archive/PORT_3DS_FP24.md): truncate the mantissa from 23 to 16 bits (drop the low
  * 7 bits, toward zero), flush |v| < 2^-63 to a signed zero, clamp |v| >= 2^64 (and inf, NaN) to exponent 127 with
  * mantissa 0. This is pica_f24's word read back as a float, bit for bit. libctru and citro3d truncate the same
  * way; the GPU's own float32 uniform mode (config bit 31) and attribute fetch are taken to do the same. Every uniform row goes through it before it is

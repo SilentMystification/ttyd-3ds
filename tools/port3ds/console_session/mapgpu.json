@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "OWNER-GATED: do not run without the owner's go. mapgpu (native map GPU cost, docs/PORT_3DS_GPUCOST.md section 9): SP against SP mapgpu=1 (map arena in QTM, layout blocks held, draws merged), against mapgpu=1 gxonelist=1, and against mapgpu=1 mapgputier=1 (arena in linear memory, to split the tier from the word cuts) in gor_01 and pik_00, vsync=0, two windows each. The deciders are the GPU busy ms per frame and the real fps in the gxthread lines, and the mapgpu lines (draws, layout blocks sent, arena fill). Not run.",
+ "note": "OWNER-GATED: do not run without the owner's go. mapgpu (native map GPU cost, docs/archive/PORT_3DS_GPUCOST.md section 9): SP against SP mapgpu=1 (map arena in QTM, layout blocks held, draws merged), against mapgpu=1 gxonelist=1, and against mapgpu=1 mapgputier=1 (arena in linear memory, to split the tier from the word cuts) in gor_01 and pik_00, vsync=0, two windows each. The deciders are the GPU busy ms per frame and the real fps in the gxthread lines, and the mapgpu lines (draws, layout blocks sent, arena fill). Not run.",
  "after_warp": 120,
  "defaults": {
   "timeout_s": 300,

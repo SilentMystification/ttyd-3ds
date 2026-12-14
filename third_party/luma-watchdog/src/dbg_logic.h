@@ -2,7 +2,7 @@
    original Luma3DS; do not report problems with it to the Luma3DS authors. See LICENSE-GPLv3.
 
    The logic of debug.ctrdkmod, written against a small environment so that the host self-test runs the very same
-   code on a synthetic FCRAM image. Design: docs/ARM9_COPROCESSOR_DESIGN.md sections 3, 4, 5; protocol:
+   code on a synthetic FCRAM image. Design: docs/archive/ARM9_COPROCESSOR_DESIGN.md sections 3, 4, 5; protocol:
    libs/ctr-devkit/include/ctrdk/arm9link_proto.h (include it before this file).
 
    The includer must define these macros before including this file:

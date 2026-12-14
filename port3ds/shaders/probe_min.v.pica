@@ -1,6 +1,6 @@
 ; Minimal vertex shader of the PICA cost probe (port3ds/plat/gpuprobe_mode.c, row costvtx_min). Not used by the game.
 ;
-; It is the bound of docs/PORT_3DS_PICA_RENDER_DESIGN.md stage 6: the shader path of an unlit draw with one texture
+; It is the bound of docs/archive/PORT_3DS_PICA_RENDER_DESIGN.md stage 6: the shader path of an unlit draw with one texture
 ; unit and a constant clip matrix, cut to what that draw needs: position (one mul, four dp4), colour (two mul, one add),
 ; texture coordinate 0 (two mov, three dp4, one mov), the three output moves and `end`: 17 instructions
 ; (picasso listing: `picasso -l`; the count is the stage 6 figure, check it after a shader change).

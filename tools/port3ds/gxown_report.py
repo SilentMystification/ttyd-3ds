@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reads the [GXOWN] lines of a game log (switch gxown=N, docs/PORT_3DS_NATIVE_RENDER.md step 0) and prints the
+"""Reads the [GXOWN] lines of a game log (switch gxown=N, docs/archive/PORT_3DS_NATIVE_RENDER.md step 0) and prints the
 GX attribution census: per owner (dispDraw callback slot, or the GX call's return address outside dispDraw) the
 per-frame counts, resolved with addr2line on the dev ELF and grouped by source file into subsystems. Rows and
 subsystems above 3% of GX time or 1,000 events per frame are flagged.

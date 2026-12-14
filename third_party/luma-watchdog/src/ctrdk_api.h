@@ -28,7 +28,7 @@
 #ifndef CTRDK_SLOT_DEBUG_SIZE
 #define CTRDK_SLOT_DEBUG_SIZE  0x00030000u
 #endif
-/* The perf slot is in the free ITCM slice (docs/ARM9_A0_RESULTS_20261205.md section 7). ITCM map of the payload build:
+/* The perf slot is in the free ITCM slice (docs/archive/ARM9_A0_RESULTS_20261205.md section 7). ITCM map of the payload build:
      0x01FF8000 .. __itcm_end__ (0x01FF97E0 in the build before this change)   payload code, data, bss
      0x01FF9E00 .. 0x01FFA500   perf slot (1792 bytes; perf needs 1632: code 1572 + bss 60; moved up from 0x01FF9A00 by patch 0009, the heartbeat watchdog code grew the payload image to 0x01FF9D40)
      0x01FFA500 .. 0x01FFA700   free (512 bytes)

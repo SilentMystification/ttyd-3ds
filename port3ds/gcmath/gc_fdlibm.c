@@ -1,4 +1,4 @@
-/* The GameCube's double sin and cos, operation for operation (docs/PORT_3DS_SINCOS.md).
+/* The GameCube's double sin and cos, operation for operation (docs/archive/PORT_3DS_SINCOS.md).
  *
  * MSL's sin/cos are Sun fdlibm 5.x (libs/msl/src/MSL_C.PPCEABI.bare.H.a), built by CodeWarrior with
  * "-fp_contract on": the compiler fused many a*b+c into one PowerPC fmadd/fmsub/fnmsub, which rounds once.

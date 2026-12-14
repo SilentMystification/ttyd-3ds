@@ -1,4 +1,4 @@
-/* Retained draw items as one ring event (switch plmap; port3ds/plist.h, docs/PORT_3DS_PICA_RENDER_DESIGN.md stage 3).
+/* Retained draw items as one ring event (switch plmap; port3ds/plist.h, docs/archive/PORT_3DS_PICA_RENDER_DESIGN.md stage 3).
  *
  * What the event replaces. The GX path of a retained item (nmap) runs five steps on core 0: the item's delta applied
  * to `gx` with a mark for every changed word, the class records put in force, the batch's open (its checks of the

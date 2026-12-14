@@ -1,6 +1,6 @@
 /* The vertex-shader path (switch gxvsh): GX draws transformed by the PICA200
  * instead of the CPU. Rules and acceptance tests:
- * docs/PORT_3DS_GPU_OFFLOAD.md; design: docs/PORT_3DS_GX_PERF.md, "Design:
+ * docs/archive/PORT_3DS_GPU_OFFLOAD.md; design: docs/archive/PORT_3DS_GX_PERF.md, "Design:
  * the vertex-shader path against the offload rules".
  *
  * Streams. A cache entry (gx_dlcache.c) gets, once, its decoded vertices as a
@@ -134,7 +134,7 @@ static void fl_check(int k, u32 seq, const void* what, u32 a, u32 b) {
  * the index segments, with twice the entries) cost 6 ms a frame in the battle (about 42 builds a frame). */
 static u32 s_phead, s_npending;
 /* Guards the segment pool (s_seg and its counters, s_pending, s_phead, s_npending) and the stream allocator behind it
- * (docs/PORT_3DS_CORESPLIT.md "S3 audit"): the pool is reached from the thread that builds streams (seg_alloc), from
+ * (docs/archive/PORT_3DS_CORESPLIT.md "S3 audit"): the pool is reached from the thread that builds streams (seg_alloc), from
  * dlcache eviction (gx_vsh_stream_free) and from the frame end (pending_reap, seg_trim, imm_trim); under gxsplit those
  * are not one thread. Functions named *_l need it held, the others take it. Order: s_pool_lock, then plat's
  * stream lock (plat_gpu_stream_alloc). Held for microseconds; never across plat_gpu_sync except in the full-queue

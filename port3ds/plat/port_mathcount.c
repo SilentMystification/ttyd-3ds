@@ -1,4 +1,4 @@
-/* libm call counter (Debug mode only; docs/PORT_3DS_SINCOS.md, "Calls per frame").
+/* libm call counter (Debug mode only; docs/archive/PORT_3DS_SINCOS.md, "Calls per frame").
  *
  * The linker sends the game's calls of the libm entries below here (--wrap=..., non-retail builds only;
  * CMakeLists.txt). Each wrapper counts the call and its call site while Debug mode is on, then calls the

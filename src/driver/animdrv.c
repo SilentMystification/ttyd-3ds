@@ -4450,7 +4450,7 @@ void animPoseMain(s32 poseId) {
 }
 #else
 #ifdef TARGET_PORT
-// animprejob (port3ds/include/port3ds/gamepar.h, docs/PORT_3DS_GAMEPAR.md step 6). At the window's start the poses
+// animprejob (port3ds/include/port3ds/gamepar.h, docs/archive/PORT_3DS_GAMEPAR.md step 6). At the window's start the poses
 // the previous window evaluated are evaluated again early, in place, on job worker 0 (one ring job), each with a
 // backup of what it writes. The game's own animPoseMain call then reuses the result when the inputs (the key) are
 // the ones the worker used; any other access to the pose through the driver first undoes the early run (settle:
@@ -6892,7 +6892,7 @@ static inline AnimationPoseData* rpCurData(void) {
 }
 
 #ifdef TARGET_PORT
-/* Switch nanim (docs/PORT_3DS_NATIVE_RENDER.md, step 3; default 0): renderProc's GXBegin fan loops replaced by one
+/* Switch nanim (docs/archive/PORT_3DS_NATIVE_RENDER.md, step 3; default 0): renderProc's GXBegin fan loops replaced by one
  * retained-object draw per shape draw (port3ds/nobj.h). The material code, the matrices and the vertex description
  * and arrays stay the game's GX calls; what goes is the per-vertex index writes and their per-fan conversion.
  *   1: native. Each shape draw's topology is baked on its first draw from the file's index tables (unique

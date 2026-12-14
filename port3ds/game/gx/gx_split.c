@@ -1,4 +1,4 @@
-/* Core split S4/S5/S6 (docs/PORT_3DS_CORESPLIT.md, section 4): the GX event ring.
+/* Core split S4/S5/S6 (docs/archive/PORT_3DS_CORESPLIT.md, section 4): the GX event ring.
  *
  * Switch gxsplit (TEMPORARY, docs/PORT_3DS_SWITCHES.md): 0 off (default); 1 threaded (S6): the game side (core 0)
  * writes the GX state it changed and the draws into a bounded ring, and the decode thread "gxback" (core 2, priority

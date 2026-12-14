@@ -127,7 +127,7 @@ index b483f74..b54dfd5 100644
 +          docName[wdMpuDocMatch(&lm, 4)], docName[wdMpuDocMatch(&lm, 5)], docName[wdMpuDocMatch(&lm, 6)], docName[wdMpuDocMatch(&lm, 7)]);
 +    WDLOG("A0 live: TCM c9,c1,0 (DTCM) 0x%08lX c9,c1,1 (ITCM) 0x%08lX; timer control 0x%04lX 0x%04lX 0x%04lX 0x%04lX; CFG9_EXTMEMCNT9 0x%02lX\n",
 +          copy.dtcm, copy.itcm, copy.timerCnt[0], copy.timerCnt[1], copy.timerCnt[2], copy.timerCnt[3], copy.extMem);
-+    //Mailbox prep: which region could give up its slot for one uncached AXI WRAM line (design: docs/ARM9_CHANNEL_RESEARCH.md section 3)
++    //Mailbox prep: which region could give up its slot for one uncached AXI WRAM line (design: docs/archive/ARM9_CHANNEL_RESEARCH.md section 3)
 +    WDLOG("A0 live: AXI WRAM 0x1FF80000 is %s by the live MPU\n", wdMpuLookup(&lm, 0x1FF80000u) < 0 ? "NOT mapped" : "mapped");
 +    for(u32 i = 0; i < 8; i++)
      {

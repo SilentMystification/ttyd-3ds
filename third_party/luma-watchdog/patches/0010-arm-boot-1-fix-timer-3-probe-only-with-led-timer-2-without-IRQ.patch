@@ -28,10 +28,10 @@ diff --git a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
  #define TIMER3_CNT_MASK  (0x80u | 0x40u | 0x4u | 0x3u) /* enable, IRQ, count-up, prescaler */
  
 -/* ctrdk-wd patch 0009: heartbeat watchdog ("arm wd"). Timer 2 is the time base and the 1 Hz IRQ source: A0 boot 2 showed timers 0, 1 and 3
--   with their IRQ bits set at payload time and timer 2 stopped (docs/ARM9_A0_RESULTS_20261205.md 5.1), so timer 3 (the LED probe) may belong
+-   with their IRQ bits set at payload time and timer 2 stopped (docs/archive/ARM9_A0_RESULTS_20261205.md 5.1), so timer 3 (the LED probe) may belong
 -   to Kernel9 and cannot be relied on. IRQ id 10 = timer 2 is INFERRED from the documented sequence (id 11 = timer 3, used above). */
 +/* ctrdk-wd patch 0009/0010: heartbeat watchdog ("arm wd"). Timer 2 is the time base: A0 boot 2 showed timers 0, 1 and 3 with their IRQ bits
-+   set at payload time and timer 2 stopped (docs/ARM9_A0_RESULTS_20261205.md 5.1). Patch 0010 (arm boot 1: the game did not start): timer 2
++   set at payload time and timer 2 stopped (docs/archive/ARM9_A0_RESULTS_20261205.md 5.1). Patch 0010 (arm boot 1: the game did not start): timer 2
 +   runs WITHOUT its IRQ enable bit, IE and IF are never written for it, so Kernel9 never loses an interrupt to it. */
  #define REG_TIMER2_VAL   (*(vu16 *)0x10003008)
  #define REG_TIMER2_CNT   (*(vu16 *)0x1000300A)

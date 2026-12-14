@@ -1,4 +1,4 @@
-/* Thread ownership checks (Debug mode only; switch gxowner=1, default 0; docs/PORT_3DS_CORESPLIT.md "S3 audit").
+/* Thread ownership checks (Debug mode only; switch gxowner=1, default 0; docs/archive/PORT_3DS_CORESPLIT.md "S3 audit").
  *
  * A site is a function that makes GPU words or writes memory the GPU reads. PLAT_OWNER("name") placed at its top
  * records the thread of the site's first call as its owner; a call from another thread is logged once per site.

@@ -6,7 +6,7 @@
  *   host_decode [--disc IMAGE] discdata
  *   host_decode selftest
  *
- * See docs/PORT_3DS_HOST_DECODE.md. The converters are the port's own sources; main.c, fst.c and shim.c are
+ * See docs/archive/PORT_3DS_HOST_DECODE.md. The converters are the port's own sources; main.c, fst.c and shim.c are
  * game-independent, and the converter table comes from the game (formats_<game>.c). */
 #include <errno.h>
 #include <stdarg.h>

@@ -20,7 +20,7 @@ SOURCES = ["mtx.c", "mtx44.c", "mtxvec.c", "mtx44vec.c", "vec.c", "quat.c", "mtx
 DEF = re.compile(r"^(?:static\s+)?(?:inline\s+)?(void|f32|u32|BOOL|s32)\s+(C_\w+)\s*\(([^)]*)\)\s*\{", re.M)
 
 
-# a sinf/cosf pair of one angle becomes one call (switch sincosfast, docs/PORT_3DS_SINCOS.md)
+# a sinf/cosf pair of one angle becomes one call (switch sincosfast, docs/archive/PORT_3DS_SINCOS.md)
 SINCOS = re.compile(r"(\w+) = sinf\((\w+)\);\s*(\w+) = cosf\(\2\);")
 
 

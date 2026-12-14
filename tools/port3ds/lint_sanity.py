@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source lint for crash and hang classes that Azahar does not show (docs/PORT_3DS_SANITY.md).
+"""Source lint for crash and hang classes that Azahar does not show (docs/archive/PORT_3DS_SANITY.md).
 
     lint_sanity.py                     lint port3ds/plat, port3ds/game and the ctr-devkit modules the game links
     lint_sanity.py --all               print every hit, the accepted ones too
@@ -22,7 +22,7 @@ Rules (a hit is "rule file function detail"; line numbers are printed but are no
   stack       a local array of 2048 bytes or more (not static). Check it against the stack of the thread that runs
               it. tools/port3ds/stack_frames.py gives the real frame sizes from the ELF.
   smallstack  threadCreate / plat_thread_create with a stack below 16 KiB.
-  exitprim    a process-ending or system-transition primitive outside the exit controller (docs/PORT_3DS_EXIT_ROOTCAUSE.md,
+  exitprim    a process-ending or system-transition primitive outside the exit controller (docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md,
               "ALL EXITS GO THROUGH THE ONE CONTROLLER"): svcExitProcess, exit(), _exit(), abort(), aptExit,
               svcTerminateProcess, PMAPP_TerminateTitle, NS_RebootToTitle, APT_HardwareResetAsync, PTMSYSM_RebootAsync,
               PTMSYSM_ShutdownAsync, svcKernelSetState, aptSetChainloader*, APT_(Prepare)DoApplicationJump,
@@ -354,7 +354,7 @@ def main():
     if update:
         with open(BASELINE, "w") as f:
             f.write("# Accepted hits of tools/port3ds/lint_sanity.py: rule file function detail. Each was reviewed\n"
-                    "# (docs/PORT_3DS_SANITY.md). Regenerate with --update-baseline only after a review of the new hits.\n")
+                    "# (docs/archive/PORT_3DS_SANITY.md). Regenerate with --update-baseline only after a review of the new hits.\n")
             for k in sorted({key(h) for h in hits}):
                 f.write(k + "\n")
         print(f"baseline written: {len({key(h) for h in hits})} entries")

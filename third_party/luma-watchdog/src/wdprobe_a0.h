@@ -32,7 +32,7 @@
 
 #include "wdhb.h"       //ctrdk-wd patch 0009: heartbeat reader state machine (WdHb)
 
-/* ctrdk-wd stage A0 (docs/ARM9_COPROCESSOR_DESIGN.md): pure helpers for the read-only dry-run survey. No Luma
+/* ctrdk-wd stage A0 (docs/archive/ARM9_COPROCESSOR_DESIGN.md): pure helpers for the read-only dry-run survey. No Luma
    dependency except the types u32 and bool, so the host self-test (third_party/luma-watchdog/selftest) compiles
    this same file. build.sh copies it to arm9/source/ of the Luma checkout. Nothing here writes to its inputs. */
 
@@ -372,7 +372,7 @@ typedef struct
 
 /* ---- trip record (patch 0009): written by the ARM9 hook before the MCU reboot, read and cleared by the next payload boot ---- */
 
-/* FCRAM address of the trip record. Reason (INFERRED, see docs/ARM9_A0_RESULTS_20261205.md section 8):
+/* FCRAM address of the trip record. Reason (INFERRED, see docs/archive/ARM9_A0_RESULTS_20261205.md section 8):
    - Luma's own exception dump is at 0x25000000 (arm9_exception_handlers.c FINAL_BUFFER, exceptions.c detectAndProcessExceptionDumps) and
      survives the same MCU reboot (bit 2). It can be up to 0x180000 + 0x2000 bytes long (ARM9 memory dump), so it ends below 0x25182000.
    - 0x25F00000 is 15 MB above it, inside FCRAM of both O3DS (0x20000000-0x27FFFFFF) and N3DS, inside Luma's payload MPU region 5 (0x20000000, 128 MB).

@@ -1,6 +1,6 @@
 /* Stereoscopic 3D: render once, reproject the second view from depth.
  *
- * The owner's rule (docs/PORT_3DS_GPU_OFFLOAD.md, "Stereo 3D"): the 3D scene
+ * The owner's rule (docs/archive/PORT_3DS_GPU_OFFLOAD.md, "Stereo 3D"): the 3D scene
  * is never rendered twice. A stereo frame replays the record's 3D part into
  * the EFB once; this file then
  *  1. copies the EFB colour (VRAM) into a texture in linear memory (one

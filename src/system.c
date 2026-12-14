@@ -745,7 +745,7 @@ static void portFsort(void** base, u32 n, PortSortCmp comp, int top) {
     } while (n > 1);
 }
 
-/* sortjob (docs/PORT_3DS_GAMEPAR.md, step 4): -1 unread, 0 the game's fsort, 1 the copy with the two
+/* sortjob (docs/archive/PORT_3DS_GAMEPAR.md, step 4): -1 unread, 0 the game's fsort, 1 the copy with the two
  * subranges after the first partition sorted in parallel (n >= 256), 2 also the serial copy on a copy of the
  * input, permutations compared. */
 static int s_sortjob = -1;

@@ -147,7 +147,7 @@ void plat_set_save_busy(int (*busy)(void));
  * caller then calls plat_shutdown(). */
 int plat_frame_poll(void);
 void plat_shutdown(void) __attribute__((noreturn));
-/* ---- Exit (plat/exitctl.c; docs/PORT_3DS_EXIT_ROOTCAUSE.md) ----
+/* ---- Exit (plat/exitctl.c; docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md) ----
  * ALL exits go through one controller thread: nothing else ends the process, resets the GPU, or calls aptExit,
  * svcExitProcess, exit(), NS_RebootToTitle and the like (tools/port3ds/lint_sanity.py rule "exitprim" fails the build
  * when a file outside the controller does). A path only REQUESTS an exit. The first request wins; a later one can only

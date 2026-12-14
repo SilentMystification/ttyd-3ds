@@ -1,4 +1,4 @@
-/* One lock for libctru's linear and VRAM allocators (docs/PORT_3DS_SANITY.md, finding 1).
+/* One lock for libctru's linear and VRAM allocators (docs/archive/PORT_3DS_SANITY.md, finding 1).
  *
  * libctru's linearAlloc / linearFree / vramAlloc / vramFree and their relatives keep a free list and an address
  * tree with no lock (linear.o and vram.o import no lock function). The port calls them from more than one thread:

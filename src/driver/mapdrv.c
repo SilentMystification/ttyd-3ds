@@ -2600,7 +2600,7 @@ static inline void callPackedLists(MapFileMesh* mesh) {
  */
 #ifdef TARGET_PORT
 /*
- * nmap (docs/PORT_3DS_NATIVE_RENDER.md): map parts drawn as retained items (port3ds/gx_ret.h). Per part, baked once:
+ * nmap (docs/archive/PORT_3DS_NATIVE_RENDER.md): map parts drawn as retained items (port3ds/gx_ret.h). Per part, baked once:
  * the state its GX path writes (stage 1, display-list parts: the vertex description and the material display list
  * makeDisplayList recorded; stage 2, lit/non-display-list parts: mapSetMaterialL without the light objects, keyed by
  * its inputs, and the cull mode with the vertex description) and its packed lists' batch. Per frame: the texture

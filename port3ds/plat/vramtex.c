@@ -1,4 +1,4 @@
-/* VRAM texture tier and texture census (docs/PORT_3DS_QTM.md, "VRAM").
+/* VRAM texture tier and texture census (docs/archive/PORT_3DS_QTM.md, "VRAM").
  *
  * Every texture a game uploads lives in linear FCRAM (C3D_TexInit), so the
  * GPU reads all of them over the FCRAM bus, while about 1.4 MiB of VRAM is

@@ -1,4 +1,4 @@
-/* Retained objects: the game-agnostic native-renderer API on the port side (docs/PORT_3DS_NATIVE_RENDER.md).
+/* Retained objects: the game-agnostic native-renderer API on the port side (docs/archive/PORT_3DS_NATIVE_RENDER.md).
  *
  * A client (src/driver/animdrv.c under TARGET_PORT, switch nanim) bakes the static topology of a set of GX
  * primitives once (nobj_bake_mesh: unique vertex tuples, one u16 triangle list) and then, per frame, sets the GX
@@ -62,7 +62,7 @@ void nobj_note_fallback(int reason);
 enum { NOBJ_P_TYPE = 1, NOBJ_P_PERA = 2, NOBJ_P_OVERLAY = 4, NOBJ_P_DATA = 8, NOBJ_P_MASKS = 16 };
 void nobj_note_paper(unsigned mask);
 
-/* vchg (Debug mode only, with gxthreadstats=N; docs/PORT_3DS_PICA_RENDER_DESIGN.md stage 0 and 9): how many native draws
+/* vchg (Debug mode only, with gxthreadstats=N; docs/archive/PORT_3DS_PICA_RENDER_DESIGN.md stage 0 and 9): how many native draws
  * had pose arrays whose bytes changed since the pose's last draw. The client calls NOBJ_VCHG before nobj_draw with the
  * pose (the key) and its position and normal arrays; the table hashes each pose's arrays once a frame. First sight of
  * a pose, or a gap of more than one frame, counts as changed. Counted in the nobj line (`vchg`). Off: one load and one

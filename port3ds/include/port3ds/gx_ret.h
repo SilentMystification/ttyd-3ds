@@ -1,5 +1,5 @@
 /* Retained GX objects: a game-agnostic API for drawing items whose GX state and meshes are baked once
- * (docs/PORT_3DS_NATIVE_RENDER.md; the map renderer `nmap` is its first user, src/driver/mapdrv.c).
+ * (docs/archive/PORT_3DS_NATIVE_RENDER.md; the map renderer `nmap` is its first user, src/driver/mapdrv.c).
  *
  *   bake_state: runs a function of GX calls (a material display list, a vertex description, a game material
  *     function) on two scratch GX states and keeps the bytes it writes (port3ds/game/gx/gx_ret_delta.h). Refused

@@ -22,7 +22,7 @@ index f514d9c..901f68f 100644
 +#include "wdprobe_a0.h"     //ctrdk-wd A0: pure survey helpers, also compiled by the host self-test
  
  /*
-     Design (docs/ARM9_WATCHDOG_DESIGN.md, stage 3):
+     Design (docs/archive/ARM9_WATCHDOG_DESIGN.md, stage 3):
 @@ -196,11 +198,11 @@ u32 wdprobeIrqC(void)
  
  static bool wantProbe, armMode;
@@ -42,7 +42,7 @@ index f514d9c..901f68f 100644
      return 0;
  }
 +
-+/* ---- ctrdk-wd stage A0 survey (docs/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only ---- */
++/* ---- ctrdk-wd stage A0 survey (docs/archive/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only ---- */
 +
 +#define A0_TIMER_VAL(n) (*(vu16 *)(0x10003000 + 4 * (n)))
 +#define A0_TIMER_CNT(n) (*(vu16 *)(0x10003002 + 4 * (n)))
@@ -301,7 +301,7 @@ index c1164f3..435b34f 100644
  u32 patchK9IrqHookLocate(u8 *pos, u32 size, u32 kernel9Address);
  u32 patchK9IrqHook(u8 *pos, u32 size, u32 kernel9Address);
 +
-+/* Stage A0 survey (docs/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only. Call after patchK9IrqHookLocate, before any Kernel9 patch. */
++/* Stage A0 survey (docs/archive/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only. Call after patchK9IrqHookLocate, before any Kernel9 patch. */
 +u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u32 kernel9Size, u32 kernel9Address);
 diff --git a/arm9/source/wdprobe_asm.s b/arm9/source/wdprobe_asm.s
 index 37e9c04..b52a801 100644

@@ -1,6 +1,6 @@
 Subject: [PATCH 5/5] ctrdk-loader: module loader, tick and idle dispatchers, FIRM section 3
 
-ctrdk-loader (docs/ARM9_COPROCESSOR_DESIGN.md section 7a). The new files are src/ctrdk_*.{c,h,s}, which build.sh copies
+ctrdk-loader (docs/archive/ARM9_COPROCESSOR_DESIGN.md section 7a). The new files are src/ctrdk_*.{c,h,s}, which build.sh copies
 into arm9/source/. This patch only changes existing files:
 - linker.ld: the dispatcher code and its state live in ITCM.
 - firm.c: one call, patchCtrdkLoader, after the Kernel9 IRQ hook.
@@ -60,7 +60,7 @@ diff -ruN a/arm9/source/wdprobe.c b/arm9/source/wdprobe.c
 +#include "ctrdk_loader.h"   //ctrdk-loader: flags, module files
  
  /*
-     Design (docs/ARM9_WATCHDOG_DESIGN.md, stage 3):
+     Design (docs/archive/ARM9_WATCHDOG_DESIGN.md, stage 3):
 @@ -77,62 +79,27 @@
  #define REG_IRQ_IF       (*(vu32 *)0x10001004)
  #define IRQ_TIMER3       (1u << 11)
@@ -390,7 +390,7 @@ diff -ruN a/arm9/source/wdprobe.h b/arm9/source/wdprobe.h
 +++ b/arm9/source/wdprobe.h	2026-12-04 16:47:39.837667023 +0900
 @@ -46,3 +46,6 @@
  
- /* Stage A0 survey (docs/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only. Call after patchK9IrqHookLocate, before any Kernel9 patch. */
+ /* Stage A0 survey (docs/archive/ARM9_COPROCESSOR_DESIGN.md): DRY RUN only, read-only. Call after patchK9IrqHookLocate, before any Kernel9 patch. */
  u32 patchK9A0Survey(const void *firmHeader, u8 *arm9Section, u32 section2Size, u32 kernel9Size, u32 kernel9Address);
 +
 +/* ctrdk-loader: set when the Kernel9 IRQ hook was really written (patchCtrdkLoader needs it) */

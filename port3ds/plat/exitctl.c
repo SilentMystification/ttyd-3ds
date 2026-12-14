@@ -1,4 +1,4 @@
-/* The exit controller: the ONE place that ends this process (docs/PORT_3DS_EXIT_ROOTCAUSE.md sections 7 to 13).
+/* The exit controller: the ONE place that ends this process (docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md sections 7 to 13).
  *
  * ALL EXITS GO THROUGH HERE. Nothing else calls svcExitProcess, exit(), _exit(), aptExit, svcTerminateProcess,
  * PMAPP_TerminateTitle, NS_RebootToTitle, APT_HardwareResetAsync, PTMSYSM_Reboot/ShutdownAsync, svcKernelSetState,

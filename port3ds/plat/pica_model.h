@@ -1,5 +1,5 @@
 /* A small model of the PICA200 register file, fed with command-list words (GX native step 3, switch gxchunk=2;
- * docs/PORT_3DS_GX_NATIVE.md).
+ * docs/archive/PORT_3DS_GX_NATIVE.md).
  *
  * The model keeps what a register write leaves behind, byte by byte with a "known" mask (the model starts with
  * nothing known), and treats the data ports as what they fill:

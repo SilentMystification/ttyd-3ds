@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exit stress test in Azahar: N restarts per exit path, lastexit.txt checked after every one
-(docs/PORT_3DS_EXIT_ROOTCAUSE.md section 14, the Azahar gate).
+(docs/archive/PORT_3DS_EXIT_ROOTCAUSE.md section 14, the Azahar gate).
 
     tools/port3ds/exit_stress.py                          # every path, N = 20
     tools/port3ds/exit_stress.py --paths home,reboot -n 5

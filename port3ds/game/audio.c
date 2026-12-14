@@ -127,7 +127,7 @@ void salStartDsp(u16* cmdList) {
     salPcRunCommandList(cmdList);
 }
 
-/* ---- NDSP voices (switch ndspvoices=1; plat/audio.h, docs/PORT_3DS_AUDIO.md) ----
+/* ---- NDSP voices (switch ndspvoices=1; plat/audio.h, docs/archive/PORT_3DS_AUDIO.md) ----
  *
  * A voice that starts on a DSP-ADPCM sample, dry (no aux send) in studio 0,
  * gets an NDSP channel of its own when one is free, for its whole life: the

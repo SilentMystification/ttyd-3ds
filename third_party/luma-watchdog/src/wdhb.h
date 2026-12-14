@@ -4,14 +4,14 @@
    Pure C. The ITCM hook (wdprobe.c, patch 0009) and the host self-test (selftest/wdhb_selftest.c) include this same file.
    The caller defines u32 before the include (Luma: types.h, host: stdint).
 
-   Protocol: docs/ARM9_WATCHDOG_DESIGN.md sections 2.4 and 2.6, with one change (marked CHANGE below).
+   Protocol: docs/archive/ARM9_WATCHDOG_DESIGN.md sections 2.4 and 2.6, with one change (marked CHANGE below).
    The byte is the PXI_SYNC byte that the ARM11 sends to the ARM9 (ARM9 view: bits 0-7 of 0x10008000). The writer is the game:
      0        disarmed (value after boot ROM and after the pxi sysmodule resets the register)
      2..255   heartbeat: the writer changes the value once per second (the game: 2, 3, ... 255, 2, ...; the design text
               "v = (v % 254) + 2" gives even values only, the reader accepts any change)
      1        clean exit
    The reader sees the byte every time the ARM9 IRQ hook runs. Time is a count of ticks of ARM9 timer 2 at F/1024
-   (67027964 Hz / 1024 = 65456.6 Hz, 3dbrew TIMER_Registers, quoted in docs/ARM9_A0_RESULTS_20261205.md 5.2 item 3). */
+   (67027964 Hz / 1024 = 65456.6 Hz, 3dbrew TIMER_Registers, quoted in docs/archive/ARM9_A0_RESULTS_20261205.md 5.2 item 3). */
 #ifndef WDHB_H
 #define WDHB_H
 

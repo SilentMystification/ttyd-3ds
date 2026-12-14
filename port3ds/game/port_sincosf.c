@@ -1,5 +1,5 @@
 /* port_sincosf(x, &s, &c): sin and cos of one float angle with one shared range reduction.
- * docs/PORT_3DS_SINCOS.md, "The fast candidate". Float only (no double, no divide, no fused operation:
+ * docs/archive/PORT_3DS_SINCOS.md, "The fast candidate". Float only (no double, no divide, no fused operation:
  * the file is built with -ffp-contract=off and must stay that way, the error-free sums below need it).
  *
  *  1. k = round(x * 2/pi) with the 1.5 * 2^23 trick; the low two bits of the rounded float are k mod 4.

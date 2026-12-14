@@ -1,4 +1,4 @@
-/* Retained objects (port3ds/nobj.h; docs/PORT_3DS_NATIVE_RENDER.md): the draw, the verify and the counters.
+/* Retained objects (port3ds/nobj.h; docs/archive/PORT_3DS_NATIVE_RENDER.md): the draw, the verify and the counters.
  * Game thread only (gximmfl implies gxthread=0). */
 #include <stdio.h>
 #include <stdlib.h>

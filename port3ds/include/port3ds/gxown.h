@@ -1,4 +1,4 @@
-/* Switch gxown=N (measuring, default 0): the GX attribution census, docs/PORT_3DS_NATIVE_RENDER.md step 0.
+/* Switch gxown=N (measuring, default 0): the GX attribution census, docs/archive/PORT_3DS_NATIVE_RENDER.md step 0.
  * Counts GX events per owner (the dispDraw callback running, else the GX call's return address) and logs
  * [GXOWN] lines every N frames (port3ds/game/gx/gx_own.c). Off: one load and branch per hook. */
 #ifndef PORT3DS_GXOWN_H

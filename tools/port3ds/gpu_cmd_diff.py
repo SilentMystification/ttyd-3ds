@@ -24,7 +24,7 @@ Rules at each draw trigger (see rule_checks), tagged in the output:
   [documented]  empty scissor or viewport registers, a draw with NUMVERTICES 0, a texture base not aligned for its
                 format (RGB565), a vertex shader output written in part (not .xyzw) or never written. From the
                 project docs; Azahar accepts all of them.
-  [probe]       rules confirmed on the New 3DS by the gpuprobe (docs/PORT_3DS_GPU_RULES.md). None yet: see
+  [probe]       rules confirmed on the New 3DS by the gpuprobe (docs/archive/PORT_3DS_GPU_RULES.md). None yet: see
                 PROBE_RULES and TEX_ALIGN_PROBE.
   [structure]   the loader and draw registers against each other and against citro3d's own sequences: input
                 counts (VSH_INPUTBUFFER_CONFIG, VSH_NUM_ATTR, ATTRIBBUFFERS_FORMAT_HIGH) that differ, a buffer
@@ -346,7 +346,7 @@ def in_range(a, rng):
 #
 # Hardware rules, by where they come from. Every finding of these rules starts with its tag:
 #   [documented]  from the project docs (PORT_3DS_PLAN.md, STAR3D_NOTES.md, PORT_3DS_TESTING.md)
-#   [probe]       confirmed on the New 3DS by the gpuprobe (docs/PORT_3DS_GPU_RULES.md); none yet
+#   [probe]       confirmed on the New 3DS by the gpuprobe (docs/archive/PORT_3DS_GPU_RULES.md); none yet
 # The rules read the register state at each draw trigger (DRAWARRAYS / DRAWELEMENTS).
 #
 REG = {v: k for k, v in REG_NAMES.items() if not v[0].isdigit()}
@@ -370,7 +370,7 @@ TEX_FORMATS = {0: "RGBA8", 1: "RGB8", 2: "RGB5A1", 3: "RGB565", 4: "RGBA4", 5: "
 #   documented: STAR3D_NOTES.md: "unaligned RGB565 texture bases fail on hardware" (the alignment is not stated: 128
 #   is assumed, the largest the probe tests, until the probe gives the real one)
 TEX_ALIGN_DOCUMENTED = {"RGB565": 128}
-#   probe: filled from docs/PORT_3DS_GPU_RULES.md after the console run, e.g. {"RGB565": 64, "ETC1": 16}
+#   probe: filled from docs/archive/PORT_3DS_GPU_RULES.md after the console run, e.g. {"RGB565": 64, "ETC1": 16}
 TEX_ALIGN_PROBE = {}
 
 
@@ -946,7 +946,7 @@ def vertex_value_checks(state, mem, n, pos, idxs, first):
 
 
 # Rules the probe confirmed on the New 3DS go here, each as a function (state, shader, pos) -> [(pos, "[probe] ...")].
-# docs/PORT_3DS_GPU_RULES.md lists the cases to turn into rules. None are confirmed yet.
+# docs/archive/PORT_3DS_GPU_RULES.md lists the cases to turn into rules. None are confirmed yet.
 PROBE_RULES = []
 
 

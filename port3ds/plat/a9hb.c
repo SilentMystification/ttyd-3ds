@@ -1,12 +1,12 @@
-/* ARM9 heartbeat writer: the game side of the ARM9 hard-hang watchdog (docs/ARM9_A0_RESULTS_20261205.md section 8,
- * docs/ARM9_WATCHDOG_DESIGN.md sections 2.4 and 2.6, third_party/luma-watchdog patch 0009).
+/* ARM9 heartbeat writer: the game side of the ARM9 hard-hang watchdog (docs/archive/ARM9_A0_RESULTS_20261205.md section 8,
+ * docs/archive/ARM9_WATCHDOG_DESIGN.md sections 2.4 and 2.6, third_party/luma-watchdog patch 0009).
  *
  * Switch a9hb=1 (dev build, Debug mode only; default 0 = nothing here runs): once per second the game writes one byte
  * into the PXI_SYNC register of the ARM11 side, at VA 0x90163001 (PA 0x10163000 | 0x80000000, byte offset 1 = bits 8-15,
  * "byte sent to remote"; the ARM9 reads it as bits 0-7 of 0x10008000). Luma's pxi sysmodule writes the same byte with
  * *(vu8*)(0x1EC63000 + 1) (sysmodules/pxi/source/PXI.h REG_PXI_BYTE_SENT_TO_REMOTE), so the byte access is the right one.
  * Luma maps all physical memory below 0x30000000 at PA | 0x80000000 for every process (k11_extension main.c:90-99;
- * docs/ARM9_CHANNEL_RESEARCH.md F4). That the GAME process may use this mapping is not proven (research T1): the guard below asks
+ * docs/archive/ARM9_CHANNEL_RESEARCH.md F4). That the GAME process may use this mapping is not proven (research T1): the guard below asks
  * svcQueryMemory first, as axiprobe.c does, and the feature turns itself off with one log line if the answer is no.
  *
  * Values: 0 = not started, 2..255 = heartbeat (2, 3, ... 255, 2, ...), 1 = clean exit. The ARM9 reader arms after two

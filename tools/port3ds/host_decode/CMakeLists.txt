@@ -5,7 +5,7 @@
 #
 # This is a separate project from port3ds/ (the 3DS game): it has its own toolchain (the host compiler) and does
 # not share a build directory with it. The converter sources are the ones the port is built from; see
-# docs/PORT_3DS_HOST_DECODE.md. A game other than TTYD supplies its own table (-DHOST_DECODE_FORMATS=...).
+# docs/archive/PORT_3DS_HOST_DECODE.md. A game other than TTYD supplies its own table (-DHOST_DECODE_FORMATS=...).
 cmake_minimum_required(VERSION 3.20)
 project(host_decode C)
 

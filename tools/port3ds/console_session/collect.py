@@ -326,7 +326,7 @@ def fill_table(text, header_re, key_col, fills):
 
 
 def probe_patch(root, probe, extra_lines):
-    rel = "docs/PORT_3DS_GPU_RULES.md"
+    rel = "docs/archive/PORT_3DS_GPU_RULES.md"
     text = (root / rel).read_text()
     fills = {c: {5: f"{v['result']}" + (f": {v['note']}" if v["note"] else "")[:140]} for c, v in probe.items() if v["result"] != "-"}
     new = fill_table(text, r"\| Case \| Group \| Expected \| Azahar \| Danger \| New 3DS", 0, fills)
@@ -336,7 +336,7 @@ def probe_patch(root, probe, extra_lines):
 
 
 def calib_patch(root, calib):
-    rel = "docs/PORT_3DS_60FPS.md"
+    rel = "docs/archive/PORT_3DS_60FPS.md"
     text = (root / rel).read_text()
     fills = {}
     for name, v in calib.items():
@@ -439,7 +439,7 @@ def collect(session, results, doc, root):
         pr = pairs_section(agg)
         if pr:
             md += ["### Pairs", "", pr, ""]
-        patches["gx_perf"] = ("docs/PORT_3DS_GX_PERF.md", table, pr)
+        patches["gx_perf"] = ("docs/archive/PORT_3DS_GX_PERF.md", table, pr)
     else:
         md += ["## hw_baseline", "", "No baseline run passed.", ""]
 
@@ -490,9 +490,9 @@ def collect(session, results, doc, root):
         extra.append(("docs/PORT_3DS_TESTING.md", "### GPU hang survival\n\n" + hs + "\n\n### gor_01 hang bisect\n\n" + bs + (
             "\n\n### Retail mode\n\n" + rt if rt else "")))
     if q:
-        extra.append(("docs/PORT_3DS_QTM.md", "### Section 9 console rows\n\n" + (pairs_section(agg) or "(no pair data)")))
+        extra.append(("docs/archive/PORT_3DS_QTM.md", "### Section 9 console rows\n\n" + (pairs_section(agg) or "(no pair data)")))
     if us:
-        extra.append(("docs/CTR_DEVKIT_PLAN.md", "### Console test results H1-H6\n\n" + md_table(
+        extra.append(("docs/archive/CTR_DEVKIT_PLAN.md", "### Console test results H1-H6\n\n" + md_table(
             ["step", "status", "detail"], [(r["id"], r["status"], (r.get("why") or r.get("detail", ""))[:110].replace("|", "/")) for r in us])))
     for rel, block in extra:
         r_, old, new = append_patch(root, rel, block)

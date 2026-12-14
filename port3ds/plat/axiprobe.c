@@ -1,4 +1,4 @@
-/* Read-only probe of the Luma k11 extension's physical-memory mapping (docs/ARM9_CHANNEL_RESEARCH.md section 4, T 1, 3, 5).
+/* Read-only probe of the Luma k11 extension's physical-memory mapping (docs/archive/ARM9_CHANNEL_RESEARCH.md section 4, T 1, 3, 5).
  *
  * Switch axiprobe=1 (dev build, Debug mode only; anything else = nothing here runs). Luma maps physical memory below
  * 0x30000000 at PA|0x80000000, uncached and user accessible. The probe answers from the ARM11 side:

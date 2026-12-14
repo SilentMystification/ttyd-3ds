@@ -1,5 +1,5 @@
 /* Stereoscopic 3D by reprojection (stereo.c), for the GPU back end (gpu.c).
- * Render thread only. See docs/PORT_3DS_GPU_OFFLOAD.md, "Stereo 3D".
+ * Render thread only. See docs/archive/PORT_3DS_GPU_OFFLOAD.md, "Stereo 3D".
  *
  * A stereo frame: the record's 3D part is replayed once into the EFB, then
  * stereo_snapshot() copies the EFB colour to a texture and samples its depth

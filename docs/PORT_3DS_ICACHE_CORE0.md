@@ -525,7 +525,7 @@ Owner goal: the 14 to 28 KB per-part path (section 12) runs as one cycle larger 
 
 ### 14.1 What `nmap` already batches, and what it does not
 
-`nmap` (`nmapDrawParts`, `docs/PORT_3DS_NATIVE_RENDER.md`) retains per part the baked GX state delta, the class record and the mesh batch. It
+`nmap` (`nmapDrawParts`, `docs/archive/PORT_3DS_NATIVE_RENDER.md`) retains per part the baked GX state delta, the class record and the mesh batch. It
 changes WHAT a part does (word compare and store instead of the setter walk); it does not change WHEN: one dispDraw callback is one object
 (`mapDispMapObj` or `mapDispMapGrp`), the callbacks are in depth order and interleaved with the pose callbacks, and every step of a part runs
 inside its callback. The cycle per callback is: group set, `PSMTXConcat`, `PSMTXInvXpose`, load matrices, fog, `nmapObj` lookup, box

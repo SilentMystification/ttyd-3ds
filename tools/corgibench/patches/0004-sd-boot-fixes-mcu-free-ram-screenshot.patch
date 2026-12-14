@@ -7,7 +7,7 @@ index 77e09a9..e4f8664 100644
          case 0x10006002:
              reg = port_select;
 +            if (sd.is_open())
-+                reg |= 0x400; //boot9 SD device select requires bit 10 of 0x10006002 (SD card present); see docs/ARM9_CORGI_BENCH.md section 9
++                reg |= 0x400; //boot9 SD device select requires bit 10 of 0x10006002 (SD card present); see docs/archive/ARM9_CORGI_BENCH.md section 9
              break;
          case 0x1000600A:
              reg = data_blocks;

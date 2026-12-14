@@ -185,7 +185,7 @@ enum {
     PLAT_GPU_R_SCI = 1u << 3, /* scissor_x0 .. depth_far */
 };
 void plat_gpu_set_state_dirty(const PlatGpuState* state, uint32_t regions);
-/* Switch gxone (GX native step 2, docs/PORT_3DS_GX_NATIVE.md): the caller interns each state class and names it by
+/* Switch gxone (GX native step 2, docs/archive/PORT_3DS_GX_NATIVE.md): the caller interns each state class and names it by
  * an id that owns a block of PICA words; below this call only the ids are compared. Classes: */
 enum {
     PLAT_GPU_C_TEV = 0, /* stages .. buffer_color with fog_enable and fog_color */
@@ -399,7 +399,7 @@ void plat_gpu_vsh_drawl(const void* stream, uint32_t layout, uint32_t scales, ui
  * indices there and passes the pointer to plat_gpu_vsh_draw, which then does not copy them. */
 uint16_t* plat_gpu_vsh_idx_reserve(uint32_t max);
 
-/* Switch gxchunk (GX native step 3, docs/PORT_3DS_GX_NATIVE.md): batch chunks. A run of DRAWP draws that comes
+/* Switch gxchunk (GX native step 3, docs/archive/PORT_3DS_GX_NATIVE.md): batch chunks. A run of DRAWP draws that comes
  * again unchanged (a gxbatch batch) gets one prebuilt chunk of PICA words: per draw its attribute setup when it
  * changes, its scale rows when they change, the cull word, the draw packet with the index address. At a use the
  * chunk's words are copied into the frame list in place of plat_gpu_vsh_drawp's per draw (COPY mode). */
@@ -432,7 +432,7 @@ uint32_t plat_gpu_chunk_build(const PlatGpuChunkDraw* d, uint32_t n, uint32_t cu
  * cull mode differs): nothing was drawn, the caller draws per draw and builds again. */
 int plat_gpu_chunk_draw(uint32_t id, uint32_t cull, uint32_t ndraws, uint32_t last_nidx, uint32_t calls);
 
-/* Switch gximmfl (GX native step 4, docs/PORT_3DS_GX_NATIVE.md; needs gxchunk): an immediate draw straight into the
+/* Switch gximmfl (GX native step 4, docs/archive/PORT_3DS_GX_NATIVE.md; needs gxchunk): an immediate draw straight into the
  * frame list. plat_gpu_imm_begin does what plat_gpu_vsh_light (when `l` is not NULL), plat_gpu_vsh_const and the
  * room checks of plat_gpu_vsh_draw do, and returns where the draw's `nidx` u16 indices go (in the record's index
  * arena: the caller writes them there, nothing is copied), or NULL when plat_gpu_vsh_draw would draw nothing.

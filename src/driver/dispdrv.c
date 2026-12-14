@@ -10,7 +10,7 @@
 #include "version.h"
 #ifdef TARGET_PORT
 #include "port3ds/gamepar.h"
-#include "port3ds/gxown.h" // switch gxown: the GX attribution census (docs/PORT_3DS_NATIVE_RENDER.md, step 0)
+#include "port3ds/gxown.h" // switch gxown: the GX attribution census (docs/archive/PORT_3DS_NATIVE_RENDER.md, step 0)
 #endif
 
 #define DISP_MAX_ENTRIES 1024

@@ -7,7 +7,7 @@
 #include "3dsheaders.h"
 #include "wdprobe_a0.h"
 
-/* Patch time module loader (design: docs/ARM9_COPROCESSOR_DESIGN.md section 7a; README.md of this directory).
+/* Patch time module loader (design: docs/archive/ARM9_COPROCESSOR_DESIGN.md section 7a; README.md of this directory).
    Flag files sdmc:/luma/ctrdk/<name> = off / dry / on (missing = off), modules sdmc:/luma/ctrdk/modules/<name>.ctrdkmod.
    Log: sdmc:/luma/ctrdk/loader.log. Nothing here can fail the boot: every error ends in "module not loaded". */
 

@@ -1,5 +1,5 @@
 /* sinf/cosf equal to the GameCube's (float)sin((double)x) and (float)cos((double)x), bit for bit, with no
- * double operation on the common path (docs/PORT_3DS_SINCOS.md). Not linked into the game yet.
+ * double operation on the common path (docs/archive/PORT_3DS_SINCOS.md). Not linked into the game yet.
  *
  * Method (the CORE-MATH pattern, in 32-bit integer arithmetic for the ARM11):
  *  1. |x| < 2^-12: sin x rounds to x and cos x to 1 (the GameCube gives the same).

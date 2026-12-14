@@ -12,7 +12,7 @@ extern const char* const port_gt_name[GT_NSLOT];
 extern const char* const port_gt_name2[GT2_NSLOT];
 
 int port_abl_on = -1;
-int port_abl_gxw;  /* ablate=gxwords: the GX words side returns early (docs/PORT_3DS_CORESPLIT.md, S1) */
+int port_abl_gxw;  /* ablate=gxwords: the GX words side returns early (docs/archive/PORT_3DS_CORESPLIT.md, S1) */
 int port_abl_nmapw; /* ablate=nmapw (1) / nmapwc (3): warm native-part batch opens skip ens/vsh/rows (and the class marks) */
 int port_abl_shvol; /* ablate=shvol (1: no volume passes) / shvols (2: list calls only, no setters) */
 int port_abl_ui2d; /* ablate=ui2d: 4-vertex GX_QUADS (2D sprites, glyphs) are not drawn; their setters stay (stage 10 bound) */

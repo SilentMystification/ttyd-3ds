@@ -142,7 +142,7 @@ static inline void touch_xf(u32 cls) {
 static GXColor u2c(u32 v) { return (GXColor){(u8)(v >> 24), (u8)(v >> 16), (u8)(v >> 8), (u8)v}; }
 static u32 c2u(GXColor c) { return (u32)c.r << 24 | (u32)c.g << 16 | (u32)c.b << 8 | c.a; }
 
-/* ---- gxfifo: FIFO-cheap setters (docs/PORT_3DS_GX_NATIVE.md, revised plan step 2) ----
+/* ---- gxfifo: FIFO-cheap setters (docs/archive/PORT_3DS_GX_NATIVE.md, revised plan step 2) ----
  * A hot setter (FIFO_PUB) loads gx_set_mode.fifo once. The word is `w` when `w` is not 0 (gx_internal.h):
  *   > 0 (2: a display list or an open primitive, or gxown; 3: gxfifo=2): the old setter body (X_body, inlined, so LTO
  *        keeps its constant-argument clones), whose test (RECF/REC0F) reads the same word in place of `w`. 3 is
